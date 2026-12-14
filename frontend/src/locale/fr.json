@@ -908,7 +908,7 @@
           "warning": "Les actions d’un outil coché qui nécessitent une approbation s’exécutent sans demander, à chaque exécution de cette planification."
         },
         "at": "À",
-        "create": "Créer la tâche",
+        "create": "Créer",
         "customTiming": "Cette planification utilise un horaire personnalisé : {{pattern}}. Modifiez l’horaire ci-dessous pour le remplacer.",
         "dayOfWeek": "Jour de la semaine",
         "days": {
@@ -1007,6 +1007,8 @@
       },
       "status": {
         "active": "Active",
+        "autoPaused_one": "En pause après {{count}} échec",
+        "autoPaused_other": "En pause après {{count}} échecs",
         "cancelled": "Annulée",
         "completed": "Terminée",
         "failed": "Échec",
@@ -2412,7 +2414,7 @@
         "worthALook": "À regarder"
       },
       "reviewLabel": "Modifications proposées",
-      "reviewOneByOne": "Examiner une par une",
+      "reviewOneByOne": "Vérifier",
       "savePrompt": "Enregistrer le prompt",
       "skipMessage": "Rédigez-le avec ce que vous savez.",
       "suggestions": {
@@ -2550,7 +2552,7 @@
       "share": "{{share}} des questions",
       "similar": "Proche de « {{name}} ».",
       "statusFailed": "Impossible de vérifier si des suggestions à partir des conversations sont disponibles.",
-      "suggest": "Suggérer à partir des conversations",
+      "suggest": "Suggérer",
       "taken": "Déjà un sujet",
       "tooManyOnePick_many": "Il ne reste de la place que pour {{formatted}} sujets qui classent les questions. Décochez-en quelques-uns avant d’ajouter.",
       "tooManyOnePick_one": "Il ne reste de la place que pour {{formatted}} sujet qui classe les questions. Décochez-en quelques-uns avant d’ajouter.",
@@ -3103,6 +3105,7 @@
       "setSecret": "Définir le secret de signature",
       "setSecretFailed": "Impossible d’enregistrer le secret de signature. Réessayez.",
       "setSecretInvalid": "Cela ne ressemble pas au secret de signature de ce lien. {{reason}}",
+      "signingSecretSet": "Secret de signature défini",
       "state": {
         "active": "Actif",
         "decided": "Décidé",
@@ -3117,6 +3120,14 @@
     "onEvent": "Sur événement",
     "openConversation": "Ouvrir la conversation",
     "pause": "Mettre en pause",
+    "paused": {
+      "breaker": "En pause car l’assistant a été sollicité trop souvent",
+      "budget": "En pause car le budget d’évaluation est épuisé",
+      "errors": "En pause après plusieurs erreurs",
+      "revoked": "En pause car l’accès à la source a été révoqué",
+      "unreachable": "En pause car la source est inaccessible",
+      "user": "Mis en pause par vous"
+    },
     "pausedBecause": "En pause : {{reason}}",
     "resume": "Reprendre",
     "source": {
@@ -3504,6 +3515,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Actions",
+      "actionsFor": "Actions du jeton {{name}}",
       "allResources": "Toutes les ressources",
       "create": {
         "allSelected": "Tout (aucune restriction)",
@@ -3528,11 +3540,11 @@
         "scopes": "Portées",
         "scopesHint": "Choisissez ce que ce jeton peut faire. L’accès en écriture inclut l’accès en lecture.",
         "searchResources": "Rechercher…",
-        "submit": "Créer le jeton",
+        "submit": "Créer",
         "subtitle": "Le jeton agit en votre nom, dans la limite des portées et ressources que vous choisissez ici.",
         "title": "Créer un jeton d’accès"
       },
-      "createToken": "Créer un jeton",
+      "createToken": "Nouveau jeton",
       "created": {
         "createTool": "Créer un outil pour les agents",
         "done": "Terminé",
@@ -5431,7 +5443,6 @@
         "resultSummary_other": "{{count}} fragments récupérés · {{retriever}}",
         "run": "Exécuter",
         "runToSave": "Lancez le test pour enregistrer ces paramètres.",
-        "saveToSource": "Enregistrer dans la source",
         "scoreKinds": {
           "cosine_similarity": "similarité",
           "l2_distance": "distance",
@@ -5745,6 +5756,7 @@
           }
         }
       },
+      "actionsFor": "Actions de l’équipe {{name}}",
       "add": "Ajouter",
       "addMember": "Ajouter un membre",
       "addMemberDescription": "Invitez une personne par e-mail. Elle doit s’être connectée au moins une fois.",

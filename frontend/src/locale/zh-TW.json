@@ -877,7 +877,7 @@
           "warning": "每次執行此排程時，已勾選工具中需要核准的操作都會直接執行，不再詢問。"
         },
         "at": "時間",
-        "create": "建立任務",
+        "create": "建立",
         "customTiming": "此排程使用自訂時間：{{pattern}}。變更下方的時間即可取代它。",
         "dayOfWeek": "星期",
         "days": {
@@ -975,6 +975,7 @@
       },
       "status": {
         "active": "啟用中",
+        "autoPaused_other": "失敗 {{count}} 次後已暫停",
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失敗",
@@ -2309,7 +2310,7 @@
         "worthALook": "值得一看"
       },
       "reviewLabel": "建議的修改",
-      "reviewOneByOne": "逐項檢視",
+      "reviewOneByOne": "檢查",
       "savePrompt": "儲存提示詞",
       "skipMessage": "就用你已知的資訊起草吧。",
       "suggestions": {
@@ -2435,7 +2436,7 @@
       "share": "佔問題的 {{share}}",
       "similar": "與「{{name}}」相似。",
       "statusFailed": "無法檢查是否能根據對話建議主題。",
-      "suggest": "根據對話建議",
+      "suggest": "建議",
       "taken": "已是主題",
       "tooManyOnePick_other": "只能再加入 {{formatted}} 個用於歸類問題的主題。加入前請取消勾選一些。",
       "tooManyOverlap_other": "只能再加入 {{formatted}} 個可重疊的主題。加入前請取消勾選一些。",
@@ -2963,6 +2964,7 @@
       "setSecret": "設定簽章密鑰",
       "setSecretFailed": "無法儲存簽章密鑰。請再試一次。",
       "setSecretInvalid": "這看起來不像此連結的簽章密鑰。{{reason}}",
+      "signingSecretSet": "已設定簽章密鑰",
       "state": {
         "active": "有效",
         "decided": "已決定",
@@ -2977,6 +2979,14 @@
     "onEvent": "發生時",
     "openConversation": "開啟對話",
     "pause": "暫停",
+    "paused": {
+      "breaker": "因過於頻繁地喚醒助理而暫停",
+      "budget": "因評估預算已用完而暫停",
+      "errors": "因多次發生錯誤而暫停",
+      "revoked": "因來源存取權限被撤銷而暫停",
+      "unreachable": "因無法存取來源而暫停",
+      "user": "你已暫停此監控"
+    },
     "pausedBecause": "已暫停：{{reason}}",
     "resume": "繼續",
     "source": {
@@ -3346,6 +3356,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "權杖 {{name}} 的操作",
       "allResources": "所有資源",
       "create": {
         "allSelected": "全部（不限制）",
@@ -3369,11 +3380,11 @@
         "scopes": "權限範圍",
         "scopesHint": "選擇此權杖可以執行的操作。寫入權限包含讀取權限。",
         "searchResources": "搜尋...",
-        "submit": "建立權杖",
+        "submit": "建立",
         "subtitle": "權杖將以您的身分操作，但僅限於您在此選擇的權限範圍和資源。",
         "title": "建立存取權杖"
       },
-      "createToken": "建立權杖",
+      "createToken": "新增權杖",
       "created": {
         "createTool": "為智慧體建立工具",
         "done": "完成",
@@ -5179,7 +5190,6 @@
         "resultSummary": "檢索到 {{count}} 個區塊 · {{retriever}}",
         "run": "執行",
         "runToSave": "執行測試以儲存這些設定。",
-        "saveToSource": "儲存到來源",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
@@ -5478,6 +5488,7 @@
           }
         }
       },
+      "actionsFor": "團隊 {{name}} 的操作",
       "add": "新增",
       "addMember": "新增成員",
       "addMemberDescription": "透過電子郵件邀請成員。對方必須至少登入過一次。",

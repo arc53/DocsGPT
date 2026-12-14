@@ -877,7 +877,7 @@
           "warning": "每次运行此计划时，已勾选工具中需要批准的操作都会直接运行，不再询问。"
         },
         "at": "时间",
-        "create": "创建任务",
+        "create": "创建",
         "customTiming": "此计划使用自定义时间：{{pattern}}。更改下方的时间即可替换它。",
         "dayOfWeek": "星期",
         "days": {
@@ -975,6 +975,7 @@
       },
       "status": {
         "active": "活跃",
+        "autoPaused_other": "失败 {{count}} 次后已暂停",
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失败",
@@ -2309,7 +2310,7 @@
         "worthALook": "值得一看"
       },
       "reviewLabel": "建议的修改",
-      "reviewOneByOne": "逐条查看",
+      "reviewOneByOne": "检查",
       "savePrompt": "保存提示词",
       "skipMessage": "就用你已知的信息起草吧。",
       "suggestions": {
@@ -2435,7 +2436,7 @@
       "share": "占问题的 {{share}}",
       "similar": "与“{{name}}”相似。",
       "statusFailed": "无法检查是否可以根据对话建议主题。",
-      "suggest": "根据对话建议",
+      "suggest": "建议",
       "taken": "已是主题",
       "tooManyOnePick_other": "只能再添加 {{formatted}} 个用于归类问题的主题。添加前请取消勾选一些。",
       "tooManyOverlap_other": "只能再添加 {{formatted}} 个可重叠的主题。添加前请取消勾选一些。",
@@ -2962,6 +2963,7 @@
       "setSecret": "设置签名密钥",
       "setSecretFailed": "无法保存签名密钥。请重试。",
       "setSecretInvalid": "这看起来不像此链接的签名密钥。{{reason}}",
+      "signingSecretSet": "已设置签名密钥",
       "state": {
         "active": "有效",
         "decided": "已决定",
@@ -2976,6 +2978,14 @@
     "onEvent": "发生时",
     "openConversation": "打开对话",
     "pause": "暂停",
+    "paused": {
+      "breaker": "因过于频繁地唤醒助手而暂停",
+      "budget": "因评估预算已用完而暂停",
+      "errors": "因多次出错而暂停",
+      "revoked": "因来源访问权限被撤销而暂停",
+      "unreachable": "因无法访问来源而暂停",
+      "user": "你已暂停此监控"
+    },
     "pausedBecause": "已暂停：{{reason}}",
     "resume": "恢复",
     "source": {
@@ -3344,6 +3354,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "令牌 {{name}} 的操作",
       "allResources": "所有资源",
       "create": {
         "allSelected": "全部（不限制）",
@@ -3367,11 +3378,11 @@
         "scopes": "权限范围",
         "scopesHint": "选择此令牌可以执行的操作。写入权限包含读取权限。",
         "searchResources": "搜索...",
-        "submit": "创建令牌",
+        "submit": "创建",
         "subtitle": "令牌将以您的身份操作，但仅限于您在此选择的权限范围和资源。",
         "title": "创建访问令牌"
       },
-      "createToken": "创建令牌",
+      "createToken": "新建令牌",
       "created": {
         "createTool": "为智能体创建工具",
         "done": "完成",
@@ -5175,7 +5186,6 @@
         "resultSummary": "检索到 {{count}} 个文本块 · {{retriever}}",
         "run": "运行",
         "runToSave": "运行测试以保存这些设置。",
-        "saveToSource": "保存到来源",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距离",
@@ -5474,6 +5484,7 @@
           }
         }
       },
+      "actionsFor": "团队 {{name}} 的操作",
       "add": "添加",
       "addMember": "添加成员",
       "addMemberDescription": "通过邮箱邀请成员。对方必须至少登录过一次。",

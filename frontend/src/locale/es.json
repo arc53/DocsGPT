@@ -908,7 +908,7 @@
           "warning": "Las acciones que requieren aprobación de una herramienta marcada se ejecutan sin preguntar cada vez que se ejecuta esta programación."
         },
         "at": "A las",
-        "create": "Crear tarea",
+        "create": "Crear",
         "customTiming": "Esta programación usa un horario personalizado: {{pattern}}. Cambia el horario de abajo para reemplazarlo.",
         "dayOfWeek": "Día de la semana",
         "days": {
@@ -1007,6 +1007,8 @@
       },
       "status": {
         "active": "Activa",
+        "autoPaused_one": "En pausa tras {{count}} fallo",
+        "autoPaused_other": "En pausa tras {{count}} fallos",
         "cancelled": "Cancelada",
         "completed": "Completada",
         "failed": "Fallida",
@@ -2412,7 +2414,7 @@
         "worthALook": "Vale la pena revisar"
       },
       "reviewLabel": "Cambios propuestos",
-      "reviewOneByOne": "Revisar uno a uno",
+      "reviewOneByOne": "Revisar",
       "savePrompt": "Guardar prompt",
       "skipMessage": "Redáctalo con lo que sabes.",
       "suggestions": {
@@ -2550,7 +2552,7 @@
       "share": "{{share}} de las preguntas",
       "similar": "Parecido a \"{{name}}\".",
       "statusFailed": "No se pudo comprobar si hay sugerencias a partir de conversaciones.",
-      "suggest": "Sugerir a partir de conversaciones",
+      "suggest": "Sugerir",
       "taken": "Ya es un tema",
       "tooManyOnePick_many": "Solo caben {{formatted}} temas más que clasifican preguntas. Desmarca algunos antes de añadir.",
       "tooManyOnePick_one": "Solo cabe {{formatted}} tema más que clasifica preguntas. Desmarca algunos antes de añadir.",
@@ -3103,6 +3105,7 @@
       "setSecret": "Establecer secreto de firma",
       "setSecretFailed": "No se pudo guardar el secreto de firma. Inténtalo de nuevo.",
       "setSecretInvalid": "Eso no parece el secreto de firma de este enlace. {{reason}}",
+      "signingSecretSet": "Secreto de firma configurado",
       "state": {
         "active": "Activo",
         "decided": "Decidido",
@@ -3117,6 +3120,14 @@
     "onEvent": "Cuando ocurra",
     "openConversation": "Abrir conversación",
     "pause": "Pausar",
+    "paused": {
+      "breaker": "En pausa porque se activó el asistente demasiadas veces",
+      "budget": "En pausa porque se agotó el presupuesto de evaluación",
+      "errors": "En pausa por errores repetidos",
+      "revoked": "En pausa porque se revocó el acceso a la fuente",
+      "unreachable": "En pausa porque no se puede acceder a la fuente",
+      "user": "En pausa por ti"
+    },
     "pausedBecause": "En pausa: {{reason}}",
     "resume": "Reanudar",
     "source": {
@@ -3504,6 +3515,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Acciones",
+      "actionsFor": "Acciones del token {{name}}",
       "allResources": "Todos los recursos",
       "create": {
         "allSelected": "Todos (sin restricción)",
@@ -3528,11 +3540,11 @@
         "scopes": "Permisos",
         "scopesHint": "Elige qué puede hacer este token. El acceso de escritura incluye el de lectura.",
         "searchResources": "Buscar...",
-        "submit": "Crear token",
+        "submit": "Crear",
         "subtitle": "El token actúa en tu nombre, limitado a los permisos y recursos que elijas aquí.",
         "title": "Crear token de acceso"
       },
-      "createToken": "Crear token",
+      "createToken": "Nuevo token",
       "created": {
         "createTool": "Crear herramienta para agentes",
         "done": "Listo",
@@ -5431,7 +5443,6 @@
         "resultSummary_other": "{{count}} fragmentos recuperados · {{retriever}}",
         "run": "Ejecutar",
         "runToSave": "Ejecuta la prueba para guardar estos ajustes.",
-        "saveToSource": "Guardar en la fuente",
         "scoreKinds": {
           "cosine_similarity": "similitud",
           "l2_distance": "distancia",
@@ -5745,6 +5756,7 @@
           }
         }
       },
+      "actionsFor": "Acciones del equipo {{name}}",
       "add": "Añadir",
       "addMember": "Añadir miembro",
       "addMemberDescription": "Invita a alguien por correo. Debe haber iniciado sesión al menos una vez.",

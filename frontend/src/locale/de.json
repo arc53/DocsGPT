@@ -879,7 +879,7 @@
           "warning": "Bei einem angehakten Tool laufen Aktionen, die eine Freigabe brauchen, bei jeder Ausführung dieses Zeitplans ohne Nachfrage."
         },
         "at": "Um",
-        "create": "Aufgabe erstellen",
+        "create": "Erstellen",
         "customTiming": "Dieser Zeitplan läuft nach einem eigenen Takt: {{pattern}}. Ändere die Zeit unten, um ihn zu ersetzen.",
         "dayOfWeek": "Wochentag",
         "days": {
@@ -977,6 +977,8 @@
       },
       "status": {
         "active": "Aktiv",
+        "autoPaused_one": "Nach {{count}} Fehler pausiert",
+        "autoPaused_other": "Nach {{count}} Fehlern pausiert",
         "cancelled": "Abgebrochen",
         "completed": "Abgeschlossen",
         "failed": "Fehlgeschlagen",
@@ -2333,7 +2335,7 @@
         "worthALook": "Einen Blick wert"
       },
       "reviewLabel": "Vorgeschlagene Änderungen",
-      "reviewOneByOne": "Einzeln prüfen",
+      "reviewOneByOne": "Prüfen",
       "savePrompt": "Prompt speichern",
       "skipMessage": "Entwirf ihn mit dem, was du weißt.",
       "suggestions": {
@@ -2463,7 +2465,7 @@
       "share": "{{share}} der Fragen",
       "similar": "Ähnlich wie „{{name}}“.",
       "statusFailed": "Es ließ sich nicht prüfen, ob Vorschläge aus Gesprächen verfügbar sind.",
-      "suggest": "Aus Gesprächen vorschlagen",
+      "suggest": "Vorschlagen",
       "taken": "Bereits ein Thema",
       "tooManyOnePick_one": "Es passt nur noch {{formatted}} Thema, das Fragen einsortiert. Wähle vor dem Hinzufügen einige ab.",
       "tooManyOnePick_other": "Es passen nur noch {{formatted}} Themen, die Fragen einsortieren. Wähle vor dem Hinzufügen einige ab.",
@@ -2996,6 +2998,7 @@
       "setSecret": "Signaturgeheimnis festlegen",
       "setSecretFailed": "Das Signaturgeheimnis konnte nicht gespeichert werden. Versuch es noch einmal.",
       "setSecretInvalid": "Das sieht nicht nach dem Signaturgeheimnis dieses Links aus. {{reason}}",
+      "signingSecretSet": "Signaturschlüssel festgelegt",
       "state": {
         "active": "Aktiv",
         "decided": "Entschieden",
@@ -3010,6 +3013,14 @@
     "onEvent": "Wenn es passiert",
     "openConversation": "Gespräch öffnen",
     "pause": "Pausieren",
+    "paused": {
+      "breaker": "Pausiert, weil der Assistent zu oft aktiviert wurde",
+      "budget": "Pausiert, weil das Auswertungsbudget aufgebraucht ist",
+      "errors": "Nach wiederholten Fehlern pausiert",
+      "revoked": "Pausiert, weil der Zugriff auf die Quelle entzogen wurde",
+      "unreachable": "Pausiert, weil die Quelle nicht erreichbar ist",
+      "user": "Von dir pausiert"
+    },
     "pausedBecause": "Pausiert: {{reason}}",
     "resume": "Fortsetzen",
     "source": {
@@ -3382,6 +3393,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Aktionen",
+      "actionsFor": "Aktionen für Token {{name}}",
       "allResources": "Alle Ressourcen",
       "create": {
         "allSelected": "Alle (keine Beschränkung)",
@@ -3405,11 +3417,11 @@
         "scopes": "Berechtigungen",
         "scopesHint": "Lege fest, was dieses Token darf. Schreibzugriff schließt Lesezugriff ein.",
         "searchResources": "Suchen...",
-        "submit": "Token erstellen",
+        "submit": "Erstellen",
         "subtitle": "Das Token handelt in deinem Namen, beschränkt auf die Berechtigungen und Ressourcen, die du hier auswählst.",
         "title": "Zugriffstoken erstellen"
       },
-      "createToken": "Token erstellen",
+      "createToken": "Neuer Token",
       "created": {
         "createTool": "Tool für Agenten erstellen",
         "done": "Fertig",
@@ -5224,7 +5236,6 @@
         "resultSummary_other": "{{count}} Chunks abgerufen · {{retriever}}",
         "run": "Ausführen",
         "runToSave": "Führe den Test aus, um diese Einstellungen zu speichern.",
-        "saveToSource": "In Quelle speichern",
         "scoreKinds": {
           "cosine_similarity": "Ähnlichkeit",
           "l2_distance": "Distanz",
@@ -5524,6 +5535,7 @@
           }
         }
       },
+      "actionsFor": "Teamaktionen für {{name}}",
       "add": "Hinzufügen",
       "addMember": "Mitglied hinzufügen",
       "addMemberDescription": "Lade jemanden per E-Mail ein. Die Person muss sich mindestens einmal angemeldet haben.",

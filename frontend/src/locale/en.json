@@ -900,7 +900,7 @@
           "warning": "A ticked tool's actions that need approval run without asking each time this schedule runs."
         },
         "at": "At",
-        "create": "Create task",
+        "create": "Create",
         "customTiming": "This schedule runs on a custom timing: {{pattern}}. Change the timing below to replace it.",
         "dayOfWeek": "Day of the week",
         "days": {
@@ -998,6 +998,8 @@
       },
       "status": {
         "active": "Active",
+        "autoPaused_one": "Paused after {{count}} failure",
+        "autoPaused_other": "Paused after {{count}} failures",
         "cancelled": "Cancelled",
         "completed": "Completed",
         "failed": "Failed",
@@ -2354,7 +2356,7 @@
         "worthALook": "Worth a look"
       },
       "reviewLabel": "Proposed changes",
-      "reviewOneByOne": "Review one by one",
+      "reviewOneByOne": "Review",
       "savePrompt": "Save prompt",
       "skipMessage": "Draft it with what you know.",
       "suggestions": {
@@ -2484,7 +2486,7 @@
       "share": "{{share}} of questions",
       "similar": "Similar to \"{{name}}\".",
       "statusFailed": "Couldn't check whether suggestions from conversations are available.",
-      "suggest": "Suggest from conversations",
+      "suggest": "Suggest",
       "taken": "Already a topic",
       "tooManyOnePick_one": "Only {{formatted}} more topic that sorts questions fits. Untick some before adding.",
       "tooManyOnePick_other": "Only {{formatted}} more topics that sort questions fit. Untick some before adding.",
@@ -3017,6 +3019,7 @@
       "setSecret": "Set signing secret",
       "setSecretFailed": "Couldn't save the signing secret. Try again.",
       "setSecretInvalid": "That doesn't look like this link's signing secret. {{reason}}",
+      "signingSecretSet": "Signing secret set",
       "state": {
         "active": "Active",
         "decided": "Decided",
@@ -3031,6 +3034,14 @@
     "onEvent": "When it happens",
     "openConversation": "Open conversation",
     "pause": "Pause",
+    "paused": {
+      "breaker": "Paused because it woke the assistant too often",
+      "budget": "Paused because the evaluation budget ran out",
+      "errors": "Paused after repeated errors",
+      "revoked": "Paused because access to the source was revoked",
+      "unreachable": "Paused because the source is unreachable",
+      "user": "Paused by you"
+    },
     "pausedBecause": "Paused: {{reason}}",
     "resume": "Resume",
     "source": {
@@ -3403,6 +3414,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Actions",
+      "actionsFor": "Actions for token {{name}}",
       "allResources": "All resources",
       "create": {
         "allSelected": "All (no restriction)",
@@ -3426,11 +3438,11 @@
         "scopes": "Scopes",
         "scopesHint": "Choose what this token may do. Write access includes read access.",
         "searchResources": "Search...",
-        "submit": "Create token",
+        "submit": "Create",
         "subtitle": "The token acts as you, limited to the scopes and resources you pick here.",
         "title": "Create access token"
       },
-      "createToken": "Create token",
+      "createToken": "New token",
       "created": {
         "createTool": "Create tool for agents",
         "done": "Done",
@@ -5245,7 +5257,6 @@
         "resultSummary_other": "{{count}} chunks retrieved · {{retriever}}",
         "run": "Run",
         "runToSave": "Run the test to save these settings.",
-        "saveToSource": "Save to source",
         "scoreKinds": {
           "cosine_similarity": "similarity",
           "l2_distance": "distance",
@@ -5545,6 +5556,7 @@
           }
         }
       },
+      "actionsFor": "Team actions for {{name}}",
       "add": "Add",
       "addMember": "Add member",
       "addMemberDescription": "Invite someone by email. They must have signed in at least once.",

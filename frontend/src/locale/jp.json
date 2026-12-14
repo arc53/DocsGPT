@@ -877,7 +877,7 @@
           "warning": "チェックを入れたツールの承認が必要なアクションは、このスケジュールが実行されるたびに確認なしで実行されます。"
         },
         "at": "時刻",
-        "create": "タスクを作成",
+        "create": "作成",
         "customTiming": "このスケジュールはカスタムのタイミングで実行されます: {{pattern}}。下のタイミングを変更すると置き換わります。",
         "dayOfWeek": "曜日",
         "days": {
@@ -975,6 +975,7 @@
       },
       "status": {
         "active": "有効",
+        "autoPaused_other": "失敗が{{count}}回続いたため一時停止",
         "cancelled": "キャンセル済み",
         "completed": "完了",
         "failed": "失敗",
@@ -2309,7 +2310,7 @@
         "worthALook": "確認推奨"
       },
       "reviewLabel": "提案された変更",
-      "reviewOneByOne": "1 件ずつ確認",
+      "reviewOneByOne": "確認",
       "savePrompt": "プロンプトを保存",
       "skipMessage": "わかっている内容で下書きしてください。",
       "suggestions": {
@@ -2435,7 +2436,7 @@
       "share": "質問の {{share}}",
       "similar": "「{{name}}」と似ています。",
       "statusFailed": "会話からの提案を使えるか確認できませんでした。",
-      "suggest": "会話から提案",
+      "suggest": "提案",
       "taken": "既存のトピック",
       "tooManyOnePick_other": "質問を分類するトピックはあと {{formatted}} 個しか追加できません。追加する前にいくつかのチェックを外してください。",
       "tooManyOverlap_other": "重複可のトピックはあと {{formatted}} 個しか追加できません。追加する前にいくつかのチェックを外してください。",
@@ -2963,6 +2964,7 @@
       "setSecret": "署名シークレットを設定",
       "setSecretFailed": "署名シークレットを保存できませんでした。もう一度お試しください。",
       "setSecretInvalid": "このリンクの署名シークレットではないようです。{{reason}}",
+      "signingSecretSet": "署名シークレットを設定済み",
       "state": {
         "active": "有効",
         "decided": "判断済み",
@@ -2977,6 +2979,14 @@
     "onEvent": "発生時",
     "openConversation": "会話を開く",
     "pause": "一時停止",
+    "paused": {
+      "breaker": "アシスタントの起動回数が多すぎるため一時停止しました",
+      "budget": "評価用の予算を使い切ったため一時停止しました",
+      "errors": "エラーが続いたため一時停止しました",
+      "revoked": "ソースへのアクセスが取り消されたため一時停止しました",
+      "unreachable": "ソースに接続できないため一時停止しました",
+      "user": "自分で一時停止しました"
+    },
     "pausedBecause": "一時停止中: {{reason}}",
     "resume": "再開",
     "source": {
@@ -3346,6 +3356,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "トークン「{{name}}」の操作",
       "allResources": "すべてのリソース",
       "create": {
         "allSelected": "すべて（制限なし）",
@@ -3369,11 +3380,11 @@
         "scopes": "スコープ",
         "scopesHint": "このトークンに許可する操作を選択します。書き込み権限には読み取り権限が含まれます。",
         "searchResources": "検索...",
-        "submit": "トークンを作成",
+        "submit": "作成",
         "subtitle": "トークンはあなたとして動作し、ここで選択したスコープとリソースに制限されます。",
         "title": "アクセストークンを作成"
       },
-      "createToken": "トークンを作成",
+      "createToken": "新しいトークン",
       "created": {
         "createTool": "エージェント用ツールを作成",
         "done": "完了",
@@ -5179,7 +5190,6 @@
         "resultSummary": "{{count}}件のチャンクを取得 · {{retriever}}",
         "run": "実行",
         "runToSave": "この設定を保存するには、テストを実行してください。",
-        "saveToSource": "ソースに保存",
         "scoreKinds": {
           "cosine_similarity": "類似度",
           "l2_distance": "距離",
@@ -5478,6 +5488,7 @@
           }
         }
       },
+      "actionsFor": "チーム「{{name}}」の操作",
       "add": "追加",
       "addMember": "メンバーを追加",
       "addMemberDescription": "メールアドレスで招待します。相手は少なくとも一度サインインしている必要があります。",
