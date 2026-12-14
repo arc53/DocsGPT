@@ -10,7 +10,7 @@ import {
   sseEventReceived,
   type SSEEvent,
 } from '../notifications/notificationsSlice';
-import type { Monitor, MonitorUpdatedPayload } from './types';
+import type { Monitor, MonitorLink, MonitorUpdatedPayload } from './types';
 
 export type MonitorsState = {
   /** Every monitor the client knows, by id (from the list or from events). */
@@ -24,6 +24,10 @@ export type MonitorsState = {
   loadingList?: {
     requestId: string;
     changes: Record<string, Partial<Monitor>>;
+    secretChanges: Record<
+      string,
+      Pick<MonitorLink, 'id' | 'has_secret' | 'secret_exposed'>
+    >;
   };
   lastEventAt?: Record<string, number>;
 };
@@ -53,6 +57,23 @@ export const actOnMonitor = createAsyncThunk<
 
 const terminal = (status: Monitor['status']) =>
   status === 'completed' || status === 'cancelled';
+
+/** Check numbers take priority. Older servers only send the check time. */
+function olderCheck(update: Partial<Monitor>, current: Monitor) {
+  if (update.status && terminal(update.status)) return false;
+  if (
+    update.check_count !== undefined &&
+    update.check_count !== current.check_count
+  )
+    return update.check_count < current.check_count;
+  return (
+    Date.parse(update.last_checked_at ?? '') <
+    Date.parse(current.last_checked_at ?? '')
+  );
+}
+
+const liveWebhook = (link: MonitorLink) =>
+  link.kind === 'webhook' && !link.revoked && (link.state ?? 'live') === 'live';
 
 function upsert(
   state: MonitorsState,
@@ -131,17 +152,21 @@ const monitorsSlice = createSlice({
     ) {
       const { monitorId, exposed } = action.payload;
       const monitor = state.byId[monitorId];
-      const link = monitor?.links?.find(
-        (l) => l.kind === 'webhook' && (l.state ?? 'live') === 'live',
-      );
+      const link = monitor?.links?.find(liveWebhook);
       if (!link) return;
-      if (exposed === undefined) link.has_secret = true;
-      else link.secret_exposed = exposed;
-      if (state.loadingList)
-        state.loadingList.changes[monitorId] = {
-          ...state.loadingList.changes[monitorId],
-          links: monitor.links,
+      const flags =
+        exposed === undefined
+          ? { has_secret: true }
+          : { secret_exposed: exposed };
+      Object.assign(link, flags);
+      if (state.loadingList) {
+        const pending = state.loadingList.secretChanges;
+        const previous = pending[monitorId];
+        pending[monitorId] = {
+          ...(previous?.id === link.id ? previous : { id: link.id }),
+          ...flags,
         };
+      }
     },
   },
   extraReducers: (builder) => {
@@ -149,7 +174,11 @@ const monitorsSlice = createSlice({
       .addCase(loadMonitors.pending, (state, action) => {
         state.loading = true;
         state.error = null;
-        state.loadingList = { requestId: action.meta.requestId, changes: {} };
+        state.loadingList = {
+          requestId: action.meta.requestId,
+          changes: {},
+          secretChanges: {},
+        };
       })
       .addCase(loadMonitors.fulfilled, (state, action) => {
         const pending = state.loadingList;
@@ -163,7 +192,9 @@ const monitorsSlice = createSlice({
           const id = monitor.monitor_id;
           const changes = pending.changes[id];
           const current =
-            changes && !terminal(monitor.status)
+            changes &&
+            !terminal(monitor.status) &&
+            !olderCheck(changes, monitor)
               ? { ...monitor, ...changes }
               : monitor;
           byId[id] = {
@@ -173,6 +204,14 @@ const monitorsSlice = createSlice({
                 ? (current.paused_kind ?? null)
                 : null,
           };
+          const secret = pending.secretChanges[id];
+          if (secret && !terminal(current.status)) {
+            byId[id].links = current.links?.map((link) =>
+              link.id === secret.id && liveWebhook(link)
+                ? { ...link, ...secret }
+                : link,
+            );
+          }
           order.push(id);
         }
         // The event may describe a monitor created since this request began.
@@ -215,12 +254,7 @@ const monitorsSlice = createSlice({
           if (known) {
             if (terminal(known.status) && known.status !== payload.status)
               return;
-            if (
-              !terminal(payload.status) &&
-              payload.check_count !== undefined &&
-              payload.check_count < known.check_count
-            )
-              return;
+            if (olderCheck(payload, known)) return;
           }
           if (Number.isFinite(time))
             (state.lastEventAt ??= {})[payload.monitor_id] = time;

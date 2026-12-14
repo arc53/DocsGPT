@@ -7,6 +7,7 @@ vi.mock('../api/services/monitorsService', () => ({ default: service }));
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import reducer, {
   actOnMonitor,
+  linkSecretChanged,
   loadMonitors,
   selectIsWatching,
   selectMonitors,
@@ -201,4 +202,116 @@ describe('monitorsSlice', () => {
     expect(selectIsWatching({}, 'c-1')).toBe(false);
     expect(selectMonitors({})).toEqual([]);
   });
+
+  it('a stale event during first load cannot replace a newer monitor snapshot', () => {
+    const s = store();
+    const args = { token: 't' };
+    s.dispatch(loadMonitors.pending('list', args));
+    s.dispatch(
+      sseEventReceived({
+        type: 'monitor.updated',
+        ts: '2026-10-05T12:00:00Z',
+        payload: {
+          monitor_id: 'm-1',
+          conversation_id: 'c-1',
+          check_count: 3,
+          last_checked_at: '2026-10-05T12:00:00Z',
+          wakes_left: 1,
+          status: 'active',
+          paused_kind: null,
+          paused_reason: null,
+        },
+      }),
+    );
+    const last = sampleMonitor({
+      status: 'paused',
+      paused_kind: 'errors',
+      paused_reason: 'repeated errors',
+      check_count: 4,
+      last_checked_at: '2026-10-05T12:15:00Z',
+    });
+    s.dispatch(loadMonitors.fulfilled([last], 'list', args));
+    expect(selectMonitors(s.getState())[0]).toMatchObject({
+      status: 'paused',
+      check_count: 4,
+      paused_reason: 'repeated errors',
+    });
+  });
+
+  it.each([
+    ['expired', 'l', false],
+    ['live', 'replacement', false],
+    ['live', 'l', true],
+  ] as const)(
+    'merges only secret metadata for the same live webhook (%s %s)',
+    async (state, id, changed) => {
+      const link = {
+        id: 'l',
+        kind: 'webhook' as const,
+        state: 'live' as const,
+        signature: 'github',
+        expires_at: null,
+        hit_count: 0,
+        max_hits: 10,
+        last_hit_at: null,
+        revoked: false,
+        decided: false,
+        has_secret: false,
+        secret_exposed: false,
+      };
+      const s = store();
+      const args = { token: 't' };
+      service.list.mockResolvedValueOnce([sampleMonitor({ links: [link] })]);
+      await s.dispatch(loadMonitors(args));
+      s.dispatch(loadMonitors.pending('reload', args));
+      s.dispatch(linkSecretChanged({ monitorId: 'm-1' }));
+      s.dispatch(linkSecretChanged({ monitorId: 'm-1', exposed: true }));
+      const fresh = { ...link, state, id, hit_count: 3 };
+      s.dispatch(
+        loadMonitors.fulfilled(
+          [sampleMonitor({ links: [fresh] })],
+          'reload',
+          args,
+        ),
+      );
+      expect(selectMonitors(s.getState())[0].links).toEqual([
+        { ...fresh, has_secret: changed, secret_exposed: changed },
+      ]);
+    },
+  );
+
+  it.each([
+    ['active', 5, 'active', null],
+    ['cancelled', 3, 'cancelled', null],
+    ['active', undefined, 'paused', 'errors'],
+  ] as const)(
+    'compares live %s check %s with the list and honors terminal events',
+    (status, check_count, expected, reason) => {
+      const s = store();
+      const args = { token: 't' };
+      s.dispatch(loadMonitors.pending('list', args));
+      s.dispatch(
+        updated({
+          monitor_id: 'm-1',
+          status,
+          check_count,
+          last_checked_at: '2026-10-05T12:00:00Z',
+          wakes_left: 1,
+          paused_reason: null,
+          paused_kind: null,
+        }),
+      );
+      const snapshot = sampleMonitor({
+        status: 'paused',
+        check_count: 4,
+        paused_kind: 'errors',
+        last_checked_at: '2026-10-05T12:15:00Z',
+      });
+      s.dispatch(loadMonitors.fulfilled([snapshot], 'list', args));
+      expect(selectMonitors(s.getState())[0]).toMatchObject({
+        status: expected,
+        paused_kind: reason,
+      });
+    },
+  );
 });
