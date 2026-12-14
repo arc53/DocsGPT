@@ -74,7 +74,7 @@ describe('MobileBlocker', () => {
       agentAnalyticsPath('wf1'),
       agentLogsPath('wf1'),
     ]);
-    expect(html).toContain('lucide-chart-no-axes-column');
+    expect(html).toContain('aria-current="page"');
   });
 
   // A draft keeps Logs for its preview runs; Analytics and Schedules wait

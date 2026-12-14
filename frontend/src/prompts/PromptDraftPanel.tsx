@@ -189,9 +189,9 @@ export function PromptDraftPanel({
             <>
               <p className="text-sm">{t('drafter.prompt.readAndSave')}</p>
               <Button
+                place="row"
                 type="button"
-                size="sm"
-                shape="pill"
+
                 disabled={save.disabled}
                 loading={save.saving}
                 onClick={save.onSave}

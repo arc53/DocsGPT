@@ -56,10 +56,10 @@ export default function AgentInsights() {
             <TimeFilterSelect value={timeFilter} onChange={setTimeFilter} />
             {canEdit && (
               <Button
+                place="chrome"
                 type="button"
                 variant="outline"
-                size="field"
-                shape="pill"
+
                 onClick={() => openSettings(false)}
               >
                 <Settings2 />

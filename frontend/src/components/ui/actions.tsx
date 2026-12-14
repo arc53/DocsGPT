@@ -57,6 +57,7 @@ type ActionEntry = {
  * pickers are not verbs; the drafter's Improve is WandButton's.
  */
 const ACTIONS = {
+  undo: { icon: Undo2, look: 'quiet' },
   add: { icon: Plus, look: 'secondary' },
   addMember: { icon: UserPlus, look: 'secondary' },
   cancel: { look: 'quiet', labelKey: 'actions.cancel' },

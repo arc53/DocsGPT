@@ -1,9 +1,12 @@
+import { PickerButton } from '@/components/ui/button';
+import { type BarItem } from '@/components/ui/action-bar';
+import { ACTIONS } from '@/components/ui/actions';
+import { StatusTag } from '@/components/ui/status-mark';
 import {
   ArrowRight,
   BookOpen,
   CircleCheck,
   CircleMinus,
-  CircleX,
   Folder as FolderIcon,
   MessageCircleWarning,
   MessageSquare,
@@ -34,7 +37,6 @@ import {
 } from 'react-router-dom';
 
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -54,7 +56,6 @@ import { SectionHeader } from '@/components/ui/section-header';
 import { SettingRow, SettingRows } from '@/components/ui/setting-row';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { cn } from '@/lib/utils';
 
 import modelService from '../api/services/modelService';
 import userService from '../api/services/userService';
@@ -86,7 +87,6 @@ import {
   usePickerScope,
 } from '../components/pickerScope';
 import {
-  selectSelectedAgent,
   selectSourceDocs,
   selectToken,
   selectPrompts,
@@ -341,7 +341,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const analyticsAvailability = useAnalyticsAvailability();
   const sourceDocs = useSelector(selectSourceDocs);
-  const selectedAgent = useSelector(selectSelectedAgent);
+
   const prompts = useSelector(selectPrompts);
   const agentFolders = useSelector(selectFolderList('agent'));
 
@@ -466,11 +466,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     () => agentSavePayload(agent, jsonSchemaText),
     [agent, jsonSchemaText],
   );
-  const { dirty: hasChanges, markSaved } =
-    useBuilderDirtyState<AgentSavePayload>(savePayload, {
-      ready: mode === 'new',
-      extras: imageFile !== null || takeovers.length > 0,
-    });
+  const {
+    dirty: hasChanges,
+    markSaved,
+    baseline,
+  } = useBuilderDirtyState<AgentSavePayload>(savePayload, {
+    ready: mode === 'new',
+    extras: imageFile !== null || takeovers.length > 0,
+  });
   const tokenLimitSwitchId = useId();
   const requestLimitSwitchId = useId();
   const promptOverrideSwitchId = useId();
@@ -1328,21 +1331,20 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const nextActions = (
     <>
       <Button
+        place="row"
         type="button"
-        size="sm"
-        shape="pill"
+
         disabled={drafterSession.streaming}
         onClick={goNext}
       >
         {nextLabel}
-        {build.nextStep && <ArrowRight />}
       </Button>
       {build.filledAhead && (
         <Button
+          place="row"
           type="button"
           variant="outline"
-          size="sm"
-          shape="pill"
+
           onClick={checkForm}
         >
           {t('drafter.agent.build.checkForm')}
@@ -1421,9 +1423,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       latest && promptViewOpen && (appliedFields(raw) ?? []).length > 0 ? (
         <Button
           type="button"
-          variant="outline"
-          size="sm"
-          shape="pill"
+          variant="link"
+          size="inline"
           onClick={() => {
             // Not while it asks about the prompt's unsaved text.
             if (promptView.leave()) {
@@ -1509,9 +1510,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       actions={
         <>
           <Button
+            place="row"
             type="button"
-            size="sm"
-            shape="pill"
+
             onClick={() => {
               revealPage();
               promptView.reopenDraft();
@@ -1520,10 +1521,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
             {t('drafter.agent.prompt.open')}
           </Button>
           <Button
+            place="row"
             type="button"
             variant="outline"
-            size="sm"
-            shape="pill"
+
             onClick={promptView.dropDraft}
           >
             {t('drafter.agent.prompt.keep', {
@@ -1540,9 +1541,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const continueAction =
     build.guided && build.step ? (
       <Button
+        place="row"
         type="button"
-        size="sm"
-        shape="pill"
+
         onClick={() =>
           panelSession.send(
             t('drafter.agent.build.continue', {
@@ -1557,7 +1558,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           step: stepName(build.step),
           interpolation: { escapeValue: false },
         })}
-        <ArrowRight />
       </Button>
     ) : undefined;
 
@@ -2210,13 +2210,26 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const leaveGuard = useLeaveGuard(
     hasChanges || promptDraft !== null || promptView.dirty,
   );
-  // The header's Cancel asks too; Delete's exit (onDeleted) stays unguarded.
-  const handleCancel = () => {
-    leaveGuard.leaveTo(agentsListPath(validatedFolderId), {
-      beforeLeave: () => {
-        if (selectedAgent) dispatch(setSelectedAgent(null));
-      },
-    });
+  // Restore exactly the save payload, preserving server-owned access and identity.
+  const discardChanges = () => {
+    if (!baseline || savingRef.current) return;
+    const { json_schema, ...fields } = baseline;
+    setAgent((prev) => ({
+      ...prev,
+      ...fields,
+      token_limit: fields.token_limit ?? undefined,
+      request_limit: fields.request_limit ?? undefined,
+      json_schema: initialAgentRef.current?.json_schema,
+    }));
+    setJsonSchemaText(json_schema);
+    setJsonSchemaValid(true);
+    setSelectedModelIds(new Set(fields.models));
+    setSelectedTools(attachedTools);
+    setImageFile(null);
+    setSubmitError(null);
+    setRefusedModelIds([]);
+    takeovers.forEach(undoTakeover);
+    dispatch(resetPreview());
   };
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
@@ -2458,8 +2471,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     onDeleted: navigateBackToAgents,
   });
 
-  // At most three buttons, so the row fits a phone; the main one stretches
-  // across it there.
   // The drawer's entry, on the toolbar and on the prompt view's crumb row:
   // Build where the drawer builds (a new agent's empty form, or its build
   // while open), Resume only while a build waits behind the closed drawer.
@@ -2480,64 +2491,47 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     compactOnPhone: true,
   };
 
-  const headerActions = (
-    <div className="flex flex-wrap items-center gap-2">
-      {hasChanges && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="field"
-          shape="pill"
-          // Held while a save is out: its prompt would outlive the save and
-          // still say the changes are lost.
-          disabled={publishLoading || draftLoading}
-          onClick={handleCancel}
-        >
-          {t('agents.form.buttons.cancel')}
-        </Button>
-      )}
-      {drafterEnabled && (
+  const headerActions: BarItem[] = [];
+  if (hasChanges)
+    headerActions.push({
+      look: 'quiet',
+      icon: ACTIONS.discard.icon,
+      tint: 'destructive',
+      label: t('actions.discard'),
+      disabled: publishLoading || draftLoading,
+      onClick: discardChanges,
+    });
+  if (drafterEnabled)
+    headerActions.push({
+      render: (form, { measuring }) => (
         <WandButton
           {...wandProps}
+          compactOnPhone={false}
+          compact={form === 'icon'}
+          measuring={measuring}
           onClick={() => setDrafterOpen((open) => !open)}
         />
-      )}
-      {canSubmit && (
-        <Button
-          type="button"
-          size="field"
-          shape="pill"
-          // Save on a published agent needs a change; Publish on a draft
-          // or a new agent doesn't.
-          disabled={
-            !isPublishable ||
-            draftLoading ||
-            (effectiveMode === 'edit' && !hasChanges)
-          }
-          loading={publishLoading}
-          onClick={() => void saveAgent('published')}
-          // Stretched while the toolbar's row is stacked (by its width, so
-          // also beside the docked drawer).
-          className="flex-1 @2xl:flex-none"
-        >
-          {modeConfig[effectiveMode].buttonText}
-        </Button>
-      )}
-      {draftIsMain && (
-        <Button
-          type="button"
-          size="field"
-          shape="pill"
-          disabled={isDraftBlocked || publishLoading}
-          loading={draftLoading}
-          onClick={() => void saveAgent('draft')}
-          className="flex-1 @2xl:flex-none"
-        >
-          {t('agents.form.buttons.saveDraft')}
-        </Button>
-      )}
-    </div>
-  );
+      ),
+    });
+  if (canSubmit)
+    headerActions.push({
+      look: 'main',
+      label: modeConfig[effectiveMode].buttonText,
+      disabled:
+        !isPublishable ||
+        draftLoading ||
+        (effectiveMode === 'edit' && !hasChanges),
+      loading: publishLoading,
+      onClick: () => void saveAgent('published'),
+    });
+  if (draftIsMain)
+    headerActions.push({
+      look: 'main',
+      label: t('agents.form.buttons.saveDraft'),
+      disabled: isDraftBlocked || publishLoading,
+      loading: draftLoading,
+      onClick: () => void saveAgent('draft'),
+    });
 
   return (
     // The drafter's docked panel sits beside the page's scroller, not in it.
@@ -2566,11 +2560,12 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
               name={agentDisplayName}
               status={
                 isPublished ? (
-                  <Badge variant="success">
-                    {t('agents.form.status.published')}
-                  </Badge>
+                  <StatusTag
+                    level="success"
+                    label={t('agents.form.status.published')}
+                  />
                 ) : (
-                  <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+                  <StatusTag level="neutral" label={t('agents.card.draft')} />
                 )
               }
               meta={
@@ -2578,8 +2573,11 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                   <LastUsedMeta lastUsedAt={agent.last_used_at} />
                 ) : undefined
               }
-              actions={headerActions}
-              menu={agentMenu.menu}
+              bar={{
+                items: headerActions,
+                menu: agentMenu.options,
+                menuLabel: t('agents.form.buttons.moreActions'),
+              }}
             >
               {submitError && (
                 <Alert variant="destructive" className="mb-6">
@@ -2690,10 +2688,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         }
                         onLeaveTo={leaveGuard.leaveTo}
                         trigger={
-                          <Button
+                          <PickerButton
+                            place="form"
                             type="button"
-                            variant="combobox"
-                            size="field"
+
                             role="combobox"
                             id={sourcesPickerId}
                             ref={sourceAnchorButtonRef}
@@ -2715,7 +2713,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             >
                               {sourceTriggerLabel}
                             </span>
-                          </Button>
+                          </PickerButton>
                         }
                       />
                     </FormField>
@@ -2775,10 +2773,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         }
                         onLeaveTo={leaveGuard.leaveTo}
                         trigger={
-                          <Button
+                          <PickerButton
+                            place="form"
                             type="button"
-                            variant="combobox"
-                            size="field"
+
                             role="combobox"
                             id={toolsPickerId}
                             ref={toolAnchorButtonRef}
@@ -2795,7 +2793,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                                     .join(', ')
                                 : t('agents.form.placeholders.selectTools')}
                             </span>
-                          </Button>
+                          </PickerButton>
                         }
                       />
                     </FormField>
@@ -2943,10 +2941,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         'agents.form.modelsPopup.noOptionsMessage',
                       )}
                       trigger={
-                        <Button
+                        <PickerButton
+                          place="form"
                           type="button"
-                          variant="combobox"
-                          size="field"
+
                           role="combobox"
                           id={modelsPickerId}
                           ref={modelAnchorButtonRef}
@@ -2963,7 +2961,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                                   .join(', ')
                               : t('agents.form.placeholders.selectModels')}
                           </span>
-                        </Button>
+                        </PickerButton>
                       }
                     />
                   </FormField>
@@ -3059,28 +3057,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         />
                       </FormField>
                       {jsonSchemaText.trim() !== '' && (
-                        <div
-                          className={cn(
-                            'mt-2 flex items-center gap-2 text-sm',
+                        <StatusTag
+                          level={jsonSchemaValid ? 'success' : 'danger'}
+                          label={
                             jsonSchemaValid
-                              ? 'text-success'
-                              : 'text-destructive',
-                          )}
-                        >
-                          {jsonSchemaValid ? (
-                            <CircleCheck
-                              className="size-4"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <CircleX className="size-4" aria-hidden="true" />
-                          )}
-                          {jsonSchemaValid
-                            ? t('agents.form.advanced.validJson')
-                            : t('agents.form.advanced.invalidJson')}
-                        </div>
+                              ? t('agents.form.advanced.validJson')
+                              : t('agents.form.advanced.invalidJson')
+                          }
+                        />
                       )}
-
                       <SettingRows className="mt-6">
                         <ContextLimitRows
                           contextLimit={agent.config?.context_window_limit}
@@ -3377,10 +3362,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
             actions={
               isPublished ? (
                 <Button
+                  place="row"
                   type="button"
                   variant="ghost-muted"
-                  size="sm"
-                  shape="pill"
+
                   onClick={() => dispatch(resetPreview())}
                 >
                   <SquarePen />
@@ -3414,9 +3399,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                   action={
                     mayPublish ? (
                       <Button
+                        place="row"
                         type="button"
-                        size="sm"
-                        shape="pill"
+
                         disabled={!isPublishable}
                         loading={publishLoading}
                         onClick={() => void saveAgent('published')}

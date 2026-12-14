@@ -2048,7 +2048,7 @@
         "allFilled": "すべてのステップを入力しました",
         "changePlaceholder": "または変更点を教えてください…",
         "check": "{{step}} を確認",
-        "checkForm": "先にフォームを確認",
+        "checkForm": "フォームを確認",
         "continue": "{{step}} に進んでください。",
         "continueStep": "続ける: {{step}}",
         "describePlaceholder": "エージェントについて説明…",
@@ -2314,7 +2314,7 @@
       "skipMessage": "わかっている内容で下書きしてください。",
       "suggestions": {
         "clearer": "もっと明確で短くして",
-        "review": "レビューして",
+        "review": "確認",
         "reviewDescription": "対象、範囲、引き継ぎ、トーン、そして DocsGPT 自身の指示と矛盾する点",
         "unsure": "わからない時の対応を追加して"
       },
@@ -2629,6 +2629,7 @@
       },
       "generate": "生成",
       "learnMore": "詳細を見る",
+      "notGenerated": "未生成",
       "publicLink": "公開リンク",
       "reset": "リセット",
       "resetKey": "キーをリセット",

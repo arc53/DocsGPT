@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { envVar } from '@/env';
 import type { TFunction } from 'i18next';
 import { focusRing } from '@/lib/utils';
@@ -149,10 +150,10 @@ function OutsidePayer({
           </p>
           {outside.can_take_over ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
+
               className="shrink-0"
               onClick={openTakeOver}
             >
@@ -385,16 +386,31 @@ export default function AgentDetailsModal({
               />
             ) : null}
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
+              <div>
                 <SectionHeader
                   as="h3"
                   size="xs"
+                  actions={
+                    !sharedToken && !teamLocked ? (
+                      <Button
+                        place="row"
+                        type="button"
+                        variant="outline"
+
+                        onClick={handleGeneratePublicLink}
+                        loading={loadingStates.publicLink}
+                      >
+                        <ACTIONS.generate.icon />
+                        {t('modals.agentDetails.generate')}
+                      </Button>
+                    ) : undefined
+                  }
                   title={t('modals.agentDetails.publicLink')}
                 />
               </div>
               {sharedToken ? (
                 <div className="flex flex-col gap-2">
-                  <p className="text-foreground inline text-sm leading-normal font-medium wrap-anywhere">
+                  <p className="text-foreground flex min-w-0 items-center gap-2 text-sm leading-normal font-medium wrap-anywhere">
                     <a
                       href={`${baseURL}/shared/agent/${sharedToken}`}
                       target="_blank"
@@ -406,7 +422,7 @@ export default function AgentDetailsModal({
                     <CopyButton
                       textToCopy={`${baseURL}/shared/agent/${sharedToken}`}
                       size="xs"
-                      className="absolute -mt-0.5 ml-1 inline-flex"
+                      className="shrink-0"
                     />
                   </p>
                   <Button
@@ -425,16 +441,10 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : teamLocked ? null : (
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={handleGeneratePublicLink}
-                  loading={loadingStates.publicLink}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
+              ) : (
+                <p className="text-muted-foreground text-sm">
+                  {t('modals.agentDetails.notGenerated')}
+                </p>
               )}
             </div>
             <div className="flex flex-col gap-3">
@@ -442,83 +452,82 @@ export default function AgentDetailsModal({
                 as="h3"
                 size="xs"
                 title={t('modals.agentDetails.apiKey')}
+                actions={
+                  apiKey && !apiKey.includes('...') ? (
+                    <Button place="row" asChild variant="outline">
+                      <a
+                        href={`https://widget.docsgpt.cloud/?api-key=${apiKey}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('modals.agentDetails.test')}
+                        <ExternalLink />
+                      </a>
+                    </Button>
+                  ) : !teamLocked && (apiKey || agent.status !== 'draft') ? (
+                    <Button
+                      type="button"
+                      place="row"
+                      variant={apiKey ? 'ghost-destructive' : 'outline'}
+                      onClick={() => setResetKeyConfirmState('ACTIVE')}
+                      loading={loadingStates.apiKey}
+                    >
+                      {apiKey ? (
+                        <>
+                          <ACTIONS.reset.icon />
+                          {t('modals.agentDetails.resetKey')}
+                        </>
+                      ) : (
+                        <>
+                          <ACTIONS.generate.icon />
+                          {t('modals.agentDetails.generate')}
+                        </>
+                      )}
+                    </Button>
+                  ) : undefined
+                }
               />
               {apiKey ? (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="text-foreground text-sm leading-normal font-medium wrap-anywhere">
-                      {apiKey}
-                      {!apiKey.includes('...') && (
-                        <CopyButton
-                          textToCopy={apiKey}
-                          size="xs"
-                          className="absolute -mt-0.5 ml-1 inline-flex"
-                        />
-                      )}
-                    </div>
-                    {!apiKey.includes('...') && (
-                      <Button
-                        asChild
-                        variant="outline-primary"
-                        size="sm"
-                        shape="pill"
-                        className="group ml-8 w-[101px]"
-                      >
-                        <a
-                          href={`https://widget.docsgpt.cloud/?api-key=${apiKey}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {t('modals.agentDetails.test')}
-                          <ExternalLink />
-                        </a>
-                      </Button>
-                    )}
-                    {apiKey.includes('...') && !teamLocked && (
-                      <Button
-                        type="button"
-                        onClick={() => setResetKeyConfirmState('ACTIVE')}
-                        loading={loadingStates.apiKey}
-                        variant="outline-primary"
-                        size="sm"
-                        shape="pill"
-                        className="ml-8"
-                      >
-                        {t('modals.agentDetails.resetKey')}
-                      </Button>
-                    )}
-                  </div>
+                <div className="text-foreground flex min-w-0 items-center gap-2 text-sm font-medium wrap-anywhere">
+                  {apiKey}
+                  {!apiKey.includes('...') && (
+                    <CopyButton textToCopy={apiKey} />
+                  )}
                 </div>
-              ) : teamLocked ? null : agent.status === 'draft' ? (
-                // A draft has no key yet: the first one is minted on publish.
-                <p className="text-muted-foreground text-sm">
-                  {t('modals.agentDetails.apiKeyAfterPublish')}
-                </p>
               ) : (
-                // No key shown on a published agent: minting one replaces
-                // any key it has, so it goes through the reset confirmation.
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={() => setResetKeyConfirmState('ACTIVE')}
-                  loading={loadingStates.apiKey}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
+                <p className="text-muted-foreground text-sm">
+                  {agent.status === 'draft'
+                    ? t('modals.agentDetails.apiKeyAfterPublish')
+                    : t('modals.agentDetails.notGenerated')}
+                </p>
               )}
             </div>
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
+              <div>
                 <SectionHeader
                   as="h3"
                   size="xs"
+                  actions={
+                    !webhookUrl && !teamLocked ? (
+                      <Button
+                        place="row"
+                        type="button"
+                        variant="outline"
+
+                        onClick={handleGenerateWebhook}
+                        loading={loadingStates.webhook}
+                      >
+                        <ACTIONS.generate.icon />
+                        {t('modals.agentDetails.generate')}
+                      </Button>
+                    ) : undefined
+                  }
                   title={t('modals.agentDetails.webhookUrl')}
                 />
               </div>
               {webhookUrl ? (
                 <div className="flex flex-col gap-2">
-                  <p className="text-foreground text-sm leading-normal font-medium wrap-anywhere">
+                  <p className="text-foreground flex min-w-0 items-center gap-2 text-sm leading-normal font-medium wrap-anywhere">
                     <a
                       href={webhookUrl}
                       target="_blank"
@@ -530,7 +539,7 @@ export default function AgentDetailsModal({
                     <CopyButton
                       textToCopy={webhookUrl}
                       size="xs"
-                      className="absolute -mt-0.5 ml-1 inline-flex"
+                      className="shrink-0"
                     />
                   </p>
                   <Button
@@ -549,16 +558,10 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : teamLocked ? null : (
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={handleGenerateWebhook}
-                  loading={loadingStates.webhook}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
+              ) : (
+                <p className="text-muted-foreground text-sm">
+                  {t('modals.agentDetails.notGenerated')}
+                </p>
               )}
             </div>
             {/* Changes others can make as the owner, through the API, the

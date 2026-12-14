@@ -2119,7 +2119,7 @@
         "allFilled": "Toutes les étapes remplies",
         "changePlaceholder": "Ou dites-moi quoi modifier…",
         "check": "Vérifiez {{step}}",
-        "checkForm": "Vérifier d’abord le formulaire",
+        "checkForm": "Vérifier le formulaire",
         "continue": "Continuez avec {{step}}.",
         "continueStep": "Continuer : {{step}}",
         "describePlaceholder": "Décrivez l’agent…",
@@ -2417,7 +2417,7 @@
       "skipMessage": "Rédigez-le avec ce que vous savez.",
       "suggestions": {
         "clearer": "Rendez-le plus clair et plus court",
-        "review": "Relisez-le",
+        "review": "Vérifier",
         "reviewDescription": "Public, périmètre, transferts et ton, et ce qui contredit les instructions propres à DocsGPT",
         "unsure": "Ajoutez quoi faire quand il ne sait pas"
       },
@@ -2766,6 +2766,7 @@
       },
       "generate": "Générer",
       "learnMore": "En savoir plus",
+      "notGenerated": "Non généré",
       "publicLink": "Lien public",
       "reset": "Réinitialiser",
       "resetKey": "Réinitialiser la clé",

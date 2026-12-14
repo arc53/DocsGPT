@@ -169,19 +169,19 @@ function SheetContents({
       </PanelBody>
       <PanelFooter>
         <Button
+          place="footer"
           type="button"
           variant="ghost"
-          size="lg"
-          shape="pill"
+
           disabled={saving}
           onClick={onClose}
         >
           {t('agents.form.buttons.cancel')}
         </Button>
         <Button
+          place="footer"
           type="button"
-          size="lg"
-          shape="pill"
+
           disabled={!dirty}
           loading={saving}
           onClick={save}

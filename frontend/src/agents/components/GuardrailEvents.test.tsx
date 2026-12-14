@@ -111,18 +111,21 @@ describe('GuardrailEvents tones', () => {
         '[data-testid="guardrail-events-rows"] [data-slot="badge"]',
       ),
     ).map((b) => b.getAttribute('data-variant'));
-    expect(variants).toEqual(['destructive', 'info', 'warning', 'neutral']);
+    expect(variants).toEqual(['neutral', 'neutral', 'neutral', 'destructive']);
   });
 
   it('colours the stat tiles to match', () => {
     const tone = (id: string) =>
       container.querySelector(`[data-testid="${id}"] p:last-child`)?.className;
-    expect(tone('guardrail-stat-blocked')).toContain('text-destructive');
-    expect(tone('guardrail-stat-redacted')).toContain('text-info');
-    expect(tone('guardrail-stat-flagged')).toContain('text-warning');
-    expect(tone('guardrail-stat-not-evaluated')).toContain(
-      'text-muted-foreground',
-    );
+    expect(tone('guardrail-stat-blocked')).not.toContain('text-destructive');
+    expect(tone('guardrail-stat-redacted')).not.toContain('text-info');
+    expect(tone('guardrail-stat-flagged')).not.toContain('text-warning');
+    expect(tone('guardrail-stat-not-evaluated')).toContain('text-destructive');
+    expect(
+      container.querySelector(
+        '[data-testid="guardrail-stat-not-evaluated"] [data-level="danger"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('renders the stat tiles as StatCards', () => {

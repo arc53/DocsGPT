@@ -136,10 +136,10 @@ export default function AgentTypeModal({
     <Tooltip key={type}>
       <TooltipTrigger asChild>
         <Button
+          place="row"
           type="button"
           variant="ghost-muted"
-          size="sm"
-          shape="pill"
+
           onClick={() => handleSelect(type)}
         >
           <Icon />
@@ -164,9 +164,9 @@ export default function AgentTypeModal({
             {blankButtons}
           </div>
           <Button
+            place="footer"
             type="button"
-            size="lg"
-            shape="pill"
+
             disabled={!described}
             onClick={build}
           >
@@ -199,11 +199,11 @@ export default function AgentTypeModal({
           <div className="flex flex-wrap items-center gap-2">
             {FEATURED_STARTERS.map(({ key, Icon }) => (
               <Button
+                place="row"
                 key={key}
                 type="button"
                 variant="outline"
-                size="sm"
-                shape="pill"
+
                 data-template-chip={key}
                 onClick={() => draft({ starter: key })}
               >

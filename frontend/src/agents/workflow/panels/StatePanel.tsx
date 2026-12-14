@@ -1,4 +1,5 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Plus } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -62,12 +63,13 @@ export default function StatePanel({ node, onUpdate }: NodePanelBodyProps) {
             />
             {operations.length > 1 && (
               <IconButton
+                place="row"
                 variant="ghost-destructive"
-                size="icon-xs"
+
                 label={t('agents.workflow.removeAssignment', {
                   index: idx + 1,
                 })}
-                icon={Trash2}
+                icon={ACTIONS.remove.icon}
                 onClick={() =>
                   setOperations(operations.filter((_, i) => i !== idx))
                 }
@@ -112,10 +114,10 @@ export default function StatePanel({ node, onUpdate }: NodePanelBodyProps) {
       ))}
 
       <Button
+        place="row"
         type="button"
         variant="outline"
-        size="sm"
-        shape="pill"
+
         onClick={() =>
           setOperations([
             ...operations,

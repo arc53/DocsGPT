@@ -104,7 +104,7 @@ type BarCrumb = {
   /** A route: the crumb is a `Link`; without it, a button. */
   to?: string;
   /** The crumb's click (a leave guard, a view held in state). */
-  onClick?: (event: React.MouseEvent<HTMLElement>) => void;
+  onClick?: React.MouseEventHandler<HTMLElement>;
 };
 
 type ItemForm = 'label' | 'icon' | 'menu';

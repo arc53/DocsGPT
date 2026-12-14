@@ -2119,7 +2119,7 @@
         "allFilled": "Todos los pasos completados",
         "changePlaceholder": "O dime qué cambiar…",
         "check": "Revisa {{step}}",
-        "checkForm": "Revisar primero el formulario",
+        "checkForm": "Revisar formulario",
         "continue": "Continúa con {{step}}.",
         "continueStep": "Continuar: {{step}}",
         "describePlaceholder": "Describe el agente…",
@@ -2417,7 +2417,7 @@
       "skipMessage": "Redáctalo con lo que sabes.",
       "suggestions": {
         "clearer": "Hazlo más claro y breve",
-        "review": "Revísalo",
+        "review": "Revisar",
         "reviewDescription": "A quién atiende, alcance, derivaciones y tono, y lo que choca con las instrucciones propias de DocsGPT",
         "unsure": "Añade qué hacer cuando no sepa algo"
       },
@@ -2766,6 +2766,7 @@
       },
       "generate": "Generar",
       "learnMore": "Más información",
+      "notGenerated": "Sin generar",
       "publicLink": "Enlace público",
       "reset": "Restablecer",
       "resetKey": "Restablecer clave",

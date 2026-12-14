@@ -12,7 +12,7 @@ import {
 /**
  * The drafter's entry button: "Draft" on an empty form, "Improve" on a filled
  * one ("Write" for an empty prompt), "Resume" while a guided build is
- * unfinished, with the WandSparkles icon, as a bordered brand pill in page
+ * unfinished, with the WandSparkles icon, as a neutral outline pill in page
  * chrome. Its open panel shows only through aria-expanded.
  * With `compactOnPhone` it is an icon-only button below `sm`, so a toolbar
  * row with three other buttons still fits a phone.
@@ -32,12 +32,16 @@ export function WandButton({
   onClick,
   open,
   compactOnPhone = false,
+  compact = false,
+  measuring = false,
 }: {
   mode: 'draft' | 'improve' | 'write' | 'resume';
   label?: string;
   onClick: () => void;
   open?: boolean;
   compactOnPhone?: boolean;
+  compact?: boolean;
+  measuring?: boolean;
 }) {
   const { t } = useTranslation();
   const word =
@@ -50,41 +54,47 @@ export function WandButton({
           : t('drafter.improve');
   const button = (
     <Button
+      place="chrome"
       type="button"
-      variant="outline-primary"
-      size="field"
-      shape="pill"
+      variant="outline"
+
       className={compactOnPhone ? 'hidden sm:inline-flex' : undefined}
-      aria-label={label}
+      aria-label={label ?? (compact ? word : undefined)}
+      iconOnly={compact}
       aria-expanded={open}
-      data-drafter-entry=""
+      data-drafter-entry={measuring ? undefined : ''}
       onClick={onClick}
     >
-      <WandSparkles />
-      {word}
+      <WandSparkles className="text-primary" />
+      {!compact && word}
     </Button>
   );
+  if (measuring) return button;
   return (
     <>
       {compactOnPhone && (
         <IconButton
-          variant="outline-primary"
-          size="icon"
-          shape="pill"
+          place="chrome"
+          variant="outline"
+
           className="sm:hidden"
           label={label ?? word}
-          icon={WandSparkles}
+
           aria-expanded={open}
           data-drafter-entry=""
           onClick={onClick}
-        />
+        >
+          <WandSparkles className="text-primary" />
+        </IconButton>
       )}
       {/* Always the same wrapper, only the tip comes and goes: Resume
           turning into Build must keep the button's node, or a docked panel
           closing can't give focus back to it. */}
       <Tooltip>
         <TooltipTrigger asChild>{button}</TooltipTrigger>
-        {label && <TooltipContent side="bottom">{label}</TooltipContent>}
+        {(label || compact) && (
+          <TooltipContent side="bottom">{label ?? word}</TooltipContent>
+        )}
       </Tooltip>
     </>
   );

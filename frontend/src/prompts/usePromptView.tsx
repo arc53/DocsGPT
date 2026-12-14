@@ -399,9 +399,9 @@ export function usePromptView({
             {actions}
             {canDuplicate && saved && (
               <Button
+                place="chrome"
                 type="button"
-                size="field"
-                shape="pill"
+
                 onClick={() => void detail.duplicate(saved)}
               >
                 {t('settings.prompts.duplicate')}

@@ -79,59 +79,29 @@ describe('WorkflowMiniMap', () => {
 
   const tokens = (el: HTMLElement) => el.className.split(/\s+/);
 
-  it('pins the success fill on hover for a completed row', () => {
-    const done = tokens(rows().done);
-    expect(done).toEqual(
-      expect.arrayContaining([
-        'bg-success/10',
-        'hover:bg-success/10',
-        'dark:hover:bg-success/10',
-        'hover:opacity-80',
-      ]),
-    );
-    expect(done).not.toContain('hover:bg-accent');
-    expect(done).not.toContain('dark:hover:bg-input/50');
-  });
-
-  it('pins each status fill on hover', () => {
+  it('gives each step a named glyph and tints only failed steps', () => {
     const r = rows();
+    for (const [key, level] of Object.entries({
+      done: 'success',
+      broken: 'danger',
+      busy: 'progress',
+      [START]: 'neutral',
+    })) {
+      const glyph = r[key].querySelector('[data-slot="status-glyph"]');
+      expect(glyph?.getAttribute('data-level')).toBe(level);
+      expect(glyph?.getAttribute('aria-label')).toBeTruthy();
+      expect(tokens(r[key]).includes('bg-destructive/10')).toBe(
+        key === 'broken',
+      );
+      expect(tokens(r[key])).not.toContain('bg-success/10');
+    }
+  });
+  it('keeps selection independent from failure', () => {
+    const r = rows('broken');
     expect(tokens(r.broken)).toEqual(
-      expect.arrayContaining([
-        'hover:bg-destructive/10',
-        'dark:hover:bg-destructive/10',
-      ]),
+      expect.arrayContaining(['ring-primary', 'ring-2', 'bg-destructive/10']),
     );
-    expect(tokens(r.busy)).toEqual(
-      expect.arrayContaining([
-        'hover:bg-secondary',
-        'dark:hover:bg-secondary',
-        'animate-pulse',
-      ]),
-    );
-    expect(tokens(r[START])).toEqual(
-      expect.arrayContaining([
-        'bg-muted',
-        'hover:bg-muted',
-        'dark:hover:bg-muted',
-      ]),
-    );
-    expect(r[START].disabled).toBe(true);
-    expect(tokens(r[START])).not.toContain('hover:opacity-80');
   });
-
-  it('pins the active fill on hover and keeps the ring', () => {
-    const done = tokens(rows('done').done);
-    expect(done).toEqual(
-      expect.arrayContaining([
-        'ring-2',
-        'ring-primary',
-        'hover:bg-secondary',
-        'dark:hover:bg-secondary',
-      ]),
-    );
-    expect(done).not.toContain('hover:bg-accent');
-  });
-
   it('says a running step is retrying', () => {
     act(() => {
       root.render(

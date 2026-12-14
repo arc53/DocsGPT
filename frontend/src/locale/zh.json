@@ -2048,7 +2048,7 @@
         "allFilled": "所有步骤已填写",
         "changePlaceholder": "或告诉我要改什么…",
         "check": "检查{{step}}",
-        "checkForm": "先检查表单",
+        "checkForm": "检查表单",
         "continue": "继续：{{step}}。",
         "continueStep": "继续：{{step}}",
         "describePlaceholder": "描述这个智能体…",
@@ -2314,7 +2314,7 @@
       "skipMessage": "就用你已知的信息起草吧。",
       "suggestions": {
         "clearer": "写得更清楚、更简短",
-        "review": "审阅一下",
+        "review": "检查",
         "reviewDescription": "服务对象、范围、转人工和语气，以及与 DocsGPT 自身指令冲突的地方",
         "unsure": "补充不知道答案时该怎么做"
       },
@@ -2628,6 +2628,7 @@
       },
       "generate": "生成",
       "learnMore": "了解更多",
+      "notGenerated": "尚未生成",
       "publicLink": "公开链接",
       "reset": "重置",
       "resetKey": "重置密钥",

@@ -1,4 +1,5 @@
-import { Copy, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Copy } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type Node } from 'reactflow';
@@ -128,7 +129,7 @@ export default function NodePanel({
                   },
                   {
                     label: t('agents.workflow.builder.deleteNode'),
-                    icon: Trash2,
+                    icon: ACTIONS.delete.icon,
                     variant: 'destructive',
                     onClick: onDelete,
                   },

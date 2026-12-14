@@ -1,3 +1,8 @@
+import {
+  ActionBar,
+  ActionBarTitle,
+  type ActionBarProps,
+} from '@/components/ui/action-bar';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,6 +19,7 @@ type AgentPageToolbarProps = {
   meta?: ReactNode;
   /** The tab's buttons, on the right of the row. */
   actions?: ReactNode;
+  bar?: Pick<ActionBarProps, 'items' | 'menu' | 'menuLabel' | 'views'>;
   /** The agent's ⋯ (an ActionMenu, size `toolbar`), after the actions. */
   menu?: ReactNode;
   /** A line of its own in place of the name byline (the new-agent form). */
@@ -42,11 +48,36 @@ export default function AgentPageToolbar({
   name,
   status,
   meta,
+  bar,
   actions,
   menu,
   intro,
   children,
 }: AgentPageToolbarProps) {
+  if (bar)
+    return (
+      <div className="border-border mb-6 border-b pb-4">
+        <ActionBar
+          place="chrome"
+          start={
+            <div className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm">
+              {intro ?? (
+                <>
+                  <ActionBarTitle>{name ?? ''}</ActionBarTitle>
+                  {status}
+                  {meta && (
+                    <span className="hidden truncate lg:block">{meta}</span>
+                  )}
+                </>
+              )}
+            </div>
+          }
+          {...bar}
+        />
+        <OwnerInactiveNotice className="mt-4" />
+        {children}
+      </div>
+    );
   const byline = intro ?? (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       {name ? <span className="wrap-break-word">{name}</span> : null}

@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import {
   createContext,
   type ReactNode,
@@ -9,7 +10,6 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 
 import ArtifactPanel from '@/components/ArtifactPanel';
-import { Badge } from '@/components/ui/badge';
 import { PanelHeader, SidePanel } from '@/components/ui/side-panel';
 import { cn } from '@/lib/utils';
 
@@ -163,9 +163,10 @@ export default function AgentPreviewSheet({
             running || actions ? (
               <>
                 {running && (
-                  <Badge variant="info">
-                    {t('agents.schedules.status.running')}
-                  </Badge>
+                  <StatusTag
+                    level="progress"
+                    label={t('agents.schedules.status.running')}
+                  />
                 )}
                 {actions}
               </>

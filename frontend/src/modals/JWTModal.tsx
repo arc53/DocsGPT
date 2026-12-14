@@ -28,9 +28,9 @@ export default function JWTModal({
       title={t('modals.jwt.title')}
       footer={
         <Button
+          place="footer"
           type="button"
-          size="lg"
-          shape="pill"
+
           disabled={jwtToken.length === 0}
           onClick={handleTokenSubmit.bind(null, jwtToken)}
           data-testid="jwt-token-submit"

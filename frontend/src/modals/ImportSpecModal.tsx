@@ -266,7 +266,7 @@ export default function ImportSpecModal({
               <Button
                 type="button"
                 variant="link"
-                size="sm"
+                size="inline"
                 onClick={toggleAll}
                 className="-my-1.5 -mr-3"
               >

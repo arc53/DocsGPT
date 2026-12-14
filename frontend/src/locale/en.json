@@ -2086,7 +2086,7 @@
         "allFilled": "All steps filled",
         "changePlaceholder": "Or tell me what to change…",
         "check": "Check {{step}}",
-        "checkForm": "Check the form first",
+        "checkForm": "Check form",
         "continue": "Continue with {{step}}.",
         "continueStep": "Continue: {{step}}",
         "describePlaceholder": "Describe the agent…",
@@ -2359,7 +2359,7 @@
       "skipMessage": "Draft it with what you know.",
       "suggestions": {
         "clearer": "Make it clearer and shorter",
-        "review": "Review it",
+        "review": "Review",
         "reviewDescription": "Who it serves, scope, hand-offs and tone, and what clashes with DocsGPT's own instructions",
         "unsure": "Add what to do when it doesn't know"
       },
@@ -2682,6 +2682,7 @@
       },
       "generate": "Generate",
       "learnMore": "Learn more",
+      "notGenerated": "Not generated",
       "publicLink": "Public Link",
       "reset": "Reset",
       "resetKey": "Reset key",

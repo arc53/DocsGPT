@@ -189,7 +189,8 @@ describe('why outside access is paused', () => {
       </AgentNoticeContext.Provider>,
     );
     expect(html).toContain('workspace.notices.ownerInactiveShort');
-    expect(html).toContain('payer.common.pause.noPayer');
+    expect(html).toContain('data-status-level="warning"');
+    expect(html).toContain('data-slot="tooltip-trigger"');
   });
 });
 

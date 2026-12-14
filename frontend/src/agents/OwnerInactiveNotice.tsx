@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
 import {
   createContext,
@@ -10,7 +11,6 @@ import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { pauseReasonText } from '../payer/pauseReason';
 import {
   isPausedFor,
@@ -306,9 +306,11 @@ function PayerPausedBadge({
 }) {
   const { t } = useTranslation();
   return (
-    <Badge variant="warning" title={usePausedSentence(agent, access)}>
-      {t('workspace.notices.ownerInactiveShort')}
-    </Badge>
+    <StatusTag
+      level="warning"
+      hint={usePausedSentence(agent, access)}
+      label={t('workspace.notices.ownerInactiveShort')}
+    />
   );
 }
 
@@ -324,9 +326,11 @@ export function OwnerInactiveBadge() {
     return (
       <>
         {read}
-        <Badge variant="warning" title={t('workspace.notices.ownerInactive')}>
-          {t('workspace.notices.ownerInactiveShort')}
-        </Badge>
+        <StatusTag
+          level="warning"
+          hint={t('workspace.notices.ownerInactive')}
+          label={t('workspace.notices.ownerInactiveShort')}
+        />
       </>
     );
   return (

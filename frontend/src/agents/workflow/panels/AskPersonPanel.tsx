@@ -1,4 +1,5 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Plus } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { type Edge, type Node } from 'reactflow';
@@ -215,12 +216,13 @@ export default function AskPersonPanel({
                 </FormField>
                 {answers.length > 1 && (
                   <IconButton
+                    place="row"
                     variant="ghost-destructive"
-                    size="icon-xs"
+
                     label={t('agents.workflow.askPerson.removeAnswer', {
                       index: index + 1,
                     })}
-                    icon={Trash2}
+                    icon={ACTIONS.remove.icon}
                     onClick={() => removeAnswer(index)}
                   />
                 )}
@@ -244,10 +246,10 @@ export default function AskPersonPanel({
         </div>
         {answers.length < MAX_ANSWERS && (
           <Button
+            place="row"
             type="button"
             variant="outline"
-            size="sm"
-            shape="pill"
+
             onClick={addAnswer}
             className="self-start"
           >
@@ -279,12 +281,13 @@ export default function AskPersonPanel({
                 })}
               />
               <IconButton
+                place="row"
                 variant="ghost-destructive"
-                size="icon-xs"
+
                 label={t('agents.workflow.askPerson.removeField', {
                   index: index + 1,
                 })}
-                icon={Trash2}
+                icon={ACTIONS.remove.icon}
                 onClick={() =>
                   updateFields(fields.filter((_, i) => i !== index))
                 }
@@ -362,10 +365,10 @@ export default function AskPersonPanel({
           </Card>
         ))}
         <Button
+          place="row"
           type="button"
           variant="outline"
-          size="sm"
-          shape="pill"
+
           onClick={addField}
           className="self-start"
         >

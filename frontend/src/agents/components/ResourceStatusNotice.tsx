@@ -210,10 +210,10 @@ export default function ResourceStatusNotice({
               <div className="flex flex-wrap gap-2">
                 {item.can_reconnect && onReconnect && (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
+
                     aria-label={t('agents.form.resourceStates.reconnectLabel', {
                       ...plain,
                       name,
@@ -225,10 +225,10 @@ export default function ResourceStatusNotice({
                 )}
                 {item.can_confirm && onTakeOver && (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
+
                     aria-label={t('agents.form.sponsors.takeOverLabel', {
                       ...plain,
                       name,
@@ -240,10 +240,10 @@ export default function ResourceStatusNotice({
                 )}
                 {onRemove && (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
+
                     aria-label={t('agents.form.resourceStates.removeLabel', {
                       ...plain,
                       name,

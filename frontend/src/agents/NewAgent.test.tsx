@@ -276,6 +276,7 @@ vi.mock('../components/MultiSelectPopover', () => ({
           data-item={item.id}
           data-description={item.description}
         >
+          {item.status}
           {item.descriptionNode}
           <button
             type="button"
@@ -382,7 +383,6 @@ vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
-import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -638,7 +638,7 @@ describe('NewAgent form', () => {
       const add = Array.from(document.body.querySelectorAll('button')).find(
         (b) => b.textContent === 'settings.prompts.addPrompt',
       )!;
-      expect(add.getAttribute('data-variant')).toBe('outline-primary');
+      expect(add.getAttribute('data-variant')).toBe('outline');
       await click(rows[1] as HTMLElement);
       expect(trigger.textContent).toContain('Tone');
     } finally {
@@ -1024,7 +1024,7 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(true);
   });
 
-  it('asks before the header Cancel leaves unsaved changes', async () => {
+  it('discards a new draft in place and clears dirty state', async () => {
     const where = { pathname: '' };
     function PathProbe() {
       where.pathname = useLocation().pathname;
@@ -1032,18 +1032,16 @@ describe('NewAgent form', () => {
     }
     await mountForm(root, 'new', { after: <PathProbe /> });
     await typeName('Support bot');
-    await click(buttonByText('agents.form.buttons.cancel'));
-    expect(asked()).toBe(true);
+    await click(buttonByText('actions.discard'));
+    expect(asked()).toBe(false);
     expect(where.pathname).toBe('/');
-    await click(
-      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
-    );
-    expect(where.pathname).toBe(agentsListPath());
+    expect(nameInput(container).value).toBe('');
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   // Asked mid-save, the prompt would still say the changes are lost once the
   // save has kept them.
-  it('holds the header Cancel while a save is out', async () => {
+  it('holds the header Discard while a save is out', async () => {
     let answer: (value: {
       ok: boolean;
       json: () => Promise<unknown>;
@@ -1056,15 +1054,15 @@ describe('NewAgent form', () => {
     );
     await render();
     await typeName('Support bot');
-    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    expect(buttonByText('actions.discard').disabled).toBe(false);
     await pickMenuItem(container, 'agents.form.buttons.saveDraft');
-    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
-    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(buttonByText('actions.discard').disabled).toBe(true);
+    await click(buttonByText('actions.discard'));
     expect(asked()).toBe(false);
     await act(async () =>
       answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
     );
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     expect(asked()).toBe(false);
   });
 
@@ -1096,7 +1094,7 @@ describe('NewAgent form', () => {
     );
     await render();
     await act(async () => undefined);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     await click(goToTools());
     expect(asked()).toBe(false);
   });
@@ -1441,7 +1439,7 @@ describe('NewAgent form', () => {
         { id: 't-a', name: 'api_tool', display_name: 'My API' },
       ],
     });
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     await click(goToTools());
     expect(asked()).toBe(false);
   });
@@ -1556,10 +1554,9 @@ describe('NewAgent form', () => {
     // A row with a status badge keeps the badge above its one line.
     const linear = container.querySelector('[data-item="linear"]')!;
     expect(linear.querySelector('[data-slot="badge"]')).not.toBe(null);
-    const lines = Array.from(linear.querySelectorAll('p')).map(
-      (p) => p.textContent,
+    expect(linear.getAttribute('data-description')).toBe(
+      'a@x · agents.form.sponsors.addedBy',
     );
-    expect(lines).toEqual(['a@x · agents.form.sponsors.addedBy']);
   });
 
   // The picked prompt's mark is a hint under its picker, seen while closed.
@@ -1585,7 +1582,7 @@ describe('NewAgent form', () => {
   });
 
   // F4: one word for the state, as a warning Badge like the device pill.
-  it('marks a tool whose account needs signing in with a Reconnect badge', async () => {
+  it('marks a tool whose account needs signing in with a Needs reconnecting tag', async () => {
     mocks.tools = [
       {
         id: 'linear',
@@ -1608,7 +1605,9 @@ describe('NewAgent form', () => {
       '[data-item="linear"] [data-slot="badge"]',
     );
     expect(badge?.getAttribute('data-variant')).toBe('warning');
-    expect(badge?.textContent).toBe('settings.connectors.status.reconnect');
+    expect(badge?.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
     expect(
       container.querySelector('[data-item="linear"] p.text-warning'),
     ).toBeNull();
@@ -2057,7 +2056,7 @@ describe('NewAgent form', () => {
   it('titles the new-agent page and puts its actions in the agent toolbar', async () => {
     await render();
     expect(container.querySelector('h1')?.textContent).toBe('agents.newAgent');
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
     expect(toolbar.textContent).toContain('agents.form.byline.new');
     expect(toolbar.contains(buttonByText('agents.form.buttons.publish'))).toBe(
       true,
@@ -2105,8 +2104,8 @@ describe('NewAgent form', () => {
 
   it('offers Save Draft and Preview first in the toolbar menu', async () => {
     await render();
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
-    // The row keeps Cancel, the wand and the main button.
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
+    // The row keeps Discard, the wand and the main button.
     expect(
       Array.from(toolbar.querySelectorAll('button')).some(
         (b) =>
@@ -2119,7 +2118,7 @@ describe('NewAgent form', () => {
     )!;
     expect(menu.getAttribute('data-size')).toBe('icon');
     // Last in the toolbar row, after the page's buttons.
-    expect(menu.closest('[data-slot="page-toolbar"]')).toBe(toolbar);
+    expect(menu.closest('[data-slot="action-bar"]')).toBe(toolbar);
     expect(menu.parentElement!.lastElementChild).toBe(menu);
     const items = await openToolbarMenu(container);
     expect(items.map((item) => item.textContent).slice(0, 2)).toEqual([
@@ -2133,11 +2132,11 @@ describe('NewAgent form', () => {
   });
 
   // By the toolbar's width, as its row stacks: also with the drawer docked.
-  it('stretches the main button while the toolbar row is stacked', async () => {
+  it('keeps the main button at its natural width', async () => {
     await render();
     const publish = buttonByText('agents.form.buttons.publish')!;
-    expect(publish.className).toContain('flex-1');
-    expect(publish.className).toContain('@2xl:flex-none');
+    expect(publish.className).not.toContain('flex-1');
+    expect(publish.className).not.toContain('@2xl:flex-none');
     expect(publish.className).not.toContain('sm:flex-none');
   });
 
@@ -2298,7 +2297,7 @@ describe('NewAgent form', () => {
     expect(trigger.textContent).toBe('Fresh notes');
   });
 
-  it('shows the device status as a Badge once the picker opens', async () => {
+  it('suppresses an Online device badge once the picker opens', async () => {
     await render();
     expect(container.querySelector('[data-slot="badge"]')).toBeNull();
     const tools = Array.from(
@@ -2310,8 +2309,8 @@ describe('NewAgent form', () => {
       tools.querySelector<HTMLButtonElement>('[data-testid="picker-open"]')!,
     );
     const badge = container.querySelector('[data-slot="badge"]');
-    expect(badge?.textContent).toBe('settings.devices.online');
-    expect(badge?.getAttribute('data-variant')).toBe('success');
+    expect(badge).toBeNull();
+    expect(container.textContent).not.toContain('settings.devices.online');
   });
 
   it('renders Publish as a pill button', async () => {
@@ -2325,12 +2324,12 @@ describe('NewAgent form', () => {
   });
 
   // Item 42: the header's Cancel (shown once the form is dirty) is ghost.
-  it('renders the header Cancel as a ghost pill once the form changes', async () => {
+  it('renders the header Discard as a ghost pill once the form changes', async () => {
     await render();
     const name = nameInput(container);
     await type(name, 'Support bot');
-    const cancel = buttonByText('agents.form.buttons.cancel');
-    expect(cancel.getAttribute('data-variant')).toBe('ghost');
+    const cancel = buttonByText('actions.discard');
+    expect(cancel.getAttribute('data-variant')).toBe('ghost-destructive');
     expect(cancel.getAttribute('data-size')).toBe('field');
     expect(cancel.getAttribute('data-shape')).toBe('pill');
   });
@@ -2359,18 +2358,13 @@ describe('NewAgent form', () => {
     expect(schema.getAttribute('data-size')).toBe('default');
 
     await type(schema, '{ not json');
-    const invalid = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.textContent === 'agents.form.advanced.invalidJson',
-    )!;
-    expect(invalid.className).toContain('text-destructive');
-    expect(invalid.querySelector('svg.lucide-circle-x')).not.toBeNull();
-
+    const invalid = container.querySelector('[data-status-level="danger"]');
+    expect(invalid?.textContent).toBe('agents.form.advanced.invalidJson');
+    expect(invalid?.querySelector('svg.lucide-circle-alert')).not.toBeNull();
     await type(schema, '{}');
-    const valid = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.textContent === 'agents.form.advanced.validJson',
-    )!;
-    expect(valid.className).toContain('text-success');
-    expect(valid.querySelector('svg.lucide-circle-check')).not.toBeNull();
+    const valid = container.querySelector('[data-status-level="success"]');
+    expect(valid?.textContent).toBe('agents.form.advanced.validJson');
+    expect(valid?.querySelector('svg.lucide-circle-check')).not.toBeNull();
   });
 
   // Card surfaces: the form is a place, so each section is a subtle panel
@@ -2559,7 +2553,7 @@ describe('NewAgent gating by role', () => {
     };
     await act(async () => details().onConfigChange(saved));
     expect(details().getSavedConfig()).toEqual(saved);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   // "What this agent uses" in Share sends the owner to the API write
@@ -2850,7 +2844,7 @@ describe('NewAgent drafter', () => {
   it('offers Improve on a filled agent, and Preview first in the ⋯', async () => {
     await renderEdit(['edit', 'publish', 'use', 'view']);
     expect(wand()!.textContent).toContain('drafter.improve');
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
     expect(
       buttons(toolbar).some((b) =>
         b.textContent?.includes('agents.form.sections.preview'),
@@ -3385,10 +3379,10 @@ describe('NewAgent drafter', () => {
         onUndo: () => void;
       };
     expect(guardrails().drafted).toBe(true);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeDefined();
+    expect(buttonByText('actions.discard')).toBeDefined();
     await act(async () => guardrails().onUndo());
     expect(guardrails().drafted).toBe(false);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   it('starts the build over from the drawer, back at its plan', async () => {

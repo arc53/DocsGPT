@@ -1,8 +1,8 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { WandSparkles } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn, fieldFrame, focusRing } from '@/lib/utils';
 
@@ -166,11 +166,10 @@ export function PromptEditReview({
               <p className="min-w-0 flex-1 text-sm">{edit.reason}</p>
               {decision ? (
                 <span className="flex items-center gap-2">
-                  <Badge
-                    variant={decision === 'accepted' ? 'success' : 'neutral'}
-                  >
-                    {t(`drafter.prompt.${decision}`)}
-                  </Badge>
+                  <StatusTag
+                    level={decision === 'accepted' ? 'success' : 'neutral'}
+                    label={t(`drafter.prompt.${decision}`)}
+                  />
                   <Button
                     type="button"
                     variant="link"
@@ -186,10 +185,10 @@ export function PromptEditReview({
               ) : (
                 <span className="flex items-center gap-1">
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="xs"
-                    shape="pill"
+
                     data-action="accept"
                     aria-label={t('drafter.prompt.acceptChange', { number })}
                     onClick={() => onDecide(edit.id, 'accepted')}
@@ -197,10 +196,10 @@ export function PromptEditReview({
                     {t('drafter.prompt.accept')}
                   </Button>
                   <Button
+                    place="row"
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    shape="pill"
+
                     data-action="reject"
                     aria-label={t('drafter.prompt.rejectChange', { number })}
                     onClick={() => onDecide(edit.id, 'rejected')}
