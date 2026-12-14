@@ -26,7 +26,7 @@ import {
 } from '../../components/ui/alert';
 import { Button } from '../../components/ui/button';
 import { Combobox } from '../../components/ui/combobox';
-import { useDebouncedValue } from '../../hooks';
+import { useDebouncedCallback } from '../../hooks';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { ActiveState } from '../../models/misc';
 import { showActionToast } from '../../notifications/actionToastSlice';
@@ -112,7 +112,8 @@ export default function TeamHeaderActions({
   // Whether the team has anyone to hand it to, from the unsearched list.
   const [hasCandidates, setHasCandidates] = useState(false);
   const [memberQuery, setMemberQuery] = useState('');
-  const debouncedQuery = useDebouncedValue(memberQuery.trim(), 250);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const searchMembers = useDebouncedCallback(setDebouncedQuery, 250);
   const [newOwnerRow, setNewOwnerRow] = useState<TeamMember | null>(null);
   const [transferState, setTransferState] = useState<ActiveState>('INACTIVE');
 
@@ -126,6 +127,12 @@ export default function TeamHeaderActions({
   const isOwner = ownsTeam(team, role, currentUserId);
 
   const [choosing, setChoosing] = useState(false);
+  const closePicker = () => {
+    setChoosing(false);
+    searchMembers.cancel();
+    setMemberQuery('');
+    setDebouncedQuery('');
+  };
   const [leaveState, setLeaveState] = useState<ActiveState>('INACTIVE');
   const [saving, setSaving] = useState(false);
   const [loadFailure, setLoadFailure] = useState(false);
@@ -307,7 +314,6 @@ export default function TeamHeaderActions({
         icon: ACTIONS.transfer.icon,
         onClick: () => {
           setChoosing(true);
-          setMemberQuery('');
           setNewOwnerRow(null);
           setHasCandidates(false);
           setMembers([]);
@@ -370,17 +376,19 @@ export default function TeamHeaderActions({
         <Modal
           open={choosing}
           size="sm"
-          onOpenChange={setChoosing}
+          onOpenChange={(open) => {
+            if (!open) closePicker();
+          }}
           title={t('settings.teams.transfer.title')}
           description={t('settings.teams.transfer.description')}
           footer={
             <ModalActions
               cancelLabel={t('actions.cancel')}
-              onCancel={() => setChoosing(false)}
+              onCancel={closePicker}
               submitLabel={t('settings.teams.transfer.action')}
               disabled={!newOwnerRow || membersLoading}
               onSubmit={() => {
-                setChoosing(false);
+                closePicker();
                 setTransferState('ACTIVE');
               }}
             />
@@ -418,7 +426,10 @@ export default function TeamHeaderActions({
                 }
                 shouldFilter={false}
                 search={memberQuery}
-                onSearchChange={setMemberQuery}
+                onSearchChange={(query) => {
+                  setMemberQuery(query);
+                  searchMembers(query.trim());
+                }}
                 placeholder={t('settings.teams.transfer.placeholder')}
                 searchPlaceholder={t('settings.teams.searchMembers')}
                 emptyText={

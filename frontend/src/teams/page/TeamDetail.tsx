@@ -242,6 +242,7 @@ export default function TeamDetail() {
 
         <div className="border-border border-b">
           <ActionBar
+            className="-mb-px"
             place="chrome"
             items={[]}
             menuLabel={t('settings.teams.tabs.label')}

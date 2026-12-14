@@ -96,12 +96,6 @@ vi.mock('../../api/services/teamsService', async (importOriginal) => ({
   },
 }));
 
-// Searches answer at once here.
-vi.mock('../../hooks', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../hooks')>()),
-  useDebouncedValue: <T,>(value: T) => value,
-}));
-
 import type { Team } from '../teamsSlice';
 import SettingsForm from './SettingsTab';
 import TeamHeaderActions from './TeamHeaderActions';
@@ -184,6 +178,7 @@ describe('SettingsTab', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root.unmount());
     container.remove();
     document.body.innerHTML = '';
@@ -910,6 +905,34 @@ describe('SettingsTab', () => {
     expect(transferOwner).toHaveBeenCalledWith('t1', 'dana', TOKEN);
   });
 
+  it('reopens Transfer immediately without reissuing the previous search', async () => {
+    await render();
+    await openPicker();
+    vi.useFakeTimers();
+    typeInto(
+      body().querySelector<HTMLInputElement>('[data-slot="command-input"]')!,
+      'zed',
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(listMembers.mock.lastCall![2].q).toBe('zed');
+    // Dismiss the combobox, then the transfer dialog.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(body().querySelector('[role="dialog"]')).toBeNull();
+    listMembers.mockClear();
+    await openPicker();
+    expect(listMembers.mock.calls.map((call) => call[2].q)).toEqual([
+      undefined,
+    ]);
+    expect(pickerOptions().map((o) => o.textContent)).toEqual(['dana@x.io']);
+  });
+
   // A team can be larger than one page of members: the server searches.
   it('finds any member by name, past the first page', async () => {
     listMembers.mockImplementation(
@@ -945,14 +968,9 @@ describe('SettingsTab', () => {
     const input = body().querySelector<HTMLInputElement>(
       '[data-slot="command-input"]',
     )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, 'zed');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flush();
+    vi.useFakeTimers();
+    typeInto(input, 'zed');
+    await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(listMembers).toHaveBeenCalledWith(
       't1',
       TOKEN,
