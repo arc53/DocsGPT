@@ -22,8 +22,9 @@ const node = (
 const nodes = [
   node('start', 'start', 0),
   node('done', 'agent', 1),
-  node('broken', 'agent', 2),
+  { ...node('broken', 'agent', 2), data: { model_id: 'local-model' } },
   node('busy', 'agent', 3),
+  node('waiting', 'ask_person', 4),
 ];
 
 const step = (
@@ -40,6 +41,7 @@ const steps = [
   step('done', 'completed'),
   step('broken', 'failed'),
   step('busy', 'running'),
+  { ...step('waiting', 'waiting'), nodeType: 'ask_person' },
 ];
 
 describe('WorkflowMiniMap', () => {
@@ -69,7 +71,7 @@ describe('WorkflowMiniMap', () => {
     });
     const byName: Record<string, HTMLButtonElement> = {};
     container.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
-      byName[b.textContent ?? ''] = b;
+      byName[b.querySelector('[title]')!.textContent!] = b;
     });
     return byName;
   };
@@ -85,6 +87,7 @@ describe('WorkflowMiniMap', () => {
       done: 'success',
       broken: 'danger',
       busy: 'progress',
+      waiting: 'warning',
       [START]: 'neutral',
     })) {
       const glyph = r[key].querySelector('[data-slot="status-glyph"]');
@@ -96,6 +99,14 @@ describe('WorkflowMiniMap', () => {
       expect(tokens(r[key])).not.toContain('bg-success/10');
     }
   });
+  it('names failed and waiting steps beside their other details', () => {
+    const r = rows();
+    expect(r.broken.textContent).toContain(
+      'activity.history.status.failed · local-model',
+    );
+    expect(r.waiting.textContent).toContain('activity.history.status.waiting');
+  });
+
   it('keeps selection independent from failure', () => {
     const r = rows('broken');
     expect(tokens(r.broken)).toEqual(

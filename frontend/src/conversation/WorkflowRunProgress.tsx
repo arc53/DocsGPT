@@ -1,5 +1,4 @@
-import { StatusGlyph } from '@/components/ui/status-mark';
-import { StatusMark } from '@/components/ui/status-mark';
+import { StatusGlyph, StatusMark } from '@/components/ui/status-mark';
 import { ChevronDown, Circle, Workflow } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -108,11 +107,10 @@ function StatusIcon({
         level="danger"
         label={t('conversation.inlineSteps.failed')}
         hint={step.error}
+        focusable={false}
       />
     );
-  return (
-    <StatusGlyph level="success" label={t('activity.history.status.success')} />
-  );
+  return <StatusGlyph level="success" label={t('actions.done')} />;
 }
 
 /**
@@ -285,6 +283,12 @@ export default function WorkflowRunProgress({
   const total =
     first && last && !isLive ? formatDuration(last - first, t) : null;
   const failed = workflow.steps.find((s) => s.status === 'failed');
+  const failureHint = failed
+    ? t('conversation.workflow.failedAt', {
+        step: failed.title,
+        interpolation: { escapeValue: false },
+      })
+    : undefined;
   const meta = isLive
     ? workflow.total
       ? t('conversation.workflow.stepOf', {
@@ -328,7 +332,7 @@ export default function WorkflowRunProgress({
             <StatusMark
               level="danger"
               focusable={false}
-              hint={failed.title}
+              hint={failureHint}
               label={t('conversation.inlineSteps.failed')}
             />
             <span aria-hidden className="@max-sm:hidden">
@@ -346,7 +350,7 @@ export default function WorkflowRunProgress({
       </Button>
       {failed && (
         <span id={failureId} className="sr-only">
-          {failed.title}
+          {failureHint}
         </span>
       )}
       {showLiveSteps && (

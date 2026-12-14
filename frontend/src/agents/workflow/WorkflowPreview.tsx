@@ -95,17 +95,12 @@ function PreviewStatus({
   const { t } = useTranslation();
   switch (status) {
     case 'completed':
-      return (
-        <StatusGlyph
-          level="success"
-          label={t('activity.history.status.success')}
-        />
-      );
+      return <StatusGlyph level="success" label={t('actions.done')} />;
     case 'failed':
       return (
         <StatusGlyph
           level="danger"
-          label={t('conversation.inlineSteps.failed')}
+          label={t('activity.history.status.failed')}
         />
       );
     case 'waiting':
@@ -388,7 +383,10 @@ export function ExecutionDetails({
                 </p>
               )}
               {step.error && (
-                <p className="text-muted-foreground text-xs wrap-break-word whitespace-pre-wrap">
+                <p
+                  role="status"
+                  className="text-foreground text-sm wrap-break-word whitespace-pre-wrap"
+                >
                   {t('agents.workflow.preview.errorLabel')} {step.error}
                 </p>
               )}
@@ -470,8 +468,12 @@ export function WorkflowMiniMap({
     return node.title || node.data?.title || node.type;
   };
 
-  const getNodeSubtitle = (node: WorkflowNode) => {
-    const step = executionSteps.find((s) => s.nodeId === node.id);
+  const getNodeSubtitle = (
+    node: WorkflowNode,
+    step?: WorkflowExecutionStep,
+  ) => {
+    // The preview receives no recipient details for an Ask a Person request.
+    if (step?.status === 'waiting') return t('activity.history.status.waiting');
     if (step?.status === 'running' && step.attempt) {
       return step.maxAttempts
         ? t('agents.workflow.preview.retryingOf', {
@@ -480,22 +482,21 @@ export function WorkflowMiniMap({
           })
         : t('agents.workflow.preview.retrying', { attempt: step.attempt });
     }
-    const items = step?.items;
-    if (node.type === 'loop' && items) {
-      return t('agents.workflow.preview.loopItems', {
-        done: items.done,
-        total: items.total,
-      });
+    const parts: string[] = [];
+    if (step?.status === 'failed')
+      parts.push(t('activity.history.status.failed'));
+    if (node.type === 'loop' && step?.items) {
+      parts.push(
+        t('agents.workflow.preview.loopItems', {
+          done: step.items.done,
+          total: step.items.total,
+        }),
+      );
     }
     if (node.type === 'agent' && node.data?.model_id) {
-      return node.data.model_id;
+      parts.push(node.data.model_id);
     }
-    return null;
-  };
-
-  const getNodeStatus = (nodeId: string) => {
-    const step = executionSteps.find((s) => s.nodeId === nodeId);
-    return step?.status || 'pending';
+    return parts.join(' · ');
   };
 
   const executedOrder = new Map(executionSteps.map((s, i) => [s.nodeId, i]));
@@ -522,15 +523,13 @@ export function WorkflowMiniMap({
       return (a.position?.y || 0) - (b.position?.y || 0);
     });
 
-  const hasStepData = (nodeId: string) => {
-    const step = executionSteps.find((s) => s.nodeId === nodeId);
-    return step && (step.status === 'completed' || step.status === 'failed');
-  };
-
   return (
     <div className="flex flex-col gap-1">
       {sortedNodes.map((node, index) => {
-        const status = getNodeStatus(node.id);
+        const step = executionSteps.find((s) => s.nodeId === node.id);
+        const status = step?.status ?? 'pending';
+        const subtitle = getNodeSubtitle(node, step);
+        const hasStepData = status === 'completed' || status === 'failed';
         const NodeIcon = NODE_ICONS[node.type] || Circle;
         const isActive = node.id === activeNodeId;
         return (
@@ -543,8 +542,8 @@ export function WorkflowMiniMap({
               place="row"
               type="button"
               variant="outline"
-              onClick={() => hasStepData(node.id) && onNodeClick?.(node.id)}
-              disabled={!hasStepData(node.id)}
+              onClick={() => hasStepData && onNodeClick?.(node.id)}
+              disabled={!hasStepData}
               /* eslint-disable shadcn/no-restyle --
                  Minimap needs a selection ring and unfaded disabled nodes. Only a failed step has a danger tint. */
               className={cn(
@@ -557,12 +556,7 @@ export function WorkflowMiniMap({
             >
               <PreviewStatus
                 status={status}
-                retrying={
-                  executionSteps.find((step) => step.nodeId === node.id)
-                    ?.attempt
-                    ? getNodeSubtitle(node)
-                    : null
-                }
+                retrying={step?.attempt ? subtitle : null}
               />
               <div
                 className={cn(
@@ -579,12 +573,12 @@ export function WorkflowMiniMap({
                 >
                   {getNodeDisplayName(node)}
                 </div>
-                {getNodeSubtitle(node) && (
+                {subtitle && (
                   <div
                     className="text-muted-foreground truncate text-xs"
-                    title={getNodeSubtitle(node) ?? undefined}
+                    title={subtitle}
                   >
-                    {getNodeSubtitle(node)}
+                    {subtitle}
                   </div>
                 )}
               </div>
