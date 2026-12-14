@@ -1,5 +1,7 @@
 import { configureStore } from '@reduxjs/toolkit';
 import i18n from 'i18next';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { Provider } from 'react-redux';
@@ -77,7 +79,7 @@ describe('AnswerFlow', () => {
       }
     },
   );
-  it('shows the webhook link a monitor made as its link card, with Reveal secret when signed', () => {
+  it('offers Reveal secret in the signed webhook link card menu', async () => {
     const store = configureStore({
       reducer: { preference: () => ({ token: null }) },
     });
@@ -92,20 +94,40 @@ describe('AnswerFlow', () => {
           'hidden from you; the user reveals it on the link card in this chat',
       },
     });
-    const html = renderToStaticMarkup(
-      <Provider store={store}>
-        <I18nextProvider i18n={testI18n}>
-          <AnswerFlow
-            toolCalls={[call]}
-            renderApproval={() => null}
-            renderWikiWrite={() => null}
-          />
-        </I18nextProvider>
-      </Provider>,
-    );
-    expect(html).toContain('Webhook link');
-    expect(html).toContain('https://docs.example.com/api/triggers/trg_abc');
-    expect(html).toContain('Reveal secret');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <Provider store={store}>
+            <I18nextProvider i18n={testI18n}>
+              <AnswerFlow
+                toolCalls={[call]}
+                renderApproval={() => null}
+                renderWikiWrite={() => null}
+              />
+            </I18nextProvider>
+          </Provider>,
+        );
+      });
+      expect(container.textContent).toContain('Webhook link');
+      expect(container.textContent).toContain(
+        'https://docs.example.com/api/triggers/trg_abc',
+      );
+      expect(container.textContent).not.toContain('Reveal secret');
+      const menu = container.querySelector('button[aria-haspopup="menu"]')!;
+      await act(async () => {
+        menu.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+      const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
+      expect(items.map((item) => item.textContent)).toContain('Reveal secret');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   it('renders the same markup whether the steps arrived live or were fetched', () => {
