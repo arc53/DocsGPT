@@ -73,6 +73,8 @@ class LoadRefused(Exception):
 class Engine(readout.Readout, ReleaseDecider):
     """The release ONNX client, read as ``readout`` reads answers, with extra KV buffers on its one session."""
 
+    _answer = staticmethod(readout.answer)
+
     def __init__(self, path: str, threads: int):
         super().__init__(path, threads=threads)
         self.threads = threads

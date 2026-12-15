@@ -34,8 +34,11 @@ class Calibration(readout.Readout, ReleaseDecider):
     """One model's heads and calibration, applied with the release client's own code, without the model.
 
     ``labels`` gives the label tokens a question's passes are read at, and ``read`` (``readout.Readout``) the answer
-    from each pass's scores, keyed by token id.
+    from each pass's scores, keyed by token id. It never calls the release client's ``__init__``, which downloads
+    and loads the model: only its reading code is used, over ``spec.serving``.
     """
+
+    _answer = staticmethod(readout.answer)
 
     def __init__(self, spec: ModelSpec):
         """Read the heads, the calibration and the readout from ``spec.serving``."""

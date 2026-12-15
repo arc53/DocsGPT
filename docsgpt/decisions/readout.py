@@ -85,7 +85,11 @@ def state_text(tokenizer: Any, state: Any, max_state_tokens: int, fit: bool) -> 
 
 class Readout:
     """Mixed into a release ``Decider`` (or an object with its ``meta``): ``read`` is DocsGPT's answer to one
-    question from the label logits at the end of each of its passes."""
+    question from the label logits at the end of each of its passes.
+
+    A class that mixes it in also sets ``_answer = staticmethod(readout.answer)``, so the release client's
+    ``_read`` shapes its answers as ``answer`` does.
+    """
 
     meta: dict
 
@@ -93,7 +97,3 @@ class Readout:
         """The answer from each pass's label logits (``rows``, in ``suffixes`` order), calibrated under
         ``calibration_key``."""
         return self._read(calibration_key(key, self.meta.get("temperature", {})), question, rows)
-
-    @staticmethod
-    def _answer(question: dict, kind: str, p: list[float]) -> dict:
-        return answer(question, kind, p)

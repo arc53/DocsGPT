@@ -86,6 +86,8 @@ class TorchKV:
 class TorchEngine(readout.Readout, ReleaseDecider):
     """The release PyTorch client, read as ``readout`` reads answers, with a KV cache per lane."""
 
+    _answer = staticmethod(readout.answer)
+
     def __init__(self, path: str, device: str):
         super().__init__(path, device=device, dtype=DTYPES[device])
         self.tokenizer = _Tokens(self.tokenizer)
