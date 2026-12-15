@@ -129,6 +129,9 @@ class FakeDecider:
     def model_info(self) -> ModelInfo:
         return self.info
 
+    def model_known(self) -> bool:
+        return True
+
     def model_version(self) -> str:
         return self.info.version
 

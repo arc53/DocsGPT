@@ -48,6 +48,15 @@ def model() -> "ModelSpec":
     return (lookup(info.id) if info else None) or select() or lookup(DEFAULT_FOR_RUNTIME["onnx"])
 
 
+def _fits_states() -> bool:
+    """Whether the model calls go to fits an over-long state itself. Until a ``decide`` server has said which model
+    it runs, the assumed one may not, so the field is capped as for a model that does not: the cap keeps the short
+    field, and a model that fits states reads the capped text the same way."""
+    from docsgpt import decisions
+
+    return model().fit_states and decisions.get_decider().model_known()
+
+
 def max_state_tokens() -> int:
     """Tokens of state the model reads (2,048 for every published model)."""
     return model().max_state_tokens
@@ -58,7 +67,7 @@ def _capped(build: Callable[[str], dict], long_text: str) -> dict:
     for a model that fits states itself."""
     from docsgpt.core.settings import settings
 
-    if model().fit_states:
+    if _fits_states():
         return build(long_text[: max_state_tokens() * FIT_CHARS_PER_TOKEN])
     ids = tokens.encode(long_text)
     if ids is None:

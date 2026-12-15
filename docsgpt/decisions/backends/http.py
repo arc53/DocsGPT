@@ -274,6 +274,11 @@ class RemoteBackend:
                          version=version(self.spec, self.calibration))
 
     @property
+    def probed(self) -> bool:
+        """Whether a probe has answered, so ``model_info`` is the server's own word rather than the assumed model."""
+        return self._probed_at is not None
+
+    @property
     def status(self) -> str:
         """``idle``, ``loading``, ``ready``, ``degraded`` (the breaker is open) or ``unavailable``."""
         return self._state()[0]

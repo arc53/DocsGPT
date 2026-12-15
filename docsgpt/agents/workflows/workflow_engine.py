@@ -2235,7 +2235,6 @@ class WorkflowEngine:
             ``fit_threshold``.
         """
         from docsgpt import decisions
-        from docsgpt.decisions.features import WORKFLOW_DECISION
 
         handles: Dict[str, str] = {}
         criteria: Dict[str, str] = {}
@@ -2254,39 +2253,15 @@ class WorkflowEngine:
             raise WorkflowDecisionError("AI decision needs at least one branch with a name.")
         if len(handles) > AI_DECISION_MAX_BRANCHES:
             raise WorkflowDecisionError(f"AI decision has more than {AI_DECISION_MAX_BRANCHES} branches.")
-        if len(handles) == 1 or not decisions.gives_fits():
-            criteria[AI_DECISION_NO_MATCH] = _DECISION_NO_MATCH_TEXT
-
+        with_other = len(handles) == 1 or not decisions.gives_fits()
         text = self._format_template(config.prompt_template) if config.prompt_template else self.state.get("query", "")
-        question = {
-            "type": "choice",
-            "instructions": config.instructions.strip() or _DECISION_QUESTION,
-            "criteria": criteria,
-        }
-        request = decisions.Request(decisions.states.text(str(text)), {"branch": question})
+        instructions = config.instructions.strip() or _DECISION_QUESTION
         started = time.monotonic()
-        scheduled = getattr(self.agent, "endpoint", None) == "schedule"
-        result = decisions.decide_batch(
-            [request],
-            feature=WORKFLOW_DECISION,
-            budget=(
-                decisions.Budget.background(_DECISION_TIMEOUT_SECONDS)
-                if scheduled
-                else decisions.Budget.hot(_DECISION_TIMEOUT_SECONDS)
-            ),
-        )
-        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
-        if result[0] is None and result.reasons[0] == "loading" and left > 0:
-            # A hot call never waits for the model to load; the background lane waits for the rest of the window.
-            result = decisions.decide_batch(
-                [request], feature=WORKFLOW_DECISION, budget=decisions.Budget.background(left)
-            )
-        decision = result[0]
-        if decision is None:
-            reason = result.reasons[0] or result.status
-            if reason == "off":
-                raise WorkflowDecisionError("AI decision needs the decision model, which is off here.")
-            raise DecisionUnavailableError(f"The decision model did not answer ({reason}).")
+        decision = self._ask_branch(str(text), instructions, criteria, with_other, started)
+        if not with_other and decision.fits("branch") is None:
+            # The server turned out to run a model without ``fits`` (``gives_fits`` assumed one before its first
+            # probe): ask again with ``other``, the no-match option that model reads.
+            decision = self._ask_branch(str(text), instructions, criteria, True, started)
 
         chosen, confidence = decision.top("branch")
         fits = decision.fits("branch")
@@ -2305,6 +2280,41 @@ class WorkflowEngine:
         if config.output_variable:
             self.state[config.output_variable] = output
         return handles[taken] if taken else "else"
+
+    def _ask_branch(self, text: str, instructions: str, branches: Dict[str, str], with_other: bool,
+                    started: float):
+        """One AI decision call, within what is left of ``_DECISION_TIMEOUT_SECONDS`` since ``started``.
+
+        Raises:
+            WorkflowDecisionError: The decision model is off.
+            DecisionUnavailableError: It did not answer in time.
+        """
+        from docsgpt import decisions
+        from docsgpt.decisions.features import WORKFLOW_DECISION
+
+        criteria = {**branches, AI_DECISION_NO_MATCH: _DECISION_NO_MATCH_TEXT} if with_other else dict(branches)
+        question = {"type": "choice", "instructions": instructions, "criteria": criteria}
+        request = decisions.Request(decisions.states.text(text), {"branch": question})
+        scheduled = getattr(self.agent, "endpoint", None) == "schedule"
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        result = decisions.decide_batch(
+            [request],
+            feature=WORKFLOW_DECISION,
+            budget=decisions.Budget.background(left) if scheduled else decisions.Budget.hot(left),
+        )
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        if result[0] is None and result.reasons[0] == "loading" and left > 0:
+            # A hot call never waits for the model to load; the background lane waits for the rest of the window.
+            result = decisions.decide_batch(
+                [request], feature=WORKFLOW_DECISION, budget=decisions.Budget.background(left)
+            )
+        decision = result[0]
+        if decision is None:
+            reason = result.reasons[0] or result.status
+            if reason == "off":
+                raise WorkflowDecisionError("AI decision needs the decision model, which is off here.")
+            raise DecisionUnavailableError(f"The decision model did not answer ({reason}).")
+        return decision
 
     def _execute_end_node(
         self, node: WorkflowNode

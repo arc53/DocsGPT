@@ -220,13 +220,18 @@ def _rerank_shape(settings: Any, runtime: Optional[str]) -> Shape:
     return Shape(state_tokens=tokens, question_tokens=RELEVANCE.question_tokens, states=DEFAULT_CANDIDATE_K)
 
 
-def relevance_timeout(settings: Any, runtime: Optional[str]) -> float:
-    """The deadline of one relevance call: ``DECISION_RELEVANCE_CPU_TIMEOUT`` where the model runs on a CPU, else
-    ``DECISION_RELEVANCE_TIMEOUT``. A GPU scores the default candidates well inside 2 s; 4 vCPU need tens of
-    seconds for the same call, which a 2 s deadline would always cut off."""
+def relevance_timeout_setting(runtime: Optional[str]) -> str:
+    """The setting holding a relevance call's deadline: ``DECISION_RELEVANCE_CPU_TIMEOUT`` where the model runs on a
+    CPU, else ``DECISION_RELEVANCE_TIMEOUT``."""
     from docsgpt.decisions.states import cpu_runtime
 
-    return settings.DECISION_RELEVANCE_CPU_TIMEOUT if cpu_runtime(runtime) else settings.DECISION_RELEVANCE_TIMEOUT
+    return "DECISION_RELEVANCE_CPU_TIMEOUT" if cpu_runtime(runtime) else "DECISION_RELEVANCE_TIMEOUT"
+
+
+def relevance_timeout(settings: Any, runtime: Optional[str]) -> float:
+    """The deadline of one relevance call (``relevance_timeout_setting``). A GPU scores the default candidates well
+    inside 2 s; 4 vCPU need tens of seconds for the same call, which a 2 s deadline would always cut off."""
+    return float(getattr(settings, relevance_timeout_setting(runtime)))
 
 
 #: Relevance in retrieval (``docsgpt.retriever.stages.relevance``) for the sources whose ``reranker`` is set. It has

@@ -76,6 +76,16 @@ class TestWholeText:
         tokens.reset()
         assert states.grounding(passage, "a claim") == {"source": passage, "claim": "a claim"}
 
+    def test_a_decide_server_not_yet_probed_gets_the_cap(self, monkeypatch):
+        """Until the server says which model it runs, the assumed v0.3 may be wrong; vLLM's prompt is built here."""
+        monkeypatch.setattr(settings, "DECISION_MAX_TEXT_CHARS", 300)
+        monkeypatch.setattr(settings, "DECISION_MODE", None)
+        monkeypatch.setattr(settings, "DECISION_BASE_URL", "http://decider:7095")
+        monkeypatch.setattr(settings, "DECISION_PROTOCOL", "decide")
+        assert states.relevance("q", "x" * 1000)["passage"] == "x" * 300
+        monkeypatch.setattr(settings, "DECISION_PROTOCOL", "vllm")
+        assert states.relevance("q", "x" * 1000)["passage"] == "x" * 1000
+
     def test_only_a_runaway_text_is_bounded_past_what_the_model_reads(self):
         limit = states.max_state_tokens() * states.FIT_CHARS_PER_TOKEN
         assert states.relevance("q", "x" * (limit + 10))["passage"] == "x" * limit

@@ -194,6 +194,24 @@ def test_a_single_branch_keeps_other_since_a_choice_needs_two_options():
     assert engine._get_next_node_id("decide") == "billing"
 
 
+def test_a_server_without_fits_is_asked_again_with_other():
+    """``gives_fits`` assumes the default model before a decide server's first probe; one that answers without
+    ``fits`` runs another model, which reads ``other``."""
+
+    def no_fits(state, question):
+        names = list(question["criteria"])
+        probs = {name: (0.8 if name == "other" else 0.2 / (len(names) - 1)) for name in names}
+        return {"type": "choice", "choice": "other", "confidence": 0.8, "probabilities": probs}
+
+    fake = FakeDecider({"branch": no_fits}, model=V03)
+
+    engine = _decide(_decision_config(), fake)
+
+    asked = [set(call.requests[0].questions["branch"]["criteria"]) for call in fake.calls]
+    assert asked == [{"Billing", "Support"}, {"Billing", "Support", "other"}]
+    assert engine._get_next_node_id("decide") == "fallback"
+
+
 def test_a_model_without_fits_keeps_other():
     fake = FakeDecider({"branch": {"Billing": 0.2, "Support": 0.1, "other": 0.7}})
 
