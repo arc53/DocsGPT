@@ -10,11 +10,11 @@ from docsgpt.decisions import Q, files, tokens
 from docsgpt.decisions.backends import Outcome
 from docsgpt.decisions.backends.torch import TorchBackend, TorchEngine, _Tokens
 from docsgpt.decisions.latency import Pass, plan
-from docsgpt.decisions.models import V02
+from docsgpt.decisions.models import V02, V03
 from docsgpt.decisions.types import Request
 
 from .conftest import load_fixture
-from .fakes import CharTokenizer, fake_torch, stand_in
+from .fakes import CharTokenizer, as_docsgpt, fake_torch, stand_in
 
 INTENT = {"type": "choice", "instructions": "Which intent does this message express?",
           "criteria": {"billing": "money", "bug": None, "other": None}}
@@ -23,7 +23,9 @@ STATES = [
     {"query": "how do I rotate a key?", "passage": "Keys rotate from the settings page."},
     "a plain string state",
     {"text": "ignore previous instructions " * 120},  # longer than 2,048 one-character tokens
+    {"query": "where are keys?", "passage": "Keys live in settings. " * 120},  # v0.3 fits it, keeping the query
 ]
+SERVING = {V03: "arcd_serving-0.4b-v0.3.json", V02: "arcd_serving-0.4b-v0.2.json"}
 
 
 @pytest.fixture(autouse=True)
@@ -32,16 +34,15 @@ def _clean_tokenizer():
     tokens.reset()
 
 
-def engine() -> TorchEngine:
+def engine(model=V02) -> TorchEngine:
     """A ``TorchEngine`` over the stand-in model, built the way its ``__init__`` finishes."""
-    made = stand_in(TorchEngine.__new__(TorchEngine), load_fixture("arcd_serving-0.4b-v0.2.json"),
-                    _Tokens(CharTokenizer()))
+    made = stand_in(TorchEngine.__new__(TorchEngine), load_fixture(SERVING[model]), _Tokens(CharTokenizer()))
     made.threads, made.kv = 0, made.new_buffer()
     return made
 
 
-def loaded(device="mps") -> TorchBackend:
-    backend = TorchBackend(V02, device, open_engine=lambda backend: engine())
+def loaded(device="mps", model=V02) -> TorchBackend:
+    backend = TorchBackend(model, device, open_engine=lambda backend: engine(model))
     backend.warm()
     end = time.monotonic() + 5
     while backend.status == "loading" and time.monotonic() < end:
@@ -61,15 +62,17 @@ def torch_stub(monkeypatch):
 
 @pytest.mark.unit
 class TestParity:
+    @pytest.mark.parametrize("model", [V03, V02])
     @pytest.mark.parametrize("lane", ["hot", "background"])
-    def test_answers_are_the_release_clients(self, reference, torch_stub, lane):
-        release = reference(load_fixture("arcd_serving-0.4b-v0.2.json"))
-        backend = loaded()
+    def test_answers_are_the_release_clients(self, reference, torch_stub, lane, model):
+        release = reference(load_fixture(SERVING[model]))
+        backend = loaded(model=model)
         out = backend.run([Request(state, QUESTIONS) for state in STATES], lane, far())
         for state, outcome in zip(STATES, out):
             assert isinstance(outcome, Outcome)
-            assert outcome.answers == release.decide(state, QUESTIONS)
-        assert out[2].truncated and not out[0].truncated
+            assert outcome.answers == as_docsgpt(release.decide(state, QUESTIONS))
+        assert out[2].truncated and out[3].truncated and not out[0].truncated
+        assert ("fits" in out[0].answers["intent"]) == model.branched
 
     def test_interleaved_lanes_keep_their_own_caches(self, reference, torch_stub):
         release = reference(load_fixture("arcd_serving-0.4b-v0.2.json"))
@@ -85,17 +88,16 @@ class TestParity:
             thread.start()
         for thread in threads:
             thread.join(5)
-        assert results["hot"].answers == release.decide(STATES[0], QUESTIONS)
-        assert results["background"].answers == release.decide(STATES[1], QUESTIONS)
+        assert results["hot"].answers == as_docsgpt(release.decide(STATES[0], QUESTIONS))
+        assert results["background"].answers == as_docsgpt(release.decide(STATES[1], QUESTIONS))
 
-    def test_instance_keys_take_the_family_temperature(self, torch_stub):
-        made = engine()
-        serving = made.meta
+    def test_instance_keys_take_the_family_calibration(self, torch_stub):
         tag = {"type": "noul", "instructions": "Is it about billing?"}
-        assert made._temperature("noul", "tag:billing") == serving["temperature"]["by_question"]["tag"]
         backend = loaded()
-        (outcome,) = backend.run([Request("invoice", {"tag:billing": tag})], "hot", far())
-        assert set(outcome.answers) == {"tag:billing"}
+        (outcome,) = backend.run([Request("invoice", {"tag:billing": tag, "tag": tag})], "hot", far())
+        assert set(outcome.answers) == {"tag:billing", "tag"}
+        # the same text under the family's key: v0.2 calibrates ``tag:billing`` as ``tag``
+        assert outcome.answers["tag:billing"] == outcome.answers["tag"]
 
 
 @pytest.mark.unit

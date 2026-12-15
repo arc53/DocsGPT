@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from docsgpt.decisions import files, tokens
+from docsgpt.decisions import files, readout, tokens
 from docsgpt.decisions.backends import Outcome
 from docsgpt.decisions.breaker import Breaker
 from docsgpt.decisions.latency import (
@@ -50,7 +50,6 @@ from docsgpt.decisions.models import ModelSpec, lookup, select, version
 from docsgpt.decisions.questions import Q
 from docsgpt.decisions.types import BACKEND_REASONS, Lane, ModelInfo, Request, Shape
 from docsgpt.decisions.vendor.arc_decide import PROMPT_HASH, prefix_text, suffix_text, to_text
-from docsgpt.decisions.vendor.arc_decide import Decider as ReleaseDecider
 
 logger = logging.getLogger(__name__)
 
@@ -728,12 +727,13 @@ class RemoteBackend:
 
     # Tokens
 
-    def encode(self, request: Request) -> Optional[tuple[list[int], list[list[int]], bool]]:
-        """The prompt's token ids as the release client builds them: the state cut to ``max_state_tokens`` inside
-        the prefix, and each question's suffix encoded on its own.
+    def encode(self, request: Request) -> Optional[tuple[list[int], list[list[list[int]]], bool]]:
+        """The prompt's token ids as the release client builds them for the model the server runs: the state fitted
+        or cut to ``max_state_tokens`` inside the prefix, and each pass's suffix encoded on its own.
 
         Returns:
-            ``(prefix, suffixes, truncated)``, or ``None`` before the tokenizer has loaded.
+            ``(prefix, groups, truncated)``: ``groups`` has, per question, the suffix of each of its passes (one
+            per option for a choice the model reads one option per pass). ``None`` before the tokenizer has loaded.
 
         Raises:
             TypeError, ValueError: When the state does not render.
@@ -741,13 +741,10 @@ class RemoteBackend:
         tokenizer = self._tokenizer
         if tokenizer is None:
             return None
-        text = to_text(request.state)
-        ids = tokenizer.encode(text)
-        truncated = len(ids) > self.spec.max_state_tokens
-        if truncated:  # as the release client's state_text, which this needs the flag from
-            text = tokenizer.decode(ids[: self.spec.max_state_tokens]) + " ...[truncated]"
-        suffixes = [tokenizer.encode(suffix_text(q)) for q in request.questions.values()]
-        return tokenizer.encode(prefix_text(text)), suffixes, truncated
+        spec = self.spec
+        text, truncated = readout.state_text(tokenizer, request.state, spec.max_state_tokens, spec.fit_states)
+        groups = [[tokenizer.encode(s) for s in readout.suffixes(spec.serving, q)] for q in request.questions.values()]
+        return tokenizer.encode(prefix_text(text)), groups, truncated
 
 
 class DecideBackend(RemoteBackend):
@@ -755,8 +752,8 @@ class DecideBackend(RemoteBackend):
     ``arcd serve``.
 
     The server renders, truncates and calibrates. This side checks every answer against the question asked and
-    rebuilds it from its probabilities with the release client's answer code, so both modes return the same
-    shapes. ``arcd serve`` fails a whole batch on one bad item, so a part refused with a 4xx is sent again one item
+    rebuilds it from its probabilities (and a choice's ``fits``) as ``readout.answer`` shapes it, so every mode
+    returns the same shapes and the same ``confidence``. ``arcd serve`` fails a whole batch on one bad item, so a part refused with a 4xx is sent again one item
     at a time.
     """
 
@@ -841,8 +838,8 @@ class DecideBackend(RemoteBackend):
             usage = item.get("usage") if isinstance(item.get("usage"), dict) else {}
             truncated, input_tokens = False, int(usage.get("input_tokens") or 0)
         else:
-            prefix, suffixes, truncated = counted
-            input_tokens = len(prefix) + sum(map(len, suffixes))
+            prefix, groups, truncated = counted
+            input_tokens = len(prefix) + sum(len(s) for group in groups for s in group)
         return Outcome(answers, ms, queue_ms, truncated, input_tokens)
 
     # Identity
@@ -925,8 +922,8 @@ class ApiProcessBackend(DecideBackend):
 
 
 def _checked(answers: Any, questions: dict[str, dict]) -> Optional[dict[str, dict]]:
-    """Every answer rebuilt from its probabilities, in the question's option order; ``None`` if any is not an
-    answer to the question asked."""
+    """Every answer rebuilt from its probabilities, in the question's option order, with a choice's ``fits`` when
+    the server sent them; ``None`` if any is not an answer to the question asked."""
     if not isinstance(answers, dict):
         return None
     out = {}
@@ -934,20 +931,33 @@ def _checked(answers: Any, questions: dict[str, dict]) -> Optional[dict[str, dic
         answer, kind = answers.get(key), question.get("type", "noul")
         if not isinstance(answer, dict) or answer.get("type") != kind:
             return None
+        fits = None
         if kind == "noul":
             p = answer.get("noul")
             probs = [p, 1.0 - p] if _number(p) else None
         else:
             criteria = question["criteria"]
             names = list(criteria) if kind == "choice" else [str(i) for i in range(len(criteria))]
-            given = answer.get("probabilities")
-            probs = [given[n] for n in names] if isinstance(given, dict) and set(given) == set(names) else None
+            probs = _by_name(answer.get("probabilities"), names)
             if kind == "choice" and answer.get("choice") not in names:
                 probs = None
+            if kind == "choice" and answer.get("fits") is not None:
+                fits = _by_name(answer["fits"], names)
+                if fits is None:
+                    return None
         if not probs or not all(_number(p) and 0.0 <= p <= 1.0 for p in probs) or abs(sum(probs) - 1.0) > 1e-3:
             return None
-        out[key] = ReleaseDecider._answer(question, kind, [float(p) for p in probs])
+        out[key] = readout.answer(question, kind, [float(p) for p in probs],
+                                  None if fits is None else dict(zip(names, map(float, fits))))
     return out
+
+
+def _by_name(given: Any, names: list[str]) -> Optional[list]:
+    """``given``'s values in ``names`` order, when it maps exactly those names to probabilities; else ``None``."""
+    if not isinstance(given, dict) or set(given) != set(names):
+        return None
+    values = [given[n] for n in names]
+    return values if all(_number(v) and 0.0 <= v <= 1.0 for v in values) else None
 
 
 def _number(value: Any) -> bool:
