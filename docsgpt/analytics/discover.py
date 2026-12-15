@@ -237,9 +237,10 @@ def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Option
     with db_session() as conn:
         repo = DiscoveredTopicsRepository(conn)
         # Another run (two can overlap where there is no Redis for the run's lock) may have written the agent's
-        # topics since they were read; matching against what it wrote would add copies of its new ones.
+        # topics since they were read: added some, or moved their centres. This grouping matched against the old
+        # ones, so it would add copies or undo the newer one; the newer grouping stands.
         repo.lock_agent(agent_id)
-        if set(repo.centroids([agent_id], model.name).get(agent_id, {})) != set(old):
+        if repo.centroids([agent_id], model.name).get(agent_id, {}) != old:
             logger.info("Topic discovery skipped agent %s: another run grouped it meanwhile", agent_id)
             return None
         repo.save_grouping(agent_id, model.name, payload, now, len(rows))

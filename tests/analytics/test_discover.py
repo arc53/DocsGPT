@@ -447,6 +447,32 @@ class TestEdges:
         assert other[0]["new"] == 1
         assert len(_topics(db, aid)) == 1
 
+    def test_a_run_whose_topics_moved_meanwhile_leaves_the_newer_grouping(self, db, embedder, monkeypatch):
+        """Another run that moved the agent's topic centres (same ids) wins; the stale grouping is not written."""
+        aid = str(_agent(db, topics=TOPICS)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)])
+        _label(db)
+        model = discover.load_model()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        discover.embed_new(model, now)
+        assert discover.regroup_agent(model, aid, now)["new"] == 1
+        _ask(db, aid, [f"install again {i}" for i in range(4)], ago_minutes=30)
+        _label(db)
+        real, other = discover.discovery.group, []
+
+        def overtaken(*args, **kwargs):
+            if not other:  # the other run embeds the new questions and moves the topic's centre
+                other.append(None)
+                discover.embed_new(model, now)
+                other[0] = discover.regroup_agent(model, aid, now)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(discover.discovery, "group", overtaken)
+        assert discover.regroup_agent(model, aid, now) is None
+        assert other[0] == {"topics": 1, "new": 0, "questions": 10}
+        (topic,) = _topics(db, aid)
+        assert topic["questions"] == 10
+
     def test_a_run_holding_no_lock_or_database_does_nothing(self, db, embedder, monkeypatch):
         monkeypatch.setattr(tasks._Lock, "acquire", lambda self: False)
         assert discover.run() == {"skipped": "locked"}
