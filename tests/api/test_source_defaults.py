@@ -125,6 +125,7 @@ class TestAdminRoutes:
 
         monkeypatch.setattr(settings, "DECISION_MODE", None)
         monkeypatch.setattr(settings, "DECISION_MODEL", None)
+        monkeypatch.setattr(settings, "DECISION_RELEVANCE_CPU_TIMEOUT", 30.0)
 
         def refuse(*args, **kwargs):
             raise AssertionError("the Defaults panel must not load or time the model")
@@ -138,7 +139,7 @@ class TestAdminRoutes:
             "success": True,
             "retrieval": RetrievalConfig().model_dump(),
             "relevance_model": {
-                "enabled": False, "predicted_s": None, "timeout_s": 2.0, "candidate_k": 20, "runtime": "onnx-int8",
+                "enabled": False, "predicted_s": None, "timeout_s": 30.0, "candidate_k": 20, "runtime": "onnx-int8",
             },
         }
         assert decisions.get_decider()._backend is None

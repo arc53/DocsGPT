@@ -17,7 +17,7 @@ from docsgpt.analytics import schema, states, tasks
 from docsgpt.analytics.states import TERMINATED_RESPONSE_PLACEHOLDER
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
-from docsgpt.decisions.models import V01, V02, version
+from docsgpt.decisions.models import V02, V03, version
 from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.decisions.types import BatchResult
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -167,8 +167,9 @@ class TestLabelling:
     def test_calls_are_background_with_the_analytics_feature_labels(self, db, fake):
         _two_turns(db)
         tasks.sweep()
+        deadline = Budget.background(settings.DECISION_ANALYTICS_TIMEOUT)
         assert [(c.feature, c.budget) for c in fake.calls] == [
-            ("analytics_turn", Budget.BACKGROUND), ("analytics_conversation", Budget.BACKGROUND),
+            ("analytics_turn", deadline), ("analytics_conversation", deadline),
         ]
         turn_call = fake.calls[0]
         assert [list(r.questions) for r in turn_call.requests] == [
@@ -813,7 +814,7 @@ class TestDigestAndBackfill:
         tasks.sweep()
         with installed(_Server(answered=False)):
             estimate = tasks.backfill_estimate(7)
-        assert estimate["model_version"] == version(V01)
+        assert estimate["model_version"] == version(V03)
         assert "did not answer" in estimate["warning"]
 
     def test_backfill_estimate_says_when_no_server_is_set(self, db, fake, monkeypatch):
@@ -822,7 +823,7 @@ class TestDigestAndBackfill:
         monkeypatch.setattr(settings, "DECISION_MODE", "api")  # and no DECISION_BASE_URL: the probe answers None
         monkeypatch.setattr("docsgpt.decisions._client", None)  # the real client, not the fake
         estimate = tasks.backfill_estimate(7)
-        assert (estimate["messages"], estimate["model_version"]) == (2, version(V01))
+        assert (estimate["messages"], estimate["model_version"]) == (2, version(V03))
         assert "DECISION_BASE_URL" in estimate["warning"] and "did not answer" not in estimate["warning"]
 
     def test_backfill_estimate_asks_no_server_in_local_mode(self, db, fake):
@@ -833,11 +834,11 @@ class TestDigestAndBackfill:
 
 
 class _Server(FakeDecider):
-    """A client in API mode: until it probes the server it assumes a server's default model (V01), as the real
+    """A client in API mode: until it probes the server it assumes a server's default model (V03), as the real
     client does, and a probe that is answered learns the model the server runs (V02)."""
 
     def __init__(self, answered: bool):
-        super().__init__(ANSWERS, model_version=version(V01))
+        super().__init__(ANSWERS, model_version=version(V03))
         self.mode, self.answered, self.probes = "api", answered, 0
 
     def probe(self, timeout: float = 5.0) -> bool:

@@ -661,7 +661,7 @@ def _sweep_when_free(tasks, days: int, agent_id: Optional[str], wait: bool) -> d
     """
     from docsgpt.core.settings import settings
 
-    bound = settings.ANALYTICS_SWEEP_BUDGET_SECONDS + settings.DECISION_BACKGROUND_TIMEOUT + 60
+    bound = settings.ANALYTICS_SWEEP_BUDGET_SECONDS + settings.DECISION_ANALYTICS_TIMEOUT + 60
     waited = 0
     while True:
         report = tasks.sweep(budget_seconds=None, days=days, agent_id=agent_id)
