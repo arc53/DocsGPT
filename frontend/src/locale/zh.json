@@ -1176,6 +1176,7 @@
         "filePassingHint": "自动：模型支持时以原生方式发送，否则提取文本。带编号的行：发送全文，每行标注 [D#:L#] 以便引用。",
         "fitThreshold": "匹配阈值",
         "fitThresholdHint": "0 到 1。低于此值时执行 Else。留空为 0.5。",
+        "fitThresholdPlaceholder": "0.5",
         "fromAgent": {
           "confirmDescription": "它的提示词、知识、工具、智能体类型、模型和 JSON Schema 将替换此步骤的设置。",
           "confirmSubmit": "复制",

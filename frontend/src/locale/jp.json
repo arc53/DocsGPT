@@ -1176,6 +1176,7 @@
         "filePassingHint": "自動: モデルが対応していればネイティブで送信し、そうでなければテキストを抽出します。行番号付き: 全文を送り、各行に引用用の [D#:L#] を付けます。",
         "fitThreshold": "適合しきい値",
         "fitThresholdHint": "0 から 1。これを下回ると Else が実行されます。空欄なら 0.5。",
+        "fitThresholdPlaceholder": "0.5",
         "fromAgent": {
           "confirmDescription": "このステップのプロンプト、ナレッジ、ツール、エージェントタイプ、モデル、JSON スキーマが置き換えられます。",
           "confirmSubmit": "コピー",

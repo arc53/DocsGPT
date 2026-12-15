@@ -1180,6 +1180,7 @@
         "filePassingHint": "Auto: nativ senden, wenn das Modell es unterstützt, sonst Text extrahieren. Nummerierte Zeilen: der ganze Text, jede Zeile mit [D#:L#] zum Zitieren markiert.",
         "fitThreshold": "Passungsschwelle",
         "fitThresholdHint": "Von 0 bis 1. Darunter läuft Sonst. Leer bedeutet 0,5.",
+        "fitThresholdPlaceholder": "0,5",
         "fromAgent": {
           "confirmDescription": "Prompt, Wissen, Tools, Agententyp, Modell und JSON-Schema des Agenten ersetzen die dieses Schritts.",
           "confirmSubmit": "Kopieren",

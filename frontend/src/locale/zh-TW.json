@@ -1176,6 +1176,7 @@
         "filePassingHint": "自動：模型支援時以原生方式傳送，否則擷取文字。帶編號的行：傳送全文，每行標註 [D#:L#] 以便引用。",
         "fitThreshold": "相符門檻",
         "fitThresholdHint": "0 到 1。低於此值時執行 Else。留空為 0.5。",
+        "fitThresholdPlaceholder": "0.5",
         "fromAgent": {
           "confirmDescription": "它的提示詞、知識、工具、代理類型、模型和 JSON Schema 將取代此步驟的設定。",
           "confirmSubmit": "複製",

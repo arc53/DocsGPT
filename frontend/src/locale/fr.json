@@ -1214,6 +1214,7 @@
         "filePassingHint": "Auto : envoi natif si le modèle le prend en charge, sinon extraction du texte. Lignes numérotées : le texte entier, chaque ligne marquée [D#:L#] pour la citer.",
         "fitThreshold": "Seuil de correspondance",
         "fitThresholdHint": "De 0 à 1. En dessous, Sinon s'exécute. 0,5 si vide.",
+        "fitThresholdPlaceholder": "0,5",
         "fromAgent": {
           "confirmDescription": "Son prompt, ses connaissances, ses outils, son type d’agent, son modèle et son schéma JSON remplacent ceux de cette étape.",
           "confirmSubmit": "Copier",

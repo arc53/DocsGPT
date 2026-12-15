@@ -1214,6 +1214,7 @@
         "filePassingHint": "Auto: envía el archivo nativo si el modelo lo admite; si no, extrae el texto. Líneas numeradas: el texto completo, con cada línea marcada [D#:L#] para citarla.",
         "fitThreshold": "Umbral de encaje",
         "fitThresholdHint": "De 0 a 1. Por debajo, se ejecuta Si no. Vacío equivale a 0,5.",
+        "fitThresholdPlaceholder": "0,5",
         "fromAgent": {
           "confirmDescription": "Su prompt, conocimiento, herramientas, tipo de agente, modelo y esquema JSON reemplazan los de este paso.",
           "confirmSubmit": "Copiar",

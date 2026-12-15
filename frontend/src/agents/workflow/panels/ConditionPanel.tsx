@@ -429,7 +429,9 @@ export default function ConditionPanel({
                               : Number(e.target.value),
                         })
                       }
-                      placeholder="0.5"
+                      placeholder={t(
+                        'agents.workflow.builder.fitThresholdPlaceholder',
+                      )}
                     />
                   </FormField>
                 ) : undefined

@@ -1201,6 +1201,7 @@
         "filePassingHint": "Auto: send native when the model supports it, otherwise extract text. Numbered lines: the whole text, each line marked [D#:L#] for citing.",
         "fitThreshold": "Fit threshold",
         "fitThresholdHint": "From 0 to 1. Below it, Else runs. 0.5 when empty.",
+        "fitThresholdPlaceholder": "0.5",
         "fromAgent": {
           "confirmDescription": "Its prompt, knowledge, tools, agent type, model and JSON schema replace this step's.",
           "confirmSubmit": "Copy",
