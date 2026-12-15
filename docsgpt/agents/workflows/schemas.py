@@ -235,9 +235,10 @@ class ConditionNodeConfig(BaseModel):
         return self
 
 
-# The option an AI decision's model picks when no branch fits; it takes ``else``.
+# The option a model without ``fits`` (v0.2, v0.1) picks when no branch fits; it takes ``else``. No branch may take
+# the name, so a workflow keeps working when ``DECISION_MODEL`` names one of those models.
 AI_DECISION_NO_MATCH = "other"
-# Most branches an AI decision may have: the model takes 2 to 16 options, one of them ``other``.
+# Most branches an AI decision may have: v0.2 and v0.1 take 2 to 16 options, one of them ``other``.
 AI_DECISION_MAX_BRANCHES = 15
 
 

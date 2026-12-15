@@ -147,7 +147,8 @@ _RETRY_FEEDBACK_MAX_CHARS = 1000
 
 # The question an AI decision asks when its node sets no instructions of its own.
 _DECISION_QUESTION = "Which branch does the text belong on?"
-# What the decision model reads for its no-match option, worded like the trained questions' ``other``.
+# What the decision model reads for its no-match option, worded like the trained questions' ``other``. Only a model
+# without ``fits`` gets the option, or a node with a single branch (a choice needs two options).
 _DECISION_NO_MATCH_TEXT = "None of the above."
 # Seconds an AI decision waits for the decision model, loading included: a chat run and a scheduled one.
 _DECISION_TIMEOUT_SECONDS = 30.0
@@ -2222,12 +2223,19 @@ class WorkflowEngine:
     def _decide_branch(self, node: WorkflowNode, config: ConditionNodeConfig) -> str:
         """Ask the decision model which branch fits the input.
 
+        A model that reads each option on its own pass (v0.3) gives every branch its own probability of fitting
+        (``fits``), so it is asked about the branches alone: a built-in ``other`` would be judged without seeing
+        the branches it stands against, and fit almost any input. Else then runs when no branch fits. A model
+        without ``fits`` (v0.2, v0.1), and a node with a single branch, still get ``other``.
+
         Returns:
-            The chosen branch's handle, or ``else`` when the model picks no branch or is less sure than
-            ``min_confidence``.
+            The chosen branch's handle, or ``else`` when no branch fits (the model picks ``other``, or the chosen
+            branch's ``fits`` is under 0.5) or the model is less sure than ``min_confidence``, which is compared
+            with the chosen branch's calibrated probability.
         """
         from docsgpt import decisions
         from docsgpt.decisions.features import WORKFLOW_DECISION
+        from docsgpt.decisions.readout import FIT_THRESHOLD
 
         handles: Dict[str, str] = {}
         criteria: Dict[str, str] = {}
@@ -2246,7 +2254,8 @@ class WorkflowEngine:
             raise WorkflowDecisionError("AI decision needs at least one branch with a name.")
         if len(handles) > AI_DECISION_MAX_BRANCHES:
             raise WorkflowDecisionError(f"AI decision has more than {AI_DECISION_MAX_BRANCHES} branches.")
-        criteria[AI_DECISION_NO_MATCH] = _DECISION_NO_MATCH_TEXT
+        if len(handles) == 1 or not decisions.gives_fits():
+            criteria[AI_DECISION_NO_MATCH] = _DECISION_NO_MATCH_TEXT
 
         text = self._format_template(config.prompt_template) if config.prompt_template else self.state.get("query", "")
         question = {
@@ -2280,12 +2289,16 @@ class WorkflowEngine:
             raise DecisionUnavailableError(f"The decision model did not answer ({reason}).")
 
         chosen, confidence = decision.top("branch")
-        taken = chosen if chosen in handles and confidence >= config.min_confidence else None
+        fits = decision.fits("branch")
+        fitting = fits is None or fits.get(chosen, 0.0) >= FIT_THRESHOLD
+        taken = chosen if chosen in handles and fitting and confidence >= config.min_confidence else None
         output: Dict[str, Any] = {
             "branch": taken,
             "confidence": round(confidence, 4),
             "probabilities": {name: round(p, 4) for name, p in decision.probs("branch").items()},
         }
+        if fits is not None:
+            output["fits"] = {name: round(p, 4) for name, p in fits.items()}
         if decision.truncated:
             output["truncated"] = True
         self.state[f"node_{node.id}_output"] = output

@@ -16,6 +16,7 @@ from docsgpt.agents.workflows.schemas import (
 from docsgpt.agents.workflows.workflow_engine import WorkflowDecisionError, WorkflowEngine
 from docsgpt.api.user.workflows.routes import validate_workflow_structure, workflow_graph_errors
 from docsgpt.decisions.features import WORKFLOW_DECISION
+from docsgpt.decisions.models import V03
 from docsgpt.decisions.types import BatchResult
 from docsgpt.decisions.testing import FakeDecider, installed
 
@@ -119,6 +120,69 @@ def test_an_unsure_answer_takes_else_below_the_minimum_confidence():
 
     assert engine._get_next_node_id("decide") == "fallback"
     assert engine.state["node_decide_output"]["branch"] is None
+
+
+def _fits_answer(probabilities: Dict[str, float], fits: Dict[str, float]) -> Dict[str, Any]:
+    """A wire answer from a model that reads each option on its own pass (v0.3)."""
+    best = max(probabilities, key=probabilities.__getitem__)
+    return {"type": "choice", "choice": best, "confidence": probabilities[best], "probabilities": probabilities,
+            "fits": fits}
+
+
+def test_a_model_with_fits_is_asked_about_the_branches_alone():
+    fake = FakeDecider({"branch": _fits_answer({"Billing": 0.8, "Support": 0.2}, {"Billing": 0.9, "Support": 0.1})},
+                       model=V03)
+
+    engine = _decide(_decision_config(), fake)
+
+    question = fake.calls[0].requests[0].questions["branch"]
+    assert question["criteria"] == {"Billing": "Invoices and payments", "Support": "Support"}
+    assert engine._get_next_node_id("decide") == "billing"
+    output = engine.state["node_decide_output"]
+    assert output["branch"] == "Billing" and output["confidence"] == pytest.approx(0.8)
+    assert output["fits"] == {"Billing": 0.9, "Support": 0.1}
+    assert set(output["probabilities"]) == {"Billing", "Support"}
+
+
+def test_else_runs_when_no_branch_fits_however_sure_the_pick():
+    fake = FakeDecider({"branch": _fits_answer({"Billing": 0.9, "Support": 0.1}, {"Billing": 0.3, "Support": 0.05})},
+                       model=V03)
+
+    engine = _decide(_decision_config(min_confidence=0.5), fake)
+
+    assert engine._get_next_node_id("decide") == "fallback"
+    assert engine.state["node_decide_output"]["branch"] is None
+
+
+def test_a_fitting_branch_still_needs_the_minimum_confidence():
+    fake = FakeDecider({"branch": _fits_answer({"Billing": 0.55, "Support": 0.45}, {"Billing": 0.8, "Support": 0.7})},
+                       model=V03)
+
+    engine = _decide(_decision_config(min_confidence=0.6), fake)
+
+    assert engine._get_next_node_id("decide") == "fallback"
+
+
+def test_a_single_branch_keeps_other_since_a_choice_needs_two_options():
+    fake = FakeDecider({"branch": _fits_answer({"Billing": 0.7, "other": 0.3}, {"Billing": 0.8, "other": 0.4})},
+                       model=V03)
+    config = _decision_config()
+    config["cases"] = config["cases"][:1]
+
+    engine = _decide(config, fake)
+
+    assert set(fake.calls[0].requests[0].questions["branch"]["criteria"]) == {"Billing", "other"}
+    assert engine._get_next_node_id("decide") == "billing"
+
+
+def test_a_model_without_fits_keeps_other():
+    fake = FakeDecider({"branch": {"Billing": 0.2, "Support": 0.1, "other": 0.7}})
+
+    engine = _decide(_decision_config(), fake)
+
+    assert "other" in fake.calls[0].requests[0].questions["branch"]["criteria"]
+    assert engine._get_next_node_id("decide") == "fallback"
+    assert "fits" not in engine.state["node_decide_output"]
 
 
 def test_a_scheduled_run_asks_in_the_background_lane():
