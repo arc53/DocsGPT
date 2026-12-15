@@ -473,6 +473,32 @@ class TestEdges:
         (topic,) = _topics(db, aid)
         assert topic["questions"] == 10
 
+    def test_a_run_overtaken_while_it_reads_its_sample_leaves_the_newer_grouping(self, db, embedder, monkeypatch):
+        """The baseline is read before the sample: a grouping committed in between is noticed, not undone."""
+        aid = str(_agent(db, topics=TOPICS)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)])
+        _label(db)
+        model = discover.load_model()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        discover.embed_new(model, now)
+        assert discover.regroup_agent(model, aid, now)["new"] == 1
+        _ask(db, aid, [f"install again {i}" for i in range(4)], ago_minutes=30)
+        _label(db)
+        real, other = DiscoveredTopicsRepository.questions, []
+
+        def overtaken(self, *args, **kwargs):
+            sample = real(self, *args, **kwargs)
+            if not other and not kwargs.get("unassigned"):  # the other run commits right after this sample
+                other.append(None)
+                discover.embed_new(model, now)
+                other[0] = discover.regroup_agent(model, aid, now)
+            return sample
+
+        monkeypatch.setattr(DiscoveredTopicsRepository, "questions", overtaken)
+        assert discover.regroup_agent(model, aid, now) is None
+        (topic,) = _topics(db, aid)
+        assert topic["questions"] == 10
+
     def test_a_run_holding_no_lock_or_database_does_nothing(self, db, embedder, monkeypatch):
         monkeypatch.setattr(tasks._Lock, "acquire", lambda self: False)
         assert discover.run() == {"skipped": "locked"}

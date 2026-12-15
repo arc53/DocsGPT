@@ -219,8 +219,10 @@ def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Option
         repo = DiscoveredTopicsRepository(conn)
         if repo.count_conversations(agent_id, model.name, since) < minimum:
             return None
-        rows = repo.questions(agent_id, model.name, since, settings.ANALYTICS_DISCOVERY_MAX_QUESTIONS)
+        # The baseline before the sample: a grouping another run commits between the two then shows at the check
+        # under the lock below, instead of passing as this run's own starting point.
         old = repo.centroids([agent_id], model.name).get(agent_id, {})
+        rows = repo.questions(agent_id, model.name, since, settings.ANALYTICS_DISCOVERY_MAX_QUESTIONS)
     conversations = [r["conversation_id"] for r in rows]
     centred = discovery.centre(np.asarray([r["embedding"] for r in rows], dtype=np.float32), model.mean)
     groups = discovery.group(centred, conversations, settings.ANALYTICS_DISCOVERY_SIMILARITY, minimum,
