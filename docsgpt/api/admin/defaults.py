@@ -49,7 +49,8 @@ def relevance_model() -> dict:
     sends (best-window passages on a CPU runtime, whole chunks elsewhere), or
     ``None`` before the model has been measured. ``timeout_s`` is the deadline
     past which the call falls back to retriever order (``features.relevance_timeout``:
-    longer where the model runs on a CPU).
+    longer where the model runs on a CPU), and ``timeout_setting`` the setting
+    that holds it.
     """
     info = decisions.model_info()
     predicted = decisions.predict_s(features.shape_of(features.RAG_RERANK))
@@ -57,6 +58,7 @@ def relevance_model() -> dict:
         "enabled": bool(settings.DECISION_RELEVANCE_ENABLED and decisions.available()),
         "predicted_s": None if predicted is None else round(predicted, 3),
         "timeout_s": features.budget(features.RAG_RERANK),
+        "timeout_setting": features.relevance_timeout_setting(info.runtime if info else None),
         "candidate_k": DEFAULT_CANDIDATE_K,
         "runtime": info.runtime if info else None,
     }

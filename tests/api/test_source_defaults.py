@@ -140,6 +140,7 @@ class TestAdminRoutes:
             "retrieval": RetrievalConfig().model_dump(),
             "relevance_model": {
                 "enabled": False, "predicted_s": None, "timeout_s": 30.0, "candidate_k": 20, "runtime": "onnx-int8",
+                "timeout_setting": "DECISION_RELEVANCE_CPU_TIMEOUT",
             },
         }
         assert decisions.get_decider()._backend is None
@@ -174,7 +175,7 @@ class TestAdminRoutes:
             got = client.get("/api/admin/defaults/sources")
         assert resp.status_code == 200 and again.status_code == 200
         assert resp.json["retrieval"] == RetrievalConfig(**STRICT).model_dump() == got.json["retrieval"]
-        assert set(resp.json["relevance_model"]) == {"enabled", "predicted_s", "timeout_s", "candidate_k", "runtime"}
+        assert set(resp.json["relevance_model"]) == {"enabled", "predicted_s", "timeout_s", "timeout_setting", "candidate_k", "runtime"}
         rows = db.execute(
             text("SELECT actor_id, metadata FROM auth_events WHERE event = 'source_defaults_set'")
         ).fetchall()
