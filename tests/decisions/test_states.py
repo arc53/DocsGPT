@@ -30,6 +30,15 @@ class WordTokenizer:
 
 
 @pytest.fixture
+def older_model(monkeypatch):
+    """A model that cuts an over-long state at its end (v0.2), so the builders cap the long field."""
+    from docsgpt.decisions.models import V02
+
+    monkeypatch.setattr(settings, "DECISION_MODE", "local")
+    monkeypatch.setattr(settings, "DECISION_MODEL", V02.id)
+
+
+@pytest.fixture
 def word_tokens():
     tok = WordTokenizer()
     tokens.use(tok)
@@ -52,7 +61,32 @@ class TestRender:
 
 
 @pytest.mark.unit
+class TestWholeText:
+    """v0.3 fits an over-long passage or source itself, keeping the query or claim: the builders send it whole."""
+
+    @pytest.fixture(autouse=True)
+    def _v03(self, monkeypatch):
+        monkeypatch.setattr(settings, "DECISION_MODE", "local")
+        monkeypatch.setattr(settings, "DECISION_MODEL", None)
+
+    def test_a_long_chunk_is_sent_whole_before_and_after_the_tokenizer_loads(self, monkeypatch, word_tokens):
+        monkeypatch.setattr(settings, "DECISION_MAX_TEXT_CHARS", 300)
+        passage = " ".join(f"w{i}" for i in range(5000))
+        assert states.relevance("q", passage) == {"query": "q", "passage": passage}
+        tokens.reset()
+        assert states.grounding(passage, "a claim") == {"source": passage, "claim": "a claim"}
+
+    def test_only_a_runaway_text_is_bounded_past_what_the_model_reads(self):
+        limit = states.max_state_tokens() * states.FIT_CHARS_PER_TOKEN
+        assert states.relevance("q", "x" * (limit + 10))["passage"] == "x" * limit
+
+
+@pytest.mark.unit
 class TestCaps:
+    @pytest.fixture(autouse=True)
+    def _older(self, older_model):
+        pass
+
     def test_character_cap_before_the_tokenizer_loads(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_MAX_TEXT_CHARS", 300)
         state = states.relevance("q", "x" * 1000)
@@ -159,7 +193,7 @@ class TestLoneSurrogates:
         assert tokens.encode(LONE) == real_tokens.encode("before � after")
         assert tokens.state_tokens(states.text(LONE)) == tokens.state_tokens(states.text("before � after"))
 
-    def test_caps_and_windows_take_one(self, real_tokens, monkeypatch):
+    def test_caps_and_windows_take_one(self, real_tokens, monkeypatch, older_model):
         monkeypatch.setattr(states, "max_state_tokens", lambda: 200)
         state = states.relevance("q", LONE * 20)
         assert tokens.state_tokens(state) <= 200 - states.MARGIN and state["passage"]

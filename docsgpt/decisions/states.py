@@ -1,20 +1,23 @@
 """State builders: the shapes the decision models were trained on, rendered and capped as in training.
 
 A state renders as the release client's ``to_text``: strings as they are, structures as JSON with sorted keys.
-The model keeps the first ``max_state_tokens()`` tokens and cuts the rest, so a long field that sorts first
-(``passage`` before ``query``, ``source`` after ``claim``) would push the short one out. The builders therefore cap
-the long field to the room the short one leaves, by tokens once the tokenizer has loaded and by
-``DECISION_MAX_TEXT_CHARS`` characters before that.
+A model with ``fit_states`` (v0.3 on) shortens an over-long ``passage`` or ``source`` itself and keeps the rest of
+the state, so the builders send the whole text, bounded only far past what the model can read
+(``FIT_CHARS_PER_TOKEN``). An older model keeps the first ``max_state_tokens()`` tokens and cuts the rest, so a long
+field that sorts first (``passage`` before ``query``, ``source`` after ``claim``) would push the short one out. For
+those the builders cap the long field to the room the short one leaves, by tokens once the tokenizer has loaded and
+by ``DECISION_MAX_TEXT_CHARS`` characters before that.
 
 On a CPU a whole chunk is too slow to score on the answer path, so relevance there reads a passage cut to a few
 hundred tokens by ``best_window``: arc-decide's measured selection (its ``cap_passage`` with ``select="best"``),
-which keeps the chunk's head and the window that shares the most words with the query.
+which keeps the chunk's head and the window that shares the most words with the query. That is a speed setting
+(``DECISION_RELEVANCE_CPU_PASSAGE_TOKENS``), whatever the model: at 2,048 tokens a DocsGPT chunk is scored whole.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from docsgpt.decisions import tokens
 from docsgpt.decisions.vendor.arc_decide import to_text
@@ -23,23 +26,40 @@ from docsgpt.decisions.vendor.arc_decide import to_text
 MARGIN = 64
 #: Tokens of a chunk's start (its title and headings) that ``best_window`` always keeps.
 HEAD_TOKENS = 64
+#: Characters per token of the model's limit a long field keeps for a model that fits states itself. The model
+#: reads at most the field's first ``max_state_tokens()`` tokens, and a token is almost always far shorter than this,
+#: so the bound drops nothing it would read; it only spares tokenizing and sending a runaway text.
+FIT_CHARS_PER_TOKEN = 64
+
+if TYPE_CHECKING:
+    from docsgpt.decisions.models import ModelSpec
 
 _WORD = re.compile(r"\w+")
 
 render: Callable[[Any], str] = to_text
 
 
-def max_state_tokens() -> int:
-    """Tokens of state the selected model reads (2,048 for both published models)."""
-    from docsgpt.decisions.models import V02, select
+def model() -> "ModelSpec":
+    """The ``ModelSpec`` calls go to: the one the client reports (a server's, in API mode), else the selected one."""
+    from docsgpt import decisions
+    from docsgpt.decisions.models import DEFAULT_FOR_RUNTIME, lookup, select
 
-    return (select() or V02).max_state_tokens
+    info = decisions.model_info()
+    return (lookup(info.id) if info else None) or select() or lookup(DEFAULT_FOR_RUNTIME["onnx"])
+
+
+def max_state_tokens() -> int:
+    """Tokens of state the model reads (2,048 for every published model)."""
+    return model().max_state_tokens
 
 
 def _capped(build: Callable[[str], dict], long_text: str) -> dict:
-    """``build(long_text)``, with ``long_text`` cut so the whole rendered state fits the model's token limit."""
+    """``build(long_text)``, with ``long_text`` cut so the whole rendered state fits the model's token limit; whole
+    for a model that fits states itself."""
     from docsgpt.core.settings import settings
 
+    if model().fit_states:
+        return build(long_text[: max_state_tokens() * FIT_CHARS_PER_TOKEN])
     ids = tokens.encode(long_text)
     if ids is None:
         return build(long_text[: settings.DECISION_MAX_TEXT_CHARS])
