@@ -426,6 +426,27 @@ class TestEdges:
         monkeypatch.setattr(discover, "regroup_agent", flaky)
         assert discover.run()["grouped"] == 1
 
+    def test_two_runs_grouping_one_agent_at_once_add_its_topics_once(self, db, embedder, monkeypatch):
+        """With no Redis lock, a run whose grouping read is overtaken by another's write adds no copies."""
+        aid = str(_agent(db, topics=TOPICS)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)])
+        _label(db)
+        model = discover.load_model()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        assert discover.embed_new(model, now) == 6
+        real, other = discover.discovery.group, []
+
+        def overtaken(*args, **kwargs):
+            if not other:  # the other run groups and commits after this one read the agent's topics
+                other.append(None)
+                other[0] = discover.regroup_agent(model, aid, now)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(discover.discovery, "group", overtaken)
+        assert discover.regroup_agent(model, aid, now) is None
+        assert other[0]["new"] == 1
+        assert len(_topics(db, aid)) == 1
+
     def test_a_run_holding_no_lock_or_database_does_nothing(self, db, embedder, monkeypatch):
         monkeypatch.setattr(tasks._Lock, "acquire", lambda self: False)
         assert discover.run() == {"skipped": "locked"}

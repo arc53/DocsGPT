@@ -213,7 +213,7 @@ class _Agent:
 
 class _Lock:
     """A Redis lock (``analytics:sweep`` unless another key is given); with no Redis the holder runs unlocked (the
-    sweep's writes are idempotent upserts, as are discovery's)."""
+    sweep's writes are idempotent upserts; discovery locks each agent's grouping in Postgres as well)."""
 
     def __init__(self, ttl: int, key: str = LOCK_KEY):
         from docsgpt.cache import get_redis_instance

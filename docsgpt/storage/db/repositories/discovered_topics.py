@@ -283,6 +283,16 @@ class DiscoveredTopicsRepository:
             out.setdefault(row.agent_id, {})[row.id] = list(row.centroid)
         return out
 
+    def lock_agent(self, agent_id: str) -> None:
+        """Hold the agent's grouping until this transaction ends, so two runs never write it at once.
+
+        A transaction lock, not a session one: behind a transaction-mode pooler a session lock can be taken on
+        one server connection and left held on it.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('discovered_topics:' || :a))"), {"a": agent_id}
+        )
+
     def save_grouping(self, agent_id: str, model: str, groups: Sequence[Dict[str, Any]],
                       now: datetime.datetime, questions: int) -> List[str]:
         """Write one grouping: matched topics updated, new ones added, the agent's topics of another model dropped.
