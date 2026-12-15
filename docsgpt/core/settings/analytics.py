@@ -49,9 +49,9 @@ class AnalyticsSettings(SettingsGroup):
         ge=1,
         le=64,
         description=(
-            "States per decision-model call, about four turns: around 25 s of compute on 4 vCPU, within the "
-            "background deadline at the default share. Never more than DECISION_MAX_BATCH_STATES; below a message's "
-            "states (up to four), a message is split across calls."
+            "States per decision-model call, about four turns: around 60 s of compute on 4 vCPU with "
+            "arc53/arc-decide-0.4b-v0.3, within `DECISION_ANALYTICS_TIMEOUT` at the default share. Never more than "
+            "DECISION_MAX_BATCH_STATES; below a message's states (up to four), a message is split across calls."
         ),
     )
     ANALYTICS_TURN_SETTLE_SECONDS: int = Field(

@@ -3,8 +3,9 @@
 A beat task every ``ANALYTICS_SWEEP_SECONDS`` on its own queue (``ANALYTICS_QUEUE``), kept out of
 ``docsgpt/api/user/tasks.py`` for the reason ``embeddings_tasks.py`` gives: a worker that imports it should not
 import the parsing stack. Nothing runs in the request path. The worker reads rows, builds states and writes labels;
-its model calls go through the decision client with ``Budget.BACKGROUND``, so they reach the decider sidecar, the
-API process's model or the remote endpoint at background priority, and no worker loads a model.
+its model calls go through the decision client in the background lane, each with ``DECISION_ANALYTICS_TIMEOUT``, so
+they reach the decider sidecar, the API process's model or the remote endpoint at background priority, and no worker
+loads a model.
 
 One sweep, under a Redis lock so overlapping beats and several workers are safe. The sweep refreshes the lock as it
 goes, only while it is still its own, and stops (``lock_lost``) once another sweep holds it:
@@ -645,7 +646,7 @@ class Sweep:
         answered = False
         if asked:
             result = decisions.decide_batch([Request(i.state, i.questions) for i in asked], feature=feature,
-                                            budget=Budget.BACKGROUND)
+                                            budget=Budget.background(settings.DECISION_ANALYTICS_TIMEOUT))
             self.stats["calls"] += 1
             self.stats["states"] += len(asked)
             outcome = {id(item): (decision, reason) for item, decision, reason in zip(asked, result, result.reasons)}
@@ -960,7 +961,7 @@ def sweep(budget_seconds: Optional[float] = None, days: Optional[int] = None,
     if model_version is None:
         return {"skipped": "no_model"}
     budget = budget_seconds if budget_seconds is not None else settings.ANALYTICS_SWEEP_BUDGET_SECONDS
-    lock = _Lock(int(budget + settings.DECISION_BACKGROUND_TIMEOUT + 60))
+    lock = _Lock(int(budget + settings.DECISION_ANALYTICS_TIMEOUT + 60))
     if not lock.acquire():
         return {"skipped": "locked"}
     try:

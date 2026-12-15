@@ -1965,6 +1965,7 @@ function WorkflowBuilderInner() {
             conditionTitle,
             cases,
             node.data?.config?.min_confidence,
+            node.data?.config?.fit_threshold,
           ),
         );
       }

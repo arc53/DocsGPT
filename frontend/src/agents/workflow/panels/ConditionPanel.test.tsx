@@ -165,6 +165,31 @@ describe('ConditionPanel', () => {
     expect(description).toBeDefined();
   });
 
+  it('offers Else when no branch fits as an opt-in with a threshold', () => {
+    const { onUpdate } = render(aiNode);
+    expect(container.textContent).toContain(
+      'agents.workflow.builder.elseWhenNoFit',
+    );
+    expect(fieldLabels()).not.toContain('agents.workflow.builder.fitThreshold');
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-slot="switch"]',
+    )!;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    act(() => toggle.click());
+    expect(onUpdate).toHaveBeenCalledWith({
+      config: expect.objectContaining({ else_when_no_fit: true }),
+    });
+
+    render({
+      ...aiNode,
+      data: {
+        ...aiNode.data,
+        config: { ...aiNode.data.config, else_when_no_fit: true },
+      },
+    });
+    expect(fieldLabels()).toContain('agents.workflow.builder.fitThreshold');
+  });
+
   it('adds a branch to an AI decision', () => {
     const { onUpdate } = render(aiNode);
     const add = Array.from(container.querySelectorAll('button')).find((b) =>
