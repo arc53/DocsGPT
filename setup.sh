@@ -254,7 +254,7 @@ configure_vector_store() {
     read -rp "$(echo -e "${DEFAULT_FG}Choose option (1-7, or b): ${NC}")" vs_choice
 
     case "$vs_choice" in
-        1|2|3|4|5|6|7) remove_env_keys VECTOR_STORE ;;
+        1|2|3|4|5|6) remove_env_keys VECTOR_STORE ;;
     esac
     case "$vs_choice" in
         1)
@@ -316,16 +316,19 @@ configure_vector_store() {
             echo -e "${GREEN}Vector store set to MongoDB.${NC}"
             ;;
         7)
-            write_env VECTOR_STORE "oceanbase"
-            local ob_uri uri_hint="" ob_table current_table
-            if [ -n "$(read_env_value OCEANBASE_URI)" ]; then
-                uri_hint=", Enter to keep existing"
+            local ob_uri ob_table current_table
+            local uri_prompt="Enter OceanBase URI (mysql://user:password@host:port/database)"
+            if [[ $(read_env_value OCEANBASE_URI) =~ [^[:space:]] ]]; then
+                read -rp "$(echo -e "${DEFAULT_FG}${uri_prompt} [Enter to keep existing]: ${NC}")" ob_uri || exit 1
+            else
+                ob_uri=$(read_required "$uri_prompt") || exit 1
             fi
-            read -rp "$(echo -e "${DEFAULT_FG}Enter OceanBase URI (mysql://user:password@host:port/database${uri_hint}): ${NC}")" ob_uri
             if [ -n "$ob_uri" ]; then
                 remove_env_keys OCEANBASE_URI
                 write_env OCEANBASE_URI "$ob_uri"
             fi
+            remove_env_keys VECTOR_STORE
+            write_env VECTOR_STORE "oceanbase"
             current_table=$(read_env_value OCEANBASE_TABLE_NAME)
             current_table=${current_table:-docsgpt_oceanbase_chunks}
             read -rp "$(printf '%bOceanBase table name [%s]: %b' "$DEFAULT_FG" "$current_table" "$NC")" ob_table

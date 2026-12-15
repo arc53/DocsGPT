@@ -374,7 +374,7 @@ function Configure-VectorStore {
     Write-Host ""
     $vs_choice = Read-Host "Choose option (1-7, or b)"
 
-    if (@("1", "2", "3", "4", "5", "6", "7") -contains $vs_choice) { Remove-EnvKeys @("VECTOR_STORE") }
+    if (@("1", "2", "3", "4", "5", "6") -contains $vs_choice) { Remove-EnvKeys @("VECTOR_STORE") }
     switch ($vs_choice) {
         "1" {
             Write-EnvValue VECTOR_STORE "pgvector"
@@ -439,16 +439,20 @@ function Configure-VectorStore {
             Write-ColorText "Vector store set to MongoDB." -ForegroundColor "Green"
         }
         "7" {
-            Write-EnvValue VECTOR_STORE "oceanbase"
-            $uriHint = ""
-            if (ConvertFrom-EnvValue (Get-PreviousEnvValue "OCEANBASE_URI")) {
-                $uriHint = ", Enter to keep existing"
+            $uriPrompt = "Enter OceanBase URI (mysql://user:password@host:port/database)"
+            $savedUri = ConvertFrom-EnvValue (Get-PreviousEnvValue "OCEANBASE_URI")
+            if ([string]::IsNullOrWhiteSpace($savedUri)) {
+                $obUri = Read-Required $uriPrompt
+            } else {
+                $obUri = Read-Host "$uriPrompt [Enter to keep existing]"
+                if ($null -eq $obUri) { exit 1 }
             }
-            $obUri = Read-Host "Enter OceanBase URI (mysql://user:password@host:port/database$uriHint)"
-            if ($obUri) {
+            if (-not [string]::IsNullOrWhiteSpace($obUri)) {
                 Remove-EnvKeys @("OCEANBASE_URI")
-                Write-EnvValue OCEANBASE_URI $obUri
+                Write-EnvValue OCEANBASE_URI $obUri.Trim()
             }
+            Remove-EnvKeys @("VECTOR_STORE")
+            Write-EnvValue VECTOR_STORE "oceanbase"
             $currentTable = ConvertFrom-EnvValue (Get-PreviousEnvValue "OCEANBASE_TABLE_NAME")
             if (-not $currentTable) { $currentTable = "docsgpt_oceanbase_chunks" }
             $obTable = Read-Host "OceanBase table name [$currentTable]"
