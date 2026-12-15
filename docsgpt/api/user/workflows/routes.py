@@ -925,7 +925,7 @@ CUSTOM_MODEL_TEAM_ONLY_MESSAGE = (
 
 
 def _ai_decision_errors(title: str, config: Dict, cases: List) -> List[str]:
-    """What is wrong with an AI decision's branch names, confidence floor and retry settings."""
+    """What is wrong with an AI decision's branch names, confidence floor, fit option and retry settings."""
     errors: List[str] = []
     seen: Set[str] = set()
     for case in cases:
@@ -949,6 +949,16 @@ def _ai_decision_errors(title: str, config: Dict, cases: List) -> List[str]:
         or not 0 <= min_confidence <= 1
     ):
         errors.append(f"AI decision '{title}' minimum confidence must be a number from 0 to 1")
+    else_when_no_fit = config.get("else_when_no_fit")
+    if else_when_no_fit is not None and not isinstance(else_when_no_fit, bool):
+        errors.append(f"AI decision '{title}' 'go to Else when no branch fits' must be on or off")
+    fit_threshold = config.get("fit_threshold")
+    if fit_threshold is not None and (
+        isinstance(fit_threshold, bool)
+        or not isinstance(fit_threshold, (int, float))
+        or not 0 <= fit_threshold <= 1
+    ):
+        errors.append(f"AI decision '{title}' fit threshold must be a number from 0 to 1")
     retry_error = retry_config_error(config.get("retry"))
     if retry_error:
         errors.append(f"AI decision '{title}' retry {retry_error}")

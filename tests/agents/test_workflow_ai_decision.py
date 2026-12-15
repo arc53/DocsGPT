@@ -144,14 +144,33 @@ def test_a_model_with_fits_is_asked_about_the_branches_alone():
     assert set(output["probabilities"]) == {"Billing", "Support"}
 
 
-def test_else_runs_when_no_branch_fits_however_sure_the_pick():
+def test_by_default_a_low_fit_still_takes_the_top_branch():
     fake = FakeDecider({"branch": _fits_answer({"Billing": 0.9, "Support": 0.1}, {"Billing": 0.3, "Support": 0.05})},
                        model=V03)
 
     engine = _decide(_decision_config(min_confidence=0.5), fake)
 
-    assert engine._get_next_node_id("decide") == "fallback"
-    assert engine.state["node_decide_output"]["branch"] is None
+    assert engine._get_next_node_id("decide") == "billing"
+    assert engine.state["node_decide_output"]["fits"] == {"Billing": 0.3, "Support": 0.05}
+
+
+@pytest.mark.parametrize(("threshold", "taken"), [(None, "fallback"), (0.5, "fallback"), (0.25, "billing")])
+def test_the_opt_in_takes_else_when_the_chosen_branch_does_not_fit(threshold, taken):
+    fake = FakeDecider({"branch": _fits_answer({"Billing": 0.9, "Support": 0.1}, {"Billing": 0.3, "Support": 0.05})},
+                       model=V03)
+
+    engine = _decide(_decision_config(else_when_no_fit=True, fit_threshold=threshold), fake)
+
+    assert engine._get_next_node_id("decide") == taken
+    assert engine.state["node_decide_output"]["fits"]["Billing"] == 0.3
+
+
+def test_the_opt_in_has_no_effect_without_fits():
+    fake = FakeDecider({"branch": {"Billing": 0.8, "Support": 0.1, "other": 0.1}})
+
+    engine = _decide(_decision_config(else_when_no_fit=True, fit_threshold=0.99), fake)
+
+    assert engine._get_next_node_id("decide") == "billing"
 
 
 def test_a_fitting_branch_still_needs_the_minimum_confidence():
@@ -323,12 +342,14 @@ def test_validation_rejects_reserved_and_duplicate_names():
 
 def test_validation_limits_branches_and_confidence():
     cases = [{"name": f"b{i}", "sourceHandle": f"case_{i}"} for i in range(16)]
-    nodes, edges = _decision_graph(cases, min_confidence=1.5)
+    nodes, edges = _decision_graph(cases, min_confidence=1.5, else_when_no_fit="yes", fit_threshold=-0.1)
 
     errors = validate_workflow_structure(nodes, edges)
 
     assert "AI decision 'Route' can have at most 15 branches" in errors
     assert "AI decision 'Route' minimum confidence must be a number from 0 to 1" in errors
+    assert "AI decision 'Route' 'go to Else when no branch fits' must be on or off" in errors
+    assert "AI decision 'Route' fit threshold must be a number from 0 to 1" in errors
 
 
 def test_min_confidence_binds_only_an_ai_decision():
@@ -336,6 +357,14 @@ def test_min_confidence_binds_only_an_ai_decision():
     assert ConditionNodeConfig(mode="ai", min_confidence=None).min_confidence == 0.0
     with pytest.raises(ValueError, match="min_confidence"):
         ConditionNodeConfig(mode="ai", min_confidence=2)
+
+
+def test_the_fit_option_is_off_at_one_half_by_default():
+    config = ConditionNodeConfig(mode="ai", else_when_no_fit=None, fit_threshold=None)
+    assert (config.else_when_no_fit, config.fit_threshold) == (False, 0.5)
+    assert ConditionNodeConfig(mode="simple", fit_threshold=3).fit_threshold == 3
+    with pytest.raises(ValueError, match="fit_threshold"):
+        ConditionNodeConfig(mode="ai", fit_threshold=1.5)
 
 
 @pytest.mark.parametrize(

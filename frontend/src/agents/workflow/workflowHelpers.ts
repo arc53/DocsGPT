@@ -244,13 +244,15 @@ export function branchKey(name: string): string {
 }
 
 /**
- * What is wrong with an AI decision's branch names and confidence floor.
+ * What is wrong with an AI decision's branch names, confidence floor and fit
+ * threshold.
  *
  * Args:
  *   t: The i18next translate function.
  *   title: The node's title.
  *   cases: The node's branches.
  *   minConfidence: The node's `min_confidence`, if set.
+ *   fitThreshold: The node's `fit_threshold`, if set.
  *
  * Returns:
  *   The translated errors; empty when there are none.
@@ -260,6 +262,7 @@ export function aiDecisionErrors(
   title: string,
   cases: ConditionCase[],
   minConfidence?: unknown,
+  fitThreshold?: unknown,
 ): string[] {
   const errors: string[] = [];
   const seen = new Set<string>();
@@ -303,6 +306,19 @@ export function aiDecisionErrors(
   ) {
     errors.push(
       t('agents.workflow.validation.aiMinConfidence', {
+        ...NO_ESCAPE,
+        name: title,
+      }),
+    );
+  }
+  if (
+    fitThreshold !== undefined &&
+    fitThreshold !== null &&
+    (typeof fitThreshold !== 'number' ||
+      !(fitThreshold >= 0 && fitThreshold <= 1))
+  ) {
+    errors.push(
+      t('agents.workflow.validation.aiFitThreshold', {
         ...NO_ESCAPE,
         name: title,
       }),

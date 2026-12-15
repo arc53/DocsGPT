@@ -219,6 +219,10 @@ class ConditionNodeConfig(BaseModel):
     instructions: str = ""
     # Below this probability the top branch is not trusted and ``else`` is taken.
     min_confidence: float = 0.0
+    # Opt-in, for a model that gives each branch its own ``fits``: ``else`` is taken when the chosen branch's
+    # ``fits`` is under ``fit_threshold``. No effect with a model that gives none.
+    else_when_no_fit: bool = False
+    fit_threshold: float = 0.5
     output_variable: Optional[str] = None
 
     @field_validator("min_confidence", mode="before")
@@ -227,11 +231,25 @@ class ConditionNodeConfig(BaseModel):
         """Read a saved ``null`` as 0, the threshold off."""
         return 0.0 if value is None else value
 
+    @field_validator("else_when_no_fit", mode="before")
+    @classmethod
+    def _null_is_off(cls, value: Any) -> Any:
+        """Read a saved ``null`` as off."""
+        return False if value is None else value
+
+    @field_validator("fit_threshold", mode="before")
+    @classmethod
+    def _null_fit_threshold_is_the_default(cls, value: Any) -> Any:
+        """Read a saved ``null`` as 0.5, where a branch's ``fits`` is even odds."""
+        return 0.5 if value is None else value
+
     @model_validator(mode="after")
     def _confidence_in_range_for_ai(self) -> "ConditionNodeConfig":
-        """Hold ``min_confidence`` to 0..1 in ``ai`` mode only; rule modes ignore a leftover value."""
+        """Hold ``min_confidence`` and ``fit_threshold`` to 0..1 in ``ai`` mode only; rule modes ignore leftovers."""
         if self.mode == "ai" and not 0.0 <= self.min_confidence <= 1.0:
             raise ValueError("min_confidence must be a number from 0 to 1")
+        if self.mode == "ai" and not 0.0 <= self.fit_threshold <= 1.0:
+            raise ValueError("fit_threshold must be a number from 0 to 1")
         return self
 
 

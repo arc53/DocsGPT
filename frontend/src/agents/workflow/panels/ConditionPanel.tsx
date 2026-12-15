@@ -15,6 +15,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { SectionHeader } from '@/components/ui/section-header';
+import { SettingRow, SettingRows } from '@/components/ui/setting-row';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 
@@ -399,6 +401,48 @@ export default function ConditionPanel({
               placeholder="0"
             />
           </FormField>
+          <SettingRows>
+            <SettingRow
+              label={t('agents.workflow.builder.elseWhenNoFit')}
+              description={t(
+                'agents.workflow.builder.elseWhenNoFitDescription',
+              )}
+              alignStart
+              after={
+                config.else_when_no_fit ? (
+                  <FormField
+                    label={t('agents.workflow.builder.fitThreshold')}
+                    labelSurface="background"
+                    hint={t('agents.workflow.builder.fitThresholdHint')}
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={config.fit_threshold ?? ''}
+                      onChange={(e) =>
+                        updateConfig({
+                          fit_threshold:
+                            e.target.value === ''
+                              ? undefined
+                              : Number(e.target.value),
+                        })
+                      }
+                      placeholder="0.5"
+                    />
+                  </FormField>
+                ) : undefined
+              }
+            >
+              <Switch
+                checked={config.else_when_no_fit ?? false}
+                onCheckedChange={(checked) =>
+                  updateConfig({ else_when_no_fit: checked })
+                }
+              />
+            </SettingRow>
+          </SettingRows>
           <NodeRetryControl
             key={node.id}
             value={config.retry}

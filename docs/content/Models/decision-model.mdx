@@ -90,7 +90,7 @@ The sweep reads the stored conversation, the same text Logs shows, and its label
 
 ### Workflow AI decisions
 
-A workflow's [AI decision](/Agents/nodes#ai-decision) node asks the model which branch its input belongs on, and takes Else when no branch fits (every branch's `fits` under 0.5). The node is its own opt-in, so it has no switch: a workflow that has one uses the model whenever it runs, and saving such a workflow starts loading the model. The node waits up to 30 seconds for an answer, the first load included, and fails rather than guess when none comes. Its calls count under the feature `workflow_decision`. With `DECISION_MODE=none` the node fails with a message saying the model is off.
+A workflow's [AI decision](/Agents/nodes#ai-decision) node asks the model which branch its input belongs on, and takes the most likely one; Else runs below its minimum confidence and, if the node opts in, when the chosen branch's `fits` is under its threshold. The node is its own opt-in, so it has no switch: a workflow that has one uses the model whenever it runs, and saving such a workflow starts loading the model. The node waits up to 30 seconds for an answer, the first load included, and fails rather than guess when none comes. Its calls count under the feature `workflow_decision`. With `DECISION_MODE=none` the node fails with a message saying the model is off.
 
 ## Offline and air-gapped installs
 

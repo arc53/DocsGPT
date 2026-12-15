@@ -2225,17 +2225,17 @@ class WorkflowEngine:
 
         A model that reads each option on its own pass (v0.3) gives every branch its own probability of fitting
         (``fits``), so it is asked about the branches alone: a built-in ``other`` would be judged without seeing
-        the branches it stands against, and fit almost any input. Else then runs when no branch fits. A model
-        without ``fits`` (v0.2, v0.1), and a node with a single branch, still get ``other``.
+        the branches it stands against, and fit almost any input. A model without ``fits`` (v0.2, v0.1), and a
+        node with a single branch, still get ``other``.
 
         Returns:
-            The chosen branch's handle, or ``else`` when no branch fits (the model picks ``other``, or the chosen
-            branch's ``fits`` is under 0.5) or the model is less sure than ``min_confidence``, which is compared
-            with the chosen branch's calibrated probability.
+            The chosen branch's handle, or ``else`` when the model picks ``other``, is less sure than
+            ``min_confidence`` (compared with the chosen branch's calibrated probability), or, with the node's
+            ``else_when_no_fit`` on and a model that gives ``fits``, when the chosen branch's ``fits`` is under
+            ``fit_threshold``.
         """
         from docsgpt import decisions
         from docsgpt.decisions.features import WORKFLOW_DECISION
-        from docsgpt.decisions.readout import FIT_THRESHOLD
 
         handles: Dict[str, str] = {}
         criteria: Dict[str, str] = {}
@@ -2290,7 +2290,7 @@ class WorkflowEngine:
 
         chosen, confidence = decision.top("branch")
         fits = decision.fits("branch")
-        fitting = fits is None or fits.get(chosen, 0.0) >= FIT_THRESHOLD
+        fitting = not (config.else_when_no_fit and fits is not None) or fits.get(chosen, 0.0) >= config.fit_threshold
         taken = chosen if chosen in handles and fitting and confidence >= config.min_confidence else None
         output: Dict[str, Any] = {
             "branch": taken,
