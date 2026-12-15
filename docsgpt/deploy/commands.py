@@ -1496,8 +1496,8 @@ def _check_decisions(env: Mapping[str, str], docker: bool) -> Check:
 
     Relevance in retrieval (``DECISION_RELEVANCE_ENABLED``) is the ``rag_rerank`` feature and injection scanning
     (``DECISION_INJECTION_ENABLED``) is ``injection_input``; a server's measured speed adds each feature's predicted
-    call against its budget (for ``rag_rerank``, DECISION_RELEVANCE_TIMEOUT; for ``injection_input``, the default
-    guardrail stage deadline).
+    call against its budget (for ``rag_rerank``, DECISION_RELEVANCE_CPU_TIMEOUT on a CPU server and
+    DECISION_RELEVANCE_TIMEOUT elsewhere; for ``injection_input``, the default guardrail stage deadline).
 
     Decisions fail open, so this is never a failure: a feature that is on with no model behind it is a warning.
 
@@ -1537,8 +1537,9 @@ def _check_decisions(env: Mapping[str, str], docker: bool) -> Check:
     verdicts = []
     # A server timed on the ONNX plan runs on a CPU, where relevance scores best-window passages.
     runtime = "onnx" if profile is not None and profile.plan == "onnx" else None
-    for name, (mode, budget, spec) in registered.items():
+    for name, (mode, _, spec) in registered.items():
         if mode != "off" and profile is not None:
+            budget = features.budget(spec, settings, runtime)
             predicted = profile.predict_s(features.shape_of(spec, settings, runtime))
             if mode == "auto":
                 mode = f"auto, {'on' if predicted <= budget else 'off'}"

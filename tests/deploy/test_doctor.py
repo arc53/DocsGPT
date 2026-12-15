@@ -1384,9 +1384,9 @@ class TestDoctorDecisions:
 
     def test_downloaded_files_are_named(self, tmp_path):
         from docsgpt.decisions import files
-        from docsgpt.decisions.models import V02
+        from docsgpt.decisions.models import V03
 
-        folder = tmp_path / V02.id / V02.revision / "onnx"
+        folder = tmp_path / V03.id / V03.revision / "onnx"
         folder.mkdir(parents=True)
         for name in files.ONNX_FILES:
             (folder / name).write_bytes(b"x")
@@ -1456,8 +1456,8 @@ class TestDoctorDecisions:
         assert str(request.url) == "http://127.0.0.1:7095/v1/models"
         assert request.headers["authorization"] == "Bearer k"
 
-    @pytest.mark.parametrize("plan, tokens", [("onnx", 320), ("torch", 1220)])
-    def test_relevance_on_shows_its_call_against_the_timeout(self, server, monkeypatch, plan, tokens):
+    @pytest.mark.parametrize("plan, tokens, timeout", [("onnx", 320, "30s"), ("torch", 1220, "2s")])
+    def test_relevance_on_shows_its_call_against_the_timeout(self, server, monkeypatch, plan, tokens, timeout):
         from docsgpt.decisions.latency import SpeedProfile
 
         _, reply = server
@@ -1475,8 +1475,8 @@ class TestDoctorDecisions:
         monkeypatch.setattr(SpeedProfile, "predict_s", predict)
         env = {"DECISION_BASE_URL": "http://127.0.0.1:7095", "DECISION_KEY": "k", "DECISION_RELEVANCE_ENABLED": "true"}
         check = commands._check_decisions(env, docker=False)
-        assert re.search(r"rag_rerank on at \d+\.\d\ds of 2s", check.detail)
-        # A CPU (ONNX) server scores best-window passages; a GPU one whole chunks.
+        assert re.search(rf"rag_rerank on at \d+\.\d\ds of {timeout}", check.detail)
+        # A CPU (ONNX) server scores best-window passages against the CPU deadline; a GPU one whole chunks.
         (shape,) = shapes
         assert shape.states == 20 and shape.state_tokens == tokens
 

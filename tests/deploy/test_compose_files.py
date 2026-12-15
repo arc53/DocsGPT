@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
-from docsgpt.decisions.models import V01
+from docsgpt.decisions.models import V03
 
 DEPLOYMENT = Path(__file__).resolve().parents[2] / "deployment"
 STACKS = ("docker-compose.yaml", "docker-compose-hub.yaml", "docker-compose-standalone.yaml")
@@ -96,13 +96,13 @@ class TestDev:
 
 @pytest.mark.unit
 class TestVllmOverlay:
-    def test_stock_vllm_serves_v01_at_its_pin(self):
+    def test_stock_vllm_serves_v03_at_its_pin(self):
         service = _load(OVERLAY)["services"]["decider-vllm"]
         image = service["image"]
         assert image.startswith("vllm/vllm-openai:v") and not image.endswith(":latest")
         args = service["command"]
-        assert args[0] == V01.id
-        assert args[args.index("--revision") + 1] == V01.revision
+        assert args[0] == V03.id
+        assert args[args.index("--revision") + 1] == V03.revision
         assert args[args.index("--logprobs-mode") + 1] == "processed_logprobs"
         assert args[args.index("--max-logprobs") + 1] == "16"
         assert args[args.index("--gpu-memory-utilization") + 1] == "${DECISION_VLLM_GPU_SHARE:-0.2}"

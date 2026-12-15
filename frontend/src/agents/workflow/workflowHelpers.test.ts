@@ -83,6 +83,14 @@ describe('aiDecisionErrors', () => {
     ]);
   });
 
+  it('checks the fit threshold from 0 to 1', () => {
+    const two = [branch('Billing', 0), branch('Support', 1)];
+    expect(aiDecisionErrors(t, 'Route', two, undefined, 0.5)).toEqual([]);
+    expect(aiDecisionErrors(t, 'Route', two, undefined, 1.2)).toEqual([
+      'agents.workflow.validation.aiFitThreshold',
+    ]);
+  });
+
   it('folds case like the server: ẞ/ß and ΟΔΟΣ/οδοσ repeat, ı/i and Straße/STRASSE do not', () => {
     const dup = ['agents.workflow.validation.aiDuplicateName'];
     expect(
