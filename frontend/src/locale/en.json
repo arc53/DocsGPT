@@ -4435,6 +4435,7 @@
       "switchToAsk": "Switch to Ask"
     },
     "general": {
+      "conversations": "Conversations",
       "dark": "Dark",
       "deleteAllInWorkspace": "Permanently deletes every chat you started in {{name}}. This can't be undone.",
       "deleteAllLabel": "Delete all conversations",

@@ -4366,6 +4366,7 @@
       "switchToAsk": "切换到“询问”"
     },
     "general": {
+      "conversations": "对话",
       "dark": "暗色",
       "deleteAllInWorkspace": "永久删除您在 {{name}} 中开始的所有聊天。此操作无法撤销。",
       "deleteAllLabel": "删除所有对话",

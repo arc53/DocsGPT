@@ -4370,6 +4370,7 @@
       "switchToAsk": "切換到「詢問」"
     },
     "general": {
+      "conversations": "對話",
       "dark": "深色",
       "deleteAllInWorkspace": "永久刪除您在 {{name}} 中開始的所有聊天。此操作無法復原。",
       "deleteAllLabel": "刪除所有對話",

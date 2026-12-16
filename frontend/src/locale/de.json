@@ -4414,6 +4414,7 @@
       "switchToAsk": "Zu „Nachfragen“ wechseln"
     },
     "general": {
+      "conversations": "Unterhaltungen",
       "dark": "Dunkel",
       "deleteAllInWorkspace": "Löscht dauerhaft alle Chats, die Sie in {{name}} begonnen haben. Dies kann nicht rückgängig gemacht werden.",
       "deleteAllLabel": "Alle Konversationen löschen",
