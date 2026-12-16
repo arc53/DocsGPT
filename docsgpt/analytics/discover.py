@@ -43,7 +43,7 @@ from sqlalchemy import Connection
 from docsgpt.analytics import discovery, schema, topics
 from docsgpt.analytics.config import TOPIC_DESCRIPTION_UNITS, TOPIC_NAME_CHARS, AnalyticsConfig
 from docsgpt.core.settings import settings
-from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+from docsgpt.storage.db.repositories.discovered_topics import EMBED_CHARS, DiscoveredTopicsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 
 logger = logging.getLogger(__name__)
@@ -51,9 +51,8 @@ logger = logging.getLogger(__name__)
 LOCK_KEY = "analytics:discovery"
 #: Seconds the lock lives between refreshes; a run refreshes it between batches and agents.
 LOCK_TTL = 900
-#: Questions embedded per model call, and the characters of each.
+#: Questions embedded per model call.
 EMBED_CHUNK = 32
-EMBED_CHARS = 1000
 #: Naming: tries per topic, topics per model call, example questions per topic and their length.
 NAME_ATTEMPTS = 3
 NAME_TOPICS_PER_CALL = 8

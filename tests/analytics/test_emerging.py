@@ -183,7 +183,7 @@ class TestDiscovered:
                 cid, mid = _message(conn, aid, prompt, when=_weeks_ago(week))
                 repo.add_questions(MODEL, [{"message_id": mid, "conversation_id": cid, "agent_id": aid,
                                             "occurred_at": _weeks_ago(week), "embedding": [1.0, 0.0],
-                                            "topic_id": tid, "similarity": 0.9}])
+                                            "topic_id": tid, "similarity": 0.9, "prompt": prompt}])
                 if answered is not None:
                     _label(conn, aid, cid, mid, "answer_status", answered, _weeks_ago(week))
 

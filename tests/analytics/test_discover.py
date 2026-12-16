@@ -283,6 +283,48 @@ class TestNaming:
         assert len(names) == 1
         assert [t["name"] for t in emerging.discovered(db, agent, now)["topics"]] == ["About install"]
 
+    @pytest.mark.parametrize("unchanged", [9, 10])
+    def test_rewritten_questions_neither_count_nor_appear_as_examples_before_regrouping(
+        self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch, unchanged: int
+    ) -> None:
+        """An in-place edit leaves a stale embedding until the next discovery run."""
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MIN_CONVERSATIONS", 10)
+        agent = _agent(db)
+        _ask(db, str(agent["id"]), ["install"] * (unchanged + 1))
+        _label(db)
+        with monkeypatch.context() as deferred:
+            deferred.setattr(discover, "ask_names", lambda *args: None)
+            assert discover.run()["grouped"] == 1
+        db.execute(text("UPDATE conversation_messages SET prompt = 'rewritten question' WHERE id = "
+                        "(SELECT message_id FROM discovered_questions LIMIT 1)"))
+
+        named = discover.name_new("fake-model")
+        visible = emerging.discovered(db, agent, datetime.datetime.now(datetime.timezone.utc))["topics"]
+        if unchanged < 10:
+            assert named == 0 and names == [] and visible == []
+            assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 0)
+        else:
+            assert named == 1
+            (messages,) = names
+            assert "rewritten question" not in messages[1]["content"]
+            (topic,) = visible
+            assert topic["examples"] == ["install"]
+
+    def test_examples_do_not_reach_past_the_embedded_text(
+        self, db: Connection, embedder: FakeEmbedder, names: list
+    ) -> None:
+        """Trimming leading spaces must not expose a suffix outside the embedded prefix."""
+        agent = _agent(db)
+        prompt = "install".rjust(discover.EMBED_CHARS) + " outside the embedding"
+        _ask(db, str(agent["id"]), [prompt] * 10)
+        _label(db)
+
+        assert discover.run()["named"] == 1
+        (messages,) = names
+        assert "outside the embedding" not in messages[1]["content"]
+        (topic,) = emerging.discovered(db, agent, datetime.datetime.now(datetime.timezone.utc))["topics"]
+        assert topic["examples"] == ["install"]
+
     def test_mixed_batch_counts_conversations_before_deduplicating_examples(
         self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch
     ) -> None:

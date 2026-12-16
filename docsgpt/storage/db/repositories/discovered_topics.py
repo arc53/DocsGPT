@@ -26,6 +26,8 @@ NOT_A_QUESTION_P = 0.5
 NOT_A_QUESTION_REACTIONS = (*CONTINUATIONS, "thanks or confirmation")
 #: ``answer_status`` options that count a turn as not (fully) answered.
 NOT_ANSWERED = ("partially answered", "declined, no information", "asked a clarifying question")
+#: The prefix stored as a hash and used as the input to discovery embeddings.
+EMBED_CHARS = 1000
 #: Characters of a question read for an example or a name.
 EXAMPLE_CHARS = 300
 _WEEK_SECONDS = 7 * 24 * 3600
@@ -422,7 +424,8 @@ class DiscoveredTopicsRepository:
         """Read examples only for topics that still meet the privacy threshold.
 
         Count distinct conversations in the same snapshot as the examples, before deduplicating questions.
-        The last grouping's count misses both deletions and new arrivals.
+        A question rewritten in place no longer belongs to its old group. Check the embedded prefix
+        before trimming it, so examples never include text outside that prefix.
 
         Returns:
             ``{topic_id: [question]}``, distinct questions closest to the centre first.
@@ -433,26 +436,32 @@ class DiscoveredTopicsRepository:
         result = self._conn.execute(
             text(
                 """
+                WITH live AS (
+                    SELECT d.topic_id, d.message_id, d.conversation_id, d.similarity,
+                           btrim(LEFT(m.prompt, :embed_chars)) AS prompt
+                    FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id
+                    WHERE d.topic_id = ANY(CAST(:ids AS uuid[]))
+                      AND d.prompt_hash = md5(LEFT(m.prompt, :embed_chars))
+                ), eligible AS (
+                    SELECT topic_id FROM live
+                    GROUP BY topic_id HAVING COUNT(DISTINCT conversation_id) >= :minimum
+                )
                 SELECT topic_id, prompt FROM (
                     SELECT CAST(x.topic_id AS text) AS topic_id, x.prompt,
                            ROW_NUMBER() OVER (PARTITION BY x.topic_id ORDER BY x.similarity DESC, x.message_id) AS n
                     FROM (
-                        SELECT DISTINCT ON (d.topic_id, lower(btrim(m.prompt)))
-                               d.topic_id, d.message_id, d.similarity, LEFT(btrim(m.prompt), :chars) AS prompt
-                        FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id
-                        WHERE d.topic_id IN (
-                            SELECT topic_id FROM discovered_questions
-                            WHERE topic_id = ANY(CAST(:ids AS uuid[]))
-                            GROUP BY topic_id HAVING COUNT(DISTINCT conversation_id) >= :minimum
-                        )
-                        ORDER BY d.topic_id, lower(btrim(m.prompt)), d.similarity DESC
+                        SELECT DISTINCT ON (topic_id, lower(prompt))
+                               topic_id, message_id, similarity, LEFT(prompt, :chars) AS prompt
+                        FROM live JOIN eligible USING (topic_id)
+                        ORDER BY topic_id, lower(prompt), similarity DESC, message_id
                     ) x
                 ) ranked
                 WHERE n <= :per
                 ORDER BY topic_id, n
                 """
             ),
-            {"ids": ids, "per": int(per_topic), "chars": int(chars), "minimum": int(min_conversations)},
+            {"ids": ids, "per": int(per_topic), "chars": int(chars), "minimum": int(min_conversations),
+             "embed_chars": EMBED_CHARS},
         )
         out: Dict[str, List[str]] = {}
         for row in result.fetchall():
