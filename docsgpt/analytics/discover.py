@@ -388,8 +388,7 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
         Topics named.
     """
     with db_readonly() as conn:
-        pending = DiscoveredTopicsRepository(conn).unnamed(
-            model_name, settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS, NAME_ATTEMPTS)
+        pending = DiscoveredTopicsRepository(conn).unnamed(model_name, NAME_ATTEMPTS)
     named = 0
     for agent_id, rows in groupby(pending, key=lambda r: r["agent_id"]):
         rows = list(rows)
@@ -399,11 +398,14 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
             batch = rows[start:start + NAME_TOPICS_PER_CALL]
             ids = [r["id"] for r in batch]
             with db_readonly() as conn:
-                examples = DiscoveredTopicsRepository(conn).examples(ids, NAME_EXAMPLES, NAME_EXAMPLE_CHARS)
+                examples = DiscoveredTopicsRepository(conn).examples(
+                    ids, NAME_EXAMPLES, NAME_EXAMPLE_CHARS,
+                    min_conversations=settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS,
+                )
+                if not examples:
+                    continue
                 taken = _taken_names(conn, agent_id, model_name)
             keys = {f"g{i + 1}": topic_id for i, topic_id in enumerate(ids) if examples.get(topic_id)}
-            if not keys:
-                continue
             messages = naming_messages(batch[0]["agent_name"] or "", taken,
                                        {key: examples[tid] for key, tid in keys.items()})
             try:

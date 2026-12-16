@@ -393,8 +393,10 @@ class DiscoveredTopicsRepository:
 
     # ---- naming ------------------------------------------------------------------------------------------------
 
-    def unnamed(self, model: str, min_conversations: int, max_attempts: int) -> List[dict]:
+    def unnamed(self, model: str, max_attempts: int) -> List[dict]:
         """Topics waiting for a name, of agents with analytics on, with the agent's owner and name, oldest agent first.
+
+        The privacy threshold is checked when reading the examples, since conversations can change between batches.
 
         Returns:
             ``id``, ``agent_id``, ``owner`` (the agent's ``user_id``) and ``agent_name``.
@@ -405,18 +407,26 @@ class DiscoveredTopicsRepository:
                 SELECT CAST(t.id AS text) AS id, CAST(t.agent_id AS text) AS agent_id, a.user_id AS owner,
                        a.name AS agent_name
                 FROM discovered_topics t JOIN agents a ON a.id = t.agent_id
-                WHERE t.model = :model AND t.name IS NULL AND t.conversations >= :min
-                  AND t.name_attempts < :attempts
+                WHERE t.model = :model AND t.name IS NULL AND t.name_attempts < :attempts
                   AND COALESCE(a.config->'analytics'->>'enabled', 'true') <> 'false'
                 ORDER BY a.created_at, t.agent_id, t.questions DESC, t.id
                 """
             ),
-            {"model": model, "min": int(min_conversations), "attempts": int(max_attempts)},
+            {"model": model, "attempts": int(max_attempts)},
         )
         return [dict(row._mapping) for row in result.fetchall()]
 
-    def examples(self, topic_ids: Iterable[str], per_topic: int, chars: int = EXAMPLE_CHARS) -> Dict[str, List[str]]:
-        """The questions closest to each topic's centre, distinct, closest first: ``{topic_id: [question]}``."""
+    def examples(
+        self, topic_ids: Iterable[str], per_topic: int, chars: int = EXAMPLE_CHARS, *, min_conversations: int
+    ) -> Dict[str, List[str]]:
+        """Read examples only for topics that still meet the privacy threshold.
+
+        Count distinct conversations in the same snapshot as the examples, before deduplicating questions.
+        The last grouping's count misses both deletions and new arrivals.
+
+        Returns:
+            ``{topic_id: [question]}``, distinct questions closest to the centre first.
+        """
         ids = list(dict.fromkeys(topic_ids))
         if not ids:
             return {}
@@ -430,7 +440,11 @@ class DiscoveredTopicsRepository:
                         SELECT DISTINCT ON (d.topic_id, lower(btrim(m.prompt)))
                                d.topic_id, d.message_id, d.similarity, LEFT(btrim(m.prompt), :chars) AS prompt
                         FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id
-                        WHERE d.topic_id = ANY(CAST(:ids AS uuid[]))
+                        WHERE d.topic_id IN (
+                            SELECT topic_id FROM discovered_questions
+                            WHERE topic_id = ANY(CAST(:ids AS uuid[]))
+                            GROUP BY topic_id HAVING COUNT(DISTINCT conversation_id) >= :minimum
+                        )
                         ORDER BY d.topic_id, lower(btrim(m.prompt)), d.similarity DESC
                     ) x
                 ) ranked
@@ -438,7 +452,7 @@ class DiscoveredTopicsRepository:
                 ORDER BY topic_id, n
                 """
             ),
-            {"ids": ids, "per": int(per_topic), "chars": int(chars)},
+            {"ids": ids, "per": int(per_topic), "chars": int(chars), "minimum": int(min_conversations)},
         )
         out: Dict[str, List[str]] = {}
         for row in result.fetchall():
@@ -550,24 +564,6 @@ class DiscoveredTopicsRepository:
             params,
         ).scalar()
         return {"topics": topics, "total": total, "unassigned": unassigned, "oldest": oldest}
-
-    def live_conversations(self, agent_id: str, model: str) -> Dict[str, int]:
-        """Distinct conversations each of the agent's topics still has questions from: ``{topic_id: n}``.
-
-        The stored ``conversations`` is as of the last grouping; conversations deleted since leave this count.
-        """
-        result = self._conn.execute(
-            text(
-                """
-                SELECT CAST(topic_id AS text) AS topic_id, COUNT(DISTINCT conversation_id) AS n
-                FROM discovered_questions
-                WHERE agent_id = CAST(:a AS uuid) AND model = :model AND topic_id IS NOT NULL
-                GROUP BY topic_id
-                """
-            ),
-            {"a": agent_id, "model": model},
-        )
-        return {row.topic_id: int(row.n) for row in result.fetchall()}
 
     def not_answered(self, agent_id: str, model: str, since: datetime.datetime,
                      schema_hash: str) -> Dict[str, Dict[str, float]]:

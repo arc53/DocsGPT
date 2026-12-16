@@ -143,21 +143,21 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
     out["weeks"] = available
     out["week"] = {"questions": counts["total"][0], "unassigned": counts["unassigned"][0]}
     out["grouped_at"] = repo.grouped_at(agent_id, model)
-    # The floor reads the conversations each topic still has questions from: deleting conversations takes a topic
-    # under it, whatever its last grouping counted.
-    live = repo.live_conversations(agent_id, model)
-    rows = [t for t in repo.topics(agent_id, model)
-            if live.get(t["id"], 0) >= settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS
-            and any(counts["topics"].get(t["id"], []))]
-    if not rows:
+    rows = [t for t in repo.topics(agent_id, model) if t["id"] in counts["topics"]]
+    # Only topics meeting the same live conversation threshold as naming have examples.
+    examples = repo.examples(
+        [t["id"] for t in rows], EXAMPLES, min_conversations=settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS
+    )
+    if not examples:
         return out
     since = now - datetime.timedelta(days=settings.ANALYTICS_DISCOVERY_WINDOW_DAYS)
     answered = repo.not_answered(agent_id, model, since, schema.SCHEMA_HASH)
-    examples = repo.examples([t["id"] for t in rows], EXAMPLES)
     # A promotion counts while the owner keeps the topic it made; once they remove it, the topic can be added again.
     owned = owner_topic_ids(agent)
     topics = []
     for t in rows:
+        if t["id"] not in examples:
+            continue
         figures = _trend([float(c) for c in counts["topics"][t["id"]]], available)
         labelled = answered.get(t["id"], {"expected": 0.0, "labelled": 0})
         new = t["first_seen"] is not None and t["first_seen"] >= now - WEEK
@@ -165,7 +165,7 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
             "id": t["id"],
             "name": t["name"],
             "description": t["description"] or "",
-            "examples": examples.get(t["id"], []),
+            "examples": examples[t["id"]],
             "status": NEW if new else figures["trend"],
             "questions": int(figures["questions"]),
             "history": [int(c) for c in figures["history"]],

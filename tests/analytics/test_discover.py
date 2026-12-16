@@ -9,9 +9,9 @@ import zlib
 
 import numpy as np
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
-from docsgpt.analytics import discover, tasks
+from docsgpt.analytics import discover, emerging, tasks
 from docsgpt.core.settings import settings
 from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
@@ -205,6 +205,63 @@ class TestRun:
 
 
 class TestNaming:
+    def test_deferred_naming_waits_for_ten_live_conversations_again(
+        self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Deleting conversations before retry hides the group and keeps its naming attempts intact."""
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MIN_CONVERSATIONS", 10)
+        agent = _agent(db)
+        aid = str(agent["id"])
+        _ask(db, aid, [f"install {i}" for i in range(10)])
+        _label(db)
+        with monkeypatch.context() as deferred:
+            deferred.setattr(discover, "ask_names", lambda *args: None)
+            assert discover.run() == {"embedded": 10, "grouped": 1, "named": 0}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        assert len(emerging.discovered(db, agent, now)["topics"]) == 1
+
+        db.execute(text("DELETE FROM conversations WHERE id IN "
+                        "(SELECT conversation_id FROM discovered_questions LIMIT 9)"))
+        assert emerging.discovered(db, agent, now)["topics"] == []
+        assert discover.name_new("fake-model") == 0
+        assert names == []
+        assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 0)
+
+        _ask(db, aid, ["install again"] * 9)
+        _label(db)
+        assert discover.run() == {"embedded": 9, "grouped": 0, "named": 1}
+        assert len(names) == 1
+        assert [t["name"] for t in emerging.discovered(db, agent, now)["topics"]] == ["About install"]
+
+    def test_mixed_batch_counts_conversations_before_deduplicating_examples(
+        self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Repeated questions in ten chats qualify, but ten questions from nine chats do not."""
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MIN_CONVERSATIONS", 10)
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, ["invoice"] * 10 + [f"install {i}" for i in range(10)])
+        _label(db)
+        with monkeypatch.context() as deferred:
+            deferred.setattr(discover, "ask_names", lambda *args: None)
+            assert discover.run()["named"] == 0
+        db.execute(text("DELETE FROM conversations WHERE id IN "
+                        "(SELECT conversation_id FROM conversation_messages WHERE prompt = 'install 0')"))
+        cid, tid = db.execute(text(
+            "SELECT d.conversation_id, d.topic_id FROM discovered_questions d "
+            "JOIN conversation_messages m ON m.id = d.message_id WHERE m.prompt = 'install 1'"
+        )).one()
+        mid = _message(db, str(cid), 1, "install again")
+        DiscoveredTopicsRepository(db).add_questions("fake-model", [{
+            "message_id": mid, "agent_id": aid, "topic_id": str(tid), "prompt": "install again",
+            "embedding": [1.0] * DIM, "similarity": 0.9, "occurred_at": datetime.datetime.now(datetime.timezone.utc),
+        }])
+
+        assert discover.name_new("fake-model") == 1
+        (messages,) = names
+        assert "invoice" in messages[1]["content"] and "install" not in messages[1]["content"]
+        assert db.execute(text("SELECT name, name_attempts FROM discovered_topics WHERE id = :id"),
+                          {"id": tid}).one() == (None, 0)
+
     def test_parse_names_drops_taken_empty_and_unknown_names(self):
         raw = json.dumps({"topics": [
             {"key": "g1", "name": "Install", "description": "Setup."},
@@ -324,7 +381,7 @@ class TestReviewFixes:
         db.execute(text("DELETE FROM discovery_runs"))
         repo = DiscoveredTopicsRepository(db)
         assert repo.agents_due("fake-model", datetime.datetime.now(datetime.timezone.utc)) == []
-        assert repo.unnamed("fake-model", 1, 3) == []
+        assert repo.unnamed("fake-model", 3) == []
 
     def test_a_lost_lock_stops_every_later_phase(self, db, embedder, names, monkeypatch):
         agent = _agent(db, topics=TOPICS)
