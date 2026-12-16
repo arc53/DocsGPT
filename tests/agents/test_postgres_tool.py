@@ -1,15 +1,87 @@
 """Tests for docsgpt/agents/tools/postgres.py"""
 
+import ipaddress
+import os
 from unittest.mock import MagicMock, patch
 
+import psycopg
 import pytest
 
 from docsgpt.agents.tools.postgres import PostgresTool
+from docsgpt.core.settings import settings
 
 
 @pytest.fixture
 def tool():
-    return PostgresTool(config={"token": "postgresql://user:pass@localhost/testdb"})
+    return PostgresTool(config={"token": "postgresql://user:pass@93.184.216.34/testdb"})
+
+
+@pytest.mark.unit
+class TestPostgresConnection:
+    """Both actions apply the same connection settings to saved tools."""
+
+    @pytest.mark.parametrize("token", [
+        None, "", "invalid", "postgresql:///sample", "postgresql://reader@localhost/db",
+        "postgresql://reader@93.184.216.34:65536/db", "postgresql://reader@93.184.216.34/db?sslmode=unknown",
+        "postgresql://reader@93.184.216.34/db?channel_binding=unknown",
+        "postgresql://reader@10.0.0.1/db", "postgresql://reader@[::1]/db",
+        "postgresql://reader@%2Ftmp/db", "postgresql://reader@93.184.216.34,10.0.0.1/db",
+        "postgresql://reader@93.184.216.34/db?hostaddr=127.0.0.1",
+        "postgresql://reader@93.184.216.34/db?sslkey=example",
+        "postgresql://reader@93.184.216.34/db?service=example",
+        "postgresql://reader@93.184.216.34/db?passfile=example",
+        "postgresql://reader@93.184.216.34/db?connect_timeout=0",
+        "host=93.184.216.34 user=reader dbname=db passfile=example",
+    ])
+    @pytest.mark.parametrize("action, args", [
+        ("postgres_execute_sql", {"sql_query": "SELECT 1"}), ("postgres_get_schema", {}),
+    ])
+    def test_invalid_settings_stop_before_connect(self, token, action, args, monkeypatch):
+        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [])
+        with patch("psycopg.connect") as connect:
+            result = PostgresTool({"token": token}).execute_action(action, **args)
+        connect.assert_not_called()
+        assert result["status_code"] == 400
+        assert "reader" not in str(result)
+
+    def test_resolves_again_for_every_call(self, monkeypatch):
+        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [])
+        public = ipaddress.ip_address("93.184.216.34")
+        private = ipaddress.ip_address("10.0.0.1")
+        tool = PostgresTool({"token": "postgres://reader:p%40ss@db.example:5433/testdb?sslmode=verify-full"})
+        with patch("docsgpt.security.safe_url._resolve", side_effect=[[public], [public, private]]), \
+                patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 400
+        connect.assert_called_once()
+        assert not connect.call_args.args
+        params = connect.call_args.kwargs
+        assert params["host"] == "db.example" and params["hostaddr"] == str(public)
+        assert params["user"] == "reader" and params["password"] == "p@ss"
+        assert str(params["port"]) == "5433" and params["dbname"] == "testdb"
+        assert params["sslmode"] == "verify-full" and params["passfile"] == os.devnull
+        assert params["sslcertmode"] == "disable"
+
+    def test_worker_service_is_not_inherited(self, tool, monkeypatch):
+        monkeypatch.setenv("PGSERVICE", "local")
+        with patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 400
+        connect.assert_not_called()
+
+    def test_operator_selected_network(self, monkeypatch):
+        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", ["10.0.0.0/24"])
+        tool = PostgresTool({"token": "postgresql://reader@10.0.0.5/db"})
+        with patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+        assert connect.call_args.kwargs["hostaddr"] == "10.0.0.5"
+
+    def test_driver_details_stay_out_of_results_and_logs(self, tool, caplog):
+        with patch("psycopg.connect", side_effect=psycopg.Error("driver detail")):
+            for action, args in [("postgres_execute_sql", {"sql_query": "SELECT 1"}), ("postgres_get_schema", {})]:
+                result = tool.execute_action(action, **args)
+                assert result["status_code"] == 500
+                assert "driver detail" not in str(result)
+        assert "driver detail" not in caplog.text
 
 
 @pytest.mark.unit
@@ -57,8 +129,6 @@ class TestPostgresExecuteAction:
 
     @patch("docsgpt.agents.tools.postgres.psycopg.connect")
     def test_db_error(self, mock_connect, tool):
-        import psycopg
-
         mock_connect.side_effect = psycopg.Error("connection refused")
 
         result = tool.execute_action(
@@ -104,8 +174,6 @@ class TestPostgresExecuteAction:
 
     @patch("docsgpt.agents.tools.postgres.psycopg.connect")
     def test_get_schema_db_error(self, mock_connect, tool):
-        import psycopg
-
         mock_connect.side_effect = psycopg.Error("auth failed")
 
         result = tool.execute_action("postgres_get_schema", db_name="testdb")
@@ -115,8 +183,6 @@ class TestPostgresExecuteAction:
 
     @patch("docsgpt.agents.tools.postgres.psycopg.connect")
     def test_connection_closed_on_error(self, mock_connect, tool):
-        import psycopg
-
         mock_conn = MagicMock()
         mock_cur = MagicMock()
         mock_cur.execute.side_effect = psycopg.Error("syntax error")
@@ -142,6 +208,19 @@ class TestPostgresExecuteAction:
 
         assert result["status_code"] == 200
         assert result["response_data"]["column_names"] == []
+
+
+def test_postgres_actions_with_configured_host(postgresql, monkeypatch):
+    """Run both connector actions against the test suite's temporary database."""
+    info = postgresql.info
+    monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [info.host])
+    token = psycopg.conninfo.make_conninfo(
+        host=info.host, port=info.port, dbname=info.dbname, user=info.user, password=info.password,
+    )
+    tool = PostgresTool({"token": token})
+    result = tool.execute_action("postgres_execute_sql", sql_query="SELECT 42 AS sample")
+    assert result["response_data"]["data"] == [{"sample": 42}]
+    assert tool.execute_action("postgres_get_schema")["status_code"] == 200
 
 
 @pytest.mark.unit

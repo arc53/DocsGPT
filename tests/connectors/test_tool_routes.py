@@ -55,6 +55,29 @@ def _connection_row(conn, connection_id):
     ).one()._mapping)
 
 
+class TestPostgresSettings:
+    """Tool edits and connector edits use the same PostgreSQL settings."""
+
+    def test_create_and_update(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool, UpdateTool, UpdateToolConfig
+
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True}
+        invalid = {"token": "postgresql://reader:example@localhost/db"}
+        valid = {"token": "postgresql://reader@93.184.216.34/db"}
+        with _db(pg_conn):
+            refused = _call(app, CreateTool, {**payload, "config": invalid})
+            assert refused.status_code == 400
+            assert "example" not in refused.get_data(as_text=True)
+            created = _call(app, CreateTool, {**payload, "config": valid}).get_json()
+            for resource in (UpdateTool, UpdateToolConfig):
+                for config in (invalid, {"token": False}, {"token": []}):
+                    refused = _call(app, resource, {"id": created["id"], "config": config})
+                    assert refused.status_code == 400
+                    assert "example" not in refused.get_data(as_text=True)
+            row = _connection_row(pg_conn, created["connection_id"])
+            assert service.read_secrets(row)["credentials"] == valid
+
+
 class TestCreateConnectedTool:
     def test_pasted_key_goes_on_a_connection_not_the_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import CreateTool

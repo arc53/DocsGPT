@@ -57,6 +57,12 @@ A connector's page is the one place to manage it: its accounts (**Reconnect**, *
 
 You can connect the same service more than once, for example two Telegram bots. Give each account a name when you connect it (**Name this account**) or later with **Rename**. When you have more than one account of a service, its tools are listed as "Telegram · Alerts bot", and the assistant sees each account's actions under that account's name, so it can pick the right one.
 
+### PostgreSQL connection settings
+
+Enter a connection string with a user and one TCP host, for example `postgresql://reader@db.example.org/reports?sslmode=verify-full`. You can also use PostgreSQL's keyword format. The connector accepts `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `channel_binding`, `application_name` and `connect_timeout` (1 to 60 seconds, default 10).
+
+For a private database, ask the operator to [allow the database host](/Deploying/Security#allowing-private-hosts) in `SAFE_URL_ALLOWED_HOSTS`. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
+
 ### Fixed values
 
 Under **Customize**, each action lists its parameters. A parameter is either left to the AI (**Let AI decide**) or set to **Always use** a value. A fixed value is sent on every call; the AI never sees it and can't change it, even when a prompt asks it to. Only the tool's owner can change fixed values.

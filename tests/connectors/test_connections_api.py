@@ -55,6 +55,21 @@ def _connection(conn, user="alice", provider="telegram", auth_kind="api_key", se
 
 
 class TestCreate:
+    def test_postgres_checks_the_connection_on_create_and_reconnect(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionReconnect, ConnectionsList
+
+        invalid = {"token": "postgresql://reader:example@localhost/db"}
+        with _db(pg_conn):
+            response = _call(app, ConnectionsList, "post", "/api/connections",
+                             body={"connector_key": "postgres", "credentials": invalid})
+            assert response.status_code == 400
+            assert "example" not in response.get_data(as_text=True)
+            cid = _connection(pg_conn, provider="postgres", secrets={"credentials": {"token": "previous"}})
+            response = _call(app, ConnectionReconnect, "post", f"/api/connections/{cid}/reconnect",
+                             body={"credentials": invalid}, args=[cid])
+            assert response.status_code == 400
+            assert "example" not in response.get_data(as_text=True)
+
     def test_telegram_zero_question_setup(self, app, pg_conn):
         """Appendix C of the connectors spec: create, then set up, tools appear."""
         from docsgpt.api.connector.connections import ConnectionSetup, ConnectionsList

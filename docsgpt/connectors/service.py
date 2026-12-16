@@ -1239,6 +1239,13 @@ def api_key_credentials(definition, credentials: dict) -> dict:
     missing = [f.label for f in fields.values() if f.required and not str(credentials.get(f.key) or "").strip()]
     if missing:
         raise MissingCredentials(f"Missing credentials: {', '.join(missing)}")
+    if definition.key == "postgres":
+        from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
+
+        try:
+            connection_params(credentials.get("token"))
+        except InvalidPostgresConnection as exc:
+            raise MissingCredentials(str(exc)) from None
     return {k: v for k, v in credentials.items() if k in fields and v not in (None, "")}
 
 
@@ -1356,6 +1363,8 @@ def reconnect_api_key(
             stored = {}
         # Whoever connected it may change one field and keep the others.
         merged = {**(stored.get("credentials") or {}), **{k: v for k, v in credentials.items() if v}}
+        if definition is not None and definition.key == "postgres":
+            merged = api_key_credentials(definition, merged)
         secrets = {**stored, "credentials": merged}
         fields = {}
     if access.is_team:

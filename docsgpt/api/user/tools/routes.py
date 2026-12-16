@@ -147,8 +147,18 @@ def _encrypt_secret_fields(config, config_requirements, user_id):
     return storage_config
 
 
-def _validate_config(config, config_requirements, has_existing_secrets=False):
+def _validate_config(
+    config: dict, config_requirements: dict, has_existing_secrets: bool = False, *, tool_name: Optional[str] = None,
+) -> dict[str, str]:
+    """Check incoming tool fields before saving the config or replacing connection credentials."""
     errors = {}
+    if tool_name == "postgres" and config.get("token") not in (None, ""):
+        from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
+
+        try:
+            connection_params(config["token"])
+        except InvalidPostgresConnection as exc:
+            errors["token"] = str(exc)
     for key, spec in config_requirements.items():
         depends_on = spec.get("depends_on")
         if depends_on:
@@ -1396,7 +1406,7 @@ class CreateTool(Resource):
             config_requirements = tool_instance.get_config_requirements()
             if config_requirements:
                 validation_errors = _validate_config(
-                    data["config"], config_requirements
+                    data["config"], config_requirements, tool_name=data["name"]
                 )
                 if validation_errors:
                     return make_response(
@@ -1920,7 +1930,7 @@ class UpdateTool(Resource):
                     if config_requirements:
                         validation_errors = _validate_config(
                             data["config"], config_requirements,
-                            has_existing_secrets=has_existing_secrets,
+                            has_existing_secrets=has_existing_secrets, tool_name=tool_name,
                         )
                         if validation_errors:
                             return make_response(
@@ -2065,7 +2075,7 @@ class UpdateToolConfig(Resource):
                 if config_requirements:
                     validation_errors = _validate_config(
                         data["config"], config_requirements,
-                        has_existing_secrets=has_existing_secrets,
+                        has_existing_secrets=has_existing_secrets, tool_name=tool_name,
                     )
                     if validation_errors:
                         return make_response(

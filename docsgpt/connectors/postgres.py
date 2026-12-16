@@ -1,0 +1,70 @@
+"""Connection settings for the PostgreSQL connector."""
+
+import os
+import re
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+
+from docsgpt.security.safe_url import UnsafeUserUrlError, resolve_outbound_host
+
+_FIELDS = {
+    "host", "port", "dbname", "user", "password", "sslmode", "connect_timeout", "channel_binding", "application_name",
+}
+_SSL_MODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+
+
+class InvalidPostgresConnection(ValueError):
+    """A connection settings error safe to show to the person editing the tool."""
+
+
+def connection_params(token: object) -> dict[str, str]:
+    """Build driver arguments for one PostgreSQL server, resolving it on every call.
+
+    Args:
+        token: The connection string from the connector or a saved tool.
+
+    Returns:
+        A checked address for the connection and the original hostname for TLS.
+
+    Raises:
+        InvalidPostgresConnection: The connection or its destination is unsupported.
+    """
+    invalid = "Enter a PostgreSQL connection string with a user and one TCP host."
+    if not isinstance(token, str) or "\x00" in token:
+        raise InvalidPostgresConnection(invalid)
+    try:
+        # Use the driver's interpretation of quoting, URI escapes and query parameters.
+        params = {key: str(value) for key, value in conninfo_to_dict(token).items()}
+    except (psycopg.Error, UnicodeError, ValueError):
+        raise InvalidPostgresConnection(invalid) from None
+    if params.keys() - _FIELDS:
+        raise InvalidPostgresConnection("The PostgreSQL connection includes unsupported options.")
+    host = params.get("host", "")
+    if not params.get("user") or not re.fullmatch(r"[\w.:-]+", host):
+        raise InvalidPostgresConnection(invalid)
+    port = params.setdefault("port", "5432")
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise InvalidPostgresConnection("Enter a PostgreSQL port between 1 and 65535.")
+    timeout = params.setdefault("connect_timeout", "10")
+    if not re.fullmatch(r"[0-9]{1,2}", timeout) or not 1 <= int(timeout) <= 60:
+        raise InvalidPostgresConnection("Use a PostgreSQL connection timeout between 1 and 60 seconds.")
+    if params.get("sslmode", "prefer") not in _SSL_MODES:
+        raise InvalidPostgresConnection("Check the PostgreSQL SSL mode.")
+    if params.get("channel_binding", "prefer") not in {"disable", "prefer", "require"}:
+        raise InvalidPostgresConnection("Check the PostgreSQL channel binding mode.")
+    try:
+        params["hostaddr"] = str(resolve_outbound_host(host))
+    except (UnsafeUserUrlError, OSError):
+        raise InvalidPostgresConnection("The PostgreSQL host is unavailable or not allowed.") from None
+
+    # Keep the connector independent of the worker's libpq service and login files.
+    if os.environ.get("PGSERVICE"):
+        raise InvalidPostgresConnection("The PostgreSQL connector requires a server without PGSERVICE set.")
+    params.setdefault("dbname", params["user"])
+    params.setdefault("password", "")
+    params.update(
+        passfile=os.devnull, sslcertmode="disable", gssencmode="disable",
+        require_auth="none,password,md5,scram-sha-256",
+    )
+    return params

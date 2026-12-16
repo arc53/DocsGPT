@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import threading
 import time
@@ -296,7 +297,8 @@ class TestApiKeyConnections:
         assert created is False and again["id"] == row["id"]
         assert service.get_credentials(again) == {"token": "123456:ABCDEFG"}
 
-    def test_different_keys_with_the_same_hint_stay_apart(self, pg_conn):
+    @patch("docsgpt.security.safe_url._resolve", return_value=[ipaddress.ip_address("93.184.216.34")])
+    def test_different_keys_with_the_same_hint_stay_apart(self, _resolve, pg_conn):
         """Two keys ending in the same four characters are two accounts, not one."""
         from docsgpt.connectors import catalog
 
