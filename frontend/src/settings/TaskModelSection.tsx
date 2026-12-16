@@ -5,10 +5,9 @@ import { useDispatch, useSelector } from 'react-redux';
 import modelService from '../api/services/modelService';
 import userService from '../api/services/userService';
 import { EmptyState } from '../components/ui/empty-state';
-import { SectionHeader } from '../components/ui/section-header';
+import { SettingRows } from '../components/ui/setting-row';
 import { Skeleton } from '../components/ui/skeleton';
 import { resetDrafterConfigCache } from '../drafter/useDrafterConfig';
-import { SettingRows } from '../components/ui/setting-row';
 import { isCatalogModel } from '../models/modelGroups';
 import { isTeamModel } from '../models/teamModels';
 import type { Model } from '../models/types';
@@ -22,6 +21,7 @@ import TaskModelRow, {
   refusedModel,
   TASK_MODEL_UNAVAILABLE as UNAVAILABLE,
 } from './components/TaskModelRow';
+import GeneralSection from './GeneralSection';
 
 /** No pick of the user's own (saved as null): the instance's model runs, and shows as the picked one. */
 const INSTANCE_DEFAULT = '__instance__';
@@ -128,10 +128,10 @@ export default function TaskModelSection() {
   }, [token, attempt]);
 
   if (unsupported) return null;
+  const title = t('settings.general.sections.models');
   if (!loaded) {
     return (
-      <section className="flex flex-col gap-4">
-        <SectionHeader title={t('settings.general.sections.models')} />
+      <GeneralSection title={title}>
         {failed ? (
           <EmptyState
             size="sm"
@@ -144,13 +144,18 @@ export default function TaskModelSection() {
             }}
           />
         ) : (
-          <div aria-busy="true" className="flex flex-col gap-2">
-            <Skeleton className="h-4 w-28" />
-            <Skeleton className="h-3 w-72 max-w-full" />
-            <Skeleton className="mt-1 h-9.5 w-full rounded-full sm:w-56" />
+          <div
+            aria-busy="true"
+            className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4"
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-3 w-72 max-w-full" />
+            </div>
+            <Skeleton className="h-9.5 w-full rounded-full sm:w-56" />
           </div>
         )}
-      </section>
+      </GeneralSection>
     );
   }
 
@@ -222,8 +227,7 @@ export default function TaskModelSection() {
   };
 
   return (
-    <section className="flex flex-col gap-4">
-      <SectionHeader title={t('settings.general.sections.models')} />
+    <GeneralSection title={title}>
       <SettingRows>
         <TaskModelRow
           id={id}
@@ -259,6 +263,6 @@ export default function TaskModelSection() {
           }
         />
       </SettingRows>
-    </section>
+    </GeneralSection>
   );
 }
