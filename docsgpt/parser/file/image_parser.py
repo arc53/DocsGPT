@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import BinaryIO, Dict, Tuple, Union
 
 import requests
+from requests import RequestException
 
 from docsgpt.core.settings import settings
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
@@ -75,8 +76,19 @@ class ImageParser(BaseParser):
             # alternatively you can use local vision capable LLM
             with open(file, "rb") as file_loaded:
                 files = {'file': file_loaded}
-                response = requests.post(doc2md_service, files=files, timeout=100)
-                data = response.json()["markdown"]
+                try:
+                    response = requests.post(doc2md_service, files=files, timeout=100)
+                    response.raise_for_status()
+                    payload = response.json()
+                except (RequestException, ValueError) as exc:
+                    raise DocumentParseError(
+                        f"doc2md service {doc2md_service} request failed: {exc}"
+                    ) from exc
+                if not isinstance(payload, dict) or not isinstance(payload.get("markdown"), str):
+                    raise DocumentParseError(
+                        f"doc2md service {doc2md_service} returned no markdown: {str(payload)[:200]}"
+                    )
+                data = payload["markdown"]
         else:
             data = ""
         return data
