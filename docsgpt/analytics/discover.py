@@ -410,7 +410,7 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
     """Step 3: name the topics that have none yet; see the module docstring.
 
     Returns:
-        Topics named.
+        Number of topics this run named, excluding those another run named first.
     """
     with db_readonly() as conn:
         pending = DiscoveredTopicsRepository(conn).unnamed(model_name, NAME_ATTEMPTS)
@@ -446,8 +446,7 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
                 # A source or the agent's topics may have changed while the model was answering.
                 names = parse_names(raw, list(keys), _taken_names(conn, agent_id, model_name)) if raw else {}
                 for key, topic_id in keys.items():
-                    if key in names:
-                        repo.set_name(topic_id, *names[key])
+                    if key in names and repo.set_name(topic_id, *names[key]):
                         named += 1
                 repo.name_failed([tid for key, tid in keys.items() if key not in names])
     return named

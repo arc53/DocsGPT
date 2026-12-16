@@ -477,19 +477,23 @@ class DiscoveredTopicsRepository:
         )
         return [row.name for row in result.fetchall()]
 
-    def set_name(self, topic_id: str, name: str, description: str) -> None:
-        self._conn.execute(
+    def set_name(self, topic_id: str, name: str, description: str) -> bool:
+        """Save the first name for a topic and return whether this run set it."""
+        result = self._conn.execute(
             text("UPDATE discovered_topics SET name = :name, description = :d, named_at = now(), "
-                 "name_attempts = name_attempts + 1, updated_at = now() WHERE id = CAST(:id AS uuid)"),
+                 "name_attempts = name_attempts + 1, updated_at = now() "
+                 "WHERE id = CAST(:id AS uuid) AND name IS NULL"),
             {"id": topic_id, "name": name, "d": description},
         )
+        return result.rowcount == 1
 
     def name_failed(self, topic_ids: Iterable[str]) -> None:
+        """Count failed attempts only for topics still waiting for a name."""
         ids = list(topic_ids)
         if ids:
             self._conn.execute(
                 text("UPDATE discovered_topics SET name_attempts = name_attempts + 1, updated_at = now() "
-                     "WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                     "WHERE id = ANY(CAST(:ids AS uuid[])) AND name IS NULL"),
                 {"ids": ids},
             )
 

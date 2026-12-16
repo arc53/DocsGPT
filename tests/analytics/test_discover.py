@@ -255,6 +255,28 @@ class TestNaming:
         assert discover._taken_names(db, aid, "fake-model") == ["billing"]
         assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 1)
 
+    @pytest.mark.parametrize("late_name", ["Setup", "Installation", None])
+    def test_a_late_naming_call_leaves_another_runs_name_and_attempt_count_intact(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch, late_name: str | None
+    ) -> None:
+        """A different name, a duplicate or a failure can arrive after another run named the topic."""
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(5)])
+        _label(db)
+
+        def answer(owner: str, agent_id: str, messages: list[dict]) -> str:
+            """Simulate the competing save while the first run waits for its model."""
+            (topic,) = _topics(db, agent_id)
+            DiscoveredTopicsRepository(db).set_name(topic["id"], "Installation", "First description.")
+            if late_name is None:
+                raise RuntimeError("provider down")
+            return json.dumps({"topics": [{"key": "g1", "name": late_name, "description": "Late description."}]})
+
+        monkeypatch.setattr(discover, "ask_names", answer)
+        assert discover.run()["named"] == 0
+        saved = db.execute(text("SELECT name, description, name_attempts FROM discovered_topics")).one()
+        assert saved == ("Installation", "First description.", 1)
+
     def test_deferred_naming_waits_for_ten_live_conversations_again(
         self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch
     ) -> None:
