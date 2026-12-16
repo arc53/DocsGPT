@@ -28,9 +28,6 @@ _IVFFLAT_LISTS_CACHE: Dict[str, Optional[int]] = {}
 DEFAULT_EMBEDDING_DIM = 768
 # Advisory-lock key shared with the boot hook so concurrent workers serialize DDL.
 SCHEMA_LOCK_KEY = "docsgpt:vectors:ddl"
-#: Session advisory-lock key of the concurrent build of the document-key index
-#: (:func:`ensure_document_key_index`), so one process at a time builds it.
-DOC_KEY_INDEX_LOCK_KEY = "docsgpt:vectors:doc_key_index"
 
 # The connection pools moved to ``docsgpt.vectorstore.pgconn`` so the graph
 # store can share them without importing this module. Only the names something
@@ -1900,6 +1897,55 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
     }
 
 
+def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
+    """Where the document-key index of a vectors table stands, one statement at a time.
+
+    A concurrent build's index is invalid until the build ends, so an invalid
+    index is taken for a failed build only while no other backend is building
+    an index on the table, read again once no build is seen (``pg_stat_progress_create_index``, which shows a
+    build's table to its own role and to ``pg_read_all_stats``). Dropping it
+    then would throw away a build in progress; and a build started then would
+    only wait behind the other.
+
+    Args:
+        cursor: A cursor on an autocommit connection.
+        table_name: The vectors table.
+        name: Its document-key index.
+
+    Returns:
+        str: ``"no_table"``, ``"present"`` (valid), ``"building"`` (another
+        backend is building an index on the table, or its invalid index
+        appeared between the reads), ``"invalid"`` (a failed build) or
+        ``"missing"``.
+    """
+    cursor.execute("SELECT to_regclass(%s);", (table_name,))
+    if cursor.fetchone()[0] is None:
+        return "no_table"
+    validity = "SELECT indexrelid, indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);"
+    cursor.execute(validity, (name,))
+    first = cursor.fetchone()
+    if first is not None and first[1]:
+        return "present"
+    cursor.execute(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index "
+        "WHERE relid = to_regclass(%s) AND pid <> pg_backend_pid());",
+        (table_name,),
+    )
+    if cursor.fetchone()[0]:
+        return "building"
+    # Read again: a build that ended between the two reads above is valid now (a
+    # build's progress row goes only after it has committed the index valid), and
+    # an invalid index that was not there before, or is another one, is a build
+    # begun since.
+    cursor.execute(validity, (name,))
+    row = cursor.fetchone()
+    if row is None:
+        return "missing"
+    if row[1]:
+        return "present"
+    return "invalid" if first is not None and first[0] == row[0] else "building"
+
+
 def ensure_document_key_index(
     *, connection_string: Optional[str] = None, table_name: str = "documents", metadata_column: str = "metadata",
 ) -> str:
@@ -1908,9 +1954,14 @@ def ensure_document_key_index(
     ``create_schema`` creates the index only on an empty table: a plain build
     on a filled one would hold every chunk write for its whole length. This
     builds it with ``CREATE INDEX CONCURRENTLY`` on an autocommit connection,
-    so writes go on, under a session advisory lock so one process builds it
-    at a time. An invalid index (a concurrent build that failed) is dropped
-    concurrently and built again. Reads never depend on the index: without it
+    so writes go on. One process builds it at a time, under a Redis lock
+    (``index_lock.document_key_index_lock``) rather than a Postgres session
+    lock, which a transaction-mode pooler would take and release on different
+    server connections. Every statement stands alone, so it runs the same
+    through a pooler as on a direct connection. Without Redis it builds
+    unlocked; a build already running on the table is still left alone. An
+    invalid index (a concurrent build that failed) is dropped concurrently and
+    built again. Reads never depend on the index: without it
     ``chunks_of_documents`` reads through the ``source_id`` index, slower.
 
     Args:
@@ -1920,40 +1971,53 @@ def ensure_document_key_index(
 
     Returns:
         str: ``"present"`` (valid already), ``"built"``, ``"rebuilt"`` (an
-        invalid one replaced), ``"locked"`` (another process holds the build
-        lock) or ``"no_table"``.
+        invalid one replaced), ``"locked"`` (another process is building it)
+        or ``"no_table"``.
     """
     dsn = _vectors_dsn(connection_string, "index pgvector chunks")
     import psycopg
 
+    from docsgpt.vectorstore.index_lock import SourceBusy, document_key_index_lock
+
     name = document_key_index_name(table_name)
     with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT pg_try_advisory_lock(hashtext(%s));", (DOC_KEY_INDEX_LOCK_KEY,))
-            if not cursor.fetchone()[0]:
+            state = _document_key_index_state(cursor, table_name, name)
+            if state in ("missing", "invalid"):
+                try:
+                    with document_key_index_lock(table_name):
+                        # Again under the lock: another build may have ended or begun since.
+                        state = _document_key_index_state(cursor, table_name, name)
+                        if state in ("missing", "invalid"):
+                            return _build_document_key_index(cursor, table_name, metadata_column, name, state)
+                except SourceBusy:
+                    state = "building"
+            if state == "building":
                 logging.info("%s: another process is building it; skipped", name)
                 return "locked"
-            try:
-                cursor.execute("SELECT to_regclass(%s);", (table_name,))
-                if cursor.fetchone()[0] is None:
-                    return "no_table"
-                cursor.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);", (name,))
-                row = cursor.fetchone()
-                if row is not None and row[0]:
-                    return "present"
-                outcome = "built"
-                if row is not None:
-                    logging.warning("%s is invalid (a failed concurrent build); dropping it to build it again", name)
-                    cursor.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name};")
-                    outcome = "rebuilt"
-                logging.info("%s: building it concurrently on %s", name, table_name)
-                started = time.monotonic()
-                cursor.execute(document_key_index_sql(table_name, metadata_column, concurrently=True))
-                logging.info("%s: built in %.1f s", name, time.monotonic() - started)
-                return outcome
-            finally:
-                try:
-                    cursor.execute("SELECT pg_advisory_unlock(hashtext(%s));", (DOC_KEY_INDEX_LOCK_KEY,))
-                except Exception:
-                    # The connection is gone, and its session lock with it.
-                    logging.debug("could not release the %s build lock", name, exc_info=True)
+            return state
+
+
+def _build_document_key_index(cursor: Any, table_name: str, metadata_column: str, name: str, state: str) -> str:
+    """Build the document-key index concurrently, dropping a failed build's invalid index first.
+
+    Args:
+        cursor: A cursor on an autocommit connection.
+        table_name: The vectors table.
+        metadata_column: Its JSONB metadata column.
+        name: The index.
+        state: ``"missing"`` or ``"invalid"`` (:func:`_document_key_index_state`).
+
+    Returns:
+        str: ``"built"``, or ``"rebuilt"`` when an invalid index was replaced.
+    """
+    outcome = "built"
+    if state == "invalid":
+        logging.warning("%s is invalid (a failed concurrent build); dropping it to build it again", name)
+        cursor.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name};")
+        outcome = "rebuilt"
+    logging.info("%s: building it concurrently on %s", name, table_name)
+    started = time.monotonic()
+    cursor.execute(document_key_index_sql(table_name, metadata_column, concurrently=True))
+    logging.info("%s: built in %.1f s", name, time.monotonic() - started)
+    return outcome

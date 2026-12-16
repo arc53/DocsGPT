@@ -100,6 +100,7 @@ export default function RegenerateAccessTokenModal({
       isPerformingTask={submitting}
       footer={
         <ModalActions
+          destructive
           cancelLabel={t('settings.accessTokens.create.cancel')}
           onCancel={handleClose}
           submitLabel={t('settings.accessTokens.regenerate.submit')}

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
 from docsgpt.api.user.resource_access import set_settings
 from docsgpt.security.encryption import (
@@ -184,6 +185,39 @@ class TestGetToolsAccess:
         header = row["config"]["actions"]["get_users"]["headers"]["properties"]["X-Key"]
         assert header == {**header, "value": "", "has_value": True}
 
+    @pytest.mark.parametrize("non_list_actions", [False, True])
+    def test_viewer_cannot_read_personal_tool_or_api_body_values(
+        self, app: Flask, pg_conn: Connection, non_list_actions: bool
+    ) -> None:
+        """A viewer sees the schema and permissions while the owner keeps the stored values."""
+        config = _api_config()
+        config["actions"]["get_users"]["body"]["properties"] = {
+            "destination": {"type": "string", "filled_by_llm": False, "value": "owner-destination"},
+            "count": {"type": "integer", "filled_by_llm": False, "value": 0},
+            "silent": {"type": "boolean", "filled_by_llm": False, "value": False},
+        }
+        api = _tool(pg_conn, name="api_tool", config=config)
+        if non_list_actions:
+            # API actions belong to config, even if the separate actions column has the wrong shape.
+            UserToolsRepository(pg_conn).update(str(api["id"]), OWNER, {"actions": {}})
+        builtin = _pinned_tool(pg_conn)
+        for tool in (api, builtin):
+            _share(pg_conn, tool["id"], "bob", "viewer")
+
+        viewer = self._tools(app, pg_conn, "bob")
+        action = viewer[str(builtin["id"])]["actions"][0]
+        assert action["active"] and action["name"] == "send"
+        assert "value" not in action["parameters"]["properties"]["server_url"]
+        body = viewer[str(api["id"])]["config"]["actions"]["get_users"]["body"]["properties"]
+        assert body.keys() == {"destination", "count", "silent"}
+        assert all("value" not in field for field in body.values())
+
+        owner = self._tools(app, pg_conn, OWNER)
+        body = owner[str(api["id"])]["config"]["actions"]["get_users"]["body"]["properties"]
+        assert body["destination"]["value"] == "owner-destination"
+        params = owner[str(builtin["id"])]["actions"][0]["parameters"]["properties"]
+        assert params["server_url"]["value"] == "https://ntfy.example.com"
+
 
 # ---------------------------------------------------------------------------
 # 2. api_tool secret storage
@@ -227,6 +261,86 @@ class TestApiToolSecrets:
         action = _runtime_action(pg_conn, tool["id"])
         assert action["description"] == "Renamed"
         assert action["headers"]["properties"]["X-Key"]["value"] == "sk-secret"
+
+    @pytest.mark.parametrize("legacy", [True, False])
+    @pytest.mark.parametrize("section,key,secret", [
+        ("headers", "X-Key", "sk-secret"), ("query_params", "token", "q-secret"),
+    ])
+    def test_rename_keeps_secret_without_returning_it(
+        self, app: Flask, pg_conn: Connection, legacy: bool, section: str, key: str, secret: str,
+    ) -> None:
+        """A masked value moves once within its section, including a legacy plaintext value."""
+        from docsgpt.api.user.tools.routes import _seal_api_tool_secrets
+
+        config = _api_config()
+        stored = config if legacy else _seal_api_tool_secrets(config, {}, OWNER)
+        tool = _tool(pg_conn, name="api_tool", config=stored)
+        masked = self._masked(config)
+        props = masked["actions"]["get_users"][section]["properties"]
+        props["new"] = props.pop(key)
+        # An older UI copied only has_value. Refuse rather than erase the old value.
+        refused = self._save(app, pg_conn, OWNER, tool["id"], masked)
+        assert refused.status_code == 400
+        assert _row(pg_conn, tool["id"])["config"] == stored
+        props["new"]["renamed_from"] = key
+        response = self._save(app, pg_conn, OWNER, tool["id"], masked)
+        assert response.status_code == 200 and secret not in response.get_data(as_text=True)
+        action = _runtime_action(pg_conn, tool["id"])
+        assert key not in action[section]["properties"]
+        assert action[section]["properties"]["new"]["value"] == secret
+        stored = _row(pg_conn, tool["id"])["config"]
+        assert secret not in str(stored) and "renamed_from" not in str(stored)
+        assert stored["actions"]["get_users"][section]["properties"]["new"]["has_value"] is True
+
+    @pytest.mark.parametrize("route", ["UpdateTool", "UpdateToolConfig"])
+    def test_masked_rename_requires_rights_and_same_origin(
+        self, app: Flask, pg_conn: Connection, route: str,
+    ) -> None:
+        """A grantee cannot redirect saved values. A new origin needs explicit replacements."""
+        from docsgpt.api.user.tools import routes
+
+        tool = _tool(pg_conn, name="api_tool", config=_api_config())
+        _share(pg_conn, tool["id"], "ed", "editor")
+        masked = self._masked(_api_config())
+        body = {"id": str(tool["id"]), "config": masked}
+        action = masked["actions"]["get_users"]
+        props = action["headers"]["properties"]
+        props["new"] = {**props.pop("X-Key"), "renamed_from": "X-Key"}
+        endpoint = getattr(routes, route)
+        assert _call(app, pg_conn, endpoint, "ed", json=body).status_code == 403
+        action["url"] = "https://other.example/users"
+        action["query_params"]["properties"]["token"]["value"] = "q-new"
+        assert _call(app, pg_conn, endpoint, OWNER, json=body).status_code == 400
+        assert _row(pg_conn, tool["id"])["config"] == _api_config()
+        props["new"]["value"] = "new-value"
+        assert _call(app, pg_conn, endpoint, OWNER, json=body).status_code == 200
+        assert _runtime_action(pg_conn, tool["id"])["headers"]["properties"]["new"]["value"] == "new-value"
+
+    def test_rename_cannot_duplicate_a_saved_secret(self, app: Flask, pg_conn: Connection) -> None:
+        """The source and destination cannot both retain the same saved value."""
+        tool = _tool(pg_conn, name="api_tool", config=_api_config())
+        masked = self._masked(_api_config())
+        props = masked["actions"]["get_users"]["headers"]["properties"]
+        props["duplicate"] = {**props["X-Key"], "renamed_from": "X-Key"}
+        assert self._save(app, pg_conn, OWNER, tool["id"], masked).status_code == 400
+        assert _row(pg_conn, tool["id"])["config"] == _api_config()
+
+    def test_grantee_cannot_swap_two_masked_values(self, app: Flask, pg_conn: Connection) -> None:
+        """A remap needs owner rights even if all names and has_value flags are unchanged."""
+        config = _api_config()
+        props = config["actions"]["get_users"]["headers"]["properties"]
+        props["Other"] = {**props["X-Key"], "value": "other"}
+        tool = _tool(pg_conn, name="api_tool", config=config)
+        _share(pg_conn, tool["id"], "ed", "editor")
+        masked = self._masked(config)
+        headers = masked["actions"]["get_users"]["headers"]["properties"]
+        headers["X-Key"]["renamed_from"] = "Other"
+        headers["Other"]["renamed_from"] = "X-Key"
+        assert self._save(app, pg_conn, "ed", tool["id"], masked).status_code == 403
+        assert _row(pg_conn, tool["id"])["config"] == config
+        assert self._save(app, pg_conn, OWNER, tool["id"], masked).status_code == 200
+        swapped = _runtime_action(pg_conn, tool["id"])["headers"]["properties"]
+        assert swapped["X-Key"]["value"] == "other" and swapped["Other"]["value"] == "sk-secret"
 
     def test_new_value_replaces_and_cleared_has_value_drops(self, app, pg_conn):
         tool = _tool(pg_conn, name="api_tool", config={})

@@ -30,7 +30,7 @@ async function fetchInsights(
     { api_key_id: agentId, filter_option: filter },
     token,
   );
-  if (!response.ok) throw new Error('conversation insights');
+  if (!response.ok) throw response;
   const body: ConversationInsights = await response.json();
   if (!body?.success) throw new Error('conversation insights');
   return body;
@@ -51,7 +51,8 @@ async function fetchInsights(
  *   filter: The page's time filter (`last_30_days`).
  *
  * Returns:
- *   The fetch status, the response once it is `ready`, and `retry`.
+ *   The fetch status, the response once it is `ready`, a foreground
+ *   `retry` and a `refresh` that keeps the current figures on screen.
  */
 export function useConversationInsights(
   agentId: string | undefined,
@@ -62,22 +63,37 @@ export function useConversationInsights(
     status: InsightsFetchStatus;
     data: ConversationInsights | null;
   }>({ status: 'loading', data: null });
-  const [reloadKey, setReloadKey] = useState(0);
   // A response lands only if no newer request was issued meanwhile, so a
   // slow answer for an old filter can't replace the current one.
   const requestId = useRef(0);
 
+  const read = useCallback(
+    (background: boolean) => {
+      const id = ++requestId.current;
+      if (!background) setState({ status: 'loading', data: null });
+      fetchInsights(agentId, filter, token)
+        .then((body) => {
+          if (id === requestId.current)
+            setState({ status: 'ready', data: body });
+        })
+        .catch((error) => {
+          const denied = [401, 403, 404].includes(error?.status);
+          if ((!background || denied) && id === requestId.current)
+            setState({ status: 'error', data: null });
+        });
+    },
+    [agentId, filter, token],
+  );
+  const retry = useCallback(() => read(false), [read]);
+  const activeRead = useRef(read);
   useEffect(() => {
-    const id = ++requestId.current;
-    setState({ status: 'loading', data: null });
-    fetchInsights(agentId, filter, token)
-      .then((body) => {
-        if (id === requestId.current) setState({ status: 'ready', data: body });
-      })
-      .catch(() => {
-        if (id === requestId.current) setState({ status: 'error', data: null });
-      });
-  }, [agentId, filter, token, reloadKey]);
+    activeRead.current = read;
+    retry();
+  }, [read, retry]);
+  const refresh = useCallback(() => {
+    // A promotion can finish after the user has switched agents or windows.
+    if (read === activeRead.current) read(true);
+  }, [read]);
 
   const labelling = STILL_LABELLING.includes(
     insightsState(state.status, state.data),
@@ -85,26 +101,16 @@ export function useConversationInsights(
 
   useEffect(() => {
     if (!labelling) return;
-    const refresh = () => {
-      if (document.hidden) return;
-      const id = ++requestId.current;
-      fetchInsights(agentId, filter, token)
-        .then((body) => {
-          if (id === requestId.current)
-            setState({ status: 'ready', data: body });
-        })
-        .catch(() => {
-          // Keep the figures on screen; the next period asks again.
-        });
+    const poll = () => {
+      if (!document.hidden) refresh();
     };
-    const timer = window.setInterval(refresh, INSIGHTS_REFRESH_MS);
-    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(poll, INSIGHTS_REFRESH_MS);
+    document.addEventListener('visibilitychange', poll);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('visibilitychange', poll);
     };
-  }, [labelling, agentId, filter, token]);
+  }, [labelling, refresh]);
 
-  const retry = useCallback(() => setReloadKey((key) => key + 1), []);
-  return { ...state, retry };
+  return { ...state, retry, refresh };
 }

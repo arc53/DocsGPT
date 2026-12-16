@@ -52,7 +52,7 @@
       "use": "right-to-left display order for reportlab"
     },
     {
-      "spec": "lxml==6.1.3",
+      "spec": "lxml==6.2.1",
       "import": "lxml",
       "use": "XML and HTML parsing"
     },
@@ -72,17 +72,17 @@
       "use": "HTML parsing"
     },
     {
-      "spec": "PyYAML==6.0.3",
+      "spec": "PyYAML==6.0.4",
       "import": "yaml",
       "use": "YAML"
     },
     {
-      "spec": "pypdf==7.0.1",
+      "spec": "pypdf==7.3.1",
       "import": "pypdf",
       "use": "read, merge and split PDFs"
     },
     {
-      "spec": "pdfplumber==0.11.10",
+      "spec": "pdfplumber==0.11.11",
       "import": "pdfplumber",
       "use": "PDF text, tables and page images"
     },
@@ -102,7 +102,7 @@
       "use": "OCR through the tesseract binary"
     },
     {
-      "spec": "imageio==2.38.1",
+      "spec": "imageio==2.38.2",
       "import": "imageio",
       "use": "animated GIF, WebP and PNG (MP4: the ffmpeg command)"
     }

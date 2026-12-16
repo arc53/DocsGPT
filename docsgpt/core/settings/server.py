@@ -52,6 +52,20 @@ class ServerSettings(SettingsGroup):
             "are refused whatever is listed. Empty, every private address is refused."
         ),
     )
+    POSTGRES_TOOL_ALLOWED_HOSTS: Annotated[list[str], NoDecode, EnvList()] = Field(
+        default_factory=list,
+        description=(
+            "Private hosts the PostgreSQL connector may reach. Accepts exact hostnames, IP addresses and CIDR "
+            "ranges in the same format as SAFE_URL_ALLOWED_HOSTS. The two lists are independent."
+        ),
+    )
+    POSTGRES_TOOL_REQUIRE_TLS: bool = Field(
+        default=True,
+        description=(
+            "Require TLS for PostgreSQL tool connections. Turn off only for deployments that permit unencrypted "
+            "database connections. This setting does not affect the DocsGPT application database."
+        ),
+    )
     TRUSTED_PROXIES: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
         default=["private"],
         description=(

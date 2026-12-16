@@ -123,6 +123,7 @@ export default function WebsiteFields({
             </FormField>
             {index > 0 && (
               <IconButton
+                place="row"
                 variant="ghost-muted"
                 icon={X}
                 // Named by its address, so each row's button is told apart.

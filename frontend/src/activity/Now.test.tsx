@@ -2,7 +2,11 @@ import { configureStore } from '@reduxjs/toolkit';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
-import { MemoryRouter } from 'react-router-dom';
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  RouterProvider,
+} from 'react-router-dom';
 
 const activity = vi.hoisted(() => ({ now: vi.fn(), stopMessage: vi.fn() }));
 vi.mock('../api/services/activityService', () => ({ default: activity }));
@@ -406,7 +410,7 @@ describe('Now page', () => {
     expect(row.textContent).toContain('activity.now.apiRequests:3');
     expect(
       Array.from(row.querySelectorAll('button')).some(
-        (b) => b.textContent === 'activity.now.open',
+        (b) => b.textContent === 'Support bot',
       ),
     ).toBe(true);
     // No Stop: the caller holds the request.
@@ -455,10 +459,73 @@ describe('Now page', () => {
     );
   });
 
+  const stopAnswer = async () => {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'li[data-kind="chat"] button[aria-haspopup="menu"]',
+    )!;
+    await act(async () =>
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    const stop = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === 'activity.now.stop')!;
+    await act(async () => stop.click());
+  };
+  it('opens the chat once from its title and stays on Now when using Stop', async () => {
+    const router = createMemoryRouter([{ path: '*', element: <Now /> }], {
+      initialEntries: ['/activity'],
+    });
+    const destinations: string[] = [];
+    const unsubscribe = router.subscribe((state) =>
+      destinations.push(state.location.pathname),
+    );
+    try {
+      await act(async () =>
+        root.render(
+          <Provider store={makeStore()}>
+            <TooltipProvider>
+              <RouterProvider router={router} />
+            </TooltipProvider>
+          </Provider>,
+        ),
+      );
+      await stopAnswer();
+      expect(destinations).toEqual([]);
+      await act(async () => button('Nordhaven renewal prep').click());
+      expect(destinations).toEqual(['/c/c1']);
+    } finally {
+      unsubscribe();
+      router.dispose();
+    }
+  });
+
+  it('shows an alert when Stop fails and retires it on retry', async () => {
+    await render();
+    activity.stopMessage.mockRejectedValueOnce(new Error('refused'));
+    await stopAnswer();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'activity.now.stopFailed',
+    );
+    await stopAnswer();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(activity.stopMessage).toHaveBeenCalledTimes(2);
+  });
+
   it('stops a running answer', async () => {
     await render();
-    await act(async () => button('activity.now.stop').click());
+    await stopAnswer();
     expect(activity.stopMessage).toHaveBeenCalledWith('m1', 'tok');
+  });
+
+  it('includes the schedule and failure count in the paused title button name', async () => {
+    await render();
+    const title = 'activity.now.pausedAfter:3:Prospect news scan';
+    const paused = button(title);
+    expect(paused.getAttribute('aria-label') ?? paused.textContent).toContain(
+      title,
+    );
   });
 
   it('resumes a schedule paused after failures', async () => {
@@ -642,7 +709,7 @@ describe('Now page', () => {
       'personRequests.waitingFor:lena@meridian.test',
     );
     expect(row.textContent).not.toContain('activity.now.running');
-    expect(row.querySelector('.lucide-hourglass')).not.toBeNull();
+    expect(row.querySelector('[data-status-level="progress"]')).not.toBeNull();
     // Not theirs to answer: no Review.
     expect(row.textContent).not.toContain('activity.now.review');
     const stat = (label: string) =>
@@ -678,9 +745,9 @@ describe('Now page', () => {
     const mine = container.querySelector(
       'li[data-kind="workflow"]',
     ) as HTMLElement;
-    expect(mine.textContent).toContain(
-      'personRequests.waitingFor:agents.workflow.askPerson.who.admins',
-    );
+    expect(
+      mine.querySelector('[data-status-level="warning"]')?.textContent,
+    ).toBe('activity.now.waitingForAnswer');
     const review = Array.from(mine.querySelectorAll('button')).find(
       (b) => b.textContent === 'activity.now.review',
     ) as HTMLButtonElement;
@@ -816,7 +883,7 @@ describe('Now page', () => {
     expect(row.querySelector('[role="progressbar"]')).toBeNull();
     expect(row.querySelector('.tabular-nums')).toBeNull();
     expect(row.textContent).not.toContain('activity.now.running');
-    expect(row.querySelector('.lucide-hourglass')).not.toBeNull();
+    expect(row.querySelector('[data-status-level="progress"]')).not.toBeNull();
     expect(row.textContent).toContain('activity.history.status.waiting');
     expect(row.textContent).not.toContain('personRequests.waitingFor');
     // No request to open.
@@ -868,7 +935,7 @@ describe('Now page', () => {
     // Neither asked nor its starter: the request isn't theirs to open, the agent's logs are.
     expect(labels).not.toContain('activity.now.review');
     expect(labels).not.toContain('activity.now.viewRequest');
-    expect(labels).toContain('activity.now.open');
+    expect(labels).toContain('Refund Desk');
   });
 
   it('gives a run the caller may answer only its Review', async () => {

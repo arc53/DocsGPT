@@ -73,10 +73,10 @@ function Alert({
       {Icon ? <Icon data-slot="alert-icon" aria-hidden="true" /> : null}
       {children}
       {onClose ? (
-        <div data-slot="alert-close" className="absolute top-2.5 right-2.5">
+        <div data-slot="alert-close" className="absolute top-2 right-2">
           <IconButton
             variant="ghost"
-            size="icon-xs"
+            place="row"
             onClick={onClose}
             label={t('close')}
             icon={X}

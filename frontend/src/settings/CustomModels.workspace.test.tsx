@@ -276,7 +276,9 @@ describe('Custom models page in a team', () => {
       { enabled: false },
       expect.any(String),
     );
-    expect(text()).toContain('settings.customModels.disabledBadge');
+    expect(
+      container.querySelector('[data-status-level="neutral"]')?.textContent,
+    ).toBe('settings.customModels.disabledBadge');
     expect(menuLabels()).toContain('settings.customModels.team.actions.enable');
   });
 

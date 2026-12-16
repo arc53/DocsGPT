@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -31,7 +33,7 @@ import {
   fmtRelative,
   userName,
 } from './AdminUI';
-import QuotaEditor from './QuotaEditor';
+import useQuotaEditor from './QuotaEditor';
 import TeamPicker, { type PickedTeam } from './TeamPicker';
 import { describeBudget, type QuotaPolicy } from './quotaUtils';
 
@@ -104,7 +106,9 @@ export default function Quotas() {
   const [teamsAll, setTeamsAll] = useState(0);
   const [usersAll, setUsersAll] = useState(0);
 
+  const requestId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
       const res = await adminService.getQuotas(token, {
@@ -115,6 +119,7 @@ export default function Quotas() {
         usersQ,
       });
       const body = await res.json().catch(() => ({ success: false }));
+      if (id !== requestId.current) return;
       // Removing the last row on the last page: the reload of that page is
       // empty, so step back to the new last page (which loads again).
       const pastEnd = (rows: unknown, total: unknown, page: number) =>
@@ -138,9 +143,9 @@ export default function Quotas() {
         if (!usersQ) setUsersAll(body.users_total ?? 0);
       }
     } catch {
-      setData({ success: false });
+      if (id === requestId.current) setData({ success: false });
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, [token, teamsPage, usersPage, teamsQ, usersQ]);
 
@@ -155,6 +160,19 @@ export default function Quotas() {
   const teamPolicies: TeamPolicy[] = data?.teams ?? [];
   const userPolicies: UserPolicy[] = data?.users ?? [];
 
+  const editor = useQuotaEditor({
+    open: !!editing,
+    scope: editing?.scope ?? 'instance',
+    subjectId: editing?.subjectId ?? null,
+    policy: editing?.policy ?? null,
+    inheritHint: editing ? HINTS[editing.scope] : '',
+    onSaved: () => {
+      setEditing(null);
+      setTeamPick(null);
+      load();
+    },
+    onCancel: () => setEditing(null),
+  });
   if (data === null && loading) return <LoadingState fill="block" />;
   if (!data?.success)
     return <LoadError message="Failed to load quotas." onRetry={load} />;
@@ -164,7 +182,7 @@ export default function Quotas() {
       {isAll(policy) ? null : (
         <Badge variant="neutral">{policy.bucket} traffic</Badge>
       )}
-      {policy.enabled ? null : <Badge variant="neutral">Disabled</Badge>}
+      {policy.enabled ? null : <StatusTag level="warning" label="Disabled" />}
     </>
   );
 
@@ -204,8 +222,8 @@ export default function Quotas() {
           title="Instance default"
           actions={
             <Button
+              place="row"
               variant="outline"
-              size="sm"
               onClick={() =>
                 setEditing({
                   scope: 'instance',
@@ -215,6 +233,7 @@ export default function Quotas() {
                 })
               }
             >
+              <ACTIONS.edit.icon />
               {instancePolicy ? 'Edit' : 'Set default'}
             </Button>
           }
@@ -248,8 +267,8 @@ export default function Quotas() {
                 token={token}
               />
               <Button
+                place="form"
                 variant="outline"
-                size="field"
                 disabled={!teamPick}
                 onClick={() => {
                   if (!teamPick) return;
@@ -261,6 +280,7 @@ export default function Quotas() {
                   });
                 }}
               >
+                <ACTIONS.add.icon />
                 Add allowance
               </Button>
             </div>
@@ -300,8 +320,8 @@ export default function Quotas() {
                     <TableCell className="text-right">
                       {isAll(policy) ? (
                         <Button
+                          place="row"
                           variant="outline"
-                          size="sm"
                           onClick={() =>
                             setEditing({
                               scope: 'team',
@@ -311,6 +331,7 @@ export default function Quotas() {
                             })
                           }
                         >
+                          <ACTIONS.edit.icon />
                           Edit
                         </Button>
                       ) : null}
@@ -384,8 +405,8 @@ export default function Quotas() {
                     <TableCell className="text-right">
                       {isAll(policy) ? (
                         <Button
+                          place="row"
                           variant="outline"
-                          size="sm"
                           onClick={() =>
                             setEditing({
                               scope: 'user',
@@ -397,6 +418,7 @@ export default function Quotas() {
                             })
                           }
                         >
+                          <ACTIONS.edit.icon />
                           Edit
                         </Button>
                       ) : null}
@@ -424,20 +446,10 @@ export default function Quotas() {
           if (!open) setEditing(null);
         }}
         title={editing ? `Quota · ${editing.title}` : 'Quota'}
+        isPerformingTask={editor.busy}
+        footer={editor.footer}
       >
-        {editing ? (
-          <QuotaEditor
-            scope={editing.scope}
-            subjectId={editing.subjectId}
-            policy={editing.policy}
-            inheritHint={HINTS[editing.scope]}
-            onSaved={() => {
-              setEditing(null);
-              setTeamPick(null);
-              load();
-            }}
-          />
-        ) : null}
+        {editing && editor.body}
       </Modal>
     </div>
   );

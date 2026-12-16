@@ -1,3 +1,4 @@
+import { act } from 'react';
 import type { Monitor } from './types';
 
 /** A monitor as `/api/monitors` returns it, for tests. */
@@ -27,3 +28,39 @@ export const sampleMonitor = (overrides: Partial<Monitor> = {}): Monitor => ({
   approval_required: false,
   ...overrides,
 });
+
+/** Open the real row menu, including the portalled items. */
+export async function openMonitorMenu(container: ParentNode, index = 0) {
+  const trigger = container.querySelectorAll<HTMLButtonElement>(
+    'button[aria-label="monitors.menu"]',
+  )[index];
+  await act(async () => {
+    trigger.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  );
+}
+
+export async function chooseSecret(
+  container: ParentNode,
+  action: string,
+  index = 0,
+) {
+  const items = await openMonitorMenu(container, index);
+  const choice = items.find(
+    (item) => item.textContent === 'monitors.linkCard.' + action,
+  );
+  if (!choice) throw new Error('Missing ' + action);
+  await act(async () => choice.click());
+}
+
+export async function modalAction(action: string) {
+  const choice = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ).find((button) => button.textContent === 'monitors.linkCard.' + action);
+  if (!choice) throw new Error('Missing ' + action);
+  await act(async () => choice.click());
+}

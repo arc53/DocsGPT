@@ -20,6 +20,12 @@ const BRAND_TOKENS = [
     bg: 'bg-destructive',
     fg: 'text-destructive-foreground',
   },
+  // A text-only token: the red a label is drawn in, shown on the card.
+  {
+    name: 'destructive-text',
+    bg: 'bg-card',
+    fg: 'text-destructive-text',
+  },
   { name: 'success', bg: 'bg-success', fg: 'text-success-foreground' },
   { name: 'warning', bg: 'bg-warning', fg: 'text-warning-foreground' },
   { name: 'info', bg: 'bg-info', fg: 'text-info-foreground' },
@@ -98,7 +104,7 @@ export default function TokensSection({ isDark }: { isDark: boolean }) {
         title="Brand and status"
         code="bg-success text-success-foreground"
       >
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
           {BRAND_TOKENS.map((t) => (
             <Swatch key={t.name} {...t} isDark={isDark} />
           ))}

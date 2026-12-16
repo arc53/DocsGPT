@@ -10,6 +10,11 @@ from docsgpt.core.paths import home_dir
 from docsgpt.core.settings._shared import SettingsGroup, normalize_choice
 
 
+#: ``DECISION_RELEVANCE_CPU_TIMEOUT``'s default: a relevance call over the default 20 candidates, in best-window
+#: passages, on 4 dedicated vCPU, with room to spare (the decision model docs give the measurements).
+CPU_RELEVANCE_TIMEOUT_S = 30.0
+
+
 class DecisionSettings(SettingsGroup):
     """The small classifier that answers typed questions about a state; every feature that uses it ships off."""
 
@@ -46,8 +51,9 @@ class DecisionSettings(SettingsGroup):
     DECISION_MODEL: Optional[str] = Field(
         default=None,
         description=(
-            "Decision model repository. Unset follows the runtime: arc53/arc-decide-0.4b-v0.2 on ONNX, "
-            "arc53/arc-decide-0.6b-v0.1 on vLLM; a `decide` server answers with the model it reports."
+            "Decision model repository: arc53/arc-decide-0.4b-v0.3 when unset, on every runtime; "
+            "arc53/arc-decide-0.4b-v0.2 and arc53/arc-decide-0.6b-v0.1 can still be chosen. A `decide` server answers "
+            "with the model it reports."
         ),
     )
     DECISION_MODEL_REVISION: Optional[str] = Field(
@@ -117,14 +123,19 @@ class DecisionSettings(SettingsGroup):
         ge=0,
         description=(
             "Refuse to load the decision model with less free memory than this, in MB. Unset uses the model's "
-            "own figure: 1200 for v0.2 (it peaks under 1 GB)."
+            "own figure: 1200 for v0.3 and v0.2 (they peak under 1 GB), 3200 for v0.1."
         ),
     )
     DECISION_HOT_TIMEOUT: float = Field(
         default=3.0, gt=0, description="Default deadline, in seconds, of a decision someone is waiting for."
     )
     DECISION_BACKGROUND_TIMEOUT: float = Field(
-        default=120.0, gt=0, description="Default deadline, in seconds, of a background decision."
+        default=120.0,
+        gt=0,
+        description=(
+            "Default deadline, in seconds, of a background decision; the analytics sweep has its own "
+            "(`DECISION_ANALYTICS_TIMEOUT`)."
+        ),
     )
     DECISION_MAX_BATCH_STATES: int = Field(
         default=128, ge=1, le=1000, description="Most states one decision call may carry; more is a caller bug."
@@ -219,6 +230,16 @@ class DecisionSettings(SettingsGroup):
             "at start."
         ),
     )
+    DECISION_ANALYTICS_TIMEOUT: float = Field(
+        default=300.0,
+        gt=0,
+        description=(
+            "Deadline, in seconds, of one analytics call (up to `ANALYTICS_BATCH_STATES` states, about four turns); "
+            "the states answered by then are kept. Background work runs at most `DECISION_BACKGROUND_SHARE` of the "
+            "time, so on a CPU a call takes about four times its compute: with arc53/arc-decide-0.4b-v0.3 a turn is "
+            "about 15 s of compute on 4 vCPU of a Xeon 8280, so four turns take about 240 s."
+        ),
+    )
 
     # Model-scored relevance in retrieval: the operator's switch, then the tuning knobs (never shown in the UI).
     DECISION_RELEVANCE_ENABLED: bool = Field(
@@ -264,8 +285,19 @@ class DecisionSettings(SettingsGroup):
         default=2.0,
         gt=0,
         description=(
-            "Deadline, in seconds, of one relevance call; past it the retrieval returns what it would without the "
-            "model."
+            "Deadline, in seconds, of one relevance call where the model runs on a GPU (vLLM, a decide server on "
+            "`mps` or `cuda`); past it the retrieval returns what it would without the model. On a CPU the deadline "
+            "is `DECISION_RELEVANCE_CPU_TIMEOUT`."
+        ),
+    )
+    DECISION_RELEVANCE_CPU_TIMEOUT: float = Field(
+        default=CPU_RELEVANCE_TIMEOUT_S,
+        gt=0,
+        description=(
+            "Deadline, in seconds, of one relevance call where the model runs on a CPU (in the API process, the "
+            "decider or another ONNX decide server); past it the retrieval returns what it would without the model. "
+            "It covers the default 20 candidates in best-window passages on 4 dedicated vCPU (about 14 s on AMD "
+            "Zen 4; 41 s on 4 shared vCPU); lower it to keep answers fast and let slower calls fall back."
         ),
     )
     DECISION_RELEVANCE_CPU_PASSAGE_TOKENS: int = Field(
@@ -274,8 +306,8 @@ class DecisionSettings(SettingsGroup):
         le=2048,
         description=(
             "Where the decision model runs on a CPU, each chunk is scored on its first 64 tokens plus the window "
-            "sharing the most words with the query, this many tokens in all; GPU and API-mode servers score whole "
-            "chunks."
+            "sharing the most words with the query, this many tokens in all; GPU servers score whole chunks. 2048 "
+            "scores whole chunks on a CPU too, about four times slower."
         ),
     )
 

@@ -27,6 +27,7 @@ from docsgpt.agents.scheduler_utils import (
     ScheduleValidationError,
     clamp_once_horizon,
     cron_interval_seconds,
+    is_autopaused,
     next_cron_run,
     parse_cron,
     parse_run_at,
@@ -114,10 +115,19 @@ def _safe_route(func: Callable) -> Callable:
 
 
 def _format_schedule(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Render a schedule row for the API (id-as-string + ISO timestamps)."""
+    """Render a schedule row for the API (id-as-string + ISO timestamps).
+
+    Args:
+        row: The schedule row.
+
+    Returns:
+        The JSON-ready payload, with ``autopaused`` (paused by the scheduler
+        after repeated failures), or ``{}`` for no row.
+    """
     if not row:
         return {}
     out = dict(row)
+    out["autopaused"] = is_autopaused(row)
     for key in (
         "id", "agent_id", "origin_conversation_id",
     ):
@@ -987,7 +997,7 @@ class ScheduleResource(Resource):
                 fields_in: Dict[str, Any] = {"status": "paused", "next_run_at": None}
             else:
                 # Resume: recurring recomputes from now; once honours run_at if still future.
-                fields_in = {"status": "active"}
+                fields_in = {"status": "active", "consecutive_failure_count": 0}
                 if existing.get("trigger_type") == "recurring":
                     try:
                         fields_in["next_run_at"] = next_cron_run(
@@ -1034,8 +1044,6 @@ class ScheduleResource(Resource):
             updated = SchedulesRepository(conn).update(
                 schedule_id, acting, fields_in,
             )
-            if action == "resume":
-                SchedulesRepository(conn).reset_failure_count(schedule_id)
         if action == "resume" and updated:
             _publish_schedule_event(
                 acting, "schedule.resumed", schedule_id, status="active",

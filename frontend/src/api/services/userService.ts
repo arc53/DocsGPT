@@ -2,6 +2,8 @@ import { workspaceHeader } from '../../workspace/requestWorkspace';
 import apiClient, { throttledApiClient } from '../client';
 import endpoints from '../endpoints';
 
+type ToolCreateOptions = { idempotencyKey: string; signal: AbortSignal };
+
 const userService = {
   getConfig: (): Promise<any> =>
     throttledApiClient.get(endpoints.USER.CONFIG, null),
@@ -56,8 +58,12 @@ const userService = {
       }`,
       token,
     ),
-  getAgent: (id: string, token: string | null): Promise<any> =>
-    throttledApiClient.get(endpoints.USER.AGENT(id), token),
+  getAgent: (
+    id: string,
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<any> =>
+    throttledApiClient.get(endpoints.USER.AGENT(id), token, {}, signal),
   getAgents: (token: string | null): Promise<any> =>
     throttledApiClient.get(endpoints.USER.AGENTS, token),
   getGuardrailCatalog: (token: string | null): Promise<any> =>
@@ -161,6 +167,28 @@ const userService = {
     apiClient.get(endpoints.USER.TOPIC_FOLDERS(agentId), token),
   getAgentTopics: (agentId: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.AGENT_TOPICS(agentId), token),
+  /** An agent's discovered topics and the trend of its own topics (needs its logs). */
+  getDiscoveredTopics: (
+    agentId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.DISCOVERED_TOPICS(agentId), token),
+  /** Adds a discovered topic to the agent's own topics (needs edit access). */
+  promoteDiscoveredTopic: (
+    topicId: string,
+    data: {
+      agent_id: string;
+      name?: string;
+      description?: string;
+      expected_displaced_folder?: string | null;
+    },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.PROMOTE_DISCOVERED_TOPIC(topicId),
+      data,
+      token,
+    ),
   getLogs: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.LOGS, data, token),
   getTraces: (
@@ -363,12 +391,33 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.put(endpoints.USER.WIKI_SETTINGS(sourceId), data, token),
-  getAvailableTools: (token: string | null): Promise<any> =>
-    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token),
-  getUserTools: (token: string | null): Promise<any> =>
-    apiClient.get(endpoints.USER.GET_USER_TOOLS, token),
-  createTool: (data: any, token: string | null): Promise<any> =>
-    apiClient.post(endpoints.USER.CREATE_TOOL, data, token),
+  getAvailableTools: (
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token, {}, signal),
+  getUserTools: (
+    token: string | null,
+    options?: ToolCreateOptions,
+  ): Promise<Response> =>
+    apiClient.get(
+      endpoints.USER.GET_USER_TOOLS,
+      token,
+      options ? { 'Idempotency-Key': options.idempotencyKey } : {},
+      options?.signal,
+    ),
+  createTool: (
+    data: unknown,
+    token: string | null,
+    options?: ToolCreateOptions,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.CREATE_TOOL,
+      data,
+      token,
+      options ? { 'Idempotency-Key': options.idempotencyKey } : {},
+      options?.signal,
+    ),
   updateToolStatus: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.UPDATE_TOOL_STATUS, data, token),
   updateTool: (data: any, token: string | null): Promise<any> =>

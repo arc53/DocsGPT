@@ -511,10 +511,10 @@ class TestAnalyticsBackfill:
         monkeypatch.setattr(tasks, "sweep", lambda **kwargs: {"skipped": "locked"})
         monkeypatch.setattr(cli, "_sleep", slept.append)
         monkeypatch.setattr("docsgpt.core.settings.settings.ANALYTICS_SWEEP_BUDGET_SECONDS", 240)
-        monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_BACKGROUND_TIMEOUT", 120)
+        monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_ANALYTICS_TIMEOUT", 300)
         assert cli.main(["analytics", "backfill"]) == 1
-        assert sum(slept) >= 240 + 120 + 60
-        assert sum(slept) < 240 + 120 + 60 + cli.BACKFILL_POLL_SECONDS
+        assert sum(slept) >= 240 + 300 + 60
+        assert sum(slept) < 240 + 300 + 60 + cli.BACKFILL_POLL_SECONDS
         assert "still running" in capsys.readouterr().err
 
 
@@ -526,7 +526,7 @@ class TestDecisions:
         monkeypatch.setattr(files, "ensure_onnx", lambda spec: calls.append(spec.id) or tmp_path / "onnx")
         monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_MODEL", None)
         assert cli.main(["decisions", "prefetch"]) == 0
-        assert calls == ["arc53/arc-decide-0.4b-v0.2"]
+        assert calls == ["arc53/arc-decide-0.4b-v0.3"]
         assert str(tmp_path / "onnx") in capsys.readouterr().err
 
     def test_prefetch_failure_is_an_error_not_a_traceback(self, monkeypatch, capsys):
@@ -560,7 +560,7 @@ class TestDecisions:
         monkeypatch.setattr(files, "local_onnx_dir", lambda spec: tmp_path)
         assert cli.main(["decisions", "status"]) == 0
         report = json.loads(capsys.readouterr().out)
-        assert report["mode"] == "local" and report["model"] == "arc53/arc-decide-0.4b-v0.2"
+        assert report["mode"] == "local" and report["model"] == "arc53/arc-decide-0.4b-v0.3"
         assert report["files"] == str(tmp_path) and report["revision"]
         assert "speed" not in report and "status" not in report
         assert decisions.get_decider()._backend is None
@@ -578,7 +578,7 @@ class TestDecisions:
         monkeypatch.setattr("docsgpt.decisions.client.DecisionClient.probe", lambda self, timeout=5.0: False)
         assert cli.main(["decisions", "status"]) == 0
         report = json.loads(capsys.readouterr().out)
-        assert report["mode"] == "api" and report["model"] == "arc53/arc-decide-0.6b-v0.1"
+        assert report["mode"] == "api" and report["model"] == "arc53/arc-decide-0.4b-v0.3"
         assert report["files"] == str(tmp_path / "tokenizer.json") and report["server"] == "no answer"
 
     def test_status_in_api_mode_reports_the_servers_model(self, monkeypatch, tmp_path, capsys):
@@ -620,7 +620,7 @@ class TestDecisions:
         monkeypatch.setattr(files, "ensure_onnx", lambda spec: pytest.fail("the torch runtime needs no ONNX files"))
         monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_MODEL", None)
         assert cli.main(["decisions", "prefetch", "--runtime", "torch"]) == 0
-        assert calls == ["arc53/arc-decide-0.4b-v0.2"]
+        assert calls == ["arc53/arc-decide-0.4b-v0.3"]
 
 
 class TestDecideServer:

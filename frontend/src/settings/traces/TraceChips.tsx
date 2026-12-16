@@ -1,10 +1,10 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import {
   Brain,
   CircleDollarSign,
   Coins,
   Search,
   Timer,
-  TriangleAlert,
   Wrench,
 } from 'lucide-react';
 import React from 'react';
@@ -26,7 +26,6 @@ export default function TraceChips({ durationMs, counts }: TraceChipsProps) {
     key: string;
     icon: React.ReactNode;
     label: string;
-    tone?: 'danger';
   }[] = [];
   if (durationMs !== undefined)
     chips.push({
@@ -73,26 +72,23 @@ export default function TraceChips({ durationMs, counts }: TraceChipsProps) {
         duration: formatDurationMs(counts.retrieval_ms),
       }),
     });
-  if (counts.errors)
-    chips.push({
-      key: 'errors',
-      icon: <TriangleAlert className="size-3" />,
-      label: t('settings.logs.trace.chips.errors', { count: counts.errors }),
-      tone: 'danger',
-    });
-  if (!chips.length) return null;
+  if (!chips.length && !counts.errors) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
       {chips.map((chip) => (
-        <Badge
-          key={chip.key}
-          variant={chip.tone === 'danger' ? 'destructive' : 'neutral'}
-          className="tabular-nums"
-        >
+        <Badge key={chip.key} variant="neutral" className="tabular-nums">
           {chip.icon}
           {chip.label}
         </Badge>
       ))}
+      {Boolean(counts.errors) && (
+        <StatusTag
+          level="danger"
+          label={t('settings.logs.trace.chips.errors', {
+            count: counts.errors,
+          })}
+        />
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 title: Per-Source Configuration
 sidebarTitle: 🎛️ Per-Source Configuration
 description: Tune how each knowledge source is chunked at ingest time and retrieved at query time — chunking strategy, retriever, exposure, top-k, relevance, LLM screening, review of chunks flagged for prompt injection, defaults for new sources and more.
-lastUpdated: 2026-12-08
+lastUpdated: 2026-12-15
 ---
 
 import Image from 'next/image'
@@ -324,19 +324,19 @@ A source cannot turn the model on by itself: any user who can edit a source coul
 | --- | --- | --- |
 | `DECISION_RELEVANCE_ENABLED` | `false` | Lets sources whose relevance is on use the model. While `false`, no source calls or loads the model, retrieval returns exactly what it does without it, and the source settings show only LLM screening (in the **Filtering** group). While `true`, the API loads the model when it starts, so the first answer does not fall back while it loads. |
 
-The tuning settings stay in `.env` and never appear in the UI: `DECISION_RELEVANCE_TIMEOUT` (2 s, the deadline of one call), `DECISION_RELEVANCE_MIN_KEEP` (1), `DECISION_RELEVANCE_MAX_PASSAGES` (100), `DECISION_RELEVANCE_CANDIDATE_TOKENS` (the candidate fetch's token budget), `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS` (256, below) and `DECISION_RELEVANCE_ROLLOUT_PERCENT` (100). The rollout applies relevance to a share of conversations, by a hash of the conversation id; the rest are the `control` arm and keep the retriever's output, so the two arms can be compared.
+The tuning settings stay in `.env` and never appear in the UI: `DECISION_RELEVANCE_CPU_TIMEOUT` (30 s, the deadline of one call where the model runs on a CPU), `DECISION_RELEVANCE_TIMEOUT` (2 s, the same on a GPU), `DECISION_RELEVANCE_MIN_KEEP` (1), `DECISION_RELEVANCE_MAX_PASSAGES` (100), `DECISION_RELEVANCE_CANDIDATE_TOKENS` (the candidate fetch's token budget), `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS` (256, below) and `DECISION_RELEVANCE_ROLLOUT_PERCENT` (100). The rollout applies relevance to a share of conversations, by a hash of the conversation id; the rest are the `control` arm and keep the retriever's output, so the two arms can be compared.
 
 Sources searched together share one candidate pool, and a policy judges only its own sources: sources with relevance on are searched apart from those without it, and each LLM screening policy apart from both.
 
 ### On a CPU
 
-By default the model runs in the API process on the CPU, where scoring is slow. Measured with the release model on a 4-vCPU server (AMD Zen 4), scoring 20 whole chunks takes about 27 s. Where the model runs on a CPU, DocsGPT scores each chunk on its first 64 tokens plus the window that shares the most words with the query, `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS` (256) tokens in all: about 14 s for 20 chunks and 7 s for 10 on that server, at recall@6 .812 against .853 for whole chunks. On a GPU or an [API-mode](/Models/decision-model#api-mode) server whole chunks are scored.
+By default the model runs in the API process on the CPU, where scoring is slow. Measured with `arc53/arc-decide-0.4b-v0.2` on a 4-vCPU server (AMD Zen 4), scoring 20 whole chunks takes about 27 s. Where the model runs on a CPU, DocsGPT scores each chunk on its first 64 tokens plus the window that shares the most words with the query, `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS` (256) tokens in all: about 14 s for 20 chunks and 7 s for 10 on that server, at recall@6 .812 against .853 for whole chunks. The default model, v0.3, scores the same windows as fast, and on 4 shared vCPU 20 windowed chunks take about 41 s, whole ones about 166 s. On a GPU server whole chunks are scored. A chunk is sent whole: v0.3 shortens an over-long one itself and keeps the query.
 
-The admin [Defaults](#defaults-for-new-sources) panel shows what one call costs on your server ("Adds about N s per answer") once the model has loaded and been timed, and warns when that is longer than `DECISION_RELEVANCE_TIMEOUT`: such a call times out and the answer keeps the retriever's order. Raise `DECISION_RELEVANCE_TIMEOUT`, lower the candidates, or run the model on a GPU or a decision server.
+The admin [Defaults](#defaults-for-new-sources) panel shows what one call costs on your server ("Adds about N s per answer") once the model has loaded and been timed, and warns when that is longer than the call's deadline (`DECISION_RELEVANCE_CPU_TIMEOUT` on a CPU): such a call times out and the answer keeps the retriever's order. Raise the deadline, lower the candidates, or run the model on a GPU or a decision server.
 
 ### When the model cannot answer
 
-Every failure keeps exactly what retrieval returns without the model: the same chunks in the same order. That covers the model being off, loading, busy or unreachable, a call past `DECISION_RELEVANCE_TIMEOUT`, and a batch answered only in part.
+Every failure keeps exactly what retrieval returns without the model: the same chunks in the same order. That covers the model being off, loading, busy or unreachable, a call past its deadline, and a batch answered only in part.
 
 ### What else uses the scores
 
@@ -382,7 +382,7 @@ The panel also shows the relevance model's cost on this server and, while `DECIS
 | `PUT` | `/api/admin/defaults/sources` | Admins | `{"retrieval": {...}}`, validated as a source's retrieval config; returns the `GET` body |
 | `GET` | `/api/sources/defaults` | Any signed-in user, or a token with `sources:read` | `{"retrieval": {...}}`, to prefill a create form |
 
-`predicted_s` is the measured prediction for one relevance call over `candidate_k` (20) chunks on this server, in the shape the call has here (best-window passages on a CPU, whole chunks elsewhere), and `null` until the model has loaded; reading it never loads or times the model. `timeout_s` is `DECISION_RELEVANCE_TIMEOUT` and `runtime` where the model runs (`onnx-int8`, `vllm`, ...).
+`predicted_s` is the measured prediction for one relevance call over `candidate_k` (20) chunks on this server, in the shape the call has here (best-window passages on a CPU, whole chunks elsewhere), and `null` until the model has loaded; reading it never loads or times the model. `timeout_s` is the call's deadline (`DECISION_RELEVANCE_CPU_TIMEOUT` where the model runs on a CPU, else `DECISION_RELEVANCE_TIMEOUT`) and `runtime` where the model runs (`onnx-int8`, `vllm`, ...).
 
 ## Testing retrieval
 

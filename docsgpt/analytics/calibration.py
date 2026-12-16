@@ -1,11 +1,16 @@
 """Calibration error per analytics label, which widens every rate's interval (``derive.rate``).
 
 Each constant is the worst expected calibration error (top-label ECE) measured for the label across arc-decide's
-held-out simulated conversations, its realistic-profile set and 2,500 real hosted conversations labelled by an
-independent model (``an-hosted``, measured on v5.1, the recipe both releases share; it measures agreement, not
-correctness). The constants belong to a model and its fitted temperatures, so they are keyed by
+held-out simulated conversations (``an-native``), its realistic-profile set (``an-realistic``) and, for v0.2 and
+v0.1, 2,500 real hosted conversations labelled by an independent model (``an-hosted``, measured on v5.1, the recipe
+both those releases share; it measures agreement, not correctness). ``tag`` comes from the custom-tag set
+(``an-tags``). The constants belong to a model and its fitted temperatures, so they are keyed by
 ``decisions.model_version()``: a new checkpoint or calibration ships its own. A version this table does not know
 falls back to its repository's constants, else to the worst value over every known model.
+
+v0.3 was not measured on hosted conversations (they are no longer kept), so its constants come from the two
+held-out sets alone. On v0.2's recipe the hosted set was the worst of the three for five labels, by up to 12
+points (``request_type``), so v0.3's intervals are likely narrower than its error on real traffic for those labels.
 """
 
 from __future__ import annotations
@@ -13,8 +18,14 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-from docsgpt.decisions.models import V01, V02, version
+from docsgpt.decisions.models import V01, V02, V03, version
 
+# arc53/arc-decide-0.4b-v0.3: `an-native`, `an-realistic` and `an-tags` measured on its checkpoint (`p11-s04u`, with
+# the state fitting the release does); not measured on `an-hosted`.
+ECE_V03 = {
+    "answer_status": 0.029, "unanswered_reason": 0.034, "reaction": 0.047, "request_type": 0.031,
+    "sentiment": 0.014, "frustrated": 0.028, "asks_human": 0.010, "goal_met": 0.049, "topic": 0.106, "tag": 0.026,
+}
 # arc53/arc-decide-0.4b-v0.2: `an-native` and `an-realistic` measured on its checkpoint, `an-hosted` on v5.1.
 ECE_V02 = {
     "answer_status": 0.044, "unanswered_reason": 0.132, "reaction": 0.100, "request_type": 0.154,
@@ -26,8 +37,8 @@ ECE_V01 = {
     "sentiment": 0.029, "frustrated": 0.023, "asks_human": 0.013, "goal_met": 0.057, "topic": 0.111, "tag": 0.025,
 }
 
-BY_VERSION: dict[str, dict[str, float]] = {version(V02): ECE_V02, version(V01): ECE_V01}
-BY_REPOSITORY: dict[str, dict[str, float]] = {V02.id: ECE_V02, V01.id: ECE_V01}
+BY_VERSION: dict[str, dict[str, float]] = {version(V03): ECE_V03, version(V02): ECE_V02, version(V01): ECE_V01}
+BY_REPOSITORY: dict[str, dict[str, float]] = {V03.id: ECE_V03, V02.id: ECE_V02, V01.id: ECE_V01}
 FALLBACK: dict[str, float] = {label: max(table[label] for table in BY_VERSION.values()) for label in ECE_V02}
 
 #: Labels read through another label's constant: a gap type is answer status times the unanswered reason, whose

@@ -1,13 +1,11 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   BookOpen,
   Eye,
   FolderInput,
   Info,
   Network,
-  RefreshCw,
-  Search,
   SlidersHorizontal,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -312,7 +310,7 @@ export function useSourceActions({
 
     if (canEdit && doc.ingestStatus === 'failed') {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.reingest'),
         onClick: () => void reingest(doc),
       });
@@ -325,7 +323,7 @@ export function useSourceActions({
       (card || !syncNowIsPrimary(doc))
     ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.syncNow'),
         onClick: () => void syncNow(doc),
         disabled: doc.id === syncingId,
@@ -353,7 +351,7 @@ export function useSourceActions({
 
     if (card && doc.id) {
       options.push({
-        icon: Search,
+        icon: ACTIONS.testRetrieval.icon,
         label: t('settings.sources.testRetrieval.action'),
         onClick: () => openTestRetrieval(doc),
       });
@@ -403,13 +401,12 @@ export function useSourceActions({
 
     if (can(doc, 'delete')) {
       options.push({
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: card
           ? t('settings.sources.delete')
           : t('settings.sources.deleteSource'),
         onClick: () => setToDelete(doc),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
 

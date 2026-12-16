@@ -1,8 +1,8 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   ArrowUp,
   ChartNoAxesColumn,
   MessagesSquare,
-  RotateCcw,
   ScanSearch,
   WandSparkles,
 } from 'lucide-react';
@@ -558,6 +558,7 @@ export function DraftPanel({
   return (
     <SidePanel
       variant="docked"
+      surface="drafter"
       open={open}
       onOpenChange={onOpenChange}
       focusFallback={wandEntry}
@@ -574,11 +575,11 @@ export function DraftPanel({
         actions={
           onStartOver && items.length > 0 ? (
             <IconButton
+              place="row"
               variant="ghost-muted"
-              size="icon-sm"
               side="bottom"
               label={t('drafter.startOver')}
-              icon={RotateCcw}
+              icon={ACTIONS.retry.icon}
               onClick={startOver}
             />
           ) : undefined
@@ -777,9 +778,8 @@ function Composer({
         {/* Keyed apart: Stop must not become a focused, disabled Send. */}
         {streaming ? (
           <IconButton
+            place="row"
             key="stop"
-            size="icon-sm"
-            shape="pill"
             label={t('drafter.stop')}
             onClick={onStop}
           >
@@ -787,9 +787,8 @@ function Composer({
           </IconButton>
         ) : (
           <IconButton
+            place="row"
             key="send"
-            size="icon-sm"
-            shape="pill"
             label={t('drafter.send')}
             icon={ArrowUp}
             disabled={empty}
