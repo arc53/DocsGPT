@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import json
 import zlib
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -14,8 +15,13 @@ from sqlalchemy import Connection, text
 from docsgpt.analytics import discover, emerging, tasks
 from docsgpt.core.settings import settings
 from docsgpt.decisions.testing import FakeDecider, installed
+from docsgpt.quotas.payer import current_run_billing
+from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesRepository
+from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from tests.analytics.test_sweep import ANSWERS, TOPICS, _agent, _conversation, _message
+from tests.quotas.test_pause_states import _deactivate, _policy, _set_role, _team, _team_agent
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("requires_pgvector")]
 
@@ -427,46 +433,115 @@ class TestReviewFixes:
         assert after["first_seen"] < before["first_seen"] - datetime.timedelta(days=20)
 
 
-class TestEdges:
-    def test_ask_names_bills_the_agents_payer_and_calls_the_task_model(self, db, monkeypatch):
-        from contextlib import contextmanager
+class TestNamingBilling:
+    """Exercise the real payer, allowance and run context up to the provider boundary."""
 
-        calls = {}
-
-        class LLM:
-            model_id = "upstream-model"
-
-            def gen(self, model, messages):
-                calls["gen"] = (model, messages)
-                return '{"topics": []}'
-
-        @contextmanager
-        def billed(payer, **kwargs):
-            calls["billed"] = (payer, kwargs["kind"])
-            yield
-
+    @pytest.fixture
+    def provider(self, db: Connection, monkeypatch: pytest.MonkeyPatch) -> Mock:
+        """Keep all billing reads in the test transaction and stub only the task model and provider."""
+        for module in ("payer", "service", "run_limits"):
+            monkeypatch.setattr(f"docsgpt.quotas.{module}.db_readonly", discover.db_readonly)
         monkeypatch.setattr("docsgpt.drafter.model.drafter_model_id", lambda owner: "task-model")
-        monkeypatch.setattr("docsgpt.quotas.payer.payer_for", lambda owner, agent_id: "payer")
-        monkeypatch.setattr("docsgpt.quotas.payer.agent_payer_and_team", lambda agent_id: ("payer", None))
-        monkeypatch.setattr("docsgpt.quotas.payer.billed_to", billed)
-        monkeypatch.setattr("docsgpt.quotas.service.QuotaService.check", staticmethod(lambda payer, bucket: None))
-        monkeypatch.setattr("docsgpt.quotas.run_limits.RunLimits.start", staticmethod(lambda payer, bucket: None))
-        created = {}
-
-        def create(model_id, owner, *, source, request_id):
-            created.update(model_id=model_id, owner=owner, source=source, request_id=request_id)
-            return LLM(), model_id
-
+        llm = Mock(model_id="upstream-model")
+        llm.gen.side_effect = lambda **kwargs: current_run_billing()
+        create = Mock(return_value=(llm, "task-model"))
         monkeypatch.setattr("docsgpt.llm.llm_creator.create_stateless_llm", create)
-        assert discover.ask_names("owner", "agent-1", [{"role": "user", "content": "x"}]) == '{"topics": []}'
-        assert calls["billed"] == ("payer", "drafter")
-        assert created == {"model_id": "task-model", "owner": "owner", "source": "insights_topics",
-                           "request_id": "insights-topics:agent-1"}
-        assert calls["gen"][0] == "upstream-model"
-        # no model, or nobody to pay: not called, and not an attempt
-        monkeypatch.setattr("docsgpt.quotas.payer.payer_for", lambda owner, agent_id: None)
-        assert discover.ask_names("owner", "agent-1", []) is None
+        return create
 
+    @pytest.mark.parametrize(
+        ("payer", "policy"),
+        [(None, "admins"), ("adam", "admins"), ("eddie", "admins"), ("tomas", "editors"), ("alice", "locked")],
+        ids=["missing", "deactivated", "editor", "viewer", "locked"],
+    )
+    def test_ineligible_team_payer_defers_even_with_access_off(
+        self, db: Connection, provider: Mock, payer: str | None, policy: str
+    ) -> None:
+        """A team must have an active payer eligible under its current outside policy."""
+        team, owner = _team(db)
+        agent = _team_agent(db, owner, payer=payer, key=False)
+        _policy(db, team, policy)
+        _deactivate(db, "adam")
+
+        assert discover.ask_names(owner, str(agent["id"]), []) is None
+        provider.assert_not_called()
+
+    def test_rechecks_the_payer_each_batch_and_resumes_with_the_replacement(
+        self, db: Connection, provider: Mock, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first batch's payer leaves before the second. A newly eligible editor takes over later."""
+        monkeypatch.setattr(discover, "NAME_TOPICS_PER_CALL", 1)
+        team, owner = _team(db)
+        aid = str(_team_agent(db, owner)["id"])
+        _ask(db, aid, [f"{word} {i}" for word in ("install", "invoice") for i in range(6)])
+        _label(db)
+        billed = []
+
+        def name(model: str, messages: list[dict]) -> str:
+            """Remove the first payer while the model answers."""
+            run = current_run_billing()
+            assert run is not None
+            billed.append((run.payer, run.kind, run.team_id))
+            if len(billed) == 1:
+                _set_role(db, team, "adam", None)
+            return json.dumps({"topics": [{"key": "g1", "name": f"Group {len(billed)}"}]})
+
+        llm = provider.return_value[0]
+        llm.gen.side_effect = name
+        assert discover.run()["named"] == 1
+        assert billed == [("adam", "drafter", team)]
+        assert db.execute(text("SELECT name_attempts FROM discovered_topics WHERE name IS NULL")).scalar_one() == 0
+
+        _policy(db, team, "editors")
+        AgentsRepository(db).update(aid, owner, {"access_payer_id": "eddie"})
+        assert discover.name_new("fake-model") == 1
+        assert billed == [("adam", "drafter", team), ("eddie", "drafter", team)]
+        provider.assert_called_with("task-model", owner, source="insights_topics", request_id=f"insights-topics:{aid}")
+        assert llm.gen.call_args.kwargs["model"] == "upstream-model"
+
+    def test_personal_agent_uses_only_the_current_active_owner(self, db: Connection, provider: Mock) -> None:
+        """A batch prepared for a former owner or for a deactivated owner cannot be billed."""
+        aid = str(_agent(db)["id"])
+        assert discover.ask_names("previous-owner", aid, []) is None
+        _deactivate(db, "owner")
+        assert discover.ask_names("owner", aid, []) is None
+        provider.assert_not_called()
+
+    def test_disabling_analytics_defers_a_pending_batch(self, db: Connection, provider: Mock) -> None:
+        """An owner can disable analytics after the job selected its pending batches."""
+        aid = str(_agent(db, enabled=False)["id"])
+        assert discover.ask_names("owner", aid, []) is None
+        provider.assert_not_called()
+
+    def test_naming_uses_the_direct_allowance(self, db: Connection, provider: Mock) -> None:
+        """Exhausting agent traffic leaves naming available until the direct quota is spent."""
+        aid = str(_agent(db)["id"])
+        policies = QuotaPoliciesRepository(db)
+        policies.upsert(scope="user", subject_id="owner", bucket="agent", token_limit=0)
+        run = discover.ask_names("owner", aid, [])
+        assert (run.payer, run.kind, run.team_id) == ("owner", "drafter", None)
+        policies.upsert(scope="user", subject_id="owner", bucket="direct", token_limit=0)
+        assert discover.ask_names("owner", aid, []) is None
+        provider.assert_called_once()
+
+    def test_quota_spent_between_checks_defers_naming(self, db: Connection, provider: Mock) -> None:
+        """A call refused by the last allowance check has not spent an attempt."""
+        aid = str(_agent(db)["id"])
+        QuotaPoliciesRepository(db).upsert(scope="user", subject_id="owner", bucket="direct", token_limit=1)
+
+        def checked_call(model: str, messages: list[dict]) -> str:
+            """Spend the remaining token before the LLM checks the run's limit."""
+            TokenUsageRepository(db).insert(user_id="owner", prompt_tokens=1)
+            run = current_run_billing()
+            assert run is not None and run.limits is not None
+            run.limits.check_call()
+            pytest.fail("The provider must not be called after the allowance is spent")
+
+        provider.return_value[0].gen.side_effect = checked_call
+        assert discover.ask_names("owner", aid, []) is None
+        provider.assert_called_once()
+
+
+class TestEdges:
     def test_one_agents_failure_does_not_stop_the_others(self, db, embedder, names, monkeypatch):
         first = _agent(db, topics=TOPICS)
         second = _agent(db, topics=TOPICS)

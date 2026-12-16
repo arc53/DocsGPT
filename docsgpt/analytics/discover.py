@@ -348,29 +348,51 @@ def parse_names(raw: Any, keys: Sequence[str], taken: Sequence[str]) -> Dict[str
 
 
 def ask_names(owner: str, agent_id: str, messages: List[dict]) -> Optional[Any]:
-    """One naming call under the agent's payer; ``None`` when nobody can pay for it now (retried next run).
+    """Name one batch using the current agent's payer and the owner's task model.
+
+    Args:
+        owner: Agent owner when the batch was selected.
+        agent_id: Agent whose questions are in the batch.
+        messages: Prepared naming prompt.
+
+    Returns:
+        The model's answer, or None to defer without spending an attempt.
 
     Raises:
         Exception: The model call failed (counted as an attempt by the caller).
     """
+    from docsgpt.api.owner_pause import outside_access_refusal
     from docsgpt.drafter.model import drafter_model_id
     from docsgpt.llm.llm_creator import create_stateless_llm
-    from docsgpt.quotas.payer import agent_payer_and_team, billed_to, payer_for
-    from docsgpt.quotas.run_limits import RunLimits
+    from docsgpt.quotas.payer import billed_to, published_access_payer
+    from docsgpt.quotas.run_limits import RunLimitReached, RunLimits
     from docsgpt.quotas.service import QuotaService
-
-    model_id = drafter_model_id(owner)
-    payer = payer_for(owner, agent_id)
-    if not model_id or not payer or QuotaService.check(payer, "direct") is not None:
-        return None
+    from docsgpt.storage.db.repositories.agents import AgentsRepository
     from docsgpt.workspaces.principal import team_of_principal
 
-    team_id = team_of_principal(owner) or agent_payer_and_team(agent_id)[1]
+    # A batch can outlive a move, a change of payer or a team membership. The refusal check applies
+    # even with outside access off and leaves the allowance to the run's own bucket below.
+    with db_readonly() as conn:
+        agent = AgentsRepository(conn).get(agent_id, owner)
+        if not agent or not AnalyticsConfig.parse((agent.get("config") or {}).get("analytics")).enabled:
+            return None
+        if outside_access_refusal(conn, agent) is not None:
+            return None
+    payer = published_access_payer(agent)
+    model_id = drafter_model_id(owner)
+    if not model_id or not payer or QuotaService.check(payer, "direct") is not None:
+        return None
+
+    team_id = team_of_principal(owner)
     limits = RunLimits.start(payer, bucket="direct")
     with billed_to(payer, kind="drafter", team_id=team_id, limits=limits):
         llm = create_stateless_llm(model_id, owner, source=TOKEN_USAGE_SOURCE,
                                    request_id=f"insights-topics:{agent_id}")[0]
-        return llm.gen(model=getattr(llm, "model_id", None) or model_id, messages=messages)
+        try:
+            return llm.gen(model=getattr(llm, "model_id", None) or model_id, messages=messages)
+        except RunLimitReached:
+            # Another run may have spent the remaining allowance since the pre-check.
+            return None
 
 
 def _taken_names(conn, agent_id: str, model_name: str) -> List[str]:
