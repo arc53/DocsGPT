@@ -58,8 +58,12 @@ const userService = {
       }`,
       token,
     ),
-  getAgent: (id: string, token: string | null): Promise<any> =>
-    throttledApiClient.get(endpoints.USER.AGENT(id), token),
+  getAgent: (
+    id: string,
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<any> =>
+    throttledApiClient.get(endpoints.USER.AGENT(id), token, {}, signal),
   getAgents: (token: string | null): Promise<any> =>
     throttledApiClient.get(endpoints.USER.AGENTS, token),
   getGuardrailCatalog: (token: string | null): Promise<any> =>
@@ -163,6 +167,28 @@ const userService = {
     apiClient.get(endpoints.USER.TOPIC_FOLDERS(agentId), token),
   getAgentTopics: (agentId: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.AGENT_TOPICS(agentId), token),
+  /** An agent's discovered topics and the trend of its own topics (needs its logs). */
+  getDiscoveredTopics: (
+    agentId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.DISCOVERED_TOPICS(agentId), token),
+  /** Adds a discovered topic to the agent's own topics (needs edit access). */
+  promoteDiscoveredTopic: (
+    topicId: string,
+    data: {
+      agent_id: string;
+      name?: string;
+      description?: string;
+      expected_displaced_folder?: string | null;
+    },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.PROMOTE_DISCOVERED_TOPIC(topicId),
+      data,
+      token,
+    ),
   getLogs: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.LOGS, data, token),
   getTraces: (

@@ -18,7 +18,7 @@ from docsgpt.vectorstore import pgvector as pgvector_module
 from docsgpt.vectorstore.lexical import LEXICAL_VERSION
 from docsgpt.vectorstore.lexical_backfill import index_source
 from docsgpt.vectorstore.pgvector import PGVectorStore, lexical_pending_sources
-from tests.retriever.lexical_fakes import FakeLexicalStore
+from tests.retriever import lexical_fakes
 from tests.vectorstore.test_pgvector_live_schema import (  # noqa: F401 - fixtures
     _close_pools,
     live_dsn,
@@ -190,7 +190,7 @@ class TestRanking:
         s = store()
         texts, metas = _corpus(12)
         s.add_texts(texts, metas)
-        reference = FakeLexicalStore(list(zip(texts, metas)))
+        reference = lexical_fakes.FakeLexicalStore(list(zip(texts, metas)))
         question = "impact energy joules RIDR50FL28CWP result"
         status = s.lexical_status()
         analysis = analyse_query(question, status, s.lexical_df)
@@ -200,7 +200,12 @@ class TestRanking:
         overlap = {doc.page_content for doc, _ in live} & {doc.page_content for doc, _ in ref}
         assert len(overlap) >= 7
 
-    def test_rank_source_on_pgvector_finds_the_named_report(self, store):
+    def test_rank_source_on_pgvector_finds_the_named_report(self, store, stub_embeddings, monkeypatch):  # noqa: F811
+        # The schema stub gives every chunk the same cosine similarity. Give
+        # the dense part of hybrid ranking a signal independent of row order.
+        monkeypatch.setattr(lexical_fakes, "DIM", stub_embeddings.dimension)
+        monkeypatch.setattr(stub_embeddings, "embed_query", lexical_fakes.embed)
+        monkeypatch.setattr(stub_embeddings, "embed_documents", lambda texts: [lexical_fakes.embed(t) for t in texts])
         s = store()
         texts, metas = _corpus(12)
         s.add_texts(texts, metas)
