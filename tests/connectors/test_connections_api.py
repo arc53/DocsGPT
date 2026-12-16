@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
@@ -55,6 +56,62 @@ def _connection(conn, user="alice", provider="telegram", auth_kind="api_key", se
 
 
 class TestCreate:
+    def test_postgres_checks_creation_access_before_resolving(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionsList
+        from docsgpt.storage.db.repositories.connector_policies import ConnectorPoliciesRepository
+
+        body = {"connector_key": "postgres", "credentials": {"token": "postgresql://reader@db.example/reports"}}
+        with _db(pg_conn), patch("docsgpt.security.safe_url._resolve") as resolve:
+            response = _call(app, ConnectionsList, "post", "/api/connections", body={**body, "owner": "team"})
+            assert response.status_code == 400
+            resolve.assert_not_called()
+            ConnectorPoliciesRepository(pg_conn).upsert("postgres", enabled=False)
+            response = _call(app, ConnectionsList, "post", "/api/connections", body=body)
+            assert response.status_code == 403
+            resolve.assert_not_called()
+
+    def test_postgres_resolves_before_opening_a_write_session(self, app, pg_conn):
+        """A hostname lookup must not keep the connection row locked."""
+        from docsgpt.api.connector.connections import ConnectionReconnect, ConnectionsList
+
+        events = []
+
+        @contextmanager
+        def write_session():
+            events.append("write")
+            yield pg_conn
+
+        def resolve(host):
+            events.append(host)
+            return [ipaddress.ip_address("93.184.216.34")]
+
+        credentials = {"token": "postgresql://reader@db.example/reports"}
+        with _db(pg_conn), patch("docsgpt.api.connector.connections.db_session", write_session), \
+                patch("docsgpt.security.safe_url._resolve", side_effect=resolve):
+            response = _call(app, ConnectionsList, "post", "/api/connections",
+                             body={"connector_key": "postgres", "credentials": credentials})
+            assert response.status_code == 201
+            cid = response.get_json()["connection"]["id"]
+            response = _call(app, ConnectionReconnect, "post", f"/api/connections/{cid}/reconnect",
+                             body={"credentials": credentials}, args=[cid])
+            assert response.status_code == 200
+        assert events == ["db.example", "write", "db.example", "write"]
+
+    def test_postgres_checks_the_connection_on_create_and_reconnect(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionReconnect, ConnectionsList
+
+        invalid = {"token": "postgresql://reader:example@localhost/db"}
+        with _db(pg_conn):
+            response = _call(app, ConnectionsList, "post", "/api/connections",
+                             body={"connector_key": "postgres", "credentials": invalid})
+            assert response.status_code == 400
+            assert "example" not in response.get_data(as_text=True)
+            cid = _connection(pg_conn, provider="postgres", secrets={"credentials": {"token": "previous"}})
+            response = _call(app, ConnectionReconnect, "post", f"/api/connections/{cid}/reconnect",
+                             body={"credentials": invalid}, args=[cid])
+            assert response.status_code == 400
+            assert "example" not in response.get_data(as_text=True)
+
     def test_telegram_zero_question_setup(self, app, pg_conn):
         """Appendix C of the connectors spec: create, then set up, tools appear."""
         from docsgpt.api.connector.connections import ConnectionSetup, ConnectionsList
