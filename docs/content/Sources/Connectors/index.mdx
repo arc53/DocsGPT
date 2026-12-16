@@ -57,6 +57,20 @@ A connector's page is the one place to manage it: its accounts (**Reconnect**, *
 
 You can connect the same service more than once, for example two Telegram bots. Give each account a name when you connect it (**Name this account**) or later with **Rename**. When you have more than one account of a service, its tools are listed as "Telegram · Alerts bot", and the assistant sees each account's actions under that account's name, so it can pick the right one.
 
+### PostgreSQL connection settings
+
+Enter a connection string with a user and one TCP host, for example `postgresql://reader@db.example.org/reports?sslmode=verify-full`. You can also use PostgreSQL's keyword format. The connector accepts `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `channel_binding`, `application_name` and `connect_timeout` (1 to 60 seconds, default 10).
+
+The database defaults to the username and the port to `5432`. If the API or worker sets `PGDATABASE` or `PGPORT`, include the corresponding value in the connection string. Check saved connections before upgrading.
+
+Enter the password in the connection string when required. The connector does not use password files, client certificates or service profiles. If your deployment requires client certificates or GSS encryption, check with your database administrator before upgrading.
+
+Run the API and workers with libpq 16 or newer. The connector respects sign-in restrictions in `PGREQUIREAUTH` and needs `PGSERVICE` and `PGHOSTADDR` unset. If you use a fixed server address, confirm that the connection hostname resolves to the intended server before migrating.
+
+The connector requires TLS by default. Use `sslmode=verify-full` to verify the server's identity. If the deployment intentionally permits unencrypted connections, the operator can set `POSTGRES_TOOL_REQUIRE_TLS=false` on the API and workers. A stricter `PGSSLMODE` still applies.
+
+For a private database, ask the operator to list the specific host in `POSTGRES_TOOL_ALLOWED_HOSTS` on the API and workers. This list uses the [same format as the HTTP host list](/Deploying/Security#allowing-private-hosts). Each list applies only to its own connections. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
+
 ### Fixed values
 
 Under **Customize**, each action lists its parameters. A parameter is either left to the AI (**Let AI decide**) or set to **Always use** a value. A fixed value is sent on every call; the AI never sees it and can't change it, even when a prompt asks it to. Only the tool's owner can change fixed values.
