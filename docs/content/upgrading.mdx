@@ -170,7 +170,7 @@ Newest first. Each note says what an existing deployment has to do.
 
 ### Upgrading to 1.3.0
 
-These apply to the release after 1.2.0.
+These apply to 1.3.0.
 
 #### Kubernetes: stop the API and the worker first
 
@@ -655,6 +655,52 @@ folders and dates) and `read_document` (the passages inside one document that ma
   it. See [Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
 
 See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+
+#### PostgreSQL connections require TLS and a public host
+
+The PostgreSQL connector and tool now read a connection the same way when it is added, reconnected, edited
+and queried, and the rules apply to saved connections too:
+
+- **TLS is required.** A connection without it fails. Set `POSTGRES_TOOL_REQUIRE_TLS=false` on the API and
+  the workers to allow unencrypted connections.
+- **A private host must be listed.** Add each private database host to `POSTGRES_TOOL_ALLOWED_HOSTS` on the
+  API and the workers, in the format of the [HTTP host list](/Deploying/Security#allowing-private-hosts).
+- **The connection string names a user and one TCP host.** The database defaults to the user name and the
+  port to `5432`; a value the API or worker took from `PGDATABASE` or `PGPORT` must now be in the string.
+
+Check saved connections before upgrading, and use **Reconnect** to change one. See
+[PostgreSQL connection settings](/Sources/Connectors#postgresql-connection-settings).
+
+#### Connector ingests skip large, media and build files, and remote OCR is billed
+
+- **Listing filter.** Connector ingests and syncs skip files over 50 MB (`INGEST_MAX_FILE_BYTES`), video,
+  audio and archive files, and folders named `node_modules`, `.git`, `__pycache__`, `.venv`, `venv`,
+  `dist`, `build`, `.next`, `vendor`, `Pods` or `.cache` (`INGEST_EXCLUDE_DIRS`), before downloading them.
+  Set `INGEST_MAX_FILE_BYTES=0` and `INGEST_EXCLUDE_DIRS=none` to keep reading them. A source with no
+  manifest whose selection held such files is rebuilt in full once.
+- **Limits apply before the work.** `/api/remote` and connector setup can answer `413` with code
+  `too_many_files` or `too_big_estimated` before anything is queued. A connector source over
+  `INGEST_MAX_TOKENS` indexes the files that fit and records the rest, instead of failing.
+- **Scheduled syncs move.** Each source syncs at a slot of its own within its period, so its first scheduled
+  sync after the upgrade can come one to two periods later. See
+  [When a source syncs](/Deploying/Background-Jobs#when-a-source-syncs).
+- **Remote OCR counts against allowances.** A request to a priced OCR model is recorded as usage of whoever
+  pays for the run and stops when their allowance is used up. Tesseract, docling and unpriced local
+  endpoints stay free. See [How OCR is priced](/Sources/ocr#how-ocr-is-priced).
+
+#### MCP actions follow the server's read-only hints
+
+MCP and connector actions take their **Read** or **Write** default from the server's `readOnlyHint` and
+`destructiveHint` when the tool is saved or refreshed. These were ignored before, since the MCP SDK renamed
+the fields. After a refresh, an action the server marks as a write starts as **Needs approval**. See
+[Read and write actions](/Tools/mcp-tools#read-and-write-actions).
+
+#### The decision model is arc-decide v0.3
+
+The default decision model is now `arc53/arc-decide-0.4b-v0.3`. With a decision feature on, it is downloaded
+the first time it is used; an air-gapped install prefetches it again (`docsgpt decisions prefetch`). Stored
+scores and labels are keyed by the model, so recent conversations are labelled again. `DECISION_MODEL` keeps
+v0.2 or v0.1. See [Decision model](/Models/decision-model).
 
 ### Upgrading to 1.2.0
 
