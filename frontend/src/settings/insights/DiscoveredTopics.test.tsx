@@ -270,6 +270,29 @@ describe('DiscoveredTopics', () => {
     );
   });
 
+  it('keeps the editor’s draft when automatic naming finishes while the panel is open', async () => {
+    service.promoteDiscoveredTopic.mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, topic_id: 'owner01' }),
+    });
+    render(data({ topics: [topic({ name: null, description: '' })] }));
+    await open('How do I set up SAML?');
+    fill('input', 'Identity');
+    fill('textarea', 'Connect an identity provider.');
+    render(data());
+    expect(document.querySelector('input')?.value).toBe('Identity');
+    expect(addButton()?.disabled).toBe(false);
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
+      't1',
+      expect.objectContaining({
+        name: 'Identity',
+        description: 'Connect an identity provider.',
+      }),
+      'token',
+    );
+  });
+
   it('keeps a corrected name and description through a server collision and a retry', async () => {
     service.promoteDiscoveredTopic
       .mockResolvedValueOnce({

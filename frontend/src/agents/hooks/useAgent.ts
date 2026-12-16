@@ -68,17 +68,15 @@ export function useAgent(agentId: string | undefined) {
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
-        // A temporary outage after a save shouldn't dismiss its confirmation.
-        // A refusal or a deleted agent still replaces the page with an error.
+        // get_agent also returns 400 for internal errors. Preserve a confirmed
+        // save through a failed refresh unless access or the agent went away.
         setState((prev) => {
           const retained = prev.id === agentId ? prev.agent : undefined;
-          if (background && retained && (!error?.status || error.status >= 500))
-            return prev;
+          const denied = [401, 403, 404].includes(error?.status);
+          if (background && retained && !denied) return prev;
           return {
             id: agentId,
-            agent: [401, 403, 404].includes(error?.status)
-              ? undefined
-              : retained,
+            agent: denied ? undefined : retained,
             error: true,
           };
         });

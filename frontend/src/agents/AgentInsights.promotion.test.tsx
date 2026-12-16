@@ -212,38 +212,44 @@ describe('Promoting a discovered topic on AgentInsights', () => {
     expect(goalMet()).toContain('82%');
   });
 
-  it('keeps the confirmation if the saved agent cannot be reloaded after promotion', async () => {
-    const { confirm, refresh, agent, row } = await openTopic();
-    agent.mockResolvedValueOnce(
-      Response.json({ success: false }, { status: 500 }),
-    );
-    await act(async () => add().click());
-    await confirm();
-    expect(agent).toHaveBeenCalledTimes(2);
-    await act(async () => refresh.resolve(figures(0.93)));
-    expect(dialog()).not.toBeNull();
-    expect(dialog()?.textContent).toContain(copy.done);
-    expect(goalMet()).toContain('93%');
-    await act(async () => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+  it.each([400, 500])(
+    'keeps the confirmation if loading the saved agent returns %i',
+    async (status) => {
+      const { confirm, refresh, agent, row } = await openTopic();
+      agent.mockResolvedValueOnce(
+        Response.json({ success: false }, { status }),
       );
-    });
-    await vi.waitFor(() => expect(document.activeElement).toBe(row));
-    // Opening settings must not start a draft that drops the confirmed topic.
-    await act(async () => settingsButton()!.click());
-    expect(dialog()?.textContent).toContain(topic.name);
-  });
+      await act(async () => add().click());
+      await confirm();
+      expect(agent).toHaveBeenCalledTimes(2);
+      await act(async () => refresh.resolve(figures(0.93)));
+      expect(dialog()).not.toBeNull();
+      expect(dialog()?.textContent).toContain(copy.done);
+      expect(goalMet()).toContain('93%');
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await vi.waitFor(() => expect(document.activeElement).toBe(row));
+      // Opening settings must not start a draft that drops the confirmed topic.
+      await act(async () => settingsButton()!.click());
+      expect(dialog()?.textContent).toContain(topic.name);
+    },
+  );
 
-  it('removes the panel and editor controls when access has been revoked', async () => {
-    const { agent, confirm } = await openTopic();
-    agent.mockResolvedValueOnce(
-      Response.json({ success: false }, { status: 403 }),
-    );
-    await act(async () => add().click());
-    await confirm();
-    expect(dialog()).toBeNull();
-    expect(settingsButton()).toBeUndefined();
-    expect(goalMet()).toBeUndefined();
-  });
+  it.each([401, 403, 404])(
+    'removes the panel and editor controls on %i',
+    async (status) => {
+      const { agent, confirm } = await openTopic();
+      agent.mockResolvedValueOnce(
+        Response.json({ success: false }, { status }),
+      );
+      await act(async () => add().click());
+      await confirm();
+      expect(dialog()).toBeNull();
+      expect(settingsButton()).toBeUndefined();
+      expect(goalMet()).toBeUndefined();
+    },
+  );
 });

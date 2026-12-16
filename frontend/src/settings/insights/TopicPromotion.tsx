@@ -58,11 +58,14 @@ export default function TopicPromotion({
     config,
     maxTopics,
   );
+  // The naming job can finish while an editor is typing in this panel.
+  const [startedUnnamed] = useState(!topic.name);
   const [override, setOverride] = useState<string>();
   // A new folder can claim a name between the preview and the save. Keep
   // the rejected name unavailable while the editor corrects it here.
   const rejected = error === 'name_taken' ? (override ?? topic.name) : null;
   const editing =
+    startedUnnamed ||
     !topic.name ||
     !!override ||
     !!rejected ||
