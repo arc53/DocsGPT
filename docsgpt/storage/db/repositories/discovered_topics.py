@@ -286,7 +286,7 @@ class DiscoveredTopicsRepository:
         return out
 
     def lock_agent(self, agent_id: str) -> None:
-        """Hold the agent's grouping until this transaction ends, so two runs never write it at once.
+        """Serialize grouping and naming writes for this agent until the transaction ends.
 
         A transaction lock, not a session one: behind a transaction-mode pooler a session lock can be taken on
         one server connection and left held on it.

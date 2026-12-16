@@ -255,6 +255,31 @@ class TestNaming:
         assert discover._taken_names(db, aid, "fake-model") == ["billing"]
         assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 1)
 
+    def test_naming_rechecks_other_topics_after_taking_the_agent_lock(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A competing run claims the proposed name for a different topic before we get the lock."""
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)] + [f"invoice {i}" for i in range(5)])
+        _label(db)
+        lock_agent = DiscoveredTopicsRepository.lock_agent
+
+        def competing_save(repo: DiscoveredTopicsRepository, agent_id: str) -> None:
+            """Finish the other run's save just before this transaction acquires the lock."""
+            assert agent_id == aid
+            _, second = repo.unnamed("fake-model", discover.NAME_ATTEMPTS)
+            assert repo.set_name(second["id"], "Billing", "Invoices")
+            lock_agent(repo, agent_id)
+
+        def answer(owner: str, agent_id: str, messages: list[dict]) -> str:
+            """Only the naming transaction competes for the lock, after the model responds."""
+            monkeypatch.setattr(DiscoveredTopicsRepository, "lock_agent", competing_save)
+            return '{"topics": [{"key": "g1", "name": "Billing"}]}'
+
+        monkeypatch.setattr(discover, "ask_names", answer)
+        assert discover.run()["named"] == 0
+        assert [t["name"] for t in _topics(db, aid)] == [None, "Billing"]
+
     @pytest.mark.parametrize("late_name", ["Setup", "Installation", None])
     def test_a_late_naming_call_leaves_another_runs_name_and_attempt_count_intact(
         self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch, late_name: str | None

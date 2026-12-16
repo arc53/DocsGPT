@@ -443,7 +443,8 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
                 continue  # no model or nobody to pay: not an attempt
             with db_session() as conn:
                 repo = DiscoveredTopicsRepository(conn)
-                # A source or the agent's topics may have changed while the model was answering.
+                # Serialize the name check and save across topics, leaving the model call outside the lock.
+                repo.lock_agent(agent_id)
                 names = parse_names(raw, list(keys), _taken_names(conn, agent_id, model_name)) if raw else {}
                 for key, topic_id in keys.items():
                     if key in names and repo.set_name(topic_id, *names[key]):
