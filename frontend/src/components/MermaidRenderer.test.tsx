@@ -90,7 +90,7 @@ describe('MermaidRenderer', () => {
       'button[aria-haspopup="menu"]',
     );
     expect(trigger).not.toBeNull();
-    expect(trigger?.textContent).toContain('mermaid.download');
+    expect(trigger?.getAttribute('aria-label')).toBe('mermaid.download');
     expect(trigger?.hasAttribute('title')).toBe(false);
     expect(trigger?.getAttribute('aria-haspopup')).toBe('menu');
     expect(document.querySelector('[role="menu"]')).toBeNull();
@@ -120,15 +120,15 @@ describe('MermaidRenderer', () => {
       );
     });
     const code = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === 'mermaid.code',
+      (b) => b.getAttribute('aria-label') === 'mermaid.code',
     )!;
-    expect(code.dataset.slot).toBe('toggle-chip');
+    expect(code.dataset.place).toBe('row');
     expect(code.dataset.shape).toBe('pill');
-    expect(code.dataset.size).toBe('xs');
+    expect(code.dataset.size).toBe('icon-sm');
     expect(code.getAttribute('aria-pressed')).toBe('false');
     await act(async () => code.click());
     expect(code.getAttribute('aria-pressed')).toBe('true');
-    expect(code.dataset.variant).toBe('secondary');
+    expect(code.dataset.variant).toBe('ghost-muted');
   });
 
   // Mermaid renders inside chat answers, so its header is the chat code

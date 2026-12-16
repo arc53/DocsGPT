@@ -138,17 +138,17 @@ describe('ConversationBubble', () => {
     const approve = buttonByText(tr('conversation.toolApproval.approve'));
     const deny = buttonByText(tr('conversation.toolApproval.deny'));
     expect(approve.dataset.variant).toBe('default');
-    expect(approve.dataset.size).toBe('xs');
+    expect(approve.dataset.size).toBe('sm');
     expect(approve.dataset.shape).toBe('pill');
     expect(approve.disabled).toBe(false);
-    expect(deny.dataset.variant).toBe('outline');
-    expect(deny.dataset.size).toBe('xs');
+    expect(deny.dataset.variant).toBe('ghost');
+    expect(deny.dataset.size).toBe('sm');
 
     const details = container.querySelector(
       `button[aria-label="${tr('conversation.toolApproval.details')}"]`,
     ) as HTMLButtonElement;
     expect(details.dataset.variant).toBe('ghost-muted');
-    expect(details.dataset.size).toBe('icon-xs');
+    expect(details.dataset.size).toBe('icon-sm');
     expect(details.hasAttribute('title')).toBe(false);
     expect(details.getAttribute('aria-expanded')).toBe('false');
 
@@ -169,7 +169,7 @@ describe('ConversationBubble', () => {
     );
     expect(
       buttonByText(tr('conversation.toolApproval.deny')).dataset.variant,
-    ).toBe('destructive-outline');
+    ).toBe('ghost');
   });
 
   // L9: the arguments block sits on the muted approval card, so it is a
@@ -532,8 +532,14 @@ describe('ConversationBubble', () => {
     const edit = container.querySelector(
       `button[aria-label="${tr('conversation.edit.label')}"]`,
     ) as HTMLButtonElement;
-    expect(edit.dataset.size).toBe('icon-xs');
-    expect(edit.dataset.shape).toBe('pill');
+    const copy = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy"]',
+    )!;
+    for (const action of [edit, copy]) {
+      expect(action.dataset.size).toBe('icon-sm');
+      expect(action.dataset.variant).toBe('ghost-muted');
+      expect(action.dataset.shape).toBe('pill');
+    }
     // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
     // The classes sit on its wrapper (IconButton owns its effects).
     const reveal = edit.parentElement as HTMLElement;
@@ -585,7 +591,7 @@ describe('ConversationBubble', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('renders the question on the secondary tint with a foreground chevron', async () => {
+  it('renders the question on the secondary tint with a muted row chevron', async () => {
     const scrollHeight = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
       .mockReturnValue(200);
@@ -602,7 +608,9 @@ describe('ConversationBubble', () => {
     const toggle = bubble.querySelector<HTMLButtonElement>(
       `button[aria-label="${tr('conversation.question.expand')}"]`,
     )!;
-    expect(toggle.dataset.variant).toBe('ghost');
+    expect(toggle.dataset.variant).toBe('ghost-muted');
+    expect(toggle.dataset.size).toBe('icon-sm');
+    expect(toggle.dataset.shape).toBe('pill');
     expect(toggle.className).not.toContain('white/20');
     expect(toggle.querySelector('img')).toBeNull();
     expect(toggle.querySelector('svg')).not.toBeNull();
@@ -653,7 +661,7 @@ describe('ConversationBubble', () => {
             '2',
           ),
       );
-      expect(approveAll).toHaveLength(2);
+      expect(approveAll).toHaveLength(1);
     });
 
     it('offers no Undo once the decisions are sent', async () => {
@@ -742,8 +750,10 @@ describe('ConversationBubble', () => {
         ),
       );
       expect(
-        buttonByText(tr('conversation.toolApproval.approveAlways')),
-      ).toBeUndefined();
+        container.querySelector(
+          '[data-slot=split-button] [aria-haspopup=menu]',
+        ),
+      ).toBeNull();
 
       // Named by its monitor when the server knows it.
       await render(
@@ -782,8 +792,10 @@ describe('ConversationBubble', () => {
         container.querySelector('[data-testid="approval-secret-refs"]'),
       ).toBeNull();
       expect(
-        buttonByText(tr('conversation.toolApproval.approveAlways')),
-      ).toBeDefined();
+        container.querySelector(
+          '[data-slot=split-button] [aria-haspopup=menu]',
+        ),
+      ).toBeTruthy();
     });
 
     it('names the connector and its action, not the raw tool name', async () => {

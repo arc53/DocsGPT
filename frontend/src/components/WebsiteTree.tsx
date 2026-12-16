@@ -1,4 +1,5 @@
-import { ExternalLink, Globe, RefreshCw, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { ExternalLink, Globe } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -458,7 +459,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
     const busy = !!status;
     if (url) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: tr('refreshPage'),
         disabled: busy,
         onClick: () =>
@@ -470,26 +471,21 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
       });
     }
     options.push({
-      icon: Trash2,
+      icon: ACTIONS.delete.icon,
       label: tr('removeFromSource'),
       onClick: () => askRemove(name, isFile, node),
       disabled: busy,
       variant: 'destructive',
-      separatorBefore: true,
     });
     return options;
   };
 
+  const showAddPages = canEdit && !status;
   const topRightAction = (
     <>
       {embedded ? null : headerAction}
-      {canEdit && !status ? (
-        <Button
-          type="button"
-          size="field"
-          shape="pill"
-          onClick={() => setAddOpen(true)}
-        >
+      {showAddPages ? (
+        <Button place="chrome" type="button" onClick={() => setAddOpen(true)}>
           {tr('addPages')}
         </Button>
       ) : null}
@@ -535,6 +531,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
         variant="pages"
         renderByline={renderByline}
         topRightAction={topRightAction}
+        hasPrimaryAction={showAddPages}
         headerMenu={headerMenu}
         statusLabel={status}
         getRowMenuOptions={getRowMenuOptions}

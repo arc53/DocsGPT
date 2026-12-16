@@ -1,4 +1,5 @@
-import { EyeOff, Folder, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { EyeOff, Folder, Plus } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -293,7 +294,7 @@ export default function InsightsSettingsBody({
         trailing={menu(row.folder.name, [
           {
             label: k('edit'),
-            icon: Pencil,
+            icon: ACTIONS.edit.icon,
             onClick: () => setEditing({ index: null, folder: row.folder }),
           },
           { label: k('hide'), icon: EyeOff, onClick: () => hide(row.folder) },
@@ -307,12 +308,12 @@ export default function InsightsSettingsBody({
         trailing={menu(row.topic.name, [
           {
             label: k('edit'),
-            icon: Pencil,
+            icon: ACTIONS.edit.icon,
             onClick: () => setEditing({ index: row.index, item: row.topic }),
           },
           {
             label: k('remove'),
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             // An overlapping topic has results of its own, which go with it;
             // one that doesn't is keyed by name, so adding it back restores it.
             onClick: () =>
@@ -320,7 +321,6 @@ export default function InsightsSettingsBody({
                 ? setRemoving(row.topic)
                 : removeTopic(row.topic),
             variant: 'destructive',
-            separatorBefore: true,
           },
         ])}
       />
@@ -455,11 +455,12 @@ export default function InsightsSettingsBody({
         action={
           !disabled && view.hidden.length > 0 ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
               onClick={showHidden}
             >
+              <ACTIONS.preview.icon aria-hidden />
               {k('empty.showFolders')}
             </Button>
           ) : undefined
@@ -525,9 +526,9 @@ export default function InsightsSettingsBody({
                   <>
                     {canAdd && (
                       <Button
+                        place="row"
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => setEditing({ index: null })}
                       >
                         <Plus />

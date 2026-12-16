@@ -9,7 +9,13 @@ import globals from 'globals';
 import { createRequire } from 'node:module';
 
 import { cardSurfaceSelectors } from './eslint/card-surfaces.js';
-import { everywhereSelectors, pageSelectors } from './eslint/design-rules.js';
+import {
+  verbImports,
+  buttonSelectors,
+  everywhereSelectors,
+  pageSelectors,
+  statusSelectors,
+} from './eslint/design-rules.js';
 
 const reactVersion = createRequire(import.meta.url)(
   'react/package.json',
@@ -48,6 +54,13 @@ const baseSyntaxRules = [
   ...cardSurfaceSelectors,
 ];
 
+const appFiles = ['src/**/*.{ts,tsx}'];
+const dialogImports = [
+  {
+    group: ['**/components/ui/dialog'],
+    message: 'Use Modal from @/components/ui/modal.',
+  },
+];
 export default [
   {
     ignores: [
@@ -111,13 +124,7 @@ export default [
       'no-restricted-imports': [
         'error',
         {
-          patterns: [
-            {
-              group: ['**/components/ui/dialog'],
-              message:
-                'Use <Modal> from @/components/ui/modal; the Dialog primitive is internal to ui/.',
-            },
-          ],
+          patterns: dialogImports,
         },
       ],
       // DESIGN.md rules a selector can check: viewport heights, focus return
@@ -140,16 +147,8 @@ export default [
               pattern: '^Button$',
               allow: ['layout'],
               message: {
-                shape:
-                  '"{{className}}" is not allowed on <Button>: use shape="pill" for round buttons. Other shapes need a new variant in {{file}}.',
-                spacing:
-                  '"{{className}}" is not allowed on <Button>: use a size ({{sizes}}). shape="pill" already widens the padding; put space around the button on the parent (gap) or as margin here.',
-                color:
-                  '"{{className}}" is not allowed on <Button>: use a variant ({{variants}}). Primary buttons already have white text; muted icon buttons are variant="ghost-muted"; bordered brand buttons are variant="outline-primary".',
-                typography:
-                  '"{{className}}" is not allowed on <Button>: size="xs" gives text-xs; the default size is text-sm. Add a size in {{file}} only if the design explicitly calls for one.',
                 default:
-                  '"{{className}}" is not allowed on <Button>: {{category}} belongs to the component. Use a variant ({{variants}}), a size ({{sizes}}) or a shape (default, pill). See DESIGN.md.',
+                  'Use place to choose the size, shape and typography of a Button. Use a variant for the look and parent gap for spacing. See DESIGN.md.',
               },
             },
             {
@@ -295,7 +294,7 @@ export default [
         'error',
         {
           message:
-            '"{{className}}" uses the raw Tailwind palette. Map it to a token from {{file}}: grey text -> text-foreground or text-muted-foreground; grey borders -> border-border; grey fills -> bg-muted, bg-accent or bg-card; red -> destructive; green -> success; amber, yellow and orange -> warning; blue -> info; purple -> primary. Soft badge or alert fills use bg-<token>/10 and a single class replaces the light+dark pair. Status pills should be <Badge variant="...">.',
+            '"{{className}}" uses the raw Tailwind palette. Map it to a token from {{file}}: grey text -> text-foreground or text-muted-foreground; grey borders -> border-border; grey fills -> bg-muted, bg-accent or bg-card; red -> destructive; green -> success; amber, yellow and orange -> warning; blue -> info; purple -> primary. Soft badge or alert fills use bg-<token>/10 and a single class replaces the light+dark pair. Use StatusTag for states.',
         },
       ],
       'shadcn/no-arbitrary-values': [
@@ -318,6 +317,63 @@ export default [
       },
     },
   },
+  {
+    files: appFiles,
+    ignores: [
+      'src/components/ui/**',
+      'src/design/**',
+      'src/**/*.test.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseSyntaxRules,
+        ...everywhereSelectors,
+        ...pageSelectors,
+        ...buttonSelectors,
+        ...statusSelectors,
+      ],
+      'no-restricted-imports': [
+        'error',
+        { patterns: dialogImports, paths: [verbImports] },
+      ],
+    },
+  },
+  // A calendar entry, connector capability or billable sync is a kind.
+  // Wiki revisions use their channel icons independently of the action menu.
+  ...[
+    {
+      files: [
+        'src/activity/Now.tsx',
+        'src/activity/calendar/{AgendaList,WeekGrid,MonthGrid}.tsx',
+        'src/teams/page/UsageTab.tsx',
+        'src/connectors/ConnectorCard.tsx',
+      ],
+      kinds: ['RefreshCw'],
+    },
+    {
+      files: ['src/components/WikiHistoryPanel.tsx'],
+      kinds: ['Pencil', 'RotateCcw', 'ArrowRightLeft', 'Trash2'],
+    },
+  ].map(({ files, kinds }) => ({
+    files,
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: dialogImports,
+          paths: [
+            {
+              ...verbImports,
+              importNames: verbImports.importNames.filter(
+                (name) => !kinds.includes(name),
+              ),
+            },
+          ],
+        },
+      ],
+    },
+  })),
   {
     // The design-system components define the styles; they are not restyled.
     files: ['src/components/ui/**'],

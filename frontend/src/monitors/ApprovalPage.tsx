@@ -30,12 +30,6 @@ type Load =
 /** The default buttons are translated; options the agent wrote are shown as written. */
 const DEFAULT_OPTIONS = new Set(['approve', 'reject']);
 
-const variantFor = (option: string, index: number) => {
-  const lowered = option.toLowerCase();
-  if (lowered === 'reject') return 'destructive-outline' as const;
-  return index === 0 ? ('default' as const) : ('outline' as const);
-};
-
 /**
  * The public page behind an approval link (`/approve/<token>`). Opening it
  * only reads the question: nothing is decided until a button is pressed,
@@ -198,18 +192,27 @@ export default function ApprovalPage() {
           {(outcome?.state === 'error' || outcome?.state === 'invalid') && (
             <Alert variant="destructive">{t('approval.submitError')}</Alert>
           )}
-          <div className="flex flex-wrap gap-2">
-            {view.options.map((option, index) => (
+          <div
+            className={
+              view.options.length > 2
+                ? 'flex flex-col gap-2'
+                : 'flex flex-col gap-2 sm:flex-row sm:flex-wrap'
+            }
+          >
+            {view.options.map((option) => (
               <Button
+                place="row"
+                className="h-auto min-h-8 max-w-full"
                 key={option}
                 type="button"
-                shape="pill"
-                variant={variantFor(option, index)}
+                variant="outline"
                 loading={pending === option}
                 disabled={pending !== null}
                 onClick={() => void decide(option)}
               >
-                {label(option)}
+                <span className="py-1 wrap-anywhere whitespace-normal">
+                  {label(option)}
+                </span>
               </Button>
             ))}
           </div>

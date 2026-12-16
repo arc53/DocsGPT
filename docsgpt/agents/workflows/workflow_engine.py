@@ -23,6 +23,7 @@ from docsgpt.agents.workflows.retry import (
     INVALID_OUTPUT,
     RETRYABLE_NODE_TYPES,
     TRANSIENT,
+    DecisionUnavailableError,
     EmptyCompletionError,
     InvalidNodeOutputError,
     RetryPolicy,
@@ -43,6 +44,8 @@ from docsgpt.agents.workflows.run_documents import (
     snapshot_documents,
 )
 from docsgpt.agents.workflows.schemas import (
+    AI_DECISION_MAX_BRANCHES,
+    AI_DECISION_NO_MATCH,
     LOOP_RESERVED_VARIABLES,
     STREAM_OUTPUT_VALUES,
     AgentNodeConfig,
@@ -58,6 +61,7 @@ from docsgpt.agents.workflows.schemas import (
     NodeType,
     WorkflowGraph,
     WorkflowNode,
+    branch_key,
     parent_id_of,
 )
 from docsgpt.core.json_schema_utils import (
@@ -141,6 +145,14 @@ _RETRY_POLL_SECONDS = 0.5
 # attempt; the error can repeat the whole reply.
 _RETRY_FEEDBACK_MAX_CHARS = 1000
 
+# The question an AI decision asks when its node sets no instructions of its own.
+_DECISION_QUESTION = "Which branch does the text belong on?"
+# What the decision model reads for its no-match option, worded like the trained questions' ``other``. Only a model
+# without ``fits`` gets the option, or a node with a single branch (a choice needs two options).
+_DECISION_NO_MATCH_TEXT = "None of the above."
+# Seconds an AI decision waits for the decision model, loading included: a chat run and a scheduled one.
+_DECISION_TIMEOUT_SECONDS = 30.0
+
 # Added to a node's prompt when its last reply was rejected as invalid output.
 _INVALID_OUTPUT_FEEDBACK = (
     "Your previous reply could not be used: {error}\n"
@@ -150,6 +162,10 @@ _INVALID_OUTPUT_FEEDBACK = (
 
 class WorkflowLoopError(ValueError):
     """A loop node is misconfigured or one of its items failed; the message is safe to show."""
+
+
+class WorkflowDecisionError(ValueError):
+    """An AI decision is misconfigured or the decision model is off; the message is safe to show."""
 
 
 class WorkflowToolPauseError(ValueError):
@@ -200,6 +216,14 @@ class _LoopItemFailed(Exception):
 
 class _LoopItemCancelled(Exception):
     """A loop item stopped between nodes because another item failed the loop."""
+
+
+def _is_ai_decision(node: WorkflowNode) -> bool:
+    """Whether a node is an If / Else node in ``ai`` mode, which the decision model routes."""
+    if node.type != NodeType.CONDITION:
+        return False
+    config = node.config.get("config", node.config)
+    return isinstance(config, dict) and config.get("mode") == "ai"
 
 
 def _event_bytes(value: Any) -> int:
@@ -631,6 +655,8 @@ class WorkflowEngine:
                         CelEvaluationError,
                         WorkflowLoopError,
                         WorkflowDocumentError,
+                        WorkflowDecisionError,
+                        DecisionUnavailableError,
                         WorkflowToolPauseError,
                         WorkflowAskPersonError,
                     ),
@@ -978,7 +1004,7 @@ class WorkflowEngine:
         """The node's retry policy: its own ``retry`` over the workflow's ``retry_defaults``."""
         from docsgpt.core.settings import settings
 
-        if node.type.value not in RETRYABLE_NODE_TYPES:
+        if node.type.value not in RETRYABLE_NODE_TYPES and not _is_ai_decision(node):
             return RetryPolicy()
         config = node.config.get("config", node.config)
         return resolve_retry_policy(
@@ -2176,6 +2202,9 @@ class WorkflowEngine:
         self, node: WorkflowNode
     ) -> Generator[Dict[str, str], None, None]:
         config = ConditionNodeConfig(**node.config.get("config", node.config))
+        if config.mode == "ai":
+            self._condition_result = self._decide_branch(node, config)
+            return
         matched_handle = None
 
         for case in config.cases:
@@ -2190,6 +2219,102 @@ class WorkflowEngine:
 
         self._condition_result = matched_handle or "else"
         yield from ()
+
+    def _decide_branch(self, node: WorkflowNode, config: ConditionNodeConfig) -> str:
+        """Ask the decision model which branch fits the input.
+
+        A model that reads each option on its own pass (v0.3) gives every branch its own probability of fitting
+        (``fits``), so it is asked about the branches alone: a built-in ``other`` would be judged without seeing
+        the branches it stands against, and fit almost any input. A model without ``fits`` (v0.2, v0.1), and a
+        node with a single branch, still get ``other``.
+
+        Returns:
+            The chosen branch's handle, or ``else`` when the model picks ``other``, is less sure than
+            ``min_confidence`` (compared with the chosen branch's calibrated probability), or, with the node's
+            ``else_when_no_fit`` on and a model that gives ``fits``, when the chosen branch's ``fits`` is under
+            ``fit_threshold``.
+        """
+        from docsgpt import decisions
+
+        handles: Dict[str, str] = {}
+        criteria: Dict[str, str] = {}
+        seen: set = set()
+        for case in config.cases:
+            name = (case.name or "").strip()
+            if not name:
+                continue
+            key = branch_key(name)
+            if key == AI_DECISION_NO_MATCH or key in seen:
+                raise WorkflowDecisionError(f'AI decision has a branch named "{name}" twice or "other".')
+            seen.add(key)
+            handles[name] = case.source_handle
+            criteria[name] = (case.description or "").strip() or name
+        if not handles:
+            raise WorkflowDecisionError("AI decision needs at least one branch with a name.")
+        if len(handles) > AI_DECISION_MAX_BRANCHES:
+            raise WorkflowDecisionError(f"AI decision has more than {AI_DECISION_MAX_BRANCHES} branches.")
+        with_other = len(handles) == 1 or not decisions.gives_fits()
+        text = self._format_template(config.prompt_template) if config.prompt_template else self.state.get("query", "")
+        instructions = config.instructions.strip() or _DECISION_QUESTION
+        started = time.monotonic()
+        decision = self._ask_branch(str(text), instructions, criteria, with_other, started)
+        if not with_other and decision.fits("branch") is None:
+            # The server turned out to run a model without ``fits`` (``gives_fits`` assumed one before its first
+            # probe): ask again with ``other``, the no-match option that model reads.
+            decision = self._ask_branch(str(text), instructions, criteria, True, started)
+
+        chosen, confidence = decision.top("branch")
+        fits = decision.fits("branch")
+        fitting = not (config.else_when_no_fit and fits is not None) or fits.get(chosen, 0.0) >= config.fit_threshold
+        taken = chosen if chosen in handles and fitting and confidence >= config.min_confidence else None
+        output: Dict[str, Any] = {
+            "branch": taken,
+            "confidence": round(confidence, 4),
+            "probabilities": {name: round(p, 4) for name, p in decision.probs("branch").items()},
+        }
+        if fits is not None:
+            output["fits"] = {name: round(p, 4) for name, p in fits.items()}
+        if decision.truncated:
+            output["truncated"] = True
+        self.state[f"node_{node.id}_output"] = output
+        if config.output_variable:
+            self.state[config.output_variable] = output
+        return handles[taken] if taken else "else"
+
+    def _ask_branch(self, text: str, instructions: str, branches: Dict[str, str], with_other: bool,
+                    started: float):
+        """One AI decision call, within what is left of ``_DECISION_TIMEOUT_SECONDS`` since ``started``.
+
+        Raises:
+            WorkflowDecisionError: The decision model is off.
+            DecisionUnavailableError: It did not answer in time.
+        """
+        from docsgpt import decisions
+        from docsgpt.decisions.features import WORKFLOW_DECISION
+
+        criteria = {**branches, AI_DECISION_NO_MATCH: _DECISION_NO_MATCH_TEXT} if with_other else dict(branches)
+        question = {"type": "choice", "instructions": instructions, "criteria": criteria}
+        request = decisions.Request(decisions.states.text(text), {"branch": question})
+        scheduled = getattr(self.agent, "endpoint", None) == "schedule"
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        result = decisions.decide_batch(
+            [request],
+            feature=WORKFLOW_DECISION,
+            budget=decisions.Budget.background(left) if scheduled else decisions.Budget.hot(left),
+        )
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        if result[0] is None and result.reasons[0] == "loading" and left > 0:
+            # A hot call never waits for the model to load; the background lane waits for the rest of the window.
+            result = decisions.decide_batch(
+                [request], feature=WORKFLOW_DECISION, budget=decisions.Budget.background(left)
+            )
+        decision = result[0]
+        if decision is None:
+            reason = result.reasons[0] or result.status
+            if reason == "off":
+                raise WorkflowDecisionError("AI decision needs the decision model, which is off here.")
+            raise DecisionUnavailableError(f"The decision model did not answer ({reason}).")
+        return decision
 
     def _execute_end_node(
         self, node: WorkflowNode

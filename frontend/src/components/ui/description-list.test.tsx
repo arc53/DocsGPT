@@ -36,7 +36,7 @@ describe('DescriptionList', () => {
       </DescriptionList>,
     );
     expect(one).toContain('flex flex-col gap-2');
-    expect(one).toContain('flex items-start justify-between gap-4');
+    expect(one).toContain('flex items-start justify-between gap-x-4 gap-y-1');
     expect(one).toContain('text-right tabular-nums');
     const two = renderToStaticMarkup(
       <DescriptionList layout="justified" columns={2}>

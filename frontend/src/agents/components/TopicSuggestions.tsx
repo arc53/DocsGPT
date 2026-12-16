@@ -1,4 +1,6 @@
-import { CircleCheck, WandSparkles } from 'lucide-react';
+import { StatusGlyph } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { WandSparkles } from 'lucide-react';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
@@ -155,14 +157,13 @@ export function useTopicSuggestions({
   const button =
     ready && room && !open ? (
       <Button
+        place="row"
         type="button"
-        variant="outline-primary"
-        size="sm"
-        shape="pill"
+        variant="outline"
         data-drafter-entry=""
         onClick={start}
       >
-        <WandSparkles />
+        <WandSparkles className="text-primary" />
         {t('drafter.topics.suggest')}
       </Button>
     ) : null;
@@ -252,7 +253,13 @@ export function TopicSuggestionsCard({
   const message = items.findLast((item) => item.kind === 'message');
 
   const discard = (
-    <Button type="button" variant="ghost" size="sm" onClick={onDiscard}>
+    <Button
+      place="row"
+      type="button"
+      variant="ghost-destructive"
+      onClick={onDiscard}
+    >
+      <ACTIONS.discard.icon />
       {t('drafter.topics.discard')}
     </Button>
   );
@@ -276,9 +283,9 @@ export function TopicSuggestionsCard({
           {t('drafter.topics.reading')}
         </div>
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="sm"
           onClick={() => {
             session.stop();
             onDiscard();
@@ -492,9 +499,9 @@ function Suggestions({
           className="flex items-start gap-2 text-sm"
           aria-live="polite"
         >
-          <CircleCheck
-            className="text-success mt-0.5 size-4 shrink-0"
-            aria-hidden="true"
+          <StatusGlyph
+            level="success"
+            label={t('activity.history.status.success')}
           />
           <div className="flex min-w-0 flex-col">
             <span>
@@ -665,8 +672,8 @@ function Suggestions({
         {discard}
         {topics.length > 0 && (
           <Button
+            place="row"
             type="button"
-            size="sm"
             disabled={chosen.length === 0 || overOnePick || overOverlap}
             onClick={() =>
               onAdd(

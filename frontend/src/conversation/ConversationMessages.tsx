@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Fragment,
   ReactNode,
@@ -8,7 +9,6 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -412,10 +412,9 @@ export default function ConversationMessages({
         waitingApprovals ||
         index <= lastWaitingIndex ? undefined : (
           <IconButton
+            place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
             disabled={status === 'loading'}
             onClick={() => {
               const questionToRetry = queries[index].prompt;
@@ -426,7 +425,7 @@ export default function ConversationMessages({
               });
             }}
           >
-            <RotateCcw aria-hidden="true" />
+            <ACTIONS.retry.icon aria-hidden="true" />
           </IconButton>
         );
       // Files that overflowed the window are better searched than sent:

@@ -1,5 +1,5 @@
-# arc_decide_onnx.py from https://huggingface.co/arc53/arc-decide-0.4b-v0.2
-# at revision cb32fe9190a78aed4291fd8e8f087628dc5053df, vendored by docsgpt.decisions.
+# arc_decide_onnx.py from https://huggingface.co/arc53/arc-decide-0.4b-v0.3
+# at revision c804955b550f67aee3384da243342ec2f9972683, vendored by docsgpt.decisions.
 # Unchanged except that the imports from arc_decide are relative; tests/decisions/test_vendor.py
 # checks it against the release file.
 #
@@ -59,6 +59,14 @@ the past into them; this mode avoids that and bounds what each pass allocates:
   exactly what is requested and returns unused regions after every run. The CPU provider takes no arena options,
   so this is a process-wide shared allocator that this client's sessions opt into; other sessions are unaffected.
 
+**Branch checkpoints** (``choice_readout: branch``) read a choice with K options from K passes, one per option
+(``arc_decide.branch_texts``), each continuing the state's KV alone: a question's passes are its options, and every
+pass starts at the state's last row (the shorter ``attention_mask``), overwriting the previous option's rows. So
+there is still one KV buffer, sized for the state plus the longest option, and no copy per option; latency grows
+with K short passes (each one option's ~30-60 tokens attending to the whole state). A branch choice is never the
+one-layer single pass, since its options all read the state's KV: a lone choice question costs the multi-question
+shape's memory.
+
 ``low_memory=False`` runs the plain path (``session.run`` with the KV cache as outputs), as v0.1's client did. A
 low-memory ``Decider`` owns one buffer, so its calls are serialised; use one per thread to run calls in parallel.
 """
@@ -74,7 +82,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from .arc_decide import PROMPT_HASH, _softmax, prefix_text, suffix_text
+from .arc_decide import PROMPT_HASH, prefix_text
 from .arc_decide import Decider as _Reference
 
 CHUNK = 256  # tokens per prefill pass in low-memory mode
@@ -259,35 +267,30 @@ class Decider(_Reference):
         names = ["logits", *self.present_names] if cache else ["logits"]
         return self.session.run(names, {"input_ids": ids, "attention_mask": mask, **past})
 
-    def _probs(self, logits: np.ndarray, name: str, q: dict) -> tuple[str, list[float]]:
-        kind, tokens, bias = self._head(name, q)
-        t = self._temperature(kind, name)
-        return kind, _softmax([(float(logits[self.column[i]]) + b) / t for i, b in zip(tokens, bias)])
-
     def decide(self, state: Any, questions: dict[str, dict]) -> dict[str, dict]:
         """Every question about one state; the state is encoded once and reused through the KV cache."""
+        if not questions:
+            return {}
         enc = self.tokenizer.encode
-        prefix = enc(prefix_text(self.state_text(state)))
+        groups = [[enc(t) for t in self.suffixes(q)] for q in questions.values()]
+        rows = self.rows(enc(prefix_text(self.state_text(state))), groups)
+        return {name: self._read(name, q, r) for (name, q), r in zip(questions.items(), rows)}
+
+    def rows(self, prefix: list[int], groups: list[list[list[int]]]) -> list[list[np.ndarray]]:
+        """Label logits at the end of every suffix of every question (``groups``: a question's suffixes, one per
+        option for a branch-read choice), each suffix continuing the state alone."""
+        flat = [s for g in groups for s in g]
         if self.kv is not None:
-            logits = self.kv.run(prefix, [enc(suffix_text(q)) for q in questions.values()])
-            out = {}
-            for (name, q), z in zip(questions.items(), logits):
-                kind, p = self._probs(z, name, q)
-                out[name] = self._answer(q, kind, p)
-            return out
-        if len(questions) == 1:
-            (name, q), = questions.items()
-            ids = prefix + enc(suffix_text(q))
-            logits = self._run(np.array([ids], np.int64), np.ones((1, len(ids)), np.int64), self._empty_past(), False)[0]
-            kind, p = self._probs(logits[0, -1], name, q)
-            return {name: self._answer(q, kind, p)}
-        first = self._run(np.array([prefix], np.int64), np.ones((1, len(prefix)), np.int64), self._empty_past(), True)
-        past = dict(zip(self.past_names, first[1:]))  # inputs are never written to, so no copy per question
-        out = {}
-        for name, q in questions.items():
-            suffix = enc(suffix_text(q))
-            mask = np.ones((1, len(prefix) + len(suffix)), np.int64)
-            logits = self._run(np.array([suffix], np.int64), mask, past, False)[0]
-            kind, p = self._probs(logits[0, -1], name, q)
-            out[name] = self._answer(q, kind, p)
-        return out
+            logits = self.kv.run(prefix, flat)
+        elif len(flat) == 1:
+            ids = prefix + flat[0]
+            logits = [self._run(np.array([ids], np.int64), np.ones((1, len(ids)), np.int64), self._empty_past(),
+                                False)[0][0, -1]]
+        else:
+            first = self._run(np.array([prefix], np.int64), np.ones((1, len(prefix)), np.int64), self._empty_past(),
+                              True)
+            past = dict(zip(self.past_names, first[1:]))  # inputs are never written to, so no copy per suffix
+            logits = [self._run(np.array([s], np.int64), np.ones((1, len(prefix) + len(s)), np.int64), past,
+                                False)[0][0, -1] for s in flat]
+        it = iter(logits)
+        return [[next(it) for _ in g] for g in groups]

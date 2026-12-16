@@ -55,11 +55,11 @@ describe('CopyButton', () => {
     expect(button().dataset.state).toBe('closed');
   });
 
-  it('uses icon-xs when size is xs and xs with text', () => {
-    act(() => root.render(<CopyButton textToCopy="hello" size="xs" />));
-    expect(button().dataset.size).toBe('icon-xs');
+  it('keeps a 32px target with or without text', () => {
+    act(() => root.render(<CopyButton textToCopy="hello" size="sm" />));
+    expect(button().dataset.size).toBe('icon-sm');
     act(() => root.render(<CopyButton textToCopy="hello" showText />));
-    expect(button().dataset.size).toBe('xs');
+    expect(button().dataset.size).toBe('sm');
     expect(button().textContent).toContain('conversation.copy');
     expect(button().hasAttribute('title')).toBe(false);
   });
@@ -70,7 +70,8 @@ describe('CopyButton', () => {
 
     expect(copyMock).toHaveBeenCalledWith('hello');
     expect(button().getAttribute('aria-label')).toBe('conversation.copied');
-    expect(button().dataset.variant).toBe('secondary');
+    expect(button().dataset.variant).toBe('ghost');
+    expect(button().dataset.copied).toBe('true');
     expect(button().hasAttribute('disabled')).toBe(false);
     expect(button().textContent).toContain('conversation.copied');
   });

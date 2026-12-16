@@ -72,7 +72,7 @@ class ModelInfo:
     """Which model answered, and how.
 
     Attributes:
-        id: The model repository, e.g. ``arc53/arc-decide-0.4b-v0.2``.
+        id: The model repository, e.g. ``arc53/arc-decide-0.4b-v0.3``.
         revision: The Hub commit the files came from (informational).
         runtime: ``onnx-int8`` or ``onnx-fp32`` here; in API mode ``vllm``, the runtime a ``decide`` server
             reports, or ``remote`` when it reports none.
@@ -97,8 +97,10 @@ class Decision:
 
     Attributes:
         answers: Question key to answer, in the wire shapes: ``noul`` carries ``noul`` (P(yes)); ``choice``
-            carries ``choice``, ``confidence`` and every option's ``probabilities``; ``score`` carries ``score``
-            (the expected level), ``confidence``, ``legend`` and ``probabilities``.
+            carries ``choice``, ``confidence`` (the top option's calibrated probability), every option's
+            ``probabilities`` and, from a model that reads one option per pass, ``fits`` (each option's own
+            probability of fitting); ``score`` carries ``score`` (the expected level), ``confidence`` (how
+            concentrated the levels are), ``legend`` and ``probabilities``.
         model: The model that answered.
         ms: Compute time.
         queue_ms: Time spent waiting for the model.
@@ -127,10 +129,23 @@ class Decision:
         return dict(answer["probabilities"])
 
     def top(self, key: str) -> tuple[str, float]:
-        """The most likely option and its probability. Compare thresholds with this, not ``confidence``."""
+        """The most likely option and its probability: for a choice, its ``choice`` and ``confidence``. Compare
+        thresholds with this; a score's ``confidence`` is not a probability."""
         probs = self.probs(key)
         best = max(probs, key=probs.__getitem__)
         return best, probs[best]
+
+    def fits(self, key: str) -> Optional[dict[str, float]]:
+        """Each option's own probability of fitting, for a choice from a model that gives it; else ``None``."""
+        fits = self.answers[key].get("fits")
+        return None if fits is None else dict(fits)
+
+    def none_fits(self, key: str) -> Optional[bool]:
+        """Whether no option of a choice fits (every ``fits`` value under 0.5); ``None`` without ``fits``."""
+        from docsgpt.decisions.readout import FIT_THRESHOLD
+
+        fits = self.fits(key)
+        return None if fits is None else max(fits.values()) < FIT_THRESHOLD
 
     def score(self, key: str) -> float:
         """The expected level of a ``score`` answer."""
@@ -191,7 +206,7 @@ class FeatureSpec:
         mode_setting: The setting holding ``off``, ``monitor``, ``on`` or ``auto``, or a boolean switch (``on``
             when true).
         budget_setting: The setting holding the latency budget, in seconds, that ``auto`` compares against;
-            ``None`` for a feature whose budget is ``budget_s``.
+            ``None`` for a feature whose budget is ``budget_s`` or comes from ``budget_for``.
         shape: The call the prediction is for.
         auto_mode: What ``auto`` turns into when the prediction fits: ``on``, or ``monitor`` for a feature that
             starts in shadow mode.
@@ -199,6 +214,8 @@ class FeatureSpec:
             runtime)`` to the call's shape, ``runtime`` being ``ModelInfo.runtime`` or ``None`` when unknown;
             ``shape`` is then the shape for the defaults (see ``features.shape_of``).
         budget_s: The budget, in seconds, of a feature without a ``budget_setting``.
+        budget_for: For a feature whose budget depends on where the model runs: ``(settings, runtime)`` to the
+            budget in seconds, as ``shape_for`` (see ``features.budget``).
     """
 
     name: str
@@ -208,3 +225,4 @@ class FeatureSpec:
     auto_mode: Literal["on", "monitor"] = "on"
     shape_for: Optional[Callable[[Any, Optional[str]], Shape]] = None
     budget_s: Optional[float] = None
+    budget_for: Optional[Callable[[Any, Optional[str]], float]] = None

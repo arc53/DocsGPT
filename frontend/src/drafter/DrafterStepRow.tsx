@@ -59,9 +59,9 @@ export function DrafterStepRow({
   return (
     <div data-slot="drafter-step-row" className="flex min-w-0 flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
-        size="sm"
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen(!open)}

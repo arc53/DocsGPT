@@ -48,6 +48,7 @@ import yaml
 from flask import current_app, has_request_context, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
+from docsgpt.agents.tool_pins import iter_parameters
 from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.default_tools import (
     default_tool_id,
@@ -410,6 +411,28 @@ _API_ACTION_SAFE_KEYS = (
 )
 
 
+def _portable_api_action(action: dict, *, exporting: bool) -> dict:
+    """Detach HTTP parameters from the original tool's credential store.
+
+    Args:
+        action: A stored action selected for export or an action from a file.
+        exporting: Blank fixed HTTP values on export. An import may supply new ones.
+
+    Returns:
+        A copy with no requests to retain or rename credentials, including
+        markers left in files by older exports.
+    """
+    result = copy.deepcopy(action)
+    for section, _, details in iter_parameters(result):
+        if section in _ACTION_VALUE_SAFE_TYPES:
+            continue
+        details.pop("has_value", None)
+        details.pop("renamed_from", None)
+        if exporting and "value" in details:
+            details["value"] = ""
+    return result
+
+
 def _export_api_tool_actions(stored_config: dict) -> dict:
     """Redacted copy of an ``api_tool``'s ``config["actions"]``.
 
@@ -429,22 +452,13 @@ def _export_api_tool_actions(stored_config: dict) -> dict:
     for name, action in actions.items():
         if not isinstance(action, dict):
             continue
-        entry: dict[str, Any] = {
-            k: copy.deepcopy(action[k]) for k in _API_ACTION_SAFE_KEYS if k in action
-        }
+        entry = {k: action[k] for k in _API_ACTION_SAFE_KEYS if k in action}
         entry["url"] = str(action.get("url") or "").split("?", 1)[0]
         for param_type in _ACTION_PARAM_TYPES:
             section = action.get(param_type)
-            if not isinstance(section, dict):
-                continue
-            section = copy.deepcopy(section)
-            props = section.get("properties")
-            if param_type not in _ACTION_VALUE_SAFE_TYPES and isinstance(props, dict):
-                for details in props.values():
-                    if isinstance(details, dict) and details.get("value"):
-                        details["value"] = ""
-            entry[param_type] = section
-        out[str(name)] = entry
+            if isinstance(section, dict):
+                entry[param_type] = section
+        out[str(name)] = _portable_api_action(entry, exporting=True)
     return out
 
 
@@ -499,7 +513,7 @@ def _sanitize_api_tool_actions(raw, tool_label: str, warnings: list) -> dict:
                 f"{', '.join(pinned_empty)} don't travel in the file; set them "
                 "in the tool's settings or the request will omit them"
             )
-        out[str(name)] = action
+        out[str(name)] = _portable_api_action(action, exporting=False)
     return out
 
 

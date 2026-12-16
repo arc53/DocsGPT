@@ -55,6 +55,71 @@ def _connection_row(conn, connection_id):
     ).one()._mapping)
 
 
+class TestPostgresSettings:
+    """Tool edits and connector edits use the same PostgreSQL settings."""
+
+    def test_edit_checks_the_connection_owner_before_lookup(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool, UpdateTool, UpdateToolConfig
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True,
+                   "config": {"token": "postgresql://reader@93.184.216.34/db"}}
+        with _db(pg_conn):
+            tool_id = _call(app, CreateTool, payload).get_json()["id"]
+            edit = {"id": tool_id, "config": {"token": "postgresql://reader@db.example/reports"}}
+            with patch.object(ConnectorSessionsRepository, "get_for_user", return_value=None), \
+                    patch("docsgpt.security.safe_url._resolve") as resolve:
+                for resource in (UpdateTool, UpdateToolConfig):
+                    assert _call(app, resource, edit).status_code == 403
+                resolve.assert_not_called()
+
+    def test_disabled_connector_stops_before_lookup(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True,
+                   "config": {"token": "postgresql://reader@db.example/reports"}}
+        with _db(pg_conn), patch("docsgpt.security.safe_url._resolve") as resolve, \
+                patch("docsgpt.api.user.tools.routes.ensure_connector_allowed",
+                      side_effect=service.ConnectorDisabled("policy detail")):
+            response = _call(app, CreateTool, payload)
+            assert response.status_code == 403
+            assert "policy detail" not in response.get_data(as_text=True)
+            resolve.assert_not_called()
+
+    def test_attach_uses_only_the_selected_connection(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        valid = {"token": "postgresql://reader@93.184.216.34/db"}
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True,
+                   "config": valid}
+        with _db(pg_conn):
+            cid = _call(app, CreateTool, payload).get_json()["connection_id"]
+            payload.update(connection_id=cid, config={"token": "unused"})
+            response = _call(app, CreateTool, payload)
+            assert response.status_code == 200
+            assert response.get_json()["connection_id"] == cid
+            assert service.read_secrets(_connection_row(pg_conn, cid))["credentials"] == valid
+
+    def test_create_and_update(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool, UpdateTool, UpdateToolConfig
+
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True}
+        invalid = {"token": "postgresql://reader:example@localhost/db"}
+        valid = {"token": "postgresql://reader@93.184.216.34/db"}
+        with _db(pg_conn):
+            refused = _call(app, CreateTool, {**payload, "config": invalid})
+            assert refused.status_code == 400
+            assert "example" not in refused.get_data(as_text=True)
+            created = _call(app, CreateTool, {**payload, "config": valid}).get_json()
+            for resource in (UpdateTool, UpdateToolConfig):
+                for config in (invalid, {"token": False}, {"token": []}):
+                    refused = _call(app, resource, {"id": created["id"], "config": config})
+                    assert refused.status_code == 400
+                    assert "example" not in refused.get_data(as_text=True)
+            row = _connection_row(pg_conn, created["connection_id"])
+            assert service.read_secrets(row)["credentials"] == valid
+
+
 class TestCreateConnectedTool:
     def test_pasted_key_goes_on_a_connection_not_the_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import CreateTool

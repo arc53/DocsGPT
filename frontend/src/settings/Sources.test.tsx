@@ -260,7 +260,8 @@ vi.mock('./EnableGraphRAGModal', () => ({
   },
 }));
 vi.mock('../teams/ShareToTeamModal', () => ({ default: () => null }));
-vi.mock('../connectors/SignInAgainNotice', () => ({
+vi.mock('../connectors/SignInAgainNotice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/SignInAgainNotice')>()),
   useSignInAgain: () => ({ reconnect, modals: null }),
 }));
 vi.mock('../upload/Upload', () => ({
@@ -559,6 +560,7 @@ describe('Sources access', () => {
   ])('the card menu of %s', async (_, fields, expected, eye) => {
     await render(doc(fields));
     expect(await menuItems()).toEqual(expected);
+    expect(menuIcon(TEST)).toContain('lucide-search-check');
     if (eye !== null)
       expect(
         menuIcon(eye ? VIEW_CONFIG : EDIT_CONFIG).includes('lucide-eye'),
@@ -687,7 +689,9 @@ describe('Sources access', () => {
     // The state is a warning Badge, not a control.
     const badge = Array.from(
       container.querySelectorAll('[data-slot="badge"]'),
-    ).find((b) => b.textContent === 'settings.connectors.status.reconnect')!;
+    ).find(
+      (b) => b.textContent === 'settings.connectors.status.needsReconnecting',
+    )!;
     expect(badge.getAttribute('data-variant')).toBe('warning');
     expect(badge.hasAttribute('tabindex')).toBe(false);
     expect(container.textContent).not.toContain(

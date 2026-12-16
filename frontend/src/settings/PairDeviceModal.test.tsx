@@ -78,6 +78,53 @@ describe('PairDeviceModal', () => {
       .map((el) => el.textContent)
       .join(' ');
 
+  it('warns about Full access when selected by keyboard', async () => {
+    await act(async () => {
+      root.render(
+        <PairDeviceModal modalState="ACTIVE" setModalState={setModalState} />,
+      );
+    });
+    const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
+    expect(trigger.textContent).toContain('settings.devices.approvalAsk');
+    expect(trigger.id).toBeTruthy();
+    expect(
+      document.querySelector(`label[for="${trigger.id}"]`)?.textContent,
+    ).toBe('settings.devices.approvalMode');
+    expect(
+      document.getElementById(trigger.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('settings.devices.approvalAskDescription');
+    expect(document.querySelector('[aria-required="true"]')).toBeNull();
+    const enter = async (target: HTMLElement) => {
+      await act(async () => {
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+        );
+      });
+    };
+    await enter(trigger);
+    const full = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((el) => el.textContent === 'settings.devices.approvalFull')!;
+    await enter(full);
+    expect(alertText()).toBe('settings.devices.fullAccessWarning');
+    expect(document.body.textContent).not.toContain(
+      'settings.devices.approvalAskDescription',
+    );
+    expect(
+      document.querySelector('[role="alert"]')?.getAttribute('data-variant'),
+    ).toBe('warning');
+    const create = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue(response(pairing));
+    await clickButton('settings.devices.pairing.start');
+    expect(create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ approval_mode: 'full' }),
+      'token',
+    );
+  });
+
   it('shows an error and stays on the form when the server cannot create a code', async () => {
     vi.spyOn(apiClient, 'post').mockResolvedValue(
       response({ success: false, error: 'redis_unavailable' }, 503),
@@ -94,22 +141,62 @@ describe('PairDeviceModal', () => {
     });
 
     expect(alertText()).toContain('common.actionFailed');
+    expect(
+      document.querySelector('[role="alert"]')?.getAttribute('data-variant'),
+    ).toBe('destructive');
     expect(document.body.textContent).not.toContain(
       'settings.devices.pairing.waitingForCli',
     );
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it('shows the code and waits for the CLI once the pairing is created', async () => {
-    vi.spyOn(apiClient, 'post').mockResolvedValue(response(pairing));
+  it('uses Ask by default and shows both copy fields while waiting for the CLI', async () => {
+    const create = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue(response(pairing));
 
     await startPairing();
+    expect(create).toHaveBeenCalledWith(
+      expect.anything(),
+      { name: undefined, description: undefined, approval_mode: 'ask' },
+      'token',
+    );
+    expect(document.body.textContent).toContain('docsgpt-cli host pair');
+    expect(
+      document.querySelectorAll('button[aria-label="conversation.copy"]'),
+    ).toHaveLength(2);
 
     expect(document.body.textContent).toContain(
       'settings.devices.pairing.waitingForCli',
     );
     expect(document.body.textContent).toContain('ABCD-1234');
     expect(alertText()).toBe('');
+  });
+
+  it('waits with no footer, and its X cancels the pairing', async () => {
+    vi.spyOn(apiClient, 'post').mockResolvedValue(response(pairing));
+    vi.spyOn(apiClient, 'get').mockResolvedValue(
+      response({ ...pairing, status: 'pending' }),
+    );
+    const cancel = vi
+      .spyOn(apiClient, 'delete')
+      .mockResolvedValue(response({ success: true }));
+
+    await startPairing();
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[data-slot="modal-footer"]')).toBeNull();
+    expect(
+      Array.from(dialog.querySelectorAll('button')).some(
+        (el) => el.textContent === 'settings.devices.pairing.cancel',
+      ),
+    ).toBe(false);
+    const x = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="close"]',
+    )!;
+    await act(async () => x.click());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });
 
   const advance = async (ms: number) => {

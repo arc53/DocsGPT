@@ -1,17 +1,16 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
-  Download,
   Eye,
   Folder,
   FolderInput,
-  Pencil,
   Pin,
   PinOff,
-  Trash2,
   Users,
 } from 'lucide-react';
 
@@ -24,7 +23,6 @@ import { selectFoldersInTeam as selectInTeam } from '../components/folders/folde
 import MoveToFolderModal from '../components/folders/MoveToFolderModal';
 import { MetaItem, MetaLine } from '../components/ui/meta-line';
 import { Avatar } from '../components/ui/avatar';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import {
   Card,
@@ -137,14 +135,18 @@ export default function AgentCard({
     ...(can(agent, 'view')
       ? [
           can(agent, 'edit')
-            ? { icon: Pencil, label: t('agents.edit'), onClick: openEditor }
+            ? {
+                icon: ACTIONS.edit.icon,
+                label: t('agents.edit'),
+                onClick: openEditor,
+              }
             : { icon: Eye, label: t('agents.view'), onClick: openEditor },
         ]
       : []),
     ...(can(agent, 'export')
       ? [
           {
-            icon: Download,
+            icon: ACTIONS.download.icon,
             label: t('agents.exportAgent'),
             onClick: () => handleExport(),
           },
@@ -174,11 +176,10 @@ export default function AgentCard({
     ...(can(agent, 'delete')
       ? [
           {
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             label: t('agents.form.buttons.delete'),
             onClick: () => setDeleteConfirmation('ACTIVE'),
             variant: 'destructive' as const,
-            separatorBefore: true,
           },
         ]
       : []),
@@ -198,7 +199,7 @@ export default function AgentCard({
     shared: [
       pinOption,
       {
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('agents.card.remove'),
         onClick: () => handleHideSharedAgent(),
         variant: 'destructive',
@@ -358,7 +359,7 @@ export default function AgentCard({
         />
         {/* A state, so a pill (the workflow builder's Draft is the same). */}
         {agent.status === 'draft' && (
-          <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+          <StatusTag level="neutral" label={t('agents.card.draft')} />
         )}
       </div>
       {canOpen ? (
@@ -429,10 +430,9 @@ export default function AgentCard({
         size="sm"
         footer={
           <Button
+            place="footer"
             type="button"
             onClick={() => setExportError(null)}
-            size="lg"
-            shape="pill"
           >
             {t('agents.close')}
           </Button>

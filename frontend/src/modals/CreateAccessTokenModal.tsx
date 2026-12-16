@@ -1,3 +1,4 @@
+import { InlineMessage } from '@/components/ui/inline-message';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -212,6 +213,7 @@ export default function CreateAccessTokenModal({
 
   return (
     <Modal
+      longForm
       open={open}
       onOpenChange={(o) => !o && handleClose()}
       title={t('settings.accessTokens.create.title')}
@@ -292,6 +294,7 @@ export default function CreateAccessTokenModal({
         <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
           <legend className="text-foreground text-sm font-semibold">
             {t('settings.accessTokens.create.scopes')}
+            {/* eslint-disable-next-line no-restricted-syntax -- Required field indicator, not a status. */}
             <span className="text-destructive">*</span>
           </legend>
           <p className="text-muted-foreground text-xs">
@@ -393,13 +396,13 @@ export default function CreateAccessTokenModal({
                       </div>
                     ) : state.status === 'error' ? (
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="text-destructive">
+                        <InlineMessage level="danger">
                           {t('settings.accessTokens.create.resourcesError')}
-                        </span>
+                        </InlineMessage>
                         <Button
                           type="button"
                           variant="link"
-                          size="xs"
+                          size="inline"
                           onClick={() => loadResources(family)}
                         >
                           {t('settings.accessTokens.create.retry')}

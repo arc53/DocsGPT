@@ -205,6 +205,21 @@ describe('Admin Defaults', () => {
     expect(warning?.textContent).toContain('DECISION_RELEVANCE_TIMEOUT');
   });
 
+  it('names the CPU deadline when the server says the model runs on a CPU', async () => {
+    admin.getSourceDefaults.mockResolvedValue(
+      body({
+        predicted_s: 41,
+        timeout_s: 30,
+        timeout_setting: 'DECISION_RELEVANCE_CPU_TIMEOUT',
+      }),
+    );
+    await render();
+    const warning = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="alert"]'),
+    ).find((el) => el.textContent?.includes('will time out'));
+    expect(warning?.textContent).toContain('DECISION_RELEVANCE_CPU_TIMEOUT');
+  });
+
   it('hides relevance and says how to turn the model on while it is off', async () => {
     admin.getSourceDefaults.mockResolvedValue(body({ enabled: false }));
     await render();

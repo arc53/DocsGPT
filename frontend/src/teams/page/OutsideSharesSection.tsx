@@ -1,5 +1,7 @@
+import TeamRowAction from '../TeamRowAction';
+import { StatusTag } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
-import { Bot, FileText, MessageSquare, Wrench } from 'lucide-react';
+import { ArrowRight, Bot, FileText, MessageSquare, Wrench } from 'lucide-react';
 import {
   type ReactNode,
   useCallback,
@@ -35,7 +37,6 @@ import { pauseReasonText, payerOf } from '../../payer/pauseReason';
 import {
   OUTSIDE_ACCESS_KINDS,
   type OutsideAccessKind,
-  type PausedFor,
 } from '../../payer/types';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
@@ -70,7 +71,13 @@ const ACCESS_KEYS: Record<OutsideAccessKind, string> = {
 };
 
 /** The kind's tile in a row. */
-function TypeTile({ type }: { type: string }) {
+function TypeTile({
+  type,
+  warning = false,
+}: {
+  type: string;
+  warning?: boolean;
+}) {
   const props = { className: 'size-4', 'aria-hidden': true } as const;
   let icon: ReactNode;
   switch (type) {
@@ -87,18 +94,39 @@ function TypeTile({ type }: { type: string }) {
       icon = <FileText {...props} />;
   }
   return (
-    <Avatar aria-hidden="true" size="sm" shape="square" variant="icon">
+    <Avatar
+      aria-hidden="true"
+      size="sm"
+      shape="square"
+      variant={warning ? 'warning' : 'icon'}
+    >
       {icon}
     </Avatar>
   );
 }
 
-/** A row's muted meta line, with an optional warning line under it. */
-function RowDescription({ meta, warning }: { meta: string; warning?: string }) {
+/** A row's muted meta line, with an optional reason for a pause. */
+function RowDescription({
+  meta,
+  reason,
+  paused = false,
+}: {
+  meta: string;
+  reason?: string;
+  paused?: boolean;
+}) {
+  const { t } = useTranslation();
   return (
     <>
       <span className="block">{meta}</span>
-      {warning ? <span className="text-warning block">{warning}</span> : null}
+      {(reason || paused) && (
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {paused && (
+            <StatusTag level="warning" label={t('payer.access.paused')} />
+          )}
+          {reason}
+        </span>
+      )}
     </>
   );
 }
@@ -249,7 +277,7 @@ export default function OutsideSharesSection({
         description={
           <RowDescription
             meta={meta}
-            warning={
+            reason={
               share.paused_reason === 'team_locked'
                 ? t(`${K}.paused`, { team: team.name, ...noEscape })
                 : undefined
@@ -258,19 +286,16 @@ export default function OutsideSharesSection({
         }
         trailing={
           share.can_revoke ? (
-            <Button
-              variant="ghost-destructive"
-              size="sm"
-              className="shrink-0"
-              aria-label={t(`${K}.shares.revokeLabel`, {
+            <TeamRowAction
+              action="remove"
+              text={t(`${K}.shares.revoke`)}
+              label={t(`${K}.shares.revokeLabel`, {
                 name,
                 team: receiving,
                 ...noEscape,
               })}
               onClick={() => setToRevoke(share)}
-            >
-              {t(`${K}.shares.revoke`)}
-            </Button>
+            />
           ) : null
         }
       />
@@ -286,19 +311,18 @@ export default function OutsideSharesSection({
       ),
     );
     const payer = payerOf(access?.paid_by, me);
-    const reason = pauseReasonText(
-      t,
-      (access?.paused_for as PausedFor | null | undefined) ?? null,
-      payer.label,
-      team.name,
-      { you: payer.you, language },
-    );
+    const paused = access?.paused_for;
+    const needsAction = !!paused && paused.reason !== 'team_locked';
+    const reason = pauseReasonText(t, paused, payer.label, team.name, {
+      you: payer.you,
+      language,
+    });
     return (
       <ListRow
         key={agent.agent_id}
         wrap
         data-testid="outside-published-row"
-        leading={<TypeTile type="agent" />}
+        leading={<TypeTile type="agent" warning={needsAction} />}
         title={name}
         description={
           <RowDescription
@@ -307,14 +331,15 @@ export default function OutsideSharesSection({
                 ? t('payer.team.paused.access', { access: on, ...noEscape })
                 : t('payer.team.paused.accessAll')
             }
-            warning={reason || undefined}
+            reason={reason || undefined}
+            paused={needsAction}
           />
         }
         trailing={
           roleAtLeast(role, 'editor') ? (
             <Button
-              variant="outline"
-              size="sm"
+              variant="link"
+              size="inline"
               className="shrink-0"
               aria-label={t(`${K}.published.openLabel`, {
                 name,
@@ -323,6 +348,7 @@ export default function OutsideSharesSection({
               onClick={() => openAgent(agent.agent_id)}
             >
               {t(`${K}.published.open`)}
+              <ArrowRight />
             </Button>
           ) : null
         }
@@ -538,7 +564,7 @@ export function SharedFromTeamsSection({
                 description={
                   <RowDescription
                     meta={`${typeLabel(g.resource_type)} · ${fromLine(g)}`}
-                    warning={
+                    reason={
                       g.paused_reason === 'team_locked'
                         ? t(`${K}.paused`, {
                             team: fromName(g),
@@ -550,18 +576,15 @@ export function SharedFromTeamsSection({
                 }
                 trailing={
                   g.can_revoke ? (
-                    <Button
-                      variant="ghost-destructive"
-                      size="sm"
-                      className="shrink-0"
-                      aria-label={t(`${K}.fromTeams.removeLabel`, {
+                    <TeamRowAction
+                      action="remove"
+                      text={t(`${K}.fromTeams.remove`)}
+                      label={t(`${K}.fromTeams.removeLabel`, {
                         name,
                         ...noEscape,
                       })}
                       onClick={() => setToRemove(g)}
-                    >
-                      {t(`${K}.fromTeams.remove`)}
-                    </Button>
+                    />
                   ) : null
                 }
               />

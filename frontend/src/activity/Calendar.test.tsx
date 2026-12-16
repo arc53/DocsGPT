@@ -12,10 +12,6 @@ const activity = vi.hoisted(() => ({
 vi.mock('../api/services/activityService', () => ({ default: activity }));
 const schedules = vi.hoisted(() => ({ getRun: vi.fn(), runNow: vi.fn() }));
 vi.mock('../api/services/schedulesService', () => ({ default: schedules }));
-vi.mock('../hooks', () => ({
-  MOBILE_QUERY: '(max-width: 1023.98px)',
-  useMediaQuery: () => ({ isMobile: false }),
-}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
@@ -269,6 +265,11 @@ describe('Calendar page', () => {
     expect(button.textContent).toContain('activity.now.syncBatch.daily');
     await act(async () => button.click());
     const panel = document.querySelector('[data-slot="sheet-content"]')!;
+    expect(
+      panel
+        .querySelector('[data-slot="panel-footer"] a')
+        ?.getAttribute('data-variant'),
+    ).toBe('link');
     expect(panel.textContent).toContain('Carrier portal');
     expect(panel.textContent).toContain('Shared drive');
     expect(panel.textContent).toContain('activity.calendar.needsReconnecting');
@@ -352,8 +353,6 @@ describe('Calendar page', () => {
   });
 
   it('asks a phone for the agenda first, not the week', async () => {
-    // useMediaQuery settles after the first render; a phone fetched the
-    // week window, then the agenda's.
     const matchMedia = vi
       .spyOn(window, 'matchMedia')
       .mockImplementation(

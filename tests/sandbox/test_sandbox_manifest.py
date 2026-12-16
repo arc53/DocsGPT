@@ -112,13 +112,13 @@ def _pinned_version(name: str) -> tuple:
     raise AssertionError(f"{name} is not pinned in the manifest")
 
 
-def test_pdfplumber_pins_match_its_requirements():
-    """pdfplumber 0.11.10 pins pdfminer.six 20260107 and needs Pillow >= 12.2 and pypdfium2 >= 5.9."""
+def test_pdfplumber_pins_match_its_requirements() -> None:
+    """Check pdfplumber 0.11.11's exact pdfminer.six pin and minimum image library versions."""
     specs = manifest.pip_specs()
-    assert "pdfplumber==0.11.10" in specs
+    assert "pdfplumber==0.11.11" in specs
     assert "pdfminer.six==20260107" in specs
-    assert _pinned_version("pillow") >= (12, 2)
-    assert _pinned_version("pypdfium2") >= (5, 9)
+    assert _pinned_version("pillow") >= (13, 0, 0)
+    assert _pinned_version("pypdfium2") >= (5, 15, 2)
 
 
 def test_pillow_and_pypdf_are_past_their_known_vulnerabilities():
