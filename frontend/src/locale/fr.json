@@ -1875,6 +1875,42 @@
       "title": "Recherche"
     },
     "retry": "Réessayer",
+    "runControls": {
+      "askNext": "Demander ensuite",
+      "askNextHint": "Démarre après cette réponse.",
+      "queue": {
+        "cancel": "Annuler",
+        "edit": "Modifier le message en attente",
+        "placeholder": "Modifier ce message",
+        "remove": "Retirer le message en attente",
+        "save": "Enregistrer",
+        "sendNow": "Envoyer maintenant",
+        "title": "À suivre",
+        "uncertain": "Un envoi précédent a peut-être commencé. Utilisez « Envoyer maintenant » pour réessayer."
+      },
+      "steer": "Orienter maintenant",
+      "steerHint": "S'ajoute à la réponse en cours.",
+      "steering": {
+        "applied": "Pris en compte",
+        "errors": {
+          "answer_not_running": "Cette réponse ne s'exécute plus.",
+          "generic": "L'instruction n'a pas pu être ajoutée. Réessayez.",
+          "instruction_required": "Saisissez d'abord une instruction.",
+          "instruction_too_long": "Cette instruction est trop longue.",
+          "message_not_found": "Cette réponse est introuvable.",
+          "steering_closed": "La réponse se termine et n'accepte plus d'instructions.",
+          "steering_id_invalid": "L'instruction n'a pas pu être envoyée. Réessayez.",
+          "steering_not_supported": "Cette exécution ne prend pas en charge les instructions supplémentaires.",
+          "steering_queue_full": "Cette réponse attend déjà le maximum d'instructions acceptées.",
+          "steering_unavailable": "L'orientation est indisponible pour le moment. Réessayez bientôt.",
+          "unauthorized": "Reconnectez-vous pour orienter cette réponse."
+        },
+        "notApplied": "Non appliqué",
+        "title": "Orientation de cette réponse",
+        "unconfirmed": "Application non confirmée",
+        "waiting": "En attente de l'agent"
+      }
+    },
     "scrollToEnd": "Défiler jusqu’à la fin",
     "scrollToStart": "Défiler jusqu’au début",
     "selectModel": "Sélectionner un modèle",

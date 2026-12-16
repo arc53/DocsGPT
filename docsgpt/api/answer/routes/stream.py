@@ -26,6 +26,8 @@ from docsgpt.api.answer.services.stream_processor import (
     UnfinishedWorkflowError,
     flush_trace_after_request,
 )
+from docsgpt.api.pat.tokens import is_pat
+from docsgpt.core.settings import settings
 from docsgpt.error import bounded_error_text
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -288,6 +290,14 @@ class StreamResource(Resource, BaseAnswerResource):
                 visibility_flag=data.get("visibility"),
                 persist_flag=data.get("persist"),
             )
+            # Use the middleware's identity, before the processor substitutes
+            # the agent owner. Local mode also allows the keyless native UI.
+            allow_steering = bool(
+                decoded_token
+                and decoded_token.get("sub")
+                and not is_pat(decoded_token)
+                and (settings.AUTH_TYPE is not None or not processor.authenticated_by_agent_key)
+            )
             return Response(
                 with_sse_keepalive(
                     self.complete_stream(
@@ -309,6 +319,7 @@ class StreamResource(Resource, BaseAnswerResource):
                         trace=processor.handoff_trace(),
                         passthrough=processor.passthrough,
                         workspace_team_id=processor.workspace_team_id,
+                        allow_steering=allow_steering,
                     ),
                 ),
                 mimetype="text/event-stream",

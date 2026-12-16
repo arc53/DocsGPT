@@ -44,6 +44,45 @@ export interface ResearchState {
   tokens_used?: number;
 }
 
+/**
+ * A message the user queued with "Ask next": it starts on its own once the
+ * answer that was running when they queued it finishes. Kept oldest first.
+ */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  fromSteering?: boolean;
+  /** Conversation id, or a draft id until the server assigns one. */
+  scope: string;
+  /** The files bound to the text when it was queued; sent with it, not the
+   * composer's current ones. */
+  attachments?: { id: string; fileName: string }[];
+  editing?: boolean;
+  error?: string;
+  errorCode?: string;
+  /**
+   * An earlier send may have reached the server (its response was lost), so
+   * it is not offered as an automatic resend: a resend could start a second
+   * turn. Only an explicit user action sends it again.
+   */
+  uncertain?: boolean;
+}
+
+/**
+ * An instruction sent to the answer that is running ("Steer now"). `applied`
+ * turns true when the run reads it at its next safe step; until then it is
+ * waiting in the server's queue.
+ */
+export interface SteeringNote {
+  retryable?: boolean;
+  id: string;
+  messageId?: string;
+  text: string;
+  applied: boolean;
+  /** A terminal run could not confirm delivery, or explicitly rejected it. */
+  outcome?: 'not_applied' | 'unconfirmed';
+}
+
 export interface ConversationState {
   queries: Query[];
   status: Status;
@@ -53,6 +92,22 @@ export interface ConversationState {
    * sidebar's loaded page doesn't hold. Dropped when the chat changes.
    */
   conversationName?: string | null;
+  /** "Ask next" messages, oldest first; the first starts when an answer ends. */
+  queuedMessages: QueuedMessage[];
+  /** Current chat's queue owner; distinct draft ids protect unsaved chats. */
+  queueScope?: string;
+  queueReadyScope?: string;
+  consumedSteeringIds?: Record<string, string[]>;
+  sendingSteeringFollowUps?: QueuedMessage[];
+  /**
+   * The queue scopes whose running turn the user stopped: each such chat's
+   * completion must not start its queued follow-up on its own. Holds survive
+   * chat switches; one chat's stop does not release another's, and a hold
+   * clears only when that chat explicitly starts its next turn.
+   */
+  stopRequestedScopes: string[];
+  /** Instructions sent to the answer that is running; cleared when it ends. */
+  steering: SteeringNote[];
 }
 
 export interface Answer {
@@ -142,6 +197,7 @@ export interface Query {
   personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  steeringSupported?: boolean;
   // When the server saved the turn, before its answer ran (the
   // ``timestamp`` the conversation API returns, and a live stream's
   // ``message_id`` event carries).
@@ -150,6 +206,10 @@ export interface Query {
   // but kept in place: edits and feedback address messages by index.
   compressionSummary?: boolean;
   messageStatus?: MessageStatus;
+  // A failed turn that kept its output (a failed continuation, e.g. after a
+  // resumed workflow). Its saved answer is hydrated, but the workflow's steps
+  // may not be, so the chat still shows that answer beside the error.
+  retainedOutput?: boolean;
   requestId?: string;
   lastHeartbeatAt?: string;
   // Persisted so Retry can re-send the same key for server-side dedup.

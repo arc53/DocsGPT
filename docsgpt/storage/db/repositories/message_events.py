@@ -18,8 +18,18 @@ from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.storage.db.serialization import wire_safe
+from docsgpt.storage.db.repositories.steering import SteeringRepository
 
 logger = logging.getLogger(__name__)
+
+_STEERING_PAYLOAD = (
+    "CASE WHEN e.payload->>'instruction' = '' AND s.entry ? 'text' "
+    "THEN jsonb_set(e.payload, '{instruction}', s.entry->'text') ELSE e.payload END"
+)
+_STEERING_JOIN = (
+    "LEFT JOIN LATERAL jsonb_array_elements(m.steering_state->'entries') AS s(entry) "
+    "ON s.entry->>'id' = e.payload->>'steering_id' "
+)
 
 
 def _payload_json(payload: Any) -> str:
@@ -103,6 +113,9 @@ class MessageEventsRepository:
         """
         if not events:
             return
+        outcomes = [payload for _, event_type, payload in events if event_type == "steering"]
+        if outcomes:
+            SteeringRepository(self._conn).settle(message_id, outcomes)
         params = [
             {
                 "message_id": str(message_id),
@@ -174,6 +187,41 @@ class MessageEventsRepository:
                 """
         rows = self._conn.execute(text(sql), params).fetchall()
         return [row_to_dict(row) for row in rows]
+
+    def steering_outcomes(self, message_id: str) -> list[dict]:
+        """Read the message's durable steering events in journal order."""
+        return list(self._conn.execute(
+            text(
+                f"SELECT {_STEERING_PAYLOAD} "
+                "FROM message_events e JOIN conversation_messages m ON m.id = e.message_id "
+                f"{_STEERING_JOIN}"
+                "WHERE e.message_id = CAST(:mid AS uuid) AND e.event_type = 'steering' "
+                "ORDER BY e.sequence_no"
+            ),
+            {"mid": message_id},
+        ).scalars())
+
+    def unapplied_steering(self, conversation_id: str, user_id: str) -> list[dict]:
+        """Recover the conversation's owner-scoped outcomes after navigation."""
+        rows = self._conn.execute(
+            text(
+                f"SELECT m.id AS message_id, {_STEERING_PAYLOAD} AS outcome, e.created_at AS recorded_at, "
+                "e.sequence_no AS position "
+                "FROM conversation_messages m JOIN message_events e ON e.message_id = m.id "
+                f"{_STEERING_JOIN}"
+                "WHERE m.conversation_id = CAST(:cid AS uuid) AND m.user_id = :uid "
+                "AND m.steering_state IS NOT NULL "
+                "AND e.event_type = 'steering' AND e.payload->>'status' = 'not_applied' "
+                "UNION ALL "
+                "SELECT r.message_id, s.entry, r.superseded_at, s.pos FROM superseded_messages r "
+                "CROSS JOIN LATERAL jsonb_array_elements(r.steering_outcomes) WITH ORDINALITY AS s(entry, pos) "
+                "WHERE r.conversation_id = CAST(:cid AS uuid) AND r.steering_user_id = :uid "
+                "AND s.entry->>'status' = 'not_applied' "
+                "ORDER BY recorded_at, message_id, position"
+            ),
+            {"cid": conversation_id, "uid": user_id},
+        )
+        return [{"message_id": str(row.message_id), "outcome": row.outcome} for row in rows]
 
     def cleanup_older_than(self, ttl_days: int) -> int:
         """Delete journal rows older than ``ttl_days``. Returns row count.
@@ -267,6 +315,8 @@ class MessageEventsRepository:
                     segments.thought(chunk)
             elif etype == "guardrail" and payload.get("retract"):
                 segments.reset()
+                response_parts.clear()
+                thought_parts.clear()
             elif etype == "source":
                 src = payload.get("source")
                 if isinstance(src, list):

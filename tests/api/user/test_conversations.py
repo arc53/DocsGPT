@@ -629,7 +629,7 @@ class TestGetMessageTail:
     frontend to recover a placeholder/streaming row after a refresh.
     """
 
-    def _seed_in_flight_message(self, pg_conn, owner_user_id):
+    def _seed_in_flight_message(self, pg_conn, owner_user_id, *, steering_supported: bool = False):
         from docsgpt.storage.db.repositories.conversations import (
             ConversationsRepository,
         )
@@ -644,6 +644,7 @@ class TestGetMessageTail:
             ),
             request_id=str(uuid.uuid4()),
             status="streaming",
+            metadata={"steering_supported": True} if steering_supported else None,
         )
         return conv_id, str(msg["id"])
 
@@ -664,6 +665,61 @@ class TestGetMessageTail:
         assert response.status_code == 200
         assert response.json["status"] == "streaming"
         assert response.json["message_id"] == msg_id
+
+    @pytest.mark.parametrize("tool_state", [None, "pending", "resuming"])
+    def test_tail_advertises_steering_only_before_a_tool_pause(self, app, pg_conn, tool_state):
+        """A reload can steer an active chat agent until it pauses or resumes."""
+        from flask import request
+
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+        owner = "user-owner"
+        conv_id, msg_id = self._seed_in_flight_message(pg_conn, owner, steering_supported=True)
+        if tool_state:
+            repo = PendingToolStateRepository(pg_conn)
+            repo.save_state(
+                conv_id, owner, messages=[], tools_dict={}, tool_schemas=[],
+                agent_config={"reserved_message_id": msg_id}, pending_tool_calls=[{"call_id": "c1"}],
+            )
+            if tool_state == "resuming":
+                repo.mark_resuming(conv_id, owner)
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{msg_id}/tail"):
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+
+        assert response.status_code == 200
+        assert response.json["steering_supported"] is (tool_state is None)
+
+    def test_terminal_tail_reads_steering_from_the_journal_for_the_owner(self, app, pg_conn):
+        """Polling a completed row recovers outcomes without reading Redis."""
+        from flask import request
+
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+
+        owner = "user-owner"
+        conv_id, msg_id = self._seed_in_flight_message(pg_conn, owner, steering_supported=True)
+        repo = ConversationsRepository(pg_conn)
+        repo.add_shared_user(conv_id, "reader")
+        repo.update_message_status(msg_id, "complete")
+        applied = {"type": "steering", "steering_id": "s1", "instruction": "use red"}
+        unapplied = {"type": "steering", "steering_id": "s2", "instruction": "use blue", "status": "not_applied"}
+        journal = MessageEventsRepository(pg_conn)
+        journal.record(msg_id, 2, "steering", unapplied)
+        journal.record(msg_id, 1, "steering", applied)
+        journal.record(msg_id, 3, "end", {"type": "end"})
+
+        with _patch_conversations_db(pg_conn), app.test_request_context():
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+            assert response.json["status"] == "complete"
+            assert response.json["steering_outcomes"] == [applied, unapplied]
+            request.decoded_token = {"sub": "reader"}
+            response = GetMessageTail().get(msg_id)
+            assert response.status_code == 200
+            assert response.json["steering_outcomes"] == []
 
     def test_a_paused_turn_tails_its_order_and_its_waiting_call(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail

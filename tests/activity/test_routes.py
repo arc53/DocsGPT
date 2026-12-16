@@ -24,18 +24,23 @@ def _patch_db(conn):
     def _yield():
         yield conn
 
-    with patch("docsgpt.api.user.activity.routes.db_readonly", _yield):
+    with patch("docsgpt.api.user.activity.routes.db_readonly", _yield), patch(
+        "docsgpt.api.user.activity.routes.db_session", _yield,
+    ):
         yield
 
 
-def _message(conn, status: str, user_id: str = "u1") -> str:
+def _message(conn, status: str, user_id: str = "u1", metadata: dict | None = None) -> str:
     repo = ConversationsRepository(conn)
     conv = repo.create(user_id, "chat")
-    return str(repo.reserve_message(str(conv["id"]), prompt="q", placeholder_response="", status=status)["id"])
+    row = repo.reserve_message(
+        str(conv["id"]), prompt="q", placeholder_response="", status=status, metadata=metadata,
+    )
+    return str(row["id"])
 
 
-def _call(app, path, method, view, *args, user="u1"):
-    with app.test_request_context(path, method=method):
+def _call(app, path, method, view, *args, user="u1", payload=None):
+    with app.test_request_context(path, method=method, json=payload):
         from flask import request
 
         request.decoded_token = {"sub": user} if user else None
@@ -268,3 +273,185 @@ class TestCancel:
         from docsgpt.api.user.activity.routes import MessageCancel
 
         assert _call(app, "/api/messages/nope/cancel", "POST", MessageCancel().post, "nope").status_code == 404
+
+
+class TestSteer:
+    """The steer route accepts only an owned, running answer."""
+
+    def test_registered_on_flask_app(self):
+        """The namespace is mounted at the public URL, with POST enabled."""
+        from docsgpt.app import app as flask_app
+
+        adapter = flask_app.url_map.bind("localhost")
+        assert adapter.match("/api/messages/answer-id/steer", method="POST") == (
+            "activity_message_steer",
+            {"message_id": "answer-id"},
+        )
+        # No-auth development mode assigns the local user automatically.
+        with patch("docsgpt.auth.settings.AUTH_TYPE", "simple_jwt"):
+            response = flask_app.test_client().post(
+                "/api/messages/answer-id/steer", json={"instruction": "Use new figures"},
+            )
+        assert response.status_code == 401
+
+    @staticmethod
+    def _send(app, message_id, *, user="u1", payload=None):
+        from docsgpt.api.user.activity.routes import MessageSteer
+
+        return _call(
+            app, f"/api/messages/{message_id}/steer", "POST", MessageSteer().post,
+            message_id, user=user, payload=payload or {"instruction": "Use the new figures", "steering_id": "s1"},
+        )
+
+    def test_requires_authentication(self, app):
+        assert self._send(app, "anything", user=None).status_code == 401
+
+    def test_unknown_message_is_not_found(self, app, pg_conn):
+        from uuid import uuid4
+
+        with _patch_db(pg_conn):
+            response = self._send(app, str(uuid4()))
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize("payload", [
+        {"instruction": " "},
+        {"instruction": "Use new figures", "steering_id": " "},
+        {"instruction": "Use new figures", "steering_id": "x" * 129},
+        {"instruction": "Use new figures", "steering_id": "bad\nline"},
+    ])
+    def test_rejects_invalid_instruction_or_id(self, app, payload):
+        assert self._send(app, "anything", payload=payload).status_code == 400
+
+    def test_another_users_message_is_not_found(self, app, pg_conn):
+        message_id = _message(pg_conn, "streaming", user_id="u2")
+        with _patch_db(pg_conn), patch("docsgpt.api.user.activity.routes.SteeringRepository.accept") as enqueue:
+            response = self._send(app, message_id)
+        assert response.status_code == 404
+        enqueue.assert_not_called()
+
+    def test_accepts_an_owned_running_answer(self, app, pg_conn):
+        message_id = _message(pg_conn, "streaming", metadata={"steering_supported": True})
+        with _patch_db(pg_conn):
+            response = self._send(app, message_id)
+        assert response.status_code == 202
+        assert response.get_json() == {"success": True}
+        from docsgpt.storage.db.repositories.steering import SteeringRepository
+
+        assert SteeringRepository(pg_conn).claim(message_id)[0].instruction == "Use the new figures"
+
+    @pytest.mark.parametrize("outcome,status", [("closed", 409), ("full", 429), ("unavailable", 503)])
+    def test_queue_outcomes(self, app, pg_conn, outcome, status):
+        message_id = _message(pg_conn, "pending", metadata={"steering_supported": True})
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.activity.routes.SteeringRepository.accept", return_value=outcome
+        ):
+            response = self._send(app, message_id)
+        assert response.status_code == status
+
+    @pytest.mark.parametrize("outcome,code", [
+        ("closed", "steering_closed"),
+        ("full", "steering_queue_full"),
+        ("unavailable", "steering_unavailable"),
+    ])
+    def test_refusals_carry_a_stable_code_for_the_client_to_translate(
+        self, app, pg_conn, outcome, code,
+    ):
+        """The composer translates refusal codes, not the server's prose."""
+        message_id = _message(pg_conn, "pending", metadata={"steering_supported": True})
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.activity.routes.SteeringRepository.accept", return_value=outcome
+        ):
+            response = self._send(app, message_id)
+        assert response.get_json()["code"] == code
+
+    def test_a_finished_answer_carries_the_not_running_code(self, app, pg_conn):
+        message_id = _message(pg_conn, "complete")
+        with _patch_db(pg_conn):
+            response = self._send(app, message_id)
+        assert response.get_json()["code"] == "answer_not_running"
+
+    def test_an_invalid_instruction_carries_its_code(self, app):
+        response = self._send(app, "anything", payload={"instruction": " "})
+        assert response.get_json()["code"] == "instruction_required"
+
+    def test_finished_answer_is_closed_before_enqueuing(self, app, pg_conn):
+        message_id = _message(pg_conn, "complete")
+        with _patch_db(pg_conn), patch("docsgpt.api.user.activity.routes.SteeringRepository.accept") as enqueue:
+            response = self._send(app, message_id)
+        assert response.status_code == 409
+        enqueue.assert_not_called()
+
+    def test_paused_answer_is_closed_before_enqueuing(self, app, pg_conn):
+        message_id = _message(pg_conn, "streaming", metadata={"steering_supported": True})
+        TestCancel()._pause(pg_conn, message_id)
+        with _patch_db(pg_conn), patch("docsgpt.api.user.activity.routes.SteeringRepository.accept") as enqueue:
+            response = self._send(app, message_id)
+        assert response.status_code == 409
+        enqueue.assert_not_called()
+
+    def test_uppercase_message_id_uses_the_canonical_queue(self, app, pg_conn):
+        """Both UUID spellings use the same durable queue and idempotency key."""
+        message_id = _message(pg_conn, "streaming", metadata={"steering_supported": True})
+        from docsgpt.storage.db.repositories.steering import SteeringRepository
+
+        with _patch_db(pg_conn):
+            assert self._send(app, message_id.upper()).status_code == 202
+            assert self._send(app, message_id).status_code == 202
+            assert [entry.steering_id for entry in SteeringRepository(pg_conn).claim(message_id)] == ["s1"]
+            assert self._send(app, message_id).status_code == 202
+            assert SteeringRepository(pg_conn).claim(message_id) == []
+            SteeringRepository(pg_conn).close(message_id)
+            assert self._send(app, message_id).status_code == 409
+
+    def test_accepted_instruction_reaches_the_durable_queue_without_redis(self, pg_conn):
+        from docsgpt.app import app as flask_app
+        from docsgpt.storage.db.repositories.steering import SteeringRepository
+
+        # In no-auth development mode the real middleware assigns the local user.
+        message_id = _message(pg_conn, "streaming", user_id="local", metadata={"steering_supported": True})
+        with _patch_db(pg_conn), patch("docsgpt.auth.settings.AUTH_TYPE", ""):
+            response = flask_app.test_client().post(
+                f"/api/messages/{message_id}/steer",
+                json={"instruction": "Use the new figures", "steering_id": "s1"},
+            )
+        assert response.status_code == 202
+        assert [entry.instruction for entry in SteeringRepository(pg_conn).claim(message_id)] == ["Use the new figures"]
+
+    @pytest.mark.fresh_db
+    def test_retry_after_lost_commit_response_is_accepted_once(self, app, pg_engine, monkeypatch):
+        from docsgpt.storage.db.repositories.steering import SteeringRepository
+
+        with pg_engine.begin() as conn:
+            message_id = _message(conn, "streaming", metadata={"steering_supported": True})
+        lose_reply = True
+
+        @contextmanager
+        def session():
+            nonlocal lose_reply
+            with pg_engine.begin() as conn:
+                yield conn
+            if lose_reply:
+                lose_reply = False
+                raise OSError("connection lost after commit")
+
+        monkeypatch.setattr("docsgpt.api.user.activity.routes.db_session", session)
+        assert self._send(app, message_id).status_code == 503
+        assert self._send(app, message_id).status_code == 202
+        with pg_engine.begin() as conn:
+            assert [entry.steering_id for entry in SteeringRepository(conn).claim(message_id)] == ["s1"]
+
+
+    @pytest.mark.parametrize("run_type", ["research", "workflow", "headless", "resumed", "v1", "api_key", "synchronous"])
+    def test_unsupported_running_turn_returns_conflict(self, app, pg_conn, run_type):
+        """Unsupported active turns are rejected before writing the queue."""
+        metadata = {"steering_supported": True} if run_type == "resumed" else None
+        message_id = _message(pg_conn, "streaming", metadata=metadata)
+        if run_type == "resumed":
+            conv = TestCancel()._pause(pg_conn, message_id)
+            PendingToolStateRepository(pg_conn).mark_resuming(conv, "u1")
+        with _patch_db(pg_conn), patch("docsgpt.api.user.activity.routes.SteeringRepository.accept") as enqueue:
+            response = self._send(app, message_id)
+        assert response.status_code == 409
+        assert response.get_json()["code"] == "steering_not_supported"
+        assert "not supported" in response.get_json()["message"]
+        enqueue.assert_not_called()

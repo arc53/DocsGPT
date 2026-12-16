@@ -105,6 +105,7 @@ describe('a chat turn and the usage meter', () => {
         type: 'error',
         error: 'conversation.quotaExceeded.cost|$5.25|$5.00',
         code: 'quota-exceeded',
+        submissionRefused: true,
         params: {
           dimension: 'cost',
           unit: 'usd',
@@ -135,6 +136,7 @@ describe('a chat turn and the usage meter', () => {
         type: 'error',
         error: "This agent is paused, so it can't answer right now.",
         code: 'agent_paused',
+        submissionRefused: true,
       },
     ]);
   });

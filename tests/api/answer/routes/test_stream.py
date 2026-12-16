@@ -79,6 +79,40 @@ class TestStreamResourcePost:
             assert '"type": "answer"' in data
             assert '"answer": "Hi"' in data
 
+    @pytest.mark.parametrize(
+        "auth_type,claims,uses_key,expected",
+        [
+            ("oidc", {"sub": "test_user"}, False, True),
+            ("oidc", {"sub": "test_user"}, True, True),
+            ("oidc", {"sub": "test_user", "auth_method": "pat"}, False, False),
+            ("oidc", None, True, False),
+            (None, {"sub": "local"}, False, True),
+            (None, {"sub": "local", "auth_method": "pat"}, False, False),
+            (None, {"sub": "local"}, True, False),
+        ],
+    )
+    def test_steering_uses_the_original_authenticated_caller(
+        self, flask_app, mock_stream_processor, auth_type, claims, uses_key, expected,
+    ):
+        """The processor's agent-owner identity cannot enable a PAT or key-only stream."""
+        from flask import request
+
+        from docsgpt.api.answer.routes.stream import StreamResource
+
+        body = {"question": "Hello", "agent_id": _AGENT_ID}
+        if uses_key:
+            body["api_key"] = "agent-key"
+        mock_stream_processor.authenticated_by_agent_key = uses_key
+        mock_stream_processor.setup_gate_passed = True
+
+        with flask_app.test_request_context("/stream", method="POST", json=body), patch(
+            "docsgpt.api.answer.routes.stream.settings.AUTH_TYPE", auth_type,
+        ), patch.object(StreamResource, "complete_stream", return_value=iter(())) as complete:
+            request.decoded_token = claims
+            StreamResource().post().get_data()
+
+        assert complete.call_args.kwargs["allow_steering"] is expected
+
     def test_unauthorized_returns_401_stream(
         self, stream_client, mock_stream_processor
     ):

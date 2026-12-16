@@ -74,6 +74,7 @@ function _noteUsage(frame: { type?: unknown; code?: unknown }): void {
 async function _handlePreStreamHttpError(
   response: Response,
   dispatch: (data: string) => void,
+  markSubmissionRefused = false,
 ): Promise<boolean> {
   if (response.ok) return false;
   const contentType = (
@@ -137,11 +138,12 @@ async function _handlePreStreamHttpError(
     message = `HTTP ${response.status} ${response.statusText}`.trim();
   }
   dispatch(
-    JSON.stringify(
-      code
-        ? { type: 'error', error: message, code, ...(params && { params }) }
-        : { type: 'error', error: message },
-    ),
+    JSON.stringify({
+      type: 'error',
+      error: message,
+      ...(code && { code, ...(params && { params }) }),
+      ...(markSubmissionRefused && { submissionRefused: true }),
+    }),
   );
   return true;
 }
@@ -644,7 +646,7 @@ export function handleFetchAnswerSteaming(
     // returning a JSON 429) drain as zero events and would otherwise
     // be masked by the generic "Connection lost" synthetic. Convert
     // them into a typed ``error`` frame so the real message surfaces.
-    if (await _handlePreStreamHttpError(response, dispatch)) return;
+    if (await _handlePreStreamHttpError(response, dispatch, true)) return;
     if (!response.body) throw new Error('No response body');
     // A refusal sent as an event stream: the API client checks only JSON
     // bodies for a team the caller is no longer in, so it is told here.
@@ -653,8 +655,14 @@ export function handleFetchAnswerSteaming(
       response.body,
       watchdog.signal,
       (data) => {
-        if (refusal !== null) _reportStreamRefusal(refusal, data, workspace);
-        dispatch(data);
+        if (refusal !== null) {
+          _reportStreamRefusal(refusal, data, workspace);
+          dispatch(
+            JSON.stringify({ ...JSON.parse(data), submissionRefused: true }),
+          );
+        } else {
+          dispatch(data);
+        }
       },
       (id) => {
         lastEventId = id;

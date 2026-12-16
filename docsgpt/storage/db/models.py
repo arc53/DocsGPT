@@ -1072,6 +1072,7 @@ conversation_messages_table = Table(
     # Denormalised from conversations.user_id. Auto-filled on insert by a
     # BEFORE INSERT trigger when the caller omits it. See migration 0020.
     Column("user_id", Text, nullable=False),
+    Column("steering_state", JSONB),
     Column("position", Integer, nullable=False),
     Column("prompt", Text),
     Column("response", Text),
@@ -1149,6 +1150,8 @@ superseded_messages_table = Table(
     metadata,
     Column("message_id", UUID(as_uuid=True), primary_key=True, nullable=False),
     Column("conversation_id", UUID(as_uuid=True), nullable=False),
+    Column("steering_user_id", Text),
+    Column("steering_outcomes", JSONB),
     Column(
         "superseded_at",
         DateTime(timezone=True),
@@ -1156,6 +1159,13 @@ superseded_messages_table = Table(
         server_default=func.clock_timestamp(),
         index=True,
     ),
+)
+
+Index(
+    "ix_superseded_messages_steering_owner",
+    superseded_messages_table.c.conversation_id,
+    superseded_messages_table.c.steering_user_id,
+    postgresql_where=superseded_messages_table.c.steering_user_id.is_not(None),
 )
 
 

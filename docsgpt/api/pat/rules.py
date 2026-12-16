@@ -534,6 +534,7 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/activity/history": ("*",),
     "/api/activity/waiting_for_you": ("*",),
     "/api/messages/<string:message_id>/cancel": ("*",),
+    "/api/messages/<string:message_id>/steer": ("*",),
     # An answer to a person request is a person's decision, made in a session; a token would rubber-stamp it.
     "/api/person_requests/<string:request_id>": ("*",),
     "/api/person_requests/<string:request_id>/answer": ("*",),

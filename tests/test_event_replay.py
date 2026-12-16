@@ -672,11 +672,11 @@ class TestWatchdogClosesIdleReconnect:
 
         return _impl
 
-    def _mock_liveness_row(self, status, err=None, is_stale=False):
+    def _mock_liveness_row(self, status, err=None, is_stale=False, durable_steering=False, outcome=None):
         """Build the ``conn.execute(...).first()`` return value the watchdog
-        SQL expects — ``(status, err, is_stale)``.
+        SQL expects.
         """
-        return (status, err, is_stale)
+        return (status, err, is_stale, durable_steering, outcome, None, None)
 
     def _build_gen_with_liveness(
         self,
@@ -735,6 +735,15 @@ class TestWatchdogClosesIdleReconnect:
         assert len(terminal) == 1
         assert "id: -1" in terminal[0]
 
+    async def test_watchdog_keeps_stopped_outcome_when_the_terminal_row_was_lost(self):
+        gen, patches = self._build_gen_with_liveness(self._mock_liveness_row("complete", outcome="stopped"))
+        try:
+            out = await _drain(gen, max_items=5)
+        finally:
+            for patch in patches:
+                patch.stop()
+        assert any('"type": "end"' in line and '"outcome": "stopped"' in line for line in out)
+
     async def test_watchdog_emits_synthetic_error_when_status_failed(self):
         gen, patches = self._build_gen_with_liveness(
             self._mock_liveness_row(
@@ -789,6 +798,18 @@ class TestWatchdogClosesIdleReconnect:
             for s in out
         )
         assert any("keepalive" in s for s in out)
+
+    async def test_watchdog_waits_for_durable_steering_reconciliation(self):
+        gen, patches = self._build_gen_with_liveness(
+            self._mock_liveness_row("streaming", is_stale=True, durable_steering=True),
+            keepalive_seconds=0.01,
+        )
+        try:
+            out = await _drain(gen, max_items=3)
+        finally:
+            for p in patches:
+                p.stop()
+        assert all('"type": "error"' not in line for line in out)
 
     async def test_watchdog_handles_missing_row_as_terminal(self):
         """If the message row got deleted out from under us mid-tail, the

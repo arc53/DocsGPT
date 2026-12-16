@@ -1811,6 +1811,42 @@
       "title": "研究"
     },
     "retry": "重試",
+    "runControls": {
+      "askNext": "稍後提問",
+      "askNextHint": "此回答結束後開始。",
+      "queue": {
+        "cancel": "取消",
+        "edit": "編輯待傳送訊息",
+        "placeholder": "編輯此訊息",
+        "remove": "移除待傳送訊息",
+        "save": "儲存",
+        "sendNow": "立即傳送",
+        "title": "接下來",
+        "uncertain": "上一次傳送可能已開始。要重試，請選擇「立即傳送」。"
+      },
+      "steer": "立即引導",
+      "steerHint": "補充到正在產生的回答中。",
+      "steering": {
+        "applied": "已套用",
+        "errors": {
+          "answer_not_running": "此回答已不在執行。",
+          "generic": "無法新增指示。請重試。",
+          "instruction_required": "請先輸入指示。",
+          "instruction_too_long": "此指示過長。",
+          "message_not_found": "找不到此回答。",
+          "steering_closed": "回答正在結束，已不再接受指示。",
+          "steering_id_invalid": "無法傳送指示。請重試。",
+          "steering_not_supported": "此執行不支援新增指示。",
+          "steering_queue_full": "此回答已在等待其可接受的最大指示數。",
+          "steering_unavailable": "目前無法新增指示。請稍後再試。",
+          "unauthorized": "請重新登入以引導此回答。"
+        },
+        "notApplied": "未套用",
+        "title": "正在引導此回答",
+        "unconfirmed": "尚未確認已套用",
+        "waiting": "等待代理處理"
+      }
+    },
     "scrollToEnd": "捲動到結尾",
     "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",

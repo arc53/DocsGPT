@@ -319,6 +319,7 @@ class GetSingleConversation(Resource):
                     return make_response(jsonify({"status": "not found"}), 404)
                 conv_pg_id = str(conversation["id"])
                 messages = repo.get_messages(conv_pg_id)
+                unapplied_steering = MessageEventsRepository(conn).unapplied_steering(conv_pg_id, user_id)
                 # Someone the chat is shared with reads a request as a share's reader does: never who was
                 # asked, who answered or the comment.
                 outsider = str(conversation.get("user_id")) != str(user_id)
@@ -405,6 +406,8 @@ class GetSingleConversation(Resource):
             "queries": queries,
             # The title, for a chat that is not in the sidebar's loaded page.
             "name": conversation.get("name"),
+            "steering_owner": not outsider,
+            **({"unapplied_steering": unapplied_steering} if unapplied_steering else {}),
             "agent_id": (
                 str(conversation["agent_id"]) if conversation.get("agent_id") else None
             ),
@@ -550,6 +553,14 @@ class GetMessageTail(Resource):
         params={"message_id": "Message UUID"},
     )
     def get(self, message_id):
+        """Return a message snapshot or its owner-scoped steering recovery.
+
+        Args:
+            message_id: UUID of the live or superseded message.
+
+        Returns:
+            The polling snapshot or the corresponding authorization error.
+        """
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
@@ -564,7 +575,14 @@ class GetMessageTail(Resource):
                 # ``ConversationsRepository.get``.
                 row = conn.execute(
                     sql_text(
-                        "SELECT m.*, c.user_id AS conversation_owner FROM conversation_messages m "
+                        "SELECT m.*, c.user_id AS conversation_owner, "
+                        "m.user_id = :uid AND m.status IN ('pending', 'streaming') "
+                        "AND m.message_metadata -> 'steering_supported' = 'true'::jsonb "
+                        "AND NOT EXISTS (SELECT 1 FROM pending_tool_state p "
+                        "WHERE p.conversation_id = m.conversation_id AND p.user_id = m.user_id "
+                        "AND p.status IN ('pending', 'resuming') "
+                        "AND p.agent_config ->> 'reserved_message_id' = m.id::text) AS steering_supported "
+                        "FROM conversation_messages m "
                         "JOIN conversations c ON c.id = m.conversation_id "
                         "WHERE m.id = CAST(:mid AS uuid) "
                         "AND (c.user_id = :uid OR :uid = ANY(c.shared_with)) "
@@ -573,8 +591,33 @@ class GetMessageTail(Resource):
                     {"mid": message_id, "uid": user_id},
                 ).fetchone()
                 if row is None:
+                    retired = conn.execute(
+                        sql_text(
+                            "SELECT s.steering_outcomes FROM superseded_messages s "
+                            "JOIN conversations c ON c.id = s.conversation_id "
+                            "WHERE s.message_id = CAST(:mid AS uuid) AND s.steering_user_id = :uid "
+                            "AND (c.user_id = :uid OR :uid = ANY(c.shared_with)) "
+                            f"AND {team_visible_sql('c', 'uid')}"
+                        ),
+                        {"mid": message_id, "uid": user_id},
+                    ).fetchone()
+                    if retired is not None:
+                        outcomes = retired[0]
+                        return make_response(jsonify({
+                            "message_id": message_id,
+                            "status": "superseded",
+                            "steering_pending": outcomes is None,
+                            "steering_outcomes": outcomes or [],
+                        }), 200)
                     return make_response(jsonify({"status": "not found"}), 404)
                 msg = row_to_dict(row)
+                events = MessageEventsRepository(conn)
+                metadata = msg.get("message_metadata") or {}
+                steering_outcomes = (
+                    events.steering_outcomes(message_id)
+                    if msg["user_id"] == user_id and metadata.get("steering_supported") is True
+                    else []
+                )
                 # Mid-stream the row's response is the placeholder; rebuild
                 # the live partial from the journal so /tail mirrors SSE.
                 status = msg.get("status")
@@ -582,13 +625,11 @@ class GetMessageTail(Resource):
                 thought = msg.get("thought")
                 sources = msg.get("sources") or []
                 tool_calls = msg.get("tool_calls") or []
-                segments = (msg.get("message_metadata") or {}).get("segments")
+                segments = metadata.get("segments")
                 if status in ("pending", "streaming") and (
                     response == TERMINATED_RESPONSE_PLACEHOLDER
                 ):
-                    partial = MessageEventsRepository(conn).reconstruct_partial(
-                        message_id
-                    )
+                    partial = events.reconstruct_partial(message_id)
                     response = partial["response"]
                     thought = partial["thought"] or thought
                     if partial["sources"]:
@@ -612,6 +653,9 @@ class GetMessageTail(Resource):
                 {
                     "message_id": str(msg["id"]),
                     "status": status,
+                    "steering_supported": bool(msg.get("steering_supported")),
+                    "steering_outcomes": steering_outcomes,
+                    "outcome": (msg.get("message_metadata") or {}).get("execution_outcome"),
                     "response": response,
                     "thought": thought,
                     "sources": sources,

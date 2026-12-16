@@ -50,7 +50,10 @@ from docsgpt.storage.db.repositories.conversations import (
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
-from docsgpt.activity.flags import clear_stop, stop_requested
+from docsgpt.activity.flags import clear_stop, stop_requested, stream_cancelled as is_stream_cancelled
+from docsgpt.activity.steering import close_steering
+from docsgpt.agents.agentic_agent import AgenticAgent
+from docsgpt.agents.classic_agent import ClassicAgent
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
@@ -930,6 +933,7 @@ class BaseAnswerResource:
         trace: Optional["tracing.Trace"] = None,
         passthrough: Optional[Dict[str, Any]] = None,
         workspace_team_id: Optional[str] = None,
+        allow_steering: bool = False,
     ) -> Generator[str, None, None]:
         """
         Generator function that streams the complete conversation response.
@@ -941,6 +945,7 @@ class BaseAnswerResource:
             conversation_id: Existing conversation ID
             user_api_key: User's API key if any
             decoded_token: Decoded JWT token
+            allow_steering: Whether this is the native streaming entry point.
             index: Index of message to update
             should_persist: Whether to persist the conversation
             visibility: ``listed`` (sidebar) or ``hidden`` for a new
@@ -1071,6 +1076,15 @@ class BaseAnswerResource:
         # The workspace a new conversation is created in; without it the agent's applies.
         team_kwargs: Dict[str, Any] = {"team_id": workspace_team_id} if workspace_team_id else {}
         wal_eligible = should_persist and not _continuation
+        retired_steering_ids: list[str] = []
+        executor = getattr(agent, "tool_executor", None)
+        steering_supported = (
+            allow_steering and wal_eligible and isinstance(agent, (ClassicAgent, AgenticAgent))
+            and executor is not None
+            and not executor.headless
+            and not executor.external_caller
+            and not executor.public_link_caller
+        )
         if wal_eligible:
             try:
                 reservation = self.conversation_service.save_user_question(
@@ -1088,10 +1102,13 @@ class BaseAnswerResource:
                     request_id=request_id,
                     index=index,
                     passthrough=passthrough,
+                    steering_supported=steering_supported,
                 )
                 conversation_id = reservation["conversation_id"]
                 reserved_message_id = reservation["message_id"]
                 reserved_timestamp = reservation.get("timestamp")
+                steering_supported = reservation.get("steering_supported", steering_supported)
+                retired_steering_ids = reservation.get("retired_steering_ids", [])
             except Exception as e:
                 logger.error(
                     f"Failed to reserve message row before stream: {e}",
@@ -1305,6 +1322,7 @@ class BaseAnswerResource:
                     "Could not set tool_executor.message_id; tool-call correlation will be missing for message_id=%s",
                     reserved_message_id,
                 )
+        steering_reader = executor.steering_reader if steering_supported and reserved_message_id else None
         # The reservation above may create the conversation row (first turn in
         # a new chat). Propagate that fresh id to the tool_executor so tools
         # that need a conversation home (e.g. ``scheduler`` in agentless chats)
@@ -1363,7 +1381,9 @@ class BaseAnswerResource:
 
         # One batched journal writer per stream.
         journal_writer: Optional[BatchedJournalWriter] = (
-            BatchedJournalWriter(reserved_message_id)
+            BatchedJournalWriter(
+                reserved_message_id, require_ordered_commit=steering_reader is not None,
+            )
             if reserved_message_id
             else None
         )
@@ -1405,7 +1425,68 @@ class BaseAnswerResource:
             journal_writer.record(seq, event_type, normalised)
             return format_sse_event(normalised, seq)
 
+        steering_close_attempted = False
+        superseded = False
+        steering_frames: list[str] = []
+
+        def _emit_steering(event: dict) -> None:
+            """Stage a checkpoint outcome until its journal transaction commits."""
+            steering_frames.append(_emit(event))
+            if steering_reader is not None and steering_reader.unreported:
+                steering_reader.unreported.pop(0)
+
+        def _committed_steering_frames() -> Generator[str, None, None]:
+            """Flush and publish an ordered batch before advancing the stream."""
+            if not steering_frames:
+                return
+            for attempt in range(3):
+                if journal_writer.flush():
+                    frames = steering_frames[:]
+                    steering_frames.clear()
+                    yield from frames
+                    return
+                if attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+
+        def _close_unread_steering() -> None:
+            """Close acceptance and retain unread instructions until saved."""
+            nonlocal steering_close_attempted
+            if steering_reader is None:
+                return
+            if not steering_close_attempted and (
+                executor.steering_enabled or executor.steering_pending or executor.steering_close_confirmed is False
+            ):
+                steering_close_attempted = True
+                for attempt in range(3):
+                    result = close_steering(reserved_message_id, reader=steering_reader, acknowledge=False)
+                    if result.confirmed:
+                        break
+                    if attempt < 2:
+                        time.sleep(0.05 * (attempt + 1))
+                steering_reader.unreported.extend(entry.not_applied_event() for entry in result.instructions)
+                executor.steering_close_confirmed = result.confirmed
+                executor.steering_pending = False
+                executor.steering_enabled = False
+
+        def _settle_steering() -> Generator[str, None, None]:
+            """Report any outcomes the handler could not send to the journal."""
+            if steering_reader is None or superseded or stream_cancelled.is_set():
+                return
+            _close_unread_steering()
+            while steering_reader.unreported:
+                _emit_steering(steering_reader.unreported[0])
+            yield from _committed_steering_frames()
+
+        def _steering_settled() -> bool:
+            """Only finish after closing acceptance and committing its outcomes."""
+            return steering_reader is None or (executor.steering_close_confirmed is True and not steering_frames)
+
         try:
+            if steering_reader is not None:
+                # The reservation transaction already opened the durable queue.
+                steering_reader.durable = True
+                executor.steering_enabled = True
+                executor.steering_pending = False
             # Surface the placeholder id before any LLM tokens so a
             # mid-handshake disconnect still has a row to tail-poll.
             if reserved_message_id:
@@ -1413,6 +1494,11 @@ class BaseAnswerResource:
                     {
                         "type": "message_id",
                         "message_id": reserved_message_id,
+                        **({"steering_supported": steering_supported} if allow_steering else {}),
+                        **(
+                            {"retired_steering_ids": retired_steering_ids}
+                            if allow_steering and retired_steering_ids else {}
+                        ),
                         "conversation_id": (
                             str(conversation_id) if conversation_id else None
                         ),
@@ -1501,8 +1587,18 @@ class BaseAnswerResource:
                 # rounds, so this is the cheapest place to honour a cancel.
                 # Bound: a stream sitting inside one long tool call emits
                 # nothing and is only cancelled when that call returns.
-                if stream_cancelled.is_set():
+                if stream_cancelled.is_set() or (
+                    steering_reader is not None
+                    and line.get("type") in ("steering", "error")
+                    and is_stream_cancelled(reserved_message_id)
+                ):
                     raise StreamSuperseded(reserved_message_id or "")
+                if steering_reader is not None and line.get("type") == "steering":
+                    _emit_steering(line)
+                    yield from _committed_steering_frames()
+                    if steering_frames:
+                        return
+                    continue
                 # Stop pressed on Activity › Now: end as a client abort would,
                 # saving what the answer has so far.
                 if stop_asked.is_set():
@@ -1566,6 +1662,7 @@ class BaseAnswerResource:
                         paused = True
                         pending_pause_event = line
                     elif line.get("type") == "error":
+                        yield from _settle_steering()
                         # An event flagged ``user_facing`` already carries a curated,
                         # actionable message (e.g. an artifact-quota notice). Passing it
                         # through sanitize_api_error would substring-match words like
@@ -1613,13 +1710,13 @@ class BaseAnswerResource:
                             structured_chunks.clear()
                             is_structured = False
                             query_metadata["guardrail"] = guardrail_meta
-                            yield _emit(
-                                {
-                                    "type": "guardrail",
-                                    "guardrail": guardrail_meta,
-                                    "retract": True,
-                                }
-                            )
+                            retraction = {"type": "guardrail", "guardrail": guardrail_meta, "retract": True}
+                            frame = _emit(retraction)
+                            # Retract immediately even if steering is still
+                            # awaiting a commit. Leave the replay cursor alone.
+                            yield frame if _steering_settled() else f"data: {sse_json(retraction)}\n\n"
+                        if not _steering_settled():
+                            return
                         yield _emit({"type": "error", "error": error_text, **error_extra})
                     elif line.get("type") == "tool_call":
                         segments.tool_call(line.get("data"))
@@ -1648,6 +1745,13 @@ class BaseAnswerResource:
                         yield _emit(line)
                     else:
                         yield _emit(line)
+            if steering_reader is not None and (
+                stream_cancelled.is_set() or is_stream_cancelled(reserved_message_id)
+            ):
+                raise StreamSuperseded(reserved_message_id or "")
+            yield from _settle_steering()
+            if not _steering_settled():
+                return
             _record_answered_by(agent, query_metadata)
             if is_structured and structured_chunks:
                 yield _emit(
@@ -2016,6 +2120,8 @@ class BaseAnswerResource:
                                     "answer_length": len(response_full or ""),
                                 },
                             )
+                            if steering_reader is not None:
+                                return
                         else:
                             logger.error(
                                 "answer_persist_failed: message row %s no longer "
@@ -2112,6 +2218,7 @@ class BaseAnswerResource:
                 journal_writer.close()
         except GeneratorExit as stream_exit:
             logger.info(f"Stream aborted by client for question: {question[:50]}... ")
+            frames_on_stop = list(_settle_steering())
             # Drain any buffered events before the terminal one-shot
             # ``record_event`` below — keeps the journal's seq order
             # contiguous (buffered events ... terminal event). ``close``
@@ -2119,6 +2226,8 @@ class BaseAnswerResource:
             # normal-exit and error branches so any future ``record()``
             # past this point would log instead of silently buffering.
             if journal_writer is not None:
+                if not _steering_settled():
+                    return
                 journal_writer.flush()
                 journal_writer.close()
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
@@ -2128,6 +2237,9 @@ class BaseAnswerResource:
             stopped_by_user = isinstance(stream_exit, StreamStopped) or (
                 reserved_message_id is not None and stop_requested(reserved_message_id)
             )
+            partial_outcome = "stopped" if stopped_by_user else "interrupted"
+            if allow_steering:
+                query_metadata["execution_outcome"] = partial_outcome
             # Save partial response
 
             # Whether the DB row was flipped to ``complete`` during this
@@ -2239,6 +2351,8 @@ class BaseAnswerResource:
                         # reads ``payload.type``, and the frontend parses
                         # the same key off ``data:``.
                         terminal = {"type": "end"}
+                        if allow_steering:
+                            terminal["outcome"] = partial_outcome
                         record_event(
                             reserved_message_id,
                             sequence_no,
@@ -2334,12 +2448,14 @@ class BaseAnswerResource:
                 # The client is still listening: send it the terminal event,
                 # numbered as journaled. Yielding is only safe because this
                 # was raised here; after a real close() it would fail.
+                yield from frames_on_stop
                 yield format_sse_event(terminal, sequence_no)
             if isinstance(stream_exit, ClientDisconnected):
                 # Raised here, not by a close(): the generator ends normally.
                 return
             raise
         except StreamSuperseded as e:
+            superseded = True
             # Deliberately ahead of the generic handler below: this is not a
             # failure and must not be finalized as one. The row is gone, so
             # there is nothing to write and nothing to journal (the writer has
@@ -2362,6 +2478,12 @@ class BaseAnswerResource:
             tracing.discard(tracing.current_trace())
             return
         except Exception as e:
+            if steering_reader is not None and is_stream_cancelled(reserved_message_id):
+                superseded = True
+                return
+            yield from _settle_steering()
+            if not _steering_settled():
+                return
             # Bounded and without the exception attached: a provider error can
             # echo the request, base64 file parts included. The frames still
             # say where it failed.
@@ -2484,6 +2606,19 @@ class BaseAnswerResource:
                 heartbeat_stop.set()
             if reserved_message_id:
                 clear_stop(reserved_message_id)
+                if steering_reader is not None:
+                    # A generator being closed cannot yield frames, but it
+                    # can still journal them for a reconnecting client.
+                    try:
+                        superseded = superseded or stream_cancelled.is_set() or (
+                            self.conversation_service.was_superseded(reserved_message_id)
+                        )
+                    except Exception:
+                        logger.exception("Could not check steering ownership for %s", reserved_message_id)
+                    if not superseded:
+                        for _frame in _settle_steering():
+                            pass
+                    journal_writer.close()
             if started_published:
                 publish_user_event(
                     event_user_id,

@@ -8,6 +8,8 @@ header (or ``?workspace=``) picks it, Personal without one, and a team the
 caller is not in answers 404 ``workspace_not_found``.
 ``POST /api/messages/<id>/cancel`` stops a chat answer from outside its chat:
 a stream otherwise ends only when its connection closes.
+``POST /api/messages/<id>/steer`` adds an instruction to a running answer; the
+run reads it at its next safe step, without restarting.
 """
 
 from __future__ import annotations
@@ -16,17 +18,27 @@ import logging
 from typing import Optional
 
 from flask import jsonify, make_response, request
-from flask_restx import Namespace, Resource
+from flask_restx import Namespace, Resource, fields
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from docsgpt.activity.flags import request_stop
 from docsgpt.activity.history import KINDS, STATUSES, list_history
 from docsgpt.activity.now import build_now
 from docsgpt.activity.planned import WindowError, build_planned, parse_window, parse_zone
+from docsgpt.activity.steering import (
+    MAX_INSTRUCTION_LENGTH,
+    MAX_PENDING_INSTRUCTIONS,
+    STEERING_CLOSED,
+    STEERING_FULL,
+    STEERING_QUEUED,
+)
 from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.api import api
 from docsgpt.storage.db.base_repository import looks_like_uuid
-from docsgpt.storage.db.session import db_readonly
+from docsgpt.storage.db.repositories.conversations import team_visible_sql
+from docsgpt.storage.db.repositories.steering import SteeringRepository
+from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 logger = logging.getLogger(__name__)
@@ -40,9 +52,12 @@ def _user_id() -> Optional[str]:
     return decoded.get("sub") if isinstance(decoded, dict) else None
 
 
-def _err(message: str, status: int):
-    """A ``{"success": false, "message": ...}`` response with ``status``."""
-    return make_response(jsonify({"success": False, "message": message}), status)
+def _err(message: str, status: int, **extra):
+    """A ``{"success": false, "message": ...}`` response with ``status``.
+
+    ``extra`` adds fields such as the stable ``code`` clients translate.
+    """
+    return make_response(jsonify({"success": False, "message": message, **extra}), status)
 
 
 @activity_ns.route("/activity/now")
@@ -260,3 +275,128 @@ class MessageCancel(Resource):
         if not request_stop(message_id):
             return _err("Stopping is unavailable right now", 503)
         return make_response(jsonify({"success": True}), 202)
+
+
+_steer_request = api.model("SteeringRequest", {
+    "instruction": fields.String(
+        required=True, min_length=1, max_length=MAX_INSTRUCTION_LENGTH,
+        description="Non-blank steering text, trimmed before validation.",
+    ),
+    "steering_id": fields.String(
+        min_length=1, max_length=128, description="Optional printable client ID for correlating steering events.",
+    ),
+})
+_steer_accepted = api.model("SteeringAccepted", {"success": fields.Boolean(required=True)})
+_steer_error = api.model("SteeringError", {
+    "success": fields.Boolean(required=True),
+    "message": fields.String(required=True),
+    "code": fields.String(description="Stable refusal code."),
+})
+
+
+@activity_ns.route("/messages/<string:message_id>/steer")
+class MessageSteer(Resource):
+    @api.expect(_steer_request)
+    @api.param("message_id", "UUID of an answer owned by the caller.", _in="path", required=True)
+    @api.param("Authorization", "Bearer session token when authentication is enabled.", _in="header")
+    @api.response(202, "Instruction queued", _steer_accepted)
+    @api.response(400, "Invalid instruction or steering ID", _steer_error)
+    @api.response(401, "Unauthorized", _steer_error)
+    @api.response(404, "Message not found or not owned by the caller", _steer_error)
+    @api.response(409, "Steering is unsupported or the answer is no longer accepting instructions", _steer_error)
+    @api.response(429, "Steering queue is full", _steer_error)
+    @api.response(503, "Steering storage is unavailable", _steer_error)
+    @api.doc(
+        description=(
+            "Queue an instruction for the caller's running native chat agent. The run reads it at its next "
+            "tool-round checkpoint. Instructions queued too late for another checkpoint are reported as "
+            "not_applied. The endpoint returns 202 when queued, 429 when the queue is full, and 409 when "
+            "steering is unsupported or the run has stopped accepting instructions."
+        ),
+    )
+    def post(self, message_id: str):
+        """Queue a steering instruction for a running answer.
+
+        Args:
+            message_id: The running answer's message id.
+
+        Returns:
+            202 when the instruction was queued and the run is still writing,
+            400 for an invalid instruction or steering id, 404 when the caller has
+            no such message, 409 for an unsupported run or an answer that is
+            paused, finished or no longer accepting instructions,
+            429 when its queue is full, 503 when the write cannot be confirmed.
+        """
+        user_id = _user_id()
+        if not user_id:
+            return _err("Unauthorized", 401, code="unauthorized")
+        data = request.get_json(silent=True) or {}
+        instruction = data.get("instruction") if isinstance(data, dict) else None
+        if not isinstance(instruction, str) or not instruction.strip():
+            return _err("An instruction is required", 400, code="instruction_required")
+        instruction = instruction.replace("\x00", "").strip()
+        if not instruction:
+            return _err("An instruction is required", 400, code="instruction_required")
+        if len(instruction) > MAX_INSTRUCTION_LENGTH:
+            return _err(
+                f"The instruction must be at most {MAX_INSTRUCTION_LENGTH} characters",
+                400,
+                code="instruction_too_long",
+            )
+        steering_id = data.get("steering_id") if isinstance(data, dict) else None
+        if steering_id is not None and not isinstance(steering_id, str):
+            return _err("A steering id must be a string", 400, code="steering_id_invalid")
+        if isinstance(steering_id, str):
+            steering_id = steering_id.strip()
+            if not steering_id or len(steering_id) > 128 or not steering_id.isprintable():
+                return _err(
+                    "A steering id must be 1 to 128 printable characters",
+                    400,
+                    code="steering_id_invalid",
+                )
+        if not looks_like_uuid(message_id):
+            return _err("Message not found", 404, code="message_not_found")
+        from uuid import UUID
+
+        message_id = str(UUID(message_id))
+        try:
+            with db_session() as conn:
+                row = conn.execute(
+                    text(
+                        "SELECT m.status, m.steering_state, "
+                        "m.message_metadata -> 'steering_supported' = 'true'::jsonb AS supported, "
+                        "(SELECT p.status FROM pending_tool_state p "
+                        " WHERE p.conversation_id = m.conversation_id AND p.user_id = m.user_id "
+                        " AND p.status IN ('pending', 'resuming') "
+                        " AND p.agent_config ->> 'reserved_message_id' = m.id::text LIMIT 1) AS tool_state "
+                        "FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
+                        "WHERE m.id = CAST(:id AS uuid) AND m.user_id = :user_id "
+                        f"AND {team_visible_sql('c')} FOR UPDATE OF m"
+                    ),
+                    {"id": message_id, "user_id": user_id},
+                ).first()
+                if row is None:
+                    return _err("Message not found", 404, code="message_not_found")
+                if row.status not in ("pending", "streaming") or row.tool_state == "pending":
+                    return _err("The answer is not running", 409, code="answer_not_running")
+                if not row.supported or row.tool_state == "resuming":
+                    return _err("Steering is not supported for this run", 409, code="steering_not_supported")
+                outcome = SteeringRepository(conn).accept(message_id, row.steering_state, instruction, steering_id)
+        except (SQLAlchemyError, OSError):
+            logger.exception("Could not confirm steering acceptance for %s", message_id)
+            return _err("Steering is unavailable right now", 503, code="steering_unavailable")
+        if outcome == STEERING_QUEUED:
+            return make_response(jsonify({"success": True}), 202)
+        if outcome == STEERING_FULL:
+            return _err(
+                f"The answer already waits on {MAX_PENDING_INSTRUCTIONS} instructions",
+                429,
+                code="steering_queue_full",
+            )
+        if outcome == STEERING_CLOSED:
+            return _err(
+                "The answer is finishing and no longer takes instructions",
+                409,
+                code="steering_closed",
+            )
+        return _err("Steering is unavailable right now", 503, code="steering_unavailable")

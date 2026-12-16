@@ -99,6 +99,7 @@ class TestClassification:
             ("/api/connectors/auth", "GET"),
             ("/api/mcp_server/callback", "GET"),
             ("/api/resource_settings", "PUT"),
+            ("/api/messages/<string:message_id>/steer", "POST"),
             ("/api/sources/<string:source_id>/wiki/settings", "PUT"),
         ],
     )

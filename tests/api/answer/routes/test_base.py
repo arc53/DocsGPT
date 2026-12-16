@@ -408,30 +408,47 @@ class TestCompleteStreamMethod:
             assert seen_conv_id_on_gen["value"] == fresh_conv_id
             assert tool_executor.conversation_id == fresh_conv_id
 
-    def test_agent_knows_its_message_before_gen(self, mock_mongo_db, flask_app):
-        """A workflow run records the message that started it (Activity
-        shows its step on that answer), so the agent has it before ``gen``."""
+    @pytest.mark.parametrize(
+        "agent_type,native_stream,executor_flags",
+        [
+            ("workflow", True, {}),
+            ("research", True, {}),
+            ("classic", False, {}),
+            ("classic", True, {"headless": True}),
+            ("classic", True, {"external_caller": True}),
+            ("classic", True, {"public_link_caller": True}),
+        ],
+    )
+    @pytest.mark.fresh_db
+    def test_unsupported_turn_reserves_a_message_without_opening_steering(
+        self, pg_conn, flask_app, agent_type, native_stream, executor_flags
+    ):
+        """The run sees its reserved ID even when the entry point cannot steer it."""
+        from docsgpt.agents.agent_creator import AgentCreator
         from docsgpt.api.answer.routes.base import BaseAnswerResource
 
         with flask_app.app_context():
             resource = BaseAnswerResource()
             message_id = str(uuid.uuid4())
             seen: dict = {}
-            mock_agent = MagicMock()
+            mock_agent = MagicMock(spec=AgentCreator.agents[agent_type])
+            flags = dict(headless=False, external_caller=False, public_link_caller=False)
+            mock_agent.tool_executor = MagicMock(**{**flags, **executor_flags})
             mock_agent.started_by = None
 
             def _gen(**_kwargs):
                 seen["started_by"] = mock_agent.started_by
+                seen["steering_open"] = mock_agent.tool_executor.steering_enabled is True
                 yield {"answer": "ok"}
 
             mock_agent.gen.side_effect = _gen
             with patch.object(
                 resource.conversation_service, "save_user_question",
                 return_value={"conversation_id": str(uuid.uuid4()), "message_id": message_id},
-            ), patch.object(
+            ) as reserve, patch.object(
                 resource.conversation_service, "finalize_message", return_value=True,
-            ):
-                list(
+            ) as finalize:
+                frames = list(
                     resource.complete_stream(
                         question="run the flow",
                         agent=mock_agent,
@@ -439,9 +456,280 @@ class TestCompleteStreamMethod:
                         user_api_key=None,
                         decoded_token={"sub": "user-flow"},
                         should_persist=True,
+                        allow_steering=native_stream,
                     )
                 )
+            assert reserve.call_args.kwargs["steering_supported"] is False
+            message = next(
+                event for frame in frames
+                if (event := json.loads(frame.split("data: ", 1)[1]))["type"] == "message_id"
+            )
+            assert message.get("steering_supported") is (False if native_stream else None)
             assert seen["started_by"] == message_id
+            assert seen["steering_open"] is False
+            finalize.assert_called_once()
+
+    @pytest.mark.parametrize("exit_kind", ["provider", "guardrail", "stop", "disconnect", "queue_down"])
+    def test_stream_settles_unread_steering_before_cleanup(self, flask_app, exit_kind):
+        """Early exits report still-owned instructions before the terminal event."""
+        from docsgpt.activity.steering import SteeringClose, SteeringEntry, SteeringReader
+        from docsgpt.agents.classic_agent import ClassicAgent
+        from docsgpt.api.answer.routes import base
+
+        resource = base.BaseAnswerResource()
+        message_id = str(uuid.uuid4())
+        resource.conversation_service = MagicMock()
+        resource.conversation_service.was_superseded.return_value = False
+        resource.conversation_service.save_user_question.return_value = {
+            "conversation_id": str(uuid.uuid4()), "message_id": message_id,
+        }
+        resource.conversation_service.finalize_message.return_value = base.MessageUpdateOutcome.UPDATED
+        agent = MagicMock(spec=ClassicAgent)
+        agent.apply_input_guardrails.return_value = ("test", None)
+        reader = SteeringReader()
+        agent.tool_executor = MagicMock(
+            headless=False, external_caller=False, public_link_caller=False,
+            steering_reader=reader, steering_close_confirmed=None,
+        )
+        unread = SteeringEntry("use blue", "s1")
+        drained = SteeringEntry("compare both options", "s2")
+
+        def gen(**_kwargs):
+            if exit_kind in ("provider", "queue_down"):
+                raise RuntimeError("provider failed before its first checkpoint")
+            if exit_kind == "stop":
+                reader.unreported.append(drained.not_applied_event())
+                raise base.StreamStopped()
+            yield {"type": "error", "error": "Blocked", "guardrail": {"stage": "input"}}
+
+        agent.gen.side_effect = gen
+        journal = MagicMock()
+        journal.flush.return_value = True
+        frames = []
+        close_result = SteeringClose(confirmed=False) if exit_kind == "queue_down" else SteeringClose(
+            confirmed=True, instructions=[unread],
+        )
+        with flask_app.app_context(), patch.object(base.time, "sleep"), patch.object(
+            base, "close_steering", return_value=close_result,
+        ) as close, patch.object(
+            base, "BatchedJournalWriter", return_value=journal,
+        ), patch.object(base, "record_event", journal.record), patch.object(
+            base, "fold_background_turn", return_value=("test", []),
+        ), patch.object(
+            resource, "_persist_turn_log",
+        ):
+            stream = resource.complete_stream(
+                question="test", agent=agent, conversation_id=None, user_api_key=None,
+                decoded_token={"sub": "user123"}, allow_steering=True,
+            )
+            frames.append(next(stream))
+            if exit_kind == "disconnect":
+                stream.close()
+            else:
+                frames.extend(stream)
+
+        recorded = [(call.args[-3], call.args[-1]) for call in journal.record.call_args_list]
+        events = [event for _, event in recorded if event["type"] == "steering"]
+        if exit_kind == "queue_down":
+            assert close.call_count == 3
+            assert all(event["type"] != "error" for _, event in recorded)
+            assert events == []
+            return
+        close.assert_called_once_with(message_id, reader=reader, acknowledge=False)
+        expected = [unread.not_applied_event()]
+        if exit_kind == "stop":
+            expected.insert(0, drained.not_applied_event())
+        assert events == expected
+        last_steering_seq = max(seq for seq, event in recorded if event["type"] == "steering")
+        terminal_seq, terminal = next((seq, event) for seq, event in recorded if event["type"] == "error")
+        assert last_steering_seq < terminal_seq
+        calls = journal.mock_calls
+        steering_call = next(i for i, call in enumerate(calls) if call[0] == "record" and call.args[-1] == expected[-1])
+        terminal_call = next(i for i, call in enumerate(calls) if call[0] == "record" and call.args[-1] == terminal)
+        assert any(call[0] == "flush" for call in calls[steering_call + 1:terminal_call])
+        wire = [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
+        assert [event for event in wire if event["type"] == "steering"] == (
+            [] if exit_kind == "disconnect" else expected
+        )
+
+    @pytest.mark.fresh_db
+    @pytest.mark.parametrize("exit_kind", ["provider", "output_guardrail"])
+    @pytest.mark.parametrize("transient_failure", [False, True])
+    def test_terminal_record_waits_for_committed_steering(
+        self, flask_app, pg_engine, monkeypatch, exit_kind, transient_failure,
+    ):
+        """Read through a separate transaction when the route records its error."""
+        from docsgpt.activity.steering import SteeringEntry, SteeringReader
+        from docsgpt.agents.classic_agent import ClassicAgent
+        from docsgpt.api.answer.routes import base
+        from docsgpt.guardrails.config import GuardrailsConfig
+        from docsgpt.guardrails.engine import GuardrailEngine
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+
+        monkeypatch.setattr("docsgpt.storage.db.session.get_engine", lambda: pg_engine)
+        writer = base.BatchedJournalWriter
+        unread = SteeringEntry("use blue", "s1").not_applied_event()
+        first_commit = True
+        bulk_record = MessageEventsRepository.bulk_record
+
+        def commit(repo, message_id, events):
+            nonlocal first_commit
+            if transient_failure and first_commit:
+                first_commit = False
+                raise OSError("journal temporarily unavailable")
+            return bulk_record(repo, message_id, events)
+
+        monkeypatch.setattr(MessageEventsRepository, "bulk_record", commit)
+
+        class ObservedWriter(writer):
+            def __init__(self, message_id, **kwargs):
+                super().__init__(message_id, batch_size=1000, batch_interval_ms=600_000, **kwargs)
+                self.message_id = message_id
+
+            def record(self, sequence_no, event_type, payload=None):
+                if event_type == "error":
+                    with pg_engine.connect() as conn:
+                        durable = MessageEventsRepository(conn).read_after(self.message_id)
+                    assert [(row["sequence_no"], row["payload"]) for row in durable if row["event_type"] == "steering"] == [
+                        (sequence_no - (2 if exit_kind == "output_guardrail" else 1), unread),
+                    ]
+                return super().record(sequence_no, event_type, payload)
+
+        agent = MagicMock(spec=ClassicAgent)
+        agent.apply_input_guardrails.return_value = ("test", None)
+        agent.tool_executor = MagicMock(
+            headless=False, external_caller=False, public_link_caller=False,
+            steering_reader=SteeringReader(), steering_close_confirmed=None,
+        )
+        agent.json_schema = None
+        agent.guardrails = None
+        agent.attachments = []
+        agent._guardrail_block_event = ClassicAgent._guardrail_block_event
+        agent._llm_handler = lambda response, *_: response
+        if exit_kind == "output_guardrail":
+            agent.guardrails = GuardrailEngine(GuardrailsConfig.model_validate({
+                "enabled": True,
+                "mode": "scan_all",
+                "controls": [{
+                    "check": "denylist", "stage": "output", "action": "block",
+                    "settings": {"terms": ["classified"]},
+                }],
+            }))
+
+        provider_started = []
+
+        def provider():
+            provider_started.append(True)
+            if exit_kind != "output_guardrail":
+                raise RuntimeError("provider iteration failed")
+            yield "classified " + "padding " * 40
+
+        agent.gen.side_effect = lambda **_: ClassicAgent._handle_response(agent, provider(), {}, [], None)
+        resource = base.BaseAnswerResource()
+        with flask_app.app_context(), patch.object(base, "BatchedJournalWriter", ObservedWriter), patch.object(
+            base.time, "sleep",
+        ), patch.object(base, "fold_background_turn", return_value=("test", [])), patch.object(resource, "_persist_turn_log"):
+            stream = resource.complete_stream(
+                "test", agent, None, None, {"sub": "u"}, visibility="hidden", allow_steering=True,
+            )
+            message_id = json.loads(next(stream).split("data: ", 1)[1])["message_id"]
+            self._accept_steering(flask_app, message_id, "use blue", "s1")
+            wire = [json.loads(frame.split("data: ", 1)[1]) for frame in stream]
+        assert provider_started == [True]
+        with pg_engine.connect() as conn:
+            events = MessageEventsRepository(conn).read_after(message_id)
+        assert [row["payload"] for row in events if row["event_type"] == "steering"] == [unread]
+        errors = [row for row in events if row["event_type"] == "error"]
+        assert len(errors) == 1
+        assert next(row["sequence_no"] for row in events if row["event_type"] == "steering") < errors[0]["sequence_no"]
+        if exit_kind == "output_guardrail":
+            assert next(event for event in wire if event["type"] == "guardrail")["guardrail"]["stage"] == "output"
+
+    @staticmethod
+    def _accept_steering(app, message_id, instruction, steering_id):
+        from flask import request
+
+        from docsgpt.api.user.activity.routes import MessageSteer
+
+        with app.test_request_context(
+            f"/api/messages/{message_id}/steer", method="POST",
+            json={"instruction": instruction, "steering_id": steering_id},
+        ):
+            request.decoded_token = {"sub": "u"}
+            assert MessageSteer().post(message_id).status_code == 202
+
+    @pytest.mark.fresh_db
+    @pytest.mark.parametrize("exit_kind", ["superseded", "crash"])
+    def test_recovery_does_not_need_the_retiring_producer(self, flask_app, pg_engine, monkeypatch, exit_kind):
+        """Recover committed, claimed and unread instructions before the old producer runs again."""
+        from flask import request
+
+        from docsgpt.activity.steering import SteeringEntry, SteeringReader, take_steering_instructions
+        from docsgpt.agents.classic_agent import ClassicAgent
+        from docsgpt.api.answer.routes import base
+        from docsgpt.api.user.conversations.routes import GetMessageTail, GetSingleConversation
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+        from docsgpt.storage.db.repositories.reconciliation import ReconciliationRepository
+
+        monkeypatch.setattr("docsgpt.storage.db.session.get_engine", lambda: pg_engine)
+        resource = base.BaseAnswerResource()
+        agent = MagicMock(spec=ClassicAgent)
+        agent.apply_input_guardrails.return_value = ("test", None)
+        agent.tool_executor = MagicMock(
+            headless=False, external_caller=False, public_link_caller=False,
+            steering_reader=SteeringReader(), steering_close_confirmed=None,
+        )
+        unread = SteeringEntry("use blue", "unread")
+        claimed = SteeringEntry("compare options", "claimed")
+        applied = {"type": "steering", "steering_id": "applied", "instruction": "use red"}
+        agent.gen.return_value = iter([applied])
+
+        def tail(message_id, user):
+            with flask_app.test_request_context():
+                request.decoded_token = {"sub": user}
+                return GetMessageTail().get(message_id)
+
+        with flask_app.app_context(), patch.object(
+            base, "fold_background_turn", return_value=("test", []),
+        ), patch.object(resource, "_persist_turn_log"):
+            old = resource.complete_stream(
+                "test", agent, None, None, {"sub": "u"}, visibility="hidden", allow_steering=True,
+            )
+            handshake = json.loads(next(old).split("data: ", 1)[1])
+            old_id = handshake["message_id"]
+            self._accept_steering(flask_app, old_id, "use red", "applied")
+            self._accept_steering(flask_app, old_id, claimed.instruction, claimed.steering_id)
+            assert take_steering_instructions(old_id, reader=agent.tool_executor.steering_reader) == [
+                SteeringEntry("use red", "applied"), claimed,
+            ]
+            self._accept_steering(flask_app, old_id, unread.instruction, unread.steering_id)
+            assert json.loads(next(old).split("data: ", 1)[1]) == applied
+            if exit_kind == "superseded":
+                replacement = resource.conversation_service.save_user_question(
+                    conversation_id=handshake["conversation_id"], question="replacement",
+                    decoded_token={"sub": "u"}, index=0,
+                )
+                assert replacement["retired_steering_ids"] == [old_id]
+            else:
+                with pg_engine.begin() as conn:
+                    ReconciliationRepository(conn).mark_message_failed(old_id, error="lost producer")
+            restored = tail(old_id, "u").json
+            assert restored["status"] == ("superseded" if exit_kind == "superseded" else "failed")
+            assert not restored.get("steering_pending")
+            assert restored["steering_outcomes"] == [applied, claimed.not_applied_event(), unread.not_applied_event()]
+            assert tail(old_id, "someone-else").status_code == 404
+            with flask_app.test_request_context(
+                "/api/get_single_conversation", query_string={"id": handshake["conversation_id"]},
+            ):
+                request.decoded_token = {"sub": "u"}
+                reopened = GetSingleConversation().get().json
+            assert [item["outcome"] for item in reopened["unapplied_steering"]] == [
+                claimed.not_applied_event(), unread.not_applied_event(),
+            ]
+            if exit_kind == "superseded":
+                with pg_engine.connect() as conn:
+                    assert MessageEventsRepository(conn).read_after(old_id) == []
+            old.close()
 
     def _run_paused(self, resource, pending_calls):
         """Drive complete_stream into its paused branch with the given pending

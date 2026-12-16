@@ -1875,6 +1875,42 @@
       "title": "Investigación"
     },
     "retry": "Reintentar",
+    "runControls": {
+      "askNext": "Preguntar después",
+      "askNextHint": "Empieza cuando termine esta respuesta.",
+      "queue": {
+        "cancel": "Cancelar",
+        "edit": "Editar mensaje en cola",
+        "placeholder": "Edita este mensaje",
+        "remove": "Quitar mensaje en cola",
+        "save": "Guardar",
+        "sendNow": "Enviar ahora",
+        "title": "A continuación",
+        "uncertain": "Un envío anterior puede haber comenzado. Usa «Enviar ahora» para intentarlo de nuevo."
+      },
+      "steer": "Dirigir ahora",
+      "steerHint": "Se añade a la respuesta en curso.",
+      "steering": {
+        "applied": "Aplicado",
+        "errors": {
+          "answer_not_running": "Esta respuesta ya no está en curso.",
+          "generic": "No se pudo añadir la instrucción. Inténtalo de nuevo.",
+          "instruction_required": "Escribe primero una instrucción.",
+          "instruction_too_long": "Esta instrucción es demasiado larga.",
+          "message_not_found": "No se encontró esta respuesta.",
+          "steering_closed": "La respuesta está terminando y ya no acepta instrucciones.",
+          "steering_id_invalid": "No se pudo enviar la instrucción. Inténtalo de nuevo.",
+          "steering_not_supported": "Esta ejecución no admite instrucciones adicionales.",
+          "steering_queue_full": "Esta respuesta ya espera el máximo de instrucciones que acepta.",
+          "steering_unavailable": "La dirección no está disponible ahora. Inténtalo de nuevo en breve.",
+          "unauthorized": "Vuelve a iniciar sesión para dirigir esta respuesta."
+        },
+        "notApplied": "No aplicado",
+        "title": "Dirigiendo esta respuesta",
+        "unconfirmed": "Aplicación sin confirmar",
+        "waiting": "Esperando al agente"
+      }
+    },
     "scrollToEnd": "Desplazarse al final",
     "scrollToStart": "Desplazarse al inicio",
     "selectModel": "Seleccionar modelo",

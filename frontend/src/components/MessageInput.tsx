@@ -4,7 +4,7 @@ import { InlineMessage } from '@/components/ui/inline-message';
 import { envVar } from '@/env';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
-import { CloudUpload } from 'lucide-react';
+import { CloudUpload, Compass, CornerDownRight } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -110,7 +110,11 @@ import {
 } from './message-input/attachmentUpload';
 import { cannotReadAttachment } from './message-input/attachmentReadability';
 import { exceedsAttachmentBudget } from './message-input/attachmentBudget';
-import { stopAnswer } from '../conversation/conversationSlice';
+import {
+  isSteerRefusalCode,
+  stopAnswer,
+  type SteerResult,
+} from '../conversation/conversationSlice';
 import {
   AUDIO_FILE_ACCEPT_ATTR,
   getFileExtension,
@@ -397,6 +401,16 @@ type MessageInputProps = {
    * Left out, the composer keeps nothing.
    */
   draftKey?: string;
+  /**
+   * Send the field's text to the answer that is running, without starting a
+   * new turn. True (or `accepted`) clears the field only once the server
+   * queued it; a refusal keeps the draft and may carry the server's reason.
+   */
+  onSteer?: (
+    text: string,
+  ) => Promise<SteerResult | boolean> | SteerResult | boolean;
+  /** Hold the field's text to start on its own once the running answer ends. */
+  onAskNext?: (text: string) => void;
 };
 
 /** The draft's files, marked as belonging to the chat of ``draftKey``. */
@@ -420,11 +434,17 @@ export default function MessageInput({
   placeholder,
   usageNotice = false,
   draftKey,
+  onSteer,
+  onAskNext,
 }: MessageInputProps) {
   const { t } = useTranslation();
   const [value, setValue] = useState(() =>
     draftKey ? (loadComposerDraft(draftKey)?.text ?? '') : '',
   );
+  const [steeringInFlight, setSteeringInFlight] = useState(false);
+  const steeringInFlightRef = useRef(false);
+  const [steerError, setSteerError] = useState<string | null>(null);
+  const askNextSubmittedRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // The toast stack sits above the composer rather than over its controls.
   const composerRef = useRef<HTMLDivElement>(null);
@@ -1803,6 +1823,57 @@ export default function MessageInput({
     void (dispatch as AppDispatch)(stopAnswer());
   };
 
+  // "Steer now" and "Ask next" only exist while an answer is running; both
+  // need text, and neither starts a second answer of its own. A queued
+  // message carries the draft's files, so it waits for them to upload first
+  // rather than dropping them from the payload.
+  const runActionReady = Boolean(value.trim()) && loading && !sendBlocked;
+  const queueActionReady = runActionReady && sendReadiness.state === 'ready';
+
+  const handleSteer = async () => {
+    if (!onSteer || !runActionReady || steeringInFlightRef.current) return;
+    steeringInFlightRef.current = true;
+    setSteeringInFlight(true);
+    setSteerError(null);
+    const text = value.trim();
+    try {
+      const result = await onSteer(text);
+      const accepted = typeof result === 'boolean' ? result : result.accepted;
+      // Clear only what was sent: typing while the request was out is kept.
+      if (accepted)
+        setValue((current) => (current.trim() === text ? '' : current));
+      // A refusal keeps the draft and says why, in the user's language; an
+      // unknown acceptance is reported in the chat's steering list instead.
+      else if (typeof result === 'object' && !result.unknown)
+        setSteerError(
+          t(
+            isSteerRefusalCode(result.code)
+              ? `conversation.runControls.steering.errors.${result.code}`
+              : 'conversation.runControls.steering.errors.generic',
+          ),
+        );
+    } finally {
+      steeringInFlightRef.current = false;
+      setSteeringInFlight(false);
+    }
+  };
+
+  const handleAskNext = () => {
+    if (!onAskNext || !queueActionReady || askNextSubmittedRef.current) return;
+    askNextSubmittedRef.current = true;
+    try {
+      onAskNext(value.trim());
+      setValue('');
+    } catch (error) {
+      askNextSubmittedRef.current = false;
+      throw error;
+    }
+  };
+
+  useEffect(() => {
+    if (!value.trim()) askNextSubmittedRef.current = false;
+  }, [value]);
+
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const handleAddToKnowledge = async () => {
@@ -1891,6 +1962,35 @@ export default function MessageInput({
               void handleAddToKnowledge();
             }}
           />
+        )}
+
+        {loading && (onSteer || onAskNext) && (
+          <div
+            className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-xs sm:px-3"
+            role="status"
+          >
+            {onSteer && (
+              <span className="inline-flex items-center gap-1">
+                <Compass className="size-3.5 shrink-0" aria-hidden="true" />
+                {t('conversation.runControls.steerHint')}
+              </span>
+            )}
+            {onAskNext && (
+              <span className="inline-flex items-center gap-1">
+                <CornerDownRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                {t('conversation.runControls.askNextHint')}
+              </span>
+            )}
+          </div>
+        )}
+
+        {steerError && (
+          <InlineMessage level="danger" className="mx-2 mb-1 sm:mx-3">
+            {steerError}
+          </InlineMessage>
         )}
 
         {sendArmed && sendReadiness.state === 'waiting' && (
@@ -2046,6 +2146,67 @@ export default function MessageInput({
               ]}
             />
           </div>
+
+          {loading && (onSteer || onAskNext) && (
+            <div className="flex shrink-0 items-center gap-1.5 pr-1.5">
+              {onSteer && (
+                <>
+                  {/* A phone has no room for both labels: icon-only there. */}
+                  <IconButton
+                    label={t('conversation.runControls.steer')}
+                    icon={Compass}
+                    variant="outline"
+                    place="row"
+                    className="sm:hidden"
+                    onClick={() => {
+                      void handleSteer();
+                    }}
+                    disabled={!runActionReady || steeringInFlight}
+                    loading={steeringInFlight}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    place="row"
+                    className="hidden sm:inline-flex"
+                    onClick={() => {
+                      void handleSteer();
+                    }}
+                    disabled={!runActionReady || steeringInFlight}
+                    loading={steeringInFlight}
+                  >
+                    <Compass aria-hidden="true" />
+                    {t('conversation.runControls.steer')}
+                  </Button>
+                </>
+              )}
+              {onAskNext && (
+                <>
+                  <IconButton
+                    label={t('conversation.runControls.askNext')}
+                    icon={CornerDownRight}
+                    variant="ghost"
+                    place="row"
+                    className="sm:hidden"
+                    onClick={handleAskNext}
+                    disabled={!queueActionReady}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    place="row"
+                    className="hidden sm:inline-flex"
+                    onClick={handleAskNext}
+                    disabled={!queueActionReady}
+                  >
+                    <CornerDownRight aria-hidden="true" />
+                    {t('conversation.runControls.askNext')}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+
           {loading ? (
             <IconButton
               place="row"
