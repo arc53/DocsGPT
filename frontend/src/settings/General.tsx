@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { Button } from '../components/ui/button';
-import { Card } from '../components/ui/card';
 import {
   Select,
   SelectContent,
@@ -12,7 +11,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
-import { SectionHeader } from '../components/ui/section-header';
 import { SettingRow, SettingRows } from '../components/ui/setting-row';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import PageToolbar from '../components/PageToolbar';
@@ -48,6 +46,7 @@ export default function General() {
       ? workspace.name || t('workspace.chat.thisTeam')
       : t('workspace.switcher.personal');
   const themeDescriptionId = React.useId();
+  const deleteWarningId = React.useId();
   const locale = localStorage.getItem('docsgpt-locale');
   // Fall back to English when the stored locale is not one we offer. Without
   // the fallback `find` returns undefined, the effect below writes the string
@@ -131,30 +130,35 @@ export default function General() {
           </SettingRows>
         </GeneralSection>
         <TaskModelSection />
-        <Card
-          tone="destructive"
-          padding="lg"
-          className="flex-row flex-wrap items-center justify-between"
-        >
-          <SectionHeader
-            tone="destructive"
-            title={t('settings.general.sections.dangerZone')}
-            description={t('settings.general.deleteAllInWorkspace', {
-              name: workspaceName,
-              interpolation: { escapeValue: false },
-            })}
-            className="min-w-0 flex-1"
-          />
-          <Button
-            place="chrome"
-            type="button"
-            variant="destructive-outline"
-            className="shrink-0"
-            onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
+        <GeneralSection title={t('settings.general.sections.dangerZone')}>
+          <SettingRow
+            as="h3"
+            label={t('settings.general.conversations')}
+            description={
+              <span id={deleteWarningId} className="wrap-anywhere">
+                {t('settings.general.deleteAllInWorkspace', {
+                  name: workspaceName,
+                  interpolation: { escapeValue: false },
+                })}
+              </span>
+            }
+            stack
           >
-            {t('settings.general.deleteAllLabel')}
-          </Button>
-        </Card>
+            <Button
+              place="chrome"
+              type="button"
+              variant="destructive-outline"
+              aria-describedby={deleteWarningId}
+              aria-haspopup="dialog"
+              className="mt-1 h-auto min-h-9.5 w-full sm:mt-0 sm:w-auto sm:min-w-56"
+              onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
+            >
+              <span className="py-2 text-balance whitespace-normal">
+                {t('settings.general.deleteAllLabel')}
+              </span>
+            </Button>
+          </SettingRow>
+        </GeneralSection>
       </div>
     </div>
   );

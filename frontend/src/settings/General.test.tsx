@@ -3,13 +3,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dispatch = vi.fn();
+const currentWorkspace = vi.fn();
 vi.mock('react-redux', () => ({
-  useSelector: () => [],
+  useSelector: () => currentWorkspace(),
   useDispatch: () => dispatch,
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { name: string }) =>
+      options?.name ? `${key}(${options.name})` : key,
     i18n: { changeLanguage: () => undefined, language: 'en' },
   }),
 }));
@@ -18,6 +20,7 @@ vi.mock('./TaskModelSection', () => ({
   default: () => <h2>settings.general.sections.models</h2>,
 }));
 
+import { setModalStateDeleteConv } from '../preferences/preferenceSlice';
 import General from './General';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -27,6 +30,7 @@ let root: Root;
 
 beforeEach(() => {
   dispatch.mockClear();
+  currentWorkspace.mockReturnValue({ kind: 'personal' });
   localStorage.setItem('selectedTheme', 'Light');
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -66,7 +70,7 @@ describe('General theme', () => {
 });
 
 describe('General danger zone', () => {
-  it('is the tinted card with the header inside and one field pill', async () => {
+  it('keeps the warning on the outlined action in a neutral panel', async () => {
     await act(async () => root.render(<General />));
     const button = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'settings.general.deleteAllLabel',
@@ -75,20 +79,32 @@ describe('General danger zone', () => {
     expect(button.dataset.size).toBe('field');
     expect(button.dataset.shape).toBe('pill');
     const card = button.closest<HTMLElement>('[data-slot="card"]')!;
-    expect(card.dataset.tone).toBe('destructive');
-    expect(card.dataset.padding).toBe('lg');
-    const header = card.querySelector('[data-slot="section-header"]')!;
-    expect(header.querySelector('h2')?.textContent).toBe(
+    expect(card.dataset.variant).toBe('subtle');
+    expect(card.dataset.tone).toBeUndefined();
+    expect(card.closest('section')?.querySelector('h2')?.textContent).toBe(
       'settings.general.sections.dangerZone',
     );
-    // It names the workspace whose chats it deletes.
-    expect(header.textContent).toContain(
-      'settings.general.deleteAllInWorkspace',
+    expect(card.querySelector('h3')?.textContent).toBe(
+      'settings.general.conversations',
     );
-    // No SettingRow left inside the zone.
-    expect(card.querySelector('[data-slot="setting-row"]')).toBeNull();
+    const warning = document.getElementById(
+      button.getAttribute('aria-describedby')!,
+    );
+    expect(warning?.textContent).toBe(
+      'settings.general.deleteAllInWorkspace(workspace.switcher.personal)',
+    );
     await act(async () => button.click());
-    expect(dispatch).toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      setModalStateDeleteConv('ACTIVE'),
+    );
+  });
+
+  it('names the active team in the deletion warning', async () => {
+    currentWorkspace.mockReturnValue({ kind: 'team', name: 'R&D' });
+    await act(async () => root.render(<General />));
+    expect(container.textContent).toContain(
+      'settings.general.deleteAllInWorkspace(R&D)',
+    );
   });
 });
 

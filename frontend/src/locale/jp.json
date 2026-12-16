@@ -4370,6 +4370,7 @@
       "switchToAsk": "「毎回確認」に切り替える"
     },
     "general": {
+      "conversations": "会話",
       "dark": "ダーク",
       "deleteAllInWorkspace": "{{name}} で始めたすべてのチャットを完全に削除します。この操作は元に戻せません。",
       "deleteAllLabel": "すべての会話を削除",

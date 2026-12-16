@@ -687,15 +687,15 @@ Recipes by role:
   tools) is a `SectionHeader size="xs"` over `Card padding="none"
 overflow-hidden` holding `ListRows`.
 - A schedule row: see PATTERNS.md › Agent pages.
-- **Danger zone** (Settings → General's Delete all; an object you can
-  open, such as an agent, a source, a tool or a device, is deleted or revoked
-  from its ⋯ instead): `Card tone="destructive" padding="lg"` laid out as a wrapping row
-  (`flex-row flex-wrap items-center justify-between`), a `SectionHeader
-tone="destructive"` (the title, and the consequence as its `description`)
-  and one `destructive-outline field pill` Button whose label is the action
-  ("Delete all"), text-only, which opens the confirm (see Confirm dialogs).
-  Its actions follow Button › On a tinted surface.
-  A failing stat is `tone="destructive"` too. Muted text fails AA on the red fill, so the tone turns
+- **Settings → General › Danger zone** uses the same neutral `GeneralSection`
+  as Appearance and Models. A `SettingRow as="h3" stack` names Conversations
+  and explains which workspace loses its chats. The `destructive-outline`
+  Button opens the confirmation dialog. Below `sm` it spans the row under
+  the warning. Objects with their own page, such as an agent, a source, a
+  tool or a device, keep Delete or Revoke in their ⋯ menu.
+- **Tinted cards** use `tone="destructive"` for a failing stat or a dedicated
+  warning panel. Their actions follow Button › On a tinted surface.
+  Muted text fails AA on the red fill, so the tone turns
   every `text-muted-foreground` inside it to `foreground`, except a hovered
   Button, which keeps its hover colour (a `ghost-destructive` Remove still
   turns red); don't pass a lighter colour back. Icon buttons inside a destructive-tone row are
