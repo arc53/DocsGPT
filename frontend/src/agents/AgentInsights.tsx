@@ -90,18 +90,17 @@ export default function AgentInsights() {
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
             onTopicConflict={refresh}
             onTopicPromoted={(topic) => {
-              // Settings can open before the reload finishes. Include the
-              // confirmed addition in its draft without duplicating a retry.
+              // Settings can open before the refresh finishes. A retry may
+              // return a newer copy of a topic the agent already has.
               setAgent((prev) => {
                 const config = analyticsOf(prev.config?.analytics);
-                if (config.topics.some((item) => item.id === topic.id))
-                  return prev;
+                const topics = [...config.topics];
+                const index = topics.findIndex((item) => item.id === topic.id);
+                if (index === -1) topics.push(topic);
+                else topics[index] = topic;
                 return {
                   ...prev,
-                  config: withAnalytics(prev.config, {
-                    ...config,
-                    topics: [...config.topics, topic],
-                  }),
+                  config: withAnalytics(prev.config, { ...config, topics }),
                 };
               });
               refresh();

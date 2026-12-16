@@ -9,6 +9,7 @@ import i18n from '../locale/i18n';
 import examples from '../settings/insights/fixtures/apiExamples.json';
 import store from '../store';
 import AgentInsights from './AgentInsights';
+import type { AnalyticsTopic } from './types';
 
 vi.mock('../drafter/drafterApi', () => ({
   getDrafterConfig: async () => ({ enabled: false }),
@@ -79,7 +80,15 @@ describe('Promoting a discovered topic on AgentInsights', () => {
     vi.restoreAllMocks();
   });
 
-  async function openTopic() {
+  async function openTopic(
+    savedTopic: AnalyticsTopic = {
+      id: 'owner001',
+      name: topic.name,
+      description: topic.description,
+      overlap: false,
+    },
+    initialTopics: AnalyticsTopic[] = [],
+  ) {
     // The save and the following read can finish independently.
     const refresh = Promise.withResolvers<Response>();
     const save = Promise.withResolvers<Response>();
@@ -95,27 +104,21 @@ describe('Promoting a discovered topic on AgentInsights', () => {
       .spyOn(userService, 'getConversationInsights')
       .mockResolvedValueOnce(figures(0.82))
       .mockReturnValue(refresh.promise);
+    const readAgent = () =>
+      Response.json({
+        id: 'a1',
+        name: 'Docs bot',
+        allowed_actions: ['edit', 'view_logs', 'view'],
+        updated_at: saved ? '2' : '1',
+        config: { analytics: { topics: saved ? [savedTopic] : initialTopics } },
+      });
     const agent = vi
       .spyOn(userService, 'getAgent')
-      .mockImplementation(async () =>
-        Response.json({
-          id: 'a1',
-          name: 'Docs bot',
-          allowed_actions: ['edit', 'view_logs', 'view'],
-          updated_at: saved ? '2' : '1',
-          config: {
-            analytics: {
-              topics: saved
-                ? [{ id: 'owner001', name: topic.name, overlap: false }]
-                : [],
-            },
-          },
-        }),
-      );
+      .mockImplementation(async () => readAgent());
     vi.spyOn(userService, 'getDiscoveredTopics').mockImplementation(async () =>
       Response.json({
         success: true,
-        topics: [{ ...topic, promoted_topic_id: saved ? 'owner001' : null }],
+        topics: [{ ...topic, promoted_topic_id: saved ? savedTopic.id : null }],
       }),
     );
     vi.spyOn(userService, 'getTopicFolders').mockImplementation(async () =>
@@ -151,9 +154,15 @@ describe('Promoting a discovered topic on AgentInsights', () => {
     expect(dialog()?.textContent).toContain(topic.examples[0]);
     const confirm = () =>
       act(async () =>
-        save.resolve(Response.json({ success: true, topic_id: 'owner001' })),
+        save.resolve(
+          Response.json({
+            success: true,
+            topic_id: savedTopic.id,
+            topic: savedTopic,
+          }),
+        ),
       );
-    return { row, confirm, refresh, promote, insights, agent };
+    return { row, confirm, refresh, promote, insights, agent, readAgent };
   }
 
   it('keeps the figures, panel and focus through a failed promotion, retry and delayed refresh', async () => {
@@ -214,6 +223,54 @@ describe('Promoting a discovered topic on AgentInsights', () => {
     expect(insights).toHaveBeenCalledTimes(1);
     expect(add().disabled).toBe(false);
   });
+
+  it.each([false, true])(
+    'preserves the saved topic when Settings opens before refresh (cached topic: %s)',
+    async (cached) => {
+      const saved = {
+        id: 'owner001',
+        name: 'Identity',
+        description: 'Sign-in issues.',
+        overlap: true,
+      };
+      const initial = cached ? [{ ...saved, name: 'Old name' }] : [];
+      const { row, confirm, agent, readAgent } = await openTopic(
+        saved,
+        initial,
+      );
+      const pending = Promise.withResolvers<Response>();
+      agent.mockReturnValueOnce(pending.promise);
+      const update = vi
+        .spyOn(userService, 'updateAgent')
+        .mockResolvedValue(Response.json({ success: true }));
+      await act(async () => add().click());
+      await confirm();
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await vi.waitFor(() => expect(document.activeElement).toBe(row));
+      await act(async () => settingsButton()!.click());
+      expect(dialog()?.textContent).toContain(saved.name);
+
+      // The refresh finishes after the sheet took its draft. Change only the digest.
+      await act(async () => pending.resolve(readAgent()));
+      const digest = dialog()!.querySelector<HTMLButtonElement>(
+        '[data-testid="analytics-digest"]',
+      )!;
+      await act(async () => digest.click());
+      const save = Array.from(dialog()!.querySelectorAll('button')).find(
+        (button) => button.textContent === en.agents.form.buttons.save,
+      )!;
+      await act(async () => save.click());
+      const form = update.mock.calls[0][1] as FormData;
+      expect(JSON.parse(form.get('config') as string).analytics).toMatchObject({
+        digest: false,
+        topics: [saved],
+      });
+    },
+  );
 
   it('keeps a confirmed save and the last figures if refreshing them fails', async () => {
     const { confirm, refresh, insights } = await openTopic();

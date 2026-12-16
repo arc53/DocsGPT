@@ -146,14 +146,10 @@ export default function DiscoveredTopics({
       );
       const body = await response.json().catch(() => ({}));
       if (inFlight.current !== request) return;
-      if (response.ok && body?.success && body.topic_id) {
-        topics.markPromoted(row.id, body.topic_id);
-        onTopicPromoted?.({
-          id: body.topic_id,
-          name: promotion.name ?? row.name ?? '',
-          description: promotion.description ?? row.description,
-          overlap: false,
-        });
+      if (response.ok && body?.success && body.topic?.id) {
+        // A retry can return a topic another editor already saved.
+        topics.markPromoted(row.id, body.topic.id);
+        onTopicPromoted?.(body.topic);
       } else {
         const code = body?.code;
         if (code === 'stale_write' || code === 'name_taken')

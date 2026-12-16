@@ -3,7 +3,7 @@
 import datetime
 from typing import Iterable, Optional, Tuple
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from sqlalchemy import Connection, text as _sql_text
 
@@ -1370,11 +1370,12 @@ class PromoteDiscoveredTopic(Resource):
             "Add a discovered topic to the agent's own topics (one per question). Classification needs at least "
             "two options, including folders. Needs edit access to the agent. 409 with code 'topic_limit' when the "
             "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' for a topic or unhidden folder, and "
-            "'stale_write' when the agent changed or the folder preview is out of date. Promoting a topic again "
-            "returns the id it got, unless that topic was removed from the agent since: then it is added again."
+            "'stale_write' when the agent changed or the folder preview is out of date. Returns topic_id and the "
+            "saved topic. A retry returns the current topic without changing it, or adds it again if removed."
         )
     )
-    def post(self, topic_id):
+    def post(self, topic_id: str) -> Response:
+        """Add a discovered topic once and return the current saved topic on retries."""
         import secrets
 
         from pydantic import ValidationError
@@ -1394,8 +1395,12 @@ class PromoteDiscoveredTopic(Resource):
         if not agent_id or not looks_like_uuid(topic_id):
             return make_response(jsonify({"success": False, "message": "agent_id and a topic id are required"}), 400)
 
-        def conflict(code: str, message: str):
+        def conflict(code: str, message: str) -> Response:
             return make_response(jsonify({"success": False, "code": code, "message": message}), 409)
+
+        def promoted(saved: dict) -> Response:
+            """Return the saved topic even if another editor supplied its name and description."""
+            return jsonify(success=True, topic_id=saved["id"], topic=saved)
 
         try:
             with db_session() as conn:
@@ -1408,8 +1413,10 @@ class PromoteDiscoveredTopic(Resource):
                     raise AccessDenied(404, "Topic not found")
                 # Promoting again returns the topic it made, while the agent still has it; one the owner removed
                 # since is added afresh.
-                if topic["promoted_topic_id"] and topic["promoted_topic_id"] in emerging.owner_topic_ids(agent):
-                    return make_response(jsonify({"success": True, "topic_id": topic["promoted_topic_id"]}), 200)
+                if topic["promoted_topic_id"]:
+                    existing = emerging.owner_topics_by_id(agent).get(topic["promoted_topic_id"])
+                    if existing is not None:
+                        return promoted(existing)
                 name = (data.get("name") or topic["name"] or "").strip()
                 if not name:
                     return make_response(jsonify({"success": False, "message": "the topic needs a name"}), 400)
@@ -1427,10 +1434,8 @@ class PromoteDiscoveredTopic(Resource):
                 description = (topic["description"] or "") if description is None else str(description)
                 config = dict(agent.get("config") or {})
                 stored = config.get("analytics") if isinstance(config.get("analytics"), dict) else {}
-                new_id = secrets.token_hex(8)
-                analytics = {**stored, "topics": [*(stored.get("topics") or []),
-                                                  {"id": new_id, "name": name, "description": description,
-                                                   "overlap": False}]}
+                new_topic = {"id": secrets.token_hex(8), "name": name, "description": description, "overlap": False}
+                analytics = {**stored, "topics": [*(stored.get("topics") or []), new_topic]}
                 try:
                     AnalyticsConfig.model_validate(analytics, context={STORED_CONTEXT: stored})
                 except ValidationError:
@@ -1441,14 +1446,14 @@ class PromoteDiscoveredTopic(Resource):
                     return conflict("stale_write", "Agent was modified by someone else")
                 if not written:
                     raise AccessDenied(404, "Agent not found")  # deleted since it was read
-                repo.promote(topic_id, new_id)
+                repo.promote(topic_id, new_topic["id"])
                 record_event(conn, "agent.updated", actor=user, agent_id=str(agent["id"]), fields=["config"])
         except AccessDenied as denied:
             return _denied(denied)
         except Exception as err:
             current_app.logger.error(f"Error promoting a discovered topic: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"success": True, "topic_id": new_id}), 200)
+        return promoted(new_topic)
 
 
 # Scheduled runs the timeline lists: running ones and every finished state the

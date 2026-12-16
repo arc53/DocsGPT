@@ -93,6 +93,12 @@ const folders = (...names: string[]) => ({
     folders: names.map((name) => ({ name, description: 'Pages' })),
   }),
 });
+const promoted = (name = 'SSO setup', description = topic().description) =>
+  Response.json({
+    success: true,
+    topic_id: 'owner01',
+    topic: { id: 'owner01', name, description, overlap: false },
+  });
 const own = (name: string, overlap = false) => ({
   id: name.toLowerCase(),
   name,
@@ -234,10 +240,9 @@ describe('DiscoveredTopics', () => {
 
   it('lets an editor name an unnamed topic without changing its kind', async () => {
     service.getTopicFolders.mockResolvedValue(folders('install'));
-    service.promoteDiscoveredTopic.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, topic_id: 'owner01' }),
-    });
+    service.promoteDiscoveredTopic.mockResolvedValue(
+      promoted('Identity', 'Connecting an identity provider.'),
+    );
     render(data({ topics: [topic({ name: null, description: '' })] }));
     await open('How do I set up SAML?');
     expect(
@@ -272,10 +277,9 @@ describe('DiscoveredTopics', () => {
   });
 
   it('keeps the editor’s draft when automatic naming finishes while the panel is open', async () => {
-    service.promoteDiscoveredTopic.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, topic_id: 'owner01' }),
-    });
+    service.promoteDiscoveredTopic.mockResolvedValue(
+      promoted('Identity', 'Connect an identity provider.'),
+    );
     render(data({ topics: [topic({ name: null, description: '' })] }));
     await open('How do I set up SAML?');
     fill('input', 'Identity');
@@ -304,10 +308,7 @@ describe('DiscoveredTopics', () => {
         ok: false,
         json: async () => ({ code: 'name_taken' }),
       })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ success: true, topic_id: 'owner01' }),
-      });
+      .mockResolvedValueOnce(promoted('Account access'));
     const { markPromoted } = render(data());
     await open();
     const panel = document.querySelector('[role="dialog"]');
@@ -338,10 +339,9 @@ describe('DiscoveredTopics', () => {
   });
 
   it('adds a topic to the agent’s own from its panel', async () => {
-    service.promoteDiscoveredTopic.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, topic_id: 'owner01' }),
-    });
+    service.promoteDiscoveredTopic.mockResolvedValue(
+      promoted('Identity', 'Already saved.'),
+    );
     const { markPromoted, onTopicPromoted } = render(data());
     await open();
     expect(text()).toContain('Okta login fails');
@@ -352,7 +352,12 @@ describe('DiscoveredTopics', () => {
       'token',
     );
     expect(markPromoted).toHaveBeenCalledWith('t1', 'owner01');
-    expect(onTopicPromoted).toHaveBeenCalled();
+    expect(onTopicPromoted).toHaveBeenCalledWith({
+      id: 'owner01',
+      name: 'Identity',
+      description: 'Already saved.',
+      overlap: false,
+    });
   });
 
   it('ignores an old session’s save while the new session adds the same topic', async () => {
@@ -371,11 +376,10 @@ describe('DiscoveredTopics', () => {
     await open();
     await act(async () => addButton()!.click());
     expect(service.promoteDiscoveredTopic).toHaveBeenCalledTimes(2);
-    const saved = () => Response.json({ success: true, topic_id: 'owner01' });
-    await act(async () => oldSave.resolve(saved()));
+    await act(async () => oldSave.resolve(promoted()));
     expect(previous.markPromoted).not.toHaveBeenCalled();
     expect(addButton()?.disabled).toBe(true);
-    await act(async () => newSave.resolve(saved()));
+    await act(async () => newSave.resolve(promoted()));
     expect(current.markPromoted).toHaveBeenCalledWith('t1', 'owner01');
   });
 
@@ -464,10 +468,7 @@ describe('DiscoveredTopics', () => {
     await act(async () => addButton()!.click());
     expect(text()).toContain(`${K}.promote.displaces(install)`);
     expect(addButton()?.disabled).toBe(false);
-    service.promoteDiscoveredTopic.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ success: true, topic_id: 'owner01' }),
-    });
+    service.promoteDiscoveredTopic.mockResolvedValueOnce(promoted());
     await act(async () => addButton()!.click());
     expect(service.promoteDiscoveredTopic).toHaveBeenLastCalledWith(
       't1',
@@ -486,10 +487,7 @@ describe('DiscoveredTopics', () => {
         ok: false,
         json: async () => ({ code: 'stale_write' }),
       })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ success: true, topic_id: 'owner01' }),
-      });
+      .mockResolvedValueOnce(promoted());
     const { markPromoted } = render(data());
     await open();
     const panel = document.querySelector('[role="dialog"]');

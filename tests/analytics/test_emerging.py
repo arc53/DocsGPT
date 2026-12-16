@@ -439,9 +439,25 @@ class TestRoutes:
         stored = AgentsRepository(pg_conn).get_by_id(aid)["config"]["analytics"]["topics"]
         assert stored[-1] == {"id": added, "name": "SSO setup", "description": "Single sign-on with Okta and Azure AD.",
                               "overlap": False}
-        again = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
-        assert again.json["topic_id"] == added
+        assert first.json["topic"] == stored[-1]
+        again = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, "name": "Login", "description": "Draft"})
+        assert again.json == first.json
         assert len(AgentsRepository(pg_conn).get_by_id(aid)["config"]["analytics"]["topics"]) == 2
+
+    def test_promoting_again_returns_the_topic_as_it_is_now(self, app: Flask, pg_conn: Connection, on: None) -> None:
+        """A retry after another editor changed the topic must not restore the original text or kind."""
+        aid = str(_agent(pg_conn)["id"])
+        tid = self._topic(pg_conn, aid, name=None)
+        first = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, "name": "Login"})
+        topic_id = first.json["topic_id"]
+        saved = {"id": topic_id, "name": "Identity", "description": "Sign-in issues.", "overlap": True}
+        agents = AgentsRepository(pg_conn)
+        agents.update_by_id(aid, {"config": {"analytics": {"topics": [saved]}}})
+
+        retry = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, "name": "Login", "description": "Draft"})
+        assert retry.status_code == 200
+        assert retry.json == {"success": True, "topic_id": topic_id, "topic": saved}
+        assert agents.get_by_id(aid)["config"]["analytics"]["topics"] == [saved]
 
     @pytest.mark.parametrize("agent_type", ["classic", "workflow"])
     def test_first_promotion_waits_for_a_second_classifier_option(

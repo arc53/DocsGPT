@@ -91,11 +91,11 @@ def owner_topic_trends(conn: Connection, agent: dict, now: datetime.datetime) ->
     }
 
 
-def owner_topic_ids(agent: Optional[dict]) -> set:
-    """The ids of the agent's own topics, as its analytics settings store them now."""
+def owner_topics_by_id(agent: Optional[dict]) -> dict[str, dict]:
+    """Index the agent's saved topics by ID, including topics past a lowered limit."""
     analytics = ((agent or {}).get("config") or {}).get("analytics")
     topics = analytics.get("topics") if isinstance(analytics, dict) else None
-    return {str(t["id"]) for t in topics or [] if isinstance(t, dict) and t.get("id")}
+    return {str(t["id"]): t for t in topics or [] if isinstance(t, dict) and t.get("id")}
 
 
 def unavailable_reason(conn: Connection, agent: Optional[dict]) -> Optional[str]:
@@ -153,7 +153,7 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
     since = now - datetime.timedelta(days=settings.ANALYTICS_DISCOVERY_WINDOW_DAYS)
     answered = repo.not_answered(agent_id, model, since, schema.SCHEMA_HASH)
     # A promotion counts while the owner keeps the topic it made; once they remove it, the topic can be added again.
-    owned = owner_topic_ids(agent)
+    owned = owner_topics_by_id(agent)
     topics = []
     for t in rows:
         if t["id"] not in examples:
