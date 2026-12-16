@@ -7,6 +7,7 @@ import datetime
 import json
 import zlib
 from collections.abc import Callable
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -791,6 +792,37 @@ class TestEdges:
         assert discover.regroup_agent(model, aid, now) is None
         assert other[0]["new"] == 1
         assert len(_topics(db, aid)) == 1
+
+    @pytest.mark.parametrize("history", [False, True], ids=["grouping", "history"])
+    def test_an_old_assignment_cannot_overwrite_a_reembedded_question(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch, history: bool
+    ) -> None:
+        """An edit can get a new vector after a grouping or history page read the old one."""
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)])
+        _label(db)
+        if history:
+            monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MAX_QUESTIONS", 5)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        model = discover.load_model()
+        assert discover.embed_new(model, now) == 6
+        read = DiscoveredTopicsRepository.questions
+
+        def edit_after_read(repo: DiscoveredTopicsRepository, *args: Any, **kwargs: Any) -> list[dict]:
+            """Replace the oldest question while the first run is computing its assignment."""
+            rows = read(repo, *args, **kwargs)
+            if rows and bool(kwargs.get("unassigned")) == history:
+                db.execute(text("UPDATE conversation_messages SET prompt = 'invoice' WHERE prompt = 'install 5'"))
+                assert discover.embed_new(model, now) == 1
+            return rows
+
+        monkeypatch.setattr(DiscoveredTopicsRepository, "questions", edit_after_read)
+        assert discover.regroup_agent(model, aid, now)["new"] == 1
+        unassigned = db.execute(text(
+            "SELECT m.prompt FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id "
+            "WHERE d.topic_id IS NULL"
+        )).scalars().all()
+        assert unassigned == ["invoice"]
 
     def test_a_run_whose_topics_moved_meanwhile_leaves_the_newer_grouping(self, db, embedder, monkeypatch):
         """Another run that moved the agent's topic centres (same ids) wins; the stale grouping is not written."""

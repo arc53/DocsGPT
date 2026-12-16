@@ -147,13 +147,13 @@ def _centres(stored: Dict[str, List[float]]) -> tuple[list[str], np.ndarray]:
     return ids, (np.asarray([stored[i] for i in ids], dtype=np.float32) if ids else np.zeros((0, 0), np.float32))
 
 
-def _assignments(message_ids: Sequence[str], centred: np.ndarray,
-                 stored: Dict[str, List[float]]) -> List[tuple[str, Optional[str], Optional[float]]]:
-    """Each question's closest stored topic above ``ANALYTICS_DISCOVERY_ASSIGN_SIMILARITY``, or none."""
+def _assignments(rows: Sequence[dict], centred: np.ndarray,
+                 stored: Dict[str, List[float]]) -> List[tuple[dict, Optional[str], Optional[float]]]:
+    """Pair each source row with its closest topic above the similarity threshold, or none."""
     ids, centres = _centres(stored)
     index, similarity = discovery.assign(centred, centres, settings.ANALYTICS_DISCOVERY_ASSIGN_SIMILARITY)
-    return [(mid, ids[k] if k >= 0 else None, float(s) if k >= 0 else None)
-            for mid, k, s in zip(message_ids, index.tolist(), similarity.tolist())]
+    return [(row, ids[k] if k >= 0 else None, float(s) if k >= 0 else None)
+            for row, k, s in zip(rows, index.tolist(), similarity.tolist())]
 
 
 def drop_unqualified(now: datetime.datetime) -> int:
@@ -189,8 +189,7 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
         centred = discovery.centre(vectors, model.mean)
         out = []
         for i, row in enumerate(chunk):
-            ((_, topic_id, similarity),) = _assignments([row["message_id"]], centred[i:i + 1],
-                                                        stored.get(row["agent_id"], {}))
+            ((_, topic_id, similarity),) = _assignments([row], centred[i:i + 1], stored.get(row["agent_id"], {}))
             out.append({**row, "embedding": vectors[i].tolist(), "topic_id": topic_id, "similarity": similarity})
         with db_session() as conn:
             done += DiscoveredTopicsRepository(conn).add_questions(model.name, out)
@@ -254,7 +253,7 @@ def regroup_agent(
             return None
         repo.save_grouping(agent_id, model.name, payload, now, len(rows))
         stored = repo.centroids([agent_id], model.name).get(agent_id, {})
-        repo.set_topics(_assignments([r["message_id"] for r in rows], centred, stored))
+        repo.set_topics(model.name, _assignments(rows, centred, stored))
     # A question outside the grouping window or sample can still count towards a topic's trend.
     # Page past the last question read even if nothing matched. A fixed cap here can leave older
     # matches behind the same unassigned questions every week.
@@ -267,10 +266,10 @@ def regroup_agent(
         if not older:
             break
         vectors = discovery.centre(np.asarray([r["embedding"] for r in older], dtype=np.float32), model.mean)
-        found = [a for a in _assignments([r["message_id"] for r in older], vectors, stored) if a[1]]
+        found = [a for a in _assignments(older, vectors, stored) if a[1]]
         if found:
             with db_session() as conn:
-                DiscoveredTopicsRepository(conn).set_topics(found)
+                DiscoveredTopicsRepository(conn).set_topics(model.name, found)
         if len(older) < HISTORY_PAGE:
             break
         before = (older[-1]["occurred_at"], older[-1]["message_id"])

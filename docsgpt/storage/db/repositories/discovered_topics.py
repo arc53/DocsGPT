@@ -253,7 +253,7 @@ class DiscoveredTopicsRepository:
             before: Last page's final (time, message ID), excluded from this page.
 
         Returns:
-            ``message_id``, ``conversation_id``, ``embedding`` (a list of floats), ``topic_id``, ``occurred_at``.
+            ``message_id``, ``conversation_id``, ``embedding`` (floats), ``topic_id``, ``occurred_at``, ``prompt_hash``.
         """
         extra = (" AND occurred_at < :until" if until is not None else "") + (
             " AND topic_id IS NULL" if unassigned else "")
@@ -265,7 +265,8 @@ class DiscoveredTopicsRepository:
             text(
                 f"""
                 SELECT CAST(message_id AS text) AS message_id, CAST(d.conversation_id AS text) AS conversation_id,
-                       CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id, occurred_at
+                       CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id, occurred_at,
+                       prompt_hash
                 FROM {_CURRENT_QUESTIONS}
                 WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since{extra}
                 ORDER BY occurred_at DESC, d.message_id DESC
@@ -388,21 +389,31 @@ class DiscoveredTopicsRepository:
             {"a": agent_id, "model": model},
         )
 
-    def set_topics(self, assignments: Sequence[tuple[str, Optional[str], Optional[float]]]) -> int:
-        """Put questions in topics: ``(message_id, topic_id or None, similarity or None)`` each."""
+    def set_topics(self, model: str, assignments: Sequence[tuple[dict, Optional[str], Optional[float]]]) -> int:
+        """Assign only the embeddings sampled by the grouping, leaving newer revisions alone.
+
+        Args:
+            model: Model used to compute the assignments.
+            assignments: Each row from ``questions()`` with its topic ID and similarity, both None for no match.
+
+        Returns:
+            Number of sampled questions still present under the same model and prompt hash.
+        """
         if not assignments:
             return 0
-        ids, topics, sims = zip(*assignments)
+        rows, topics, sims = zip(*assignments)
         result = self._conn.execute(
             text(
                 """
                 UPDATE discovered_questions d SET topic_id = u.topic_id, similarity = u.similarity
-                FROM unnest(CAST(:ids AS uuid[]), CAST(:topics AS uuid[]), CAST(:sims AS real[]))
-                    AS u(message_id, topic_id, similarity)
-                WHERE d.message_id = u.message_id
+                FROM unnest(CAST(:ids AS uuid[]), CAST(:hashes AS text[]),
+                            CAST(:topics AS uuid[]), CAST(:sims AS real[]))
+                    AS u(message_id, prompt_hash, topic_id, similarity)
+                WHERE d.message_id = u.message_id AND d.model = :model AND d.prompt_hash = u.prompt_hash
                 """
             ),
-            {"ids": list(ids), "topics": list(topics), "sims": [None if s is None else float(s) for s in sims]},
+            {"model": model, "ids": [r["message_id"] for r in rows], "hashes": [r["prompt_hash"] for r in rows],
+             "topics": list(topics), "sims": list(sims)},
         )
         return int(result.rowcount or 0)
 
