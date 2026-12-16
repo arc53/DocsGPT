@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import BinaryIO, Dict, Tuple, Union
 
 import requests
-from requests import RequestException
+from requests import ConnectionError, HTTPError, RequestException, Timeout
 
 from docsgpt.core.settings import settings
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
+from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError
 
 # Image types the vision APIs refuse: OpenAI and Anthropic take png, jpeg,
 # webp and gif only. A chat attachment in one of these formats is re-encoded
@@ -80,6 +80,20 @@ class ImageParser(BaseParser):
                     response = requests.post(doc2md_service, files=files, timeout=100)
                     response.raise_for_status()
                     payload = response.json()
+                except (ConnectionError, Timeout) as exc:
+                    raise TransientParseError(
+                        f"doc2md service {doc2md_service} unreachable: {exc}"
+                    ) from exc
+                except HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    error = (
+                        TransientParseError
+                        if status == 429 or (status is not None and status >= 500)
+                        else DocumentParseError
+                    )
+                    raise error(
+                        f"doc2md service {doc2md_service} returned {status}: {exc}"
+                    ) from exc
                 except (RequestException, ValueError) as exc:
                     raise DocumentParseError(
                         f"doc2md service {doc2md_service} request failed: {exc}"

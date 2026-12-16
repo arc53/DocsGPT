@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from docsgpt.parser.chunk_locators import LAYOUT_KEY, page_spans
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
+from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError
 from docsgpt.core.settings import settings
 import requests
-from requests import RequestException
+from requests import ConnectionError, HTTPError, RequestException, Timeout
 
 class PDFParser(BaseParser):
     """PDF parser."""
@@ -44,6 +44,20 @@ class PDFParser(BaseParser):
                     response = requests.post(doc2md_service, files=files, timeout=100)
                     response.raise_for_status()
                     payload = response.json()
+                except (ConnectionError, Timeout) as exc:
+                    raise TransientParseError(
+                        f"doc2md service {doc2md_service} unreachable: {exc}"
+                    ) from exc
+                except HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    error = (
+                        TransientParseError
+                        if status == 429 or (status is not None and status >= 500)
+                        else DocumentParseError
+                    )
+                    raise error(
+                        f"doc2md service {doc2md_service} returned {status}: {exc}"
+                    ) from exc
                 except (RequestException, ValueError) as exc:
                     raise DocumentParseError(
                         f"doc2md service {doc2md_service} request failed: {exc}"
