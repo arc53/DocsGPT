@@ -97,7 +97,7 @@ dependencies = [
   "pgvector>=0.5,<1",
   "pillow>=13.0.0,<14",
   "praw>=8.0.2,<9",
-  "psycopg[binary,pool]>=3.1,<4",
+  "psycopg[binary,pool]>=3.3.10,<4",
   "pydantic>=2.13.5,<3",
   # run_tool_script runs model-written Python in Monty's sandboxed interpreter.
   "pydantic-monty>=1.7.0,<2",

@@ -56,6 +56,7 @@ from docsgpt.connectors.catalog import (
 from docsgpt.connectors.resolve import carry_removed_connection
 from docsgpt.connectors.service import account_tool_names
 from docsgpt.connectors.permissions import action_access, owner_credential_writes
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.security.encryption import (
@@ -147,18 +148,8 @@ def _encrypt_secret_fields(config, config_requirements, user_id):
     return storage_config
 
 
-def _validate_config(
-    config: dict, config_requirements: dict, has_existing_secrets: bool = False, *, tool_name: Optional[str] = None,
-) -> dict[str, str]:
-    """Check incoming tool fields before saving the config or replacing connection credentials."""
+def _validate_config(config, config_requirements, has_existing_secrets=False):
     errors = {}
-    if tool_name == "postgres" and config.get("token") not in (None, ""):
-        from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
-
-        try:
-            connection_params(config["token"])
-        except InvalidPostgresConnection as exc:
-            errors["token"] = str(exc)
     for key, spec in config_requirements.items():
         depends_on = spec.get("depends_on")
         if depends_on:
@@ -863,6 +854,24 @@ def _load_owned_row(conn: Connection, ra: ResourceAccess) -> Optional[dict]:
     return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id)
 
 
+def _validate_postgres_edit(user: str, data: dict) -> None:
+    """Check a replacement connection string without holding a database session during DNS.
+
+    The tool type is fixed at creation. Read it from the stored tool, then
+    check permissions again in the write transaction as for any other edit.
+    """
+    config = data.get("config")
+    if not isinstance(config, dict) or config.get("token") in (None, ""):
+        return
+    with db_readonly() as conn:
+        access = require(conn, "tool", data["id"], user, "use")
+        tool = _load_owned_row(conn, access)
+        if not tool or tool.get("name") != "postgres":
+            return
+        check_action(access, "edit_credentials")
+    connection_params(config["token"])
+
+
 def transform_actions(actions_metadata: list[dict]) -> list[dict]:
     """Normalize action properties and set default flags for storage.
 
@@ -1373,6 +1382,10 @@ class CreateTool(Resource):
         except (WorkspaceError, FolderError) as err:
             return err.response()
         try:
+            if data["name"] == "postgres":
+                token = (data.get("config") or {}).get("token")
+                if token not in (None, "") or not data.get("connection_id"):
+                    connection_params(token)
             if data["name"] == "mcp_tool":
                 server_url = (data.get("config", {}).get("server_url") or "").strip()
                 if server_url:
@@ -1393,6 +1406,8 @@ class CreateTool(Resource):
                 )
             actions_metadata = tool_instance.get_actions_metadata()
             transformed_actions = transform_actions(actions_metadata)
+        except InvalidPostgresConnection as err:
+            return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(
                 f"Error getting tool actions: {err}", exc_info=True
@@ -1406,7 +1421,7 @@ class CreateTool(Resource):
             config_requirements = tool_instance.get_config_requirements()
             if config_requirements:
                 validation_errors = _validate_config(
-                    data["config"], config_requirements, tool_name=data["name"]
+                    data["config"], config_requirements
                 )
                 if validation_errors:
                     return make_response(
@@ -1871,6 +1886,7 @@ class UpdateTool(Resource):
                         400,
                     )
         try:
+            _validate_postgres_edit(user, data)
             update_data: dict = {}
             for key in _META_KEYS:
                 if key in data:
@@ -1930,7 +1946,7 @@ class UpdateTool(Resource):
                     if config_requirements:
                         validation_errors = _validate_config(
                             data["config"], config_requirements,
-                            has_existing_secrets=has_existing_secrets, tool_name=tool_name,
+                            has_existing_secrets=has_existing_secrets,
                         )
                         if validation_errors:
                             return make_response(
@@ -1985,7 +2001,7 @@ class UpdateTool(Resource):
             return denied_response(err)
         except FolderError as err:
             return err.response()
-        except (CredentialsRequired, StoredCredentialsUnreadable) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(f"Error updating tool: {err}", exc_info=True)
@@ -2036,6 +2052,7 @@ class UpdateToolConfig(Resource):
                 400,
             )
         try:
+            _validate_postgres_edit(user, data)
             with db_session() as conn:
                 repo = UserToolsRepository(conn)
                 ra = require(conn, "tool", data["id"], user, "edit_credentials")
@@ -2075,7 +2092,7 @@ class UpdateToolConfig(Resource):
                 if config_requirements:
                     validation_errors = _validate_config(
                         data["config"], config_requirements,
-                        has_existing_secrets=has_existing_secrets, tool_name=tool_name,
+                        has_existing_secrets=has_existing_secrets,
                     )
                     if validation_errors:
                         return make_response(
@@ -2104,7 +2121,7 @@ class UpdateToolConfig(Resource):
                 record_permission_changes(conn, actor=user, before=tool_doc, after={"config": final_config})
         except AccessDenied as err:
             return denied_response(err)
-        except (CredentialsRequired, StoredCredentialsUnreadable) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(

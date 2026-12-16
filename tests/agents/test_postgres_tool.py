@@ -75,6 +75,23 @@ class TestPostgresConnection:
             assert tool.execute_action("postgres_get_schema")["status_code"] == 200
         assert connect.call_args.kwargs["hostaddr"] == "10.0.0.5"
 
+    def test_driver_can_try_each_address_without_repeating_the_query(self):
+        addresses = [ipaddress.ip_address(ip) for ip in ("2606:4700:4700::1111", "93.184.216.34")]
+        tool = PostgresTool({"token": "postgres://reader@db.example/testdb?sslmode=verify-full"})
+        with patch("docsgpt.security.safe_url._resolve", return_value=addresses * 2), \
+                patch("psycopg.connect") as connect:
+            tool.execute_action("postgres_execute_sql", sql_query="SELECT 1")
+        connect.assert_called_once()
+        assert connect.call_args.kwargs["host"] == "db.example,db.example"
+        assert connect.call_args.kwargs["hostaddr"] == "2606:4700:4700::1111,93.184.216.34"
+        connect.return_value.cursor.return_value.execute.assert_called_once_with("SELECT 1")
+
+    def test_unavailable_client_options_are_reported_before_connect(self, tool):
+        with patch("psycopg.pq.version", return_value=150000), patch("psycopg.connect") as connect:
+            result = tool.execute_action("postgres_get_schema")
+        assert "libpq" in result["error"]
+        connect.assert_not_called()
+
     def test_driver_details_stay_out_of_results_and_logs(self, tool, caplog):
         with patch("psycopg.connect", side_effect=psycopg.Error("driver detail")):
             for action, args in [("postgres_execute_sql", {"sql_query": "SELECT 1"}), ("postgres_get_schema", {})]:

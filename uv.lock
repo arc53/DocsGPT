@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'linux'",
@@ -1603,7 +1603,7 @@ requires-dist = [
     { name = "pgvector", specifier = ">=0.5,<1" },
     { name = "pillow", specifier = ">=13.0.0,<14" },
     { name = "praw", specifier = ">=8.0.2,<9" },
-    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.1,<4" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.10,<4" },
     { name = "pydantic", specifier = ">=2.13.5,<3" },
     { name = "pydantic-monty", specifier = ">=1.7.0,<2" },
     { name = "pydantic-settings", specifier = ">=2.15.0,<3" },

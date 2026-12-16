@@ -23,6 +23,7 @@ from docsgpt.api import api
 from docsgpt.api.user.authz import ROLE_ADMIN, has_role
 from docsgpt.api.user.sources.access import SYNC_FREQUENCIES
 from docsgpt.connectors import catalog, service
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.connectors.team import (
     ACCOUNT_ALREADY_CONNECTED,
     CONNECTION_ACTIONS,
@@ -220,6 +221,8 @@ class ConnectionsList(Resource):
             except service.TransientConnectionError as err:
                 return _error(str(err), 502)
         try:
+            if definition.key == "postgres":
+                connection_params(credentials.get("token"))
             with db_session() as conn:
                 owner_id, connected_by = creation_owner(conn, user_id, body.get("owner"))
                 row, created = service.create_api_key_connection(
@@ -837,6 +840,13 @@ class ConnectionReconnect(Resource):
             credentials = body.get("credentials")
             if not isinstance(credentials, dict) or not credentials:
                 return _error("credentials are required", 400)
+            if key == "postgres":
+                # The connection string is the only credential. Resolve it before taking the row lock.
+                try:
+                    connection_params(credentials.get("token"))
+                except InvalidPostgresConnection as err:
+                    return _error(str(err), 400)
+                credentials = {"token": credentials["token"]}
             if not replace and access.is_team:
                 from docsgpt.quotas.pause import connection_pause
 

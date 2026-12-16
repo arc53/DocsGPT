@@ -347,11 +347,11 @@ def _validate_and_pick_ip(
     if not raw_host:
         raise UnsafeUserUrlError(f"url {url!r} has no hostname")
 
-    return raw_host.lower(), resolve_outbound_host(raw_host), parts
+    return raw_host.lower(), resolve_outbound_addresses(raw_host)[0], parts
 
 
-def resolve_outbound_host(raw_host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Check all addresses of a single host and return the address the client must use.
+def resolve_outbound_addresses(raw_host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Check all addresses of a single host and return them in resolver order.
 
     Args:
         raw_host: A hostname or IP literal parsed by the caller, without a port.
@@ -397,11 +397,11 @@ def resolve_outbound_host(raw_host: str) -> ipaddress.IPv4Address | ipaddress.IP
                 f"hostname {raw_host!r} resolves to blocked address {literal} "
                 f"(loopback/private/link-local/multicast/reserved/CGNAT)"
             )
-        return literal
+        return [literal]
 
     # Hostname (not an IP literal) — resolve and validate every record. The
     # IDNA form is resolved: it is the name the request will carry.
-    addresses = list(_resolve(ascii_host))
+    addresses = list(dict.fromkeys(_resolve(ascii_host)))
     for ip in addresses:
         if _is_blocked_ip(ip) and not allowed_by_operator(ascii_host, ip):
             raise UnsafeUserUrlError(
@@ -415,7 +415,7 @@ def resolve_outbound_host(raw_host: str) -> ipaddress.IPv4Address | ipaddress.IP
         raise UnsafeUserUrlError(
             f"hostname {raw_host!r} returned no addresses from DNS"
         )
-    return addresses[0]
+    return addresses
 
 
 def validate_user_base_url(url: str) -> None:

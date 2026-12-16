@@ -6,7 +6,7 @@ import re
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from docsgpt.security.safe_url import UnsafeUserUrlError, resolve_outbound_host
+from docsgpt.security.safe_url import UnsafeUserUrlError, resolve_outbound_addresses
 
 _FIELDS = {
     "host", "port", "dbname", "user", "password", "sslmode", "connect_timeout", "channel_binding", "application_name",
@@ -25,11 +25,13 @@ def connection_params(token: object) -> dict[str, str]:
         token: The connection string from the connector or a saved tool.
 
     Returns:
-        A checked address for the connection and the original hostname for TLS.
+        Checked addresses for the connection and the original hostname for TLS.
 
     Raises:
         InvalidPostgresConnection: The connection or its destination is unsupported.
     """
+    if psycopg.pq.version() < 160000:
+        raise InvalidPostgresConnection("The PostgreSQL connector needs libpq 16 or newer.")
     invalid = "Enter a PostgreSQL connection string with a user and one TCP host."
     if not isinstance(token, str) or "\x00" in token:
         raise InvalidPostgresConnection(invalid)
@@ -54,9 +56,13 @@ def connection_params(token: object) -> dict[str, str]:
     if params.get("channel_binding", "prefer") not in {"disable", "prefer", "require"}:
         raise InvalidPostgresConnection("Check the PostgreSQL channel binding mode.")
     try:
-        params["hostaddr"] = str(resolve_outbound_host(host))
+        addresses = resolve_outbound_addresses(host)
     except (UnsafeUserUrlError, OSError):
         raise InvalidPostgresConnection("The PostgreSQL host is unavailable or not allowed.") from None
+
+    # libpq pairs each address with its TLS name and handles failover before any query runs.
+    params["host"] = ",".join([host] * len(addresses))
+    params["hostaddr"] = ",".join(map(str, addresses))
 
     # Keep the connector independent of the worker's libpq service and login files.
     if os.environ.get("PGSERVICE"):
