@@ -13,9 +13,6 @@ vi.mock('react-i18next', () => ({
     i18n: { changeLanguage: () => undefined, language: 'en' },
   }),
 }));
-vi.mock('../hooks', () => ({
-  useDarkTheme: () => [false, () => undefined],
-}));
 vi.mock('../components/PageToolbar', () => ({ default: () => null }));
 vi.mock('./TaskModelSection', () => ({
   default: () => <h2>settings.general.sections.models</h2>,
@@ -30,6 +27,7 @@ let root: Root;
 
 beforeEach(() => {
   dispatch.mockClear();
+  localStorage.setItem('selectedTheme', 'Light');
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -38,6 +36,33 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  localStorage.clear();
+  document.documentElement.classList.remove('dark');
+  document.body.classList.remove('dark');
+});
+
+describe('General theme', () => {
+  it('keeps one theme selected and applies changes immediately', async () => {
+    localStorage.setItem('selectedTheme', 'Dark');
+    await act(async () => root.render(<General />));
+    const group = container.querySelector('[role="radiogroup"]')!;
+    expect(group?.getAttribute('aria-label')).toBe('settings.general.theme');
+    const hint = document.getElementById(
+      group.getAttribute('aria-describedby')!,
+    );
+    expect(hint?.textContent).toBe('settings.general.themeDescription');
+    const [light, dark] =
+      group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    expect(dark.getAttribute('aria-checked')).toBe('true');
+    await act(async () => dark.click());
+    expect(dark.getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem('selectedTheme')).toBe('Dark');
+    await act(async () => light.click());
+    expect(light.getAttribute('aria-checked')).toBe('true');
+    expect(dark.getAttribute('aria-checked')).toBe('false');
+    expect(localStorage.getItem('selectedTheme')).toBe('Light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+  });
 });
 
 describe('General danger zone', () => {
