@@ -103,6 +103,18 @@ class TestOwnerTopicTrends:
                 cid, mid = _message(conn, aid, when=_weeks_ago(week))
                 _label(conn, aid, cid, mid, "topic_effective", probabilities, _weeks_ago(week))
 
+    def test_summary_reports_an_offered_topic_rising_from_zero(self, pg_conn: Connection, on: None) -> None:
+        """Two full weeks offered with no matches give a count in the summary and no percentage."""
+        agent = _agent(pg_conn, topics=_own("Billing", "Auth"))
+        aid = str(agent["id"])
+        self._weekly(pg_conn, aid, (3, 2, 1), {"Billing": 0.0, "Auth": 0.0, schema.NONE_OPTION: 1.0}, n=1)
+        self._weekly(pg_conn, aid, (0,), {"Billing": 1.0, "Auth": 0.0, schema.NONE_OPTION: 0.0}, n=12)
+
+        billing = emerging.owner_topic_trends(pg_conn, agent, NOW)["Billing"]
+        assert billing["history"] == [0.0, 0.0]
+        assert billing["trend"] == "rising" and billing["change"] is None
+        assert digest.summary(pg_conn, agent, NOW) == ("↑ Billing 12", f"/agents/manage/insights/{aid}")
+
     def test_a_renamed_topic_is_compared_only_with_the_weeks_it_was_offered(self, pg_conn, on):
         """12 questions a week throughout; ``Code`` became ``API`` late in week 3."""
         agent = _agent(pg_conn, topics=_own("API", "Other"))
@@ -218,6 +230,44 @@ class TestDiscovered:
         body, url = digest.summary(pg_conn, agent, NOW)
         assert body == "✦ SSO setup 4 · ↑ Install trouble +319% · ⚠ install 1.6"
         assert url == f"/agents/manage/insights/{aid}#discovered-topics"
+
+    def test_notification_links_to_a_discovered_topic_rising_from_zero(
+        self, pg_conn: Connection, on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A returning topic can be the only reason for a weekly notification."""
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, first_seen=_weeks_ago(3), name="Webhooks")
+        self._questions(pg_conn, aid, tid, [(3, 1), (0, 12)])
+        (topic,) = emerging.discovered(pg_conn, agent, NOW)["topics"]
+        assert topic["status"] == "rising" and topic["change"] is None
+
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://test")
+        monkeypatch.setattr(digest, "db_readonly", lambda: contextlib.nullcontext(pg_conn))
+        with patch("docsgpt.notifications.notify.notify_user") as notify:
+            assert digest.send(NOW) == {"agents": 1, "sent": 1}
+        notify.assert_called_once()
+        assert notify.call_args.kwargs["body"] == "↑ Webhooks 12"
+        assert notify.call_args.kwargs["url"] == f"/agents/manage/insights/{aid}#discovered-topics"
+
+    def test_summary_limits_mixed_rises_and_falls(self, pg_conn: Connection, on: None) -> None:
+        """Percentage rises come first, then the busiest rises from zero, sharing the same two slots."""
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, first_seen=_weeks_ago(3), name="Auth")
+        self._questions(pg_conn, aid, tid, [(3, 1), (0, 12)])
+        owner = {
+            "Login": {"trend": "rising", "change": None, "questions": 15},
+            "Auth": {"trend": "rising", "change": None, "questions": 15},
+            "Setup": {"trend": "rising", "change": 1.25, "questions": 9},
+            "Billing": {"trend": "falling", "change": -0.5, "questions": 5},
+            "Refunds": {"trend": "falling", "change": -0.8, "questions": 2},
+        }
+        with patch.object(emerging, "owner_topic_trends", return_value=owner):
+            # Only the agent's own Auth fits. Its namesake must not change the link.
+            assert digest.summary(pg_conn, agent, NOW) == (
+                "↑ Setup +125% · ↑ Auth 15 · ↓ Refunds -80%", f"/agents/manage/insights/{aid}"
+            )
 
     def test_deleting_conversations_takes_a_topic_under_the_floor(self, pg_conn, on):
         agent = _agent(pg_conn)

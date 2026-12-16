@@ -7,7 +7,7 @@ owner text and numbers behind language-free marks, so it reads in any language:
 
 * ``✦ SSO setup 41``: a discovered topic first seen this week, with its questions;
 * ``↑ API rate limits +140%`` / ``↓ Webhooks -60%``: a topic (the owner's or a discovered one) rising or falling
-  against the weeks before (``docsgpt.analytics.trends``);
+  against earlier weeks (``docsgpt.analytics.trends``). A rise from zero shows this week's count (``↑ Billing 12``).
 * ``⚠ install 1.6``: the topics with the most expected docs gaps, or the agent's total without topics.
 
 Open goes to the agent's Insights page, at its discovered topics when the summary names one, else at its docs gaps
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from dataclasses import dataclass
 from typing import Any, List, Optional
 
 from sqlalchemy import Connection, text
@@ -99,35 +100,64 @@ def editor_ids(conn: Connection, agent: dict) -> List[str]:
     return out
 
 
+@dataclass(frozen=True)
+class _Change:
+    """A topic trend and its source, used to link the summary to the topics actually shown."""
+
+    trend: str
+    name: str
+    change: Optional[float]
+    questions: float
+    discovered: bool
+
+    def order(self) -> tuple[bool, float, str]:
+        """Keep the largest percentage changes first, then rank rises from zero by question count."""
+        if self.change is None:
+            return True, -self.questions, self.name
+        return False, -abs(self.change), self.name
+
+    def item(self) -> str:
+        """Show the current count when a zero baseline makes the percentage undefined."""
+        mark = RISING_MARK if self.trend == trends.RISING else FALLING_MARK
+        amount = _percent(self.change) if self.change is not None else _count(self.questions).removesuffix(".0")
+        return f"{mark} {self.name} {amount}"
+
+
 def summary(conn: Connection, agent: dict, now: datetime.datetime) -> Optional[tuple[str, str]]:
-    """One agent's summary for the week up to ``now``: ``(body, url)``, or None when there is nothing to say."""
+    """Build one agent's weekly summary and link to the section it mentions.
+
+    Args:
+        conn: Database connection for the agent's topics and docs gaps.
+        agent: Agent record with its current analytics settings.
+        now: End of the seven-day reporting window.
+
+    Returns:
+        The notification body and URL, or None for a quiet week.
+    """
     agent_id = str(agent["id"])
     found = emerging.discovered(conn, agent, now)
     named = [t for t in found["topics"] if t["name"] and not t["promoted_topic_id"]]
     new = [t for t in named if t["status"] == emerging.NEW][:NEW_SHOWN]
-    changes: List[tuple[str, str, float]] = [
-        (t["status"], t["name"], t["change"]) for t in named
-        if t["status"] in (trends.RISING, trends.FALLING) and t["change"] is not None
-    ]
-    changes += [(f["trend"], name, f["change"]) for name, f in emerging.owner_topic_trends(conn, agent, now).items()
-                if f["trend"] in (trends.RISING, trends.FALLING) and f["change"] is not None]
-    rising = sorted((c for c in changes if c[0] == trends.RISING), key=lambda c: (-c[2], c[1]))[:CHANGES_SHOWN]
-    falling = sorted((c for c in changes if c[0] == trends.FALLING), key=lambda c: (c[2], c[1]))[:FALLING_SHOWN]
+    changes = [_Change(t["status"], t["name"], t["change"], t["questions"], discovered=True) for t in named]
+    changes += [_Change(f["trend"], name, f["change"], f["questions"], discovered=False)
+                for name, f in emerging.owner_topic_trends(conn, agent, now).items()]
+    rising = sorted((c for c in changes if c.trend == trends.RISING), key=_Change.order)[:CHANGES_SHOWN]
+    falling = sorted((c for c in changes if c.trend == trends.FALLING and c.change is not None),
+                     key=_Change.order)[:FALLING_SHOWN]
+    shown = rising + falling
     gaps = ConversationLabelsRepository(conn).docs_gaps(agent_id, schema.SCHEMA_HASH,
                                                         now - datetime.timedelta(days=DAYS), now)
     top = sorted(gaps["topics"].items(), key=lambda kv: (-kv[1], kv[0]))
     top = [(name, value) for name, value in top if name != schema.NONE_OPTION and value >= 0.5][:GAPS_SHOWN]
     parts = [f"{NEW_MARK} {t['name']} {t['questions']}" for t in new]
-    parts += [f"{RISING_MARK} {name} {_percent(change)}" for _, name, change in rising]
-    parts += [f"{FALLING_MARK} {name} {_percent(change)}" for _, name, change in falling]
+    parts += [c.item() for c in shown]
     if top:
         parts += [f"{GAP_MARK} {name} {_count(value)}" for name, value in top]
     elif gaps["expected"] >= 0.5:
         parts.append(f"{GAP_MARK} {_count(gaps['expected'])}")
     if not parts:
         return None
-    discovered_names = {t["name"] for t in named}
-    discovered_named = bool(new) or any(name in discovered_names for _, name, _ in (*rising, *falling))
+    discovered_named = bool(new) or any(c.discovered for c in shown)
     anchor = "#discovered-topics" if discovered_named else ("#docs-gaps" if gaps["expected"] >= 0.5 else "")
     return " · ".join(parts), f"/agents/manage/insights/{agent_id}{anchor}"
 
