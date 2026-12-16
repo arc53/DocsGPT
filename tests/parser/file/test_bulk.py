@@ -279,7 +279,7 @@ class TestSimpleDirectoryReaderLoadData:
         from docsgpt.parser.file.bulk import SimpleDirectoryReader
 
         (tmp_path / "inventory.json").write_text('{"product": "Café"}', encoding="utf-8-sig")
-        expected = {"{'product': 'Café'}"}
+        expected = {'{"product": "Café"}'}
         if include_notes:
             (tmp_path / "notes.txt").write_text("Inventory notes", encoding="utf-8")
             expected.add("Inventory notes")
@@ -295,7 +295,7 @@ class TestSimpleDirectoryReaderLoadData:
         (tmp_path / "inventory.json").write_bytes('\ufeff{"product": "Café"}'.encode(encoding))
 
         reader = SimpleDirectoryReader(input_dir=str(tmp_path))
-        assert [doc.text for doc in reader.load_data()] == ["{'product': 'Café'}"]
+        assert [doc.text for doc in reader.load_data()] == ['{"product": "Café"}']
         assert not reader.failed_files
 
     def test_single_malformed_json_still_raises_document_parse_error(self, tmp_path):
