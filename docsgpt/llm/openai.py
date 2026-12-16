@@ -418,7 +418,12 @@ class OpenAILLM(BaseLLM):
                 canonical_model_id,
                 self._effective_base_url,
                 self.api_key or "",
-                "store=true" if self.responses_store_enabled() else "store=false",
+                # The global mode, not ``responses_store_enabled()``: the key
+                # scopes saved replay state (encrypted reasoning, tool rounds),
+                # which stays valid when a model's ``responses_store`` flips.
+                # Whether a saved response id may be chained onto is gated on
+                # the per-model value separately.
+                "store=true" if settings.OPENAI_RESPONSES_STORE else "store=false",
             )
         )
         return hashlib.sha256(material.encode("utf-8")).hexdigest()

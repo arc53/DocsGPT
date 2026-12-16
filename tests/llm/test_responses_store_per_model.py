@@ -123,11 +123,43 @@ class TestUnchainedModel:
         assert state["response_id"] is None
         assert llm.responses_store_enabled() is False
 
-    def test_chain_key_differs_from_the_stored_mode(self, monkeypatch):
+    def test_chain_key_does_not_depend_on_the_option(self, monkeypatch):
+        """The key scopes saved replay state (reasoning, tool rounds), which
+        stays valid when the option flips; chaining is gated separately."""
         unchained = _make_llm(monkeypatch, _caps(responses_store=False), store_responses=True)
         chained = _make_llm(monkeypatch, _caps(), store_responses=True)
 
-        assert unchained.responses_chain_key() != chained.responses_chain_key()
+        assert unchained.responses_chain_key() == chained.responses_chain_key()
+
+    def test_state_saved_while_chaining_resumes_unchained_with_its_reasoning(self, monkeypatch):
+        """A checkpoint saved before the model opted out still restores its
+        encrypted reasoning; the resumed request replays it by value instead
+        of chaining onto the saved response id."""
+        before = _make_llm(monkeypatch, _caps(), store_responses=True)
+        before.client.responses.create = MagicMock(return_value=_tool_round_response("resp_1", "call_1"))
+        messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "find it"}]
+        before._responses_gen("m", messages, tools=_TOOLS)
+        state = before.export_responses_state()
+        assert state["response_id"] == "resp_1"
+
+        after = _make_llm(monkeypatch, _caps(responses_store=False), store_responses=True)
+        assert after.import_responses_state(state) is True
+        after.client.responses.create = MagicMock(return_value=_answer_response("resp_2"))
+        messages += [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        ]
+        after._responses_gen("m", messages, tools=_TOOLS)
+
+        params = after.client.responses.create.call_args.kwargs
+        assert "previous_response_id" not in params
+        assert params["store"] is False
+        reasoning = [item for item in params["input"] if item.get("type") == "reasoning"]
+        assert [item["encrypted_content"] for item in reasoning] == ["enc_resp_1"]
 
     def test_unchained_call_is_logged_as_disabled(self, monkeypatch):
         llm = _make_llm(monkeypatch, _caps(responses_store=False), store_responses=True)
@@ -200,3 +232,12 @@ class TestAgentCrossTurn:
         metadata = list(agent._emit_responses_metadata())[0]["metadata"]
 
         assert metadata["response_id"] == "resp_1"
+
+    def test_history_written_while_chaining_still_replays_after_opting_out(self, monkeypatch):
+        """Saved reasoning and tool rounds stay usable; only the response id is not chained onto."""
+        chained = _make_llm(monkeypatch, _caps(), store_responses=True)
+        saved = {"chain_key": chained.responses_chain_key(), "reasoning_items": [{"id": "rs_1"}]}
+        agent = _bare_agent()
+        agent.llm = _make_llm(monkeypatch, _caps(responses_store=False), store_responses=True)
+
+        assert agent._compatible_responses_state({"responses_state": saved}) == saved
