@@ -61,10 +61,7 @@ export type InsightsSettingsBodyProps = {
    * suggestions' status is read for the saved agent.
    */
   savedEnabled?: boolean;
-  /**
-   * Whether the agent has source folders. `none` (a workflow, which has no
-   * agent-level sources) offers only the owner's own topics.
-   */
+  /** With `none`, a workflow without agent-level sources offers only its own topics. */
   topicSource?: 'sources' | 'none';
   /** The Topics heading level: `h4` inside a card that has its own `h3`. */
   headingLevel?: 'h3' | 'h4';

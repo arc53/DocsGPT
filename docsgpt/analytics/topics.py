@@ -302,7 +302,7 @@ def options(conn, agent: Optional[dict], config: AnalyticsConfig) -> dict[str, O
     """The options of an agent's topic question, without "none of these"; empty when none is asked.
 
     Conversations without an agent get none. The owner's topics that don't overlap come first, then the agent's
-    source folders (a workflow has none).
+    source folders. For workflows, only sources attached to the agent contribute folders.
     """
     from docsgpt.core.settings import settings
 

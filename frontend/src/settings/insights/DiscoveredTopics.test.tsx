@@ -425,6 +425,57 @@ describe('DiscoveredTopics', () => {
     expect(service.promoteDiscoveredTopic).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { source: 'docs' },
+    { sources: ['docs', 'guides'] },
+    { folders: ['knowledge'] },
+  ])('refreshes the folder preview for a workflow with %o', async (refs) => {
+    service.getTopicFolders
+      .mockResolvedValueOnce(folders('billing', 'login', 'install'))
+      .mockResolvedValueOnce(folders('billing', 'login', 'support'));
+    service.promoteDiscoveredTopic.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'stale_write' }),
+    });
+    render(data(), { agent: { ...editor, agent_type: 'workflow', ...refs } });
+    await open();
+    expect(text()).toContain(`${K}.promote.displaces(install)`);
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
+      't1',
+      { agent_id: 'a1', expected_displaced_folder: 'install' },
+      'token',
+    );
+    expect(text()).toContain(`${K}.promote.displaces(support)`);
+    expect(addButton()?.disabled).toBe(false);
+  });
+
+  it('checks for newly attached sources when a workflow preview is stale', async () => {
+    service.getTopicFolders.mockResolvedValue(
+      folders('billing', 'login', 'install'),
+    );
+    service.promoteDiscoveredTopic.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'stale_write' }),
+    });
+    render(data(), { agent: { ...editor, agent_type: 'workflow' } });
+    await open();
+    expect(service.getTopicFolders).not.toHaveBeenCalled();
+    await act(async () => addButton()!.click());
+    expect(text()).toContain(`${K}.promote.displaces(install)`);
+    expect(addButton()?.disabled).toBe(false);
+    service.promoteDiscoveredTopic.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, topic_id: 'owner01' }),
+    });
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenLastCalledWith(
+      't1',
+      { agent_id: 'a1', expected_displaced_folder: 'install' },
+      'token',
+    );
+  });
+
   it('requires a new save when a folder would be displaced after the preview', async () => {
     const refreshed = Promise.withResolvers<ReturnType<typeof folders>>();
     service.getTopicFolders

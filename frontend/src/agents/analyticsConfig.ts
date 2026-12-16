@@ -6,7 +6,10 @@
  */
 import isEqual from 'lodash/isEqual';
 
+import { selectedSourceIdsFromAgent } from '../utils/sourceUtils';
+import { isWorkflowAgent } from './paths';
 import type {
+  Agent,
   AgentConfig,
   AnalyticsConfig,
   AnalyticsTopic,
@@ -162,6 +165,15 @@ const sameName = (a: string, b: string) =>
 /** Whether `name` matches one of `others`, ignoring case and outer spaces. */
 export function nameTaken(name: string, others: string[]): boolean {
   return others.some((other) => sameName(other, name));
+}
+
+/** A workflow can have sources on the agent itself in addition to its steps. */
+export function usesTopicFolders(agent: Agent): boolean {
+  return (
+    !isWorkflowAgent(agent) ||
+    selectedSourceIdsFromAgent(agent).length > 0 ||
+    Boolean(agent.folders?.length)
+  );
 }
 
 /** Sorted by name, ignoring case: how the settings list each kind. */

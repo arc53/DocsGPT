@@ -11,13 +11,13 @@ import {
   analyticsOf,
   nameTaken,
   topicCapacity,
+  usesTopicFolders,
 } from '../../agents/analyticsConfig';
 import {
   useTopicFields,
   type TopicText,
 } from '../../agents/components/useTopicFields';
 import { useTopicFolders } from '../../agents/hooks/useTopicFolders';
-import { isWorkflowAgent } from '../../agents/paths';
 import type { Agent } from '../../agents/types';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { DiscoveredTopic } from '../types';
@@ -50,10 +50,12 @@ export default function TopicPromotion({
   const k = (key: string) => `settings.analytics.discovered.promote.${key}`;
   const token = useSelector(selectToken);
   const { maxTopics } = useAnalyticsAvailability();
+  // The first source may have been attached since the agent was loaded.
+  const previewConflict = error === 'stale_write' || error === 'name_taken';
   const { folders, loading, failed, retry } = useTopicFolders(
     agentId,
     token,
-    !isWorkflowAgent(agent),
+    previewConflict || usesTopicFolders(agent),
     agent.updated_at,
   );
   const config = analyticsOf(agent.config?.analytics);
@@ -68,7 +70,6 @@ export default function TopicPromotion({
   // A new folder can claim a name between the preview and the save. Keep
   // the rejected name unavailable while the editor corrects it here.
   const rejected = error === 'name_taken' ? (override ?? topic.name) : null;
-  const stale = error === 'stale_write';
   const editing =
     startedUnnamed ||
     !topic.name ||
@@ -86,12 +87,12 @@ export default function TopicPromotion({
   const submitted = useRef(false);
   const confirmation = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!rejected && !stale) return;
+    if (!previewConflict) return;
     // A source can change the preview without changing the agent record.
     // Keep the draft in place while we read the new options.
     if (rejected) nameRef.current?.focus();
     retry();
-  }, [nameRef, rejected, stale, retry]);
+  }, [nameRef, rejected, previewConflict, retry]);
   useEffect(() => {
     // The submit button leaves the panel on success. Keep keyboard focus
     // on the confirmation, including when it is below the fold on a phone.
@@ -116,7 +117,7 @@ export default function TopicPromotion({
       </Alert>
     );
 
-  if (loading && !rejected && !stale)
+  if (loading && !previewConflict)
     return <LoadingState fill="block" size="sm" />;
   if (failed)
     return (
