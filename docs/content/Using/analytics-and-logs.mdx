@@ -286,7 +286,7 @@ Set `ANALYTICS_DISCOVERY_ENABLED=false` to stop automatic discovery, including e
 
 ### What DocsGPT stores
 
-- **Labels** contain probabilities and option names, including the owner's topic and tag names. They live in `conversation_labels`, separate from the messages, so people reading a shared chat don't see them. Editing or regenerating a message removes the labels that used it.
+- **Labels** contain probabilities and option names, including the owner's topic and tag names. They live in `conversation_labels`, separate from the messages, so people reading a shared chat don't see them. Deleting a message removes the labels that reference it, including when regeneration replaces the original message. An in-place edit keeps the message ID, so the old labels can remain until DocsGPT analyzes the message again.
 - **Discovery** stores vectors, hashes and references to questions in `discovered_questions` and each topic's centre, name and description in `discovered_topics`. DocsGPT reads example questions from the original conversations.
 - **Deletion and retention.** Deleting a conversation removes its labels and question vectors. A topic's name and description can outlive a conversation. A daily task removes labels and question vectors older than 90 days by default (`ANALYTICS_RETENTION_DAYS`) and removes topics with no questions left once they haven't been seen for that long.
 - **Access.** The agent's owner and editors can see its labels and example questions, as can viewers when **Viewers can see logs** is on. **Settings → Insights** covers traffic recorded under your account except chats with someone else's agent, since the labels can name that owner's topics and sources. Personal access tokens need `analytics:read` and access to the agent.
