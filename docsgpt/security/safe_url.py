@@ -159,14 +159,18 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return False
 
 
-def _allowlist() -> tuple[set[str], list[ipaddress.IPv4Network | ipaddress.IPv6Network]]:
-    """``(hostnames, networks)`` of ``SAFE_URL_ALLOWED_HOSTS``; hostnames in IDNA form, lowercase."""
+def _allowlist(
+    allowed_hosts: list[str] | None,
+) -> tuple[set[str], list[ipaddress.IPv4Network | ipaddress.IPv6Network]]:
+    """Split the operator's entries into lowercase IDNA hostnames and networks."""
+    if allowed_hosts is None:
+        from docsgpt.core.settings import settings
 
-    from docsgpt.core.settings import settings
+        allowed_hosts = getattr(settings, "SAFE_URL_ALLOWED_HOSTS", None) or []
 
     names: set[str] = set()
     networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for raw in getattr(settings, "SAFE_URL_ALLOWED_HOSTS", None) or []:
+    for raw in allowed_hosts:
         entry = _strip_ipv6_brackets(str(raw or "").strip()).lower().rstrip(".")
         if not entry:
             continue
@@ -181,8 +185,10 @@ def _allowlist() -> tuple[set[str], list[ipaddress.IPv4Network | ipaddress.IPv6N
     return names, networks
 
 
-def allowed_by_operator(host: str | None, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Whether ``SAFE_URL_ALLOWED_HOSTS`` lets a URL reach the blocked address ``ip``.
+def allowed_by_operator(
+    host: str | None, ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allowed_hosts: list[str] | None = None,
+) -> bool:
+    """Whether the operator lets the caller reach the blocked address ``ip``.
 
     An IP/CIDR entry opens the addresses inside it; a hostname entry opens
     whatever ``host`` resolved to, except loopback. Link-local, cloud metadata
@@ -191,13 +197,14 @@ def allowed_by_operator(host: str | None, ip: ipaddress.IPv4Address | ipaddress.
     Args:
         host: The URL's hostname, or ``None`` when the URL names an IP literal.
         ip: An address the URL's host resolved to (or the literal itself).
+        allowed_hosts: Connector-specific entries. Only HTTP callers use the default URL list.
     """
 
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     if ip.is_link_local or ip.is_unspecified or ip in _METADATA_IPS:
         return False
-    names, networks = _allowlist()
+    names, networks = _allowlist(allowed_hosts)
     if any(ip in network for network in networks):
         return True
     if host is None or ip.is_loopback:
@@ -350,11 +357,14 @@ def _validate_and_pick_ip(
     return raw_host.lower(), resolve_outbound_addresses(raw_host)[0], parts
 
 
-def resolve_outbound_addresses(raw_host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+def resolve_outbound_addresses(
+    raw_host: str, *, allowed_hosts: list[str] | None = None,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     """Check all addresses of a single host and return them in resolver order.
 
     Args:
         raw_host: A hostname or IP literal parsed by the caller, without a port.
+        allowed_hosts: The connector's own list, or None for the URL policy.
 
     Raises:
         UnsafeUserUrlError: The name or one of its addresses is unavailable or disallowed.
@@ -374,7 +384,10 @@ def resolve_outbound_addresses(raw_host: str) -> list[ipaddress.IPv4Address | ip
         literal = None
     # An address the operator listed passes even when the blocklist below
     # spells it (``::1``); names (``localhost``) never do.
-    operator_ip = literal is not None and _is_blocked_ip(literal) and allowed_by_operator(None, literal)
+    operator_ip = (
+        literal is not None and _is_blocked_ip(literal)
+        and allowed_by_operator(None, literal, allowed_hosts=allowed_hosts)
+    )
 
     # Check the literal-string blocklist first. urlsplit().hostname strips
     # IPv6 brackets, so we also test the bracketed form for completeness
@@ -403,7 +416,7 @@ def resolve_outbound_addresses(raw_host: str) -> list[ipaddress.IPv4Address | ip
     # IDNA form is resolved: it is the name the request will carry.
     addresses = list(dict.fromkeys(_resolve(ascii_host)))
     for ip in addresses:
-        if _is_blocked_ip(ip) and not allowed_by_operator(ascii_host, ip):
+        if _is_blocked_ip(ip) and not allowed_by_operator(ascii_host, ip, allowed_hosts=allowed_hosts):
             raise UnsafeUserUrlError(
                 f"hostname {raw_host!r} resolves to blocked address {ip} "
                 f"(loopback/private/link-local/multicast/reserved/CGNAT)"

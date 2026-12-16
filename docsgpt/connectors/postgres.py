@@ -6,17 +6,34 @@ import re
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
+from docsgpt.core.settings import settings
 from docsgpt.security.safe_url import UnsafeUserUrlError, resolve_outbound_addresses
 
 _FIELDS = {
     "host", "port", "dbname", "user", "password", "sslmode", "connect_timeout", "channel_binding", "application_name",
 }
-_SSL_MODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+_SSL_MODES = ("disable", "allow", "prefer", "require", "verify-ca", "verify-full")
 _AUTH_METHODS = ("none", "password", "md5", "scram-sha-256")
 
 
 class InvalidPostgresConnection(ValueError):
     """A connection settings error safe to show to the person editing the tool."""
+
+
+def _ssl_mode(requested: str | None) -> str:
+    """Keep stronger TLS settings when the connector turns off GSS encryption."""
+    server = os.getenv("PGSSLMODE") or ("require" if os.getenv("PGREQUIRESSL") == "1" else "prefer")
+    mode = requested if requested is not None else server
+    if mode not in _SSL_MODES or server not in _SSL_MODES:
+        raise InvalidPostgresConnection("Check the PostgreSQL SSL mode.")
+    if os.getenv("PGSSLROOTCERT") == "system":
+        server = "verify-full"
+    minimum = server if server in {"require", "verify-ca", "verify-full"} else "disable"
+    if settings.POSTGRES_TOOL_REQUIRE_TLS and minimum == "disable":
+        minimum = "require"
+    if mode == "disable" and minimum != "disable":
+        raise InvalidPostgresConnection("This PostgreSQL connection requires TLS.")
+    return max(mode, minimum, key=_SSL_MODES.index)
 
 
 def _client_auth_methods() -> str:
@@ -88,12 +105,11 @@ def connection_params(token: object) -> dict[str, str]:
     timeout = params.setdefault("connect_timeout", "10")
     if not re.fullmatch(r"[0-9]{1,2}", timeout) or not 1 <= int(timeout) <= 60:
         raise InvalidPostgresConnection("Use a PostgreSQL connection timeout between 1 and 60 seconds.")
-    if params.get("sslmode", "prefer") not in _SSL_MODES:
-        raise InvalidPostgresConnection("Check the PostgreSQL SSL mode.")
+    params["sslmode"] = _ssl_mode(params.get("sslmode"))
     if params.get("channel_binding", "prefer") not in {"disable", "prefer", "require"}:
         raise InvalidPostgresConnection("Check the PostgreSQL channel binding mode.")
     try:
-        addresses = resolve_outbound_addresses(host)
+        addresses = resolve_outbound_addresses(host, allowed_hosts=settings.POSTGRES_TOOL_ALLOWED_HOSTS or [])
     except (UnsafeUserUrlError, OSError):
         raise InvalidPostgresConnection("The PostgreSQL host is unavailable or not allowed.") from None
 

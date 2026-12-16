@@ -9,6 +9,7 @@ import pytest
 
 from docsgpt.agents.tools.postgres import PostgresTool
 from docsgpt.core.settings import settings
+from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ class TestPostgresConnection:
         ("postgres_execute_sql", {"sql_query": "SELECT 1"}), ("postgres_get_schema", {}),
     ])
     def test_invalid_settings_stop_before_connect(self, token, action, args, monkeypatch):
-        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [])
+        monkeypatch.setattr(settings, "POSTGRES_TOOL_ALLOWED_HOSTS", [])
         with patch("psycopg.connect") as connect:
             result = PostgresTool({"token": token}).execute_action(action, **args)
         connect.assert_not_called()
@@ -45,7 +46,7 @@ class TestPostgresConnection:
         assert "reader" not in str(result)
 
     def test_resolves_again_for_every_call(self, monkeypatch):
-        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [])
+        monkeypatch.setattr(settings, "POSTGRES_TOOL_ALLOWED_HOSTS", [])
         public = ipaddress.ip_address("93.184.216.34")
         private = ipaddress.ip_address("10.0.0.1")
         tool = PostgresTool({"token": "postgres://reader:p%40ss@db.example:5433/testdb?sslmode=verify-full"})
@@ -98,11 +99,41 @@ class TestPostgresConnection:
             assert connect.call_args.kwargs["port"] == "5433"
 
     def test_operator_selected_network(self, monkeypatch):
-        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", ["10.0.0.0/24"])
+        monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", ["10.0.1.0/24"])
+        monkeypatch.setattr(settings, "POSTGRES_TOOL_ALLOWED_HOSTS", ["10.0.0.0/24"])
         tool = PostgresTool({"token": "postgresql://reader@10.0.0.5/db"})
+        other = PostgresTool({"token": "postgresql://reader@10.0.1.5/db"})
         with patch("psycopg.connect") as connect:
             assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+            assert other.execute_action("postgres_get_schema")["status_code"] == 400
+        connect.assert_called_once()
         assert connect.call_args.kwargs["hostaddr"] == "10.0.0.5"
+        with pytest.raises(UnsafeUserUrlError):
+            validate_user_base_url("https://10.0.0.5")
+
+    @pytest.mark.parametrize("mode, expected", [(None, "require"), ("prefer", "require"),
+                                                 ("verify-ca", "verify-ca"), ("verify-full", "verify-full")])
+    def test_transport_keeps_stronger_client_settings(self, tool, mode, expected, monkeypatch):
+        monkeypatch.setenv("PGGSSENCMODE", "prefer")
+        monkeypatch.delenv("PGSSLMODE", raising=False)
+        if mode:
+            monkeypatch.setenv("PGSSLMODE", mode)
+        with patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+            assert connect.call_args.kwargs["sslmode"] == expected
+
+    def test_plaintext_needs_operator_opt_in(self, monkeypatch):
+        monkeypatch.delenv("PGSSLMODE", raising=False)
+        tool = PostgresTool({"token": "postgresql://reader@93.184.216.34/db?sslmode=disable"})
+        with patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 400
+            connect.assert_not_called()
+            monkeypatch.setattr(settings, "POSTGRES_TOOL_REQUIRE_TLS", False)
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+            assert connect.call_args.kwargs["sslmode"] == "disable"
+            monkeypatch.setenv("PGSSLMODE", "verify-full")
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 400
+            connect.assert_called_once()
 
     def test_driver_can_try_each_address_without_repeating_the_query(self):
         addresses = [ipaddress.ip_address(ip) for ip in ("2606:4700:4700::1111", "93.184.216.34")]
@@ -259,7 +290,8 @@ class TestPostgresExecuteAction:
 def test_postgres_actions_with_configured_host(postgresql, monkeypatch):
     """Run both connector actions against the test suite's temporary database."""
     info = postgresql.info
-    monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", [info.host])
+    monkeypatch.setattr(settings, "POSTGRES_TOOL_ALLOWED_HOSTS", [info.host])
+    monkeypatch.setattr(settings, "POSTGRES_TOOL_REQUIRE_TLS", False)
     token = psycopg.conninfo.make_conninfo(
         host=info.host, port=info.port, dbname=info.dbname, user=info.user, password=info.password,
     )

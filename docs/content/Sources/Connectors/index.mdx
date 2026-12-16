@@ -67,7 +67,9 @@ Enter the password in the connection string when required. The connector does no
 
 Run the API and workers with libpq 16 or newer. The connector respects sign-in restrictions in `PGREQUIREAUTH` and needs `PGSERVICE` and `PGHOSTADDR` unset. If you use a fixed server address, confirm that the connection hostname resolves to the intended server before migrating.
 
-For a private database, ask the operator to [allow the database host](/Deploying/Security#allowing-private-hosts) in `SAFE_URL_ALLOWED_HOSTS`. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
+The connector requires TLS by default. Use `sslmode=verify-full` to verify the server's identity. If the deployment intentionally permits unencrypted connections, the operator can set `POSTGRES_TOOL_REQUIRE_TLS=false` on the API and workers. A stricter `PGSSLMODE` still applies.
+
+For a private database, ask the operator to list the specific host in `POSTGRES_TOOL_ALLOWED_HOSTS` on the API and workers. This list uses the [same format as the HTTP host list](/Deploying/Security#allowing-private-hosts). Each list applies only to its own connections. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
 
 ### Fixed values
 
