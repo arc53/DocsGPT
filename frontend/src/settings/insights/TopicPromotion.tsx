@@ -50,6 +50,7 @@ export default function TopicPromotion({
     agentId,
     token,
     !isWorkflowAgent(agent),
+    agent.updated_at,
   );
   const config = analyticsOf(agent.config?.analytics);
   const { takenNames, onePickRoom, onePickCount, pushesOut } = topicCapacity(
@@ -77,8 +78,12 @@ export default function TopicPromotion({
   const submitted = useRef(false);
   const confirmation = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (rejected) nameRef.current?.focus();
-  }, [nameRef, rejected]);
+    if (!rejected) return;
+    // A new folder can also change which options fit. Let the editor
+    // correct the name while we check the preview again.
+    nameRef.current?.focus();
+    retry();
+  }, [nameRef, rejected, retry]);
   useEffect(() => {
     // The submit button leaves the panel on success. Keep keyboard focus
     // on the confirmation, including when it is below the fold on a phone.
@@ -103,7 +108,7 @@ export default function TopicPromotion({
       </Alert>
     );
 
-  if (loading) return <LoadingState fill="block" size="sm" />;
+  if (loading && !rejected) return <LoadingState fill="block" size="sm" />;
   if (failed)
     return (
       <Alert variant="destructive">
@@ -126,7 +131,7 @@ export default function TopicPromotion({
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (full || pending || !draft) return;
+        if (full || pending || loading || !draft) return;
         // Disabling the focused input or button would send focus to the page.
         event.currentTarget.focus({ preventScroll: true });
         submitted.current = true;
@@ -160,7 +165,7 @@ export default function TopicPromotion({
           type="submit"
           variant="outline"
           place="form"
-          loading={pending}
+          loading={pending || loading}
           disabled={full || !draft}
         >
           <Plus />

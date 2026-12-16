@@ -400,6 +400,68 @@ describe('DiscoveredTopics', () => {
     expect(service.promoteDiscoveredTopic).not.toHaveBeenCalled();
   });
 
+  it('updates the preview when a new folder claims the name during promotion', async () => {
+    const refreshed = Promise.withResolvers<ReturnType<typeof folders>>();
+    service.getTopicFolders
+      .mockResolvedValueOnce(folders())
+      .mockReturnValueOnce(refreshed.promise);
+    service.promoteDiscoveredTopic.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'name_taken' }),
+    });
+    render(data({ topics: [topic({ name: null, description: '' })] }));
+    await open('How do I set up SAML?');
+    expect(text()).toContain('agents.form.analytics.notes.single');
+    fill('input', 'SSO setup');
+    fill('textarea', 'Set up sign-in.');
+    await act(async () => addButton()!.click());
+    const input = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input',
+    );
+    expect(document.activeElement).toBe(input);
+    expect(input?.value).toBe('SSO setup');
+    fill('input', 'Billing');
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () =>
+      refreshed.resolve(folders('sso setup', 'billing', 'install')),
+    );
+    expect(text()).not.toContain('agents.form.analytics.notes.single');
+    expect(text()).toContain(`${K}.promote.displaces(install)`);
+    expect(document.activeElement).toBe(input);
+    expect(input?.value).toBe('Billing');
+    expect(document.querySelector('textarea')?.value).toBe('Set up sign-in.');
+    expect(text()).toContain(`${K}.promote.errors.name_taken`);
+    expect(addButton()?.disabled).toBe(true);
+    fill('input', 'Sign-in');
+    expect(addButton()?.disabled).toBe(false);
+  });
+
+  it('updates the one-topic notice if the refreshed agent gained a folder', async () => {
+    service.getTopicFolders
+      .mockResolvedValueOnce(folders())
+      .mockResolvedValue(folders('billing'));
+    render(data(), { agent: { ...editor, updated_at: '1' } });
+    await open();
+    expect(text()).toContain('agents.form.analytics.notes.single');
+    const promoted = data({
+      topics: [topic({ promoted_topic_id: 'owner001' })],
+    });
+    const agent = {
+      ...editor,
+      updated_at: '2',
+      config: {
+        analytics: {
+          ...DEFAULT_ANALYTICS,
+          topics: [{ ...own('SSO setup'), id: 'owner001' }],
+        },
+      },
+    };
+    render(promoted, { agent });
+    await act(async () => undefined);
+    expect(text()).toContain(`${K}.promote.done`);
+    expect(text()).not.toContain('agents.form.analytics.notes.single');
+  });
+
   it('allows a hidden name but reserves a cut folder and an overlapping topic', async () => {
     service.getTopicFolders.mockResolvedValue(
       folders('SSO Setup', 'a', 'b', 'c', 'api rate limits'),
