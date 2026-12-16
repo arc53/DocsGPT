@@ -65,12 +65,14 @@ import atexit
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
 import psycopg
 import pytest
 from pytest_postgresql import factories
+from pytest_postgresql.executors import NoopExecutor, PostgreSQLExecutor
 from pytest_postgresql.janitor import DatabaseJanitor
 from sqlalchemy import create_engine
 
@@ -157,13 +159,16 @@ _SCHEMA_SQL = """
 """
 
 
-def _janitor(proc, dbname: str) -> DatabaseJanitor:
+def _janitor(
+    proc: PostgreSQLExecutor | NoopExecutor, dbname: str, *, empty: bool = False
+) -> DatabaseJanitor:
+    """Clone the migrated template unless a test needs to bootstrap an empty database."""
     return DatabaseJanitor(
         user=proc.user,
         host=proc.host,
         port=proc.port,
         dbname=dbname,
-        template_dbname=proc.template_dbname,
+        template_dbname="template0" if empty else proc.template_dbname,
         maintenance_dbname=proc.maintenance_dbname,
         password=proc.password,
     )
@@ -302,11 +307,17 @@ def _shared_database(postgresql_proc):
 
 
 @pytest.fixture()
-def postgresql(request, postgresql_proc, _shared_database):
-    """A psycopg connection to this test's database: the worker's shared one, or its own under ``fresh_db``."""
-    if request.node.get_closest_marker("fresh_db"):
-        with _janitor(postgresql_proc, f"{postgresql_proc.dbname}_fresh"):
-            conn = _connect(postgresql_proc, f"{postgresql_proc.dbname}_fresh")
+def postgresql(
+    request: pytest.FixtureRequest,
+    postgresql_proc: PostgreSQLExecutor | NoopExecutor,
+    _shared_database: _SharedDatabase,
+) -> Iterator[psycopg.Connection]:
+    """Use the worker's database or an isolated clone for tests marked ``fresh_db``."""
+    fresh = request.node.get_closest_marker("fresh_db")
+    if fresh:
+        name = f"{postgresql_proc.dbname}_fresh"
+        with _janitor(postgresql_proc, name, empty=fresh.kwargs.get("empty", False)):
+            conn = _connect(postgresql_proc, name)
             yield conn
             conn.close()
         return

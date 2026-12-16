@@ -29,7 +29,8 @@ type AgentState = { id?: string; agent?: Agent; error: boolean };
  *
  * Returns:
  *   `agent` once read (the last one stays while `reload` reads it again),
- *   `error` when the read failed (DESIGN › Load errors), `reload`, and
+ *   `error` when the read failed (DESIGN › Load errors), `reload`,
+ *   `refresh` to keep the record on a transient failure after a save, and
  *   `setAgent` to show a change before the server's copy comes back.
  */
 export function useAgent(agentId: string | undefined) {
@@ -37,42 +38,60 @@ export function useAgent(agentId: string | undefined) {
   const guarded = useContext(GuardedAgentContext);
   const seed = guarded && guarded.id === agentId ? guarded : undefined;
   const [state, setState] = useState<AgentState>({ error: false });
-  const [reloadKey, setReloadKey] = useState(0);
+  const [request, setRequest] = useState<{
+    keepFor?: { agentId?: string; token: string | null };
+  }>();
   // Read only once asked to reload when the guard handed the record over.
-  const useSeed = Boolean(seed) && reloadKey === 0;
+  const useSeed = Boolean(seed) && !request;
 
   useEffect(() => {
     if (!agentId || useSeed) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const background =
+      request?.keepFor?.agentId === agentId && request.keepFor.token === token;
     setState((prev) =>
       prev.id === agentId ? { ...prev, error: false } : { error: false },
     );
-    userService
-      .getAgent(agentId, token)
+    // The throttled client shares initial GETs. Give explicit reloads their
+    // own signal so they cannot reuse a read started before the latest save.
+    const read = request
+      ? userService.getAgent(agentId, token, controller.signal)
+      : userService.getAgent(agentId, token);
+    read
       .then((response) => {
-        if (!response.ok) throw new Error('agent');
+        if (!response.ok) throw response;
         return response.json();
       })
       .then((record: Agent) => {
-        if (!cancelled) setState({ id: agentId, agent: record, error: false });
+        if (!controller.signal.aborted)
+          setState({ id: agentId, agent: record, error: false });
       })
-      .catch(() => {
-        if (cancelled) return;
-        setState((prev) => ({
-          id: agentId,
-          agent: prev.id === agentId ? prev.agent : undefined,
-          error: true,
-        }));
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        // get_agent also returns 400 for internal errors. Preserve a confirmed
+        // save through a failed refresh unless access or the agent went away.
+        setState((prev) => {
+          const retained = prev.id === agentId ? prev.agent : undefined;
+          const denied = [401, 403, 404].includes(error?.status);
+          if (background && retained && !denied) return prev;
+          return {
+            id: agentId,
+            agent: denied ? undefined : retained,
+            error: true,
+          };
+        });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, token, reloadKey, useSeed]);
+    return () => controller.abort();
+  }, [agentId, token, request, useSeed]);
 
   const current = state.id === agentId ? state : undefined;
   // The guard's record until this hook has read one of its own.
-  const agent = current?.agent ?? seed;
-  const reload = useCallback(() => setReloadKey((key) => key + 1), []);
+  const agent = current?.agent ?? (current?.error ? undefined : seed);
+  const reload = useCallback(() => setRequest({}), []);
+  const refresh = useCallback(
+    () => setRequest({ keepFor: { agentId, token } }),
+    [agentId, token],
+  );
   const setAgent = useCallback(
     (update: (prev: Agent) => Agent) =>
       setState((prev) => {
@@ -81,5 +100,5 @@ export function useAgent(agentId: string | undefined) {
       }),
     [agentId, seed],
   );
-  return { agent, error: current?.error ?? false, reload, setAgent };
+  return { agent, error: current?.error ?? false, reload, refresh, setAgent };
 }
