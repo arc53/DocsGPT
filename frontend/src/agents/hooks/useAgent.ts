@@ -46,23 +46,28 @@ export function useAgent(agentId: string | undefined) {
 
   useEffect(() => {
     if (!agentId || useSeed) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const background =
       request?.keepFor?.agentId === agentId && request.keepFor.token === token;
     setState((prev) =>
       prev.id === agentId ? { ...prev, error: false } : { error: false },
     );
-    userService
-      .getAgent(agentId, token)
+    // The throttled client shares initial GETs. Give explicit reloads their
+    // own signal so they cannot reuse a read started before the latest save.
+    const read = request
+      ? userService.getAgent(agentId, token, controller.signal)
+      : userService.getAgent(agentId, token);
+    read
       .then((response) => {
         if (!response.ok) throw response;
         return response.json();
       })
       .then((record: Agent) => {
-        if (!cancelled) setState({ id: agentId, agent: record, error: false });
+        if (!controller.signal.aborted)
+          setState({ id: agentId, agent: record, error: false });
       })
       .catch((error) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         // A temporary outage after a save shouldn't dismiss its confirmation.
         // A refusal or a deleted agent still replaces the page with an error.
         setState((prev) => {
@@ -78,9 +83,7 @@ export function useAgent(agentId: string | undefined) {
           };
         });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [agentId, token, request, useSeed]);
 
   const current = state.id === agentId ? state : undefined;

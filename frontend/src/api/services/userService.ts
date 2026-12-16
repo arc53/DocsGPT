@@ -58,8 +58,12 @@ const userService = {
       }`,
       token,
     ),
-  getAgent: (id: string, token: string | null): Promise<any> =>
-    throttledApiClient.get(endpoints.USER.AGENT(id), token),
+  getAgent: (
+    id: string,
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<any> =>
+    throttledApiClient.get(endpoints.USER.AGENT(id), token, {}, signal),
   getAgents: (token: string | null): Promise<any> =>
     throttledApiClient.get(endpoints.USER.AGENTS, token),
   getGuardrailCatalog: (token: string | null): Promise<any> =>
