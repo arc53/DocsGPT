@@ -3558,7 +3558,7 @@
           "errors": {
             "failed": "Could not add the topic. Try again.",
             "name_taken": "A topic or source folder already has this name.",
-            "stale_write": "Someone else changed the agent meanwhile. Reload the page and try again.",
+            "stale_write": "The agent or its folders changed. Check the preview and try again.",
             "topic_limit": "The agent already has as many topics as it can. Remove one in the insights settings first."
           }
         },

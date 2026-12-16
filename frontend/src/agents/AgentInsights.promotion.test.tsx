@@ -199,6 +199,22 @@ describe('Promoting a discovered topic on AgentInsights', () => {
     expect(dialog()).toBeNull();
   });
 
+  it('refreshes the agent and source folders in place after a preview conflict', async () => {
+    const { agent, promote, insights } = await openTopic();
+    const panel = dialog()!;
+    promote.mockResolvedValueOnce(
+      Response.json({ success: false, code: 'stale_write' }, { status: 409 }),
+    );
+    await act(async () => add().click());
+    expect(agent).toHaveBeenCalledTimes(2);
+    expect(userService.getTopicFolders).toHaveBeenCalledTimes(2);
+    expect(dialog()).toBe(panel);
+    expect(panel.textContent).toContain(copy.errors.stale_write);
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(insights).toHaveBeenCalledTimes(1);
+    expect(add().disabled).toBe(false);
+  });
+
   it('keeps a confirmed save and the last figures if refreshing them fails', async () => {
     const { confirm, refresh, insights } = await openTopic();
     await act(async () => add().click());

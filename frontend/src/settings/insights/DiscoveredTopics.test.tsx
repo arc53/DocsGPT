@@ -263,6 +263,7 @@ describe('DiscoveredTopics', () => {
       't1',
       {
         agent_id: 'a1',
+        expected_displaced_folder: null,
         name: 'Identity',
         description: 'Connecting an identity provider.',
       },
@@ -327,6 +328,7 @@ describe('DiscoveredTopics', () => {
       't1',
       {
         agent_id: 'a1',
+        expected_displaced_folder: null,
         name: 'Account access',
         description: topic().description,
       },
@@ -346,7 +348,7 @@ describe('DiscoveredTopics', () => {
     await act(async () => addButton()!.click());
     expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
       't1',
-      { agent_id: 'a1' },
+      { agent_id: 'a1', expected_displaced_folder: null },
       'token',
     );
     expect(markPromoted).toHaveBeenCalledWith('t1', 'owner01');
@@ -421,6 +423,49 @@ describe('DiscoveredTopics', () => {
     expect(text()).not.toContain('agents.form.analytics.notes.single');
     expect(addButton()?.disabled).toBe(false);
     expect(service.promoteDiscoveredTopic).not.toHaveBeenCalled();
+  });
+
+  it('requires a new save when a folder would be displaced after the preview', async () => {
+    const refreshed = Promise.withResolvers<ReturnType<typeof folders>>();
+    service.getTopicFolders
+      .mockResolvedValueOnce(folders('billing', 'login'))
+      .mockReturnValueOnce(refreshed.promise);
+    service.promoteDiscoveredTopic
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ code: 'stale_write' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, topic_id: 'owner01' }),
+      });
+    const { markPromoted } = render(data());
+    await open();
+    const panel = document.querySelector('[role="dialog"]');
+    expect(text()).not.toContain(`${K}.promote.displaces`);
+    await act(async () => addButton()!.click());
+    expect(service.getTopicFolders).toHaveBeenCalledTimes(2);
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
+      't1',
+      { agent_id: 'a1', expected_displaced_folder: null },
+      'token',
+    );
+    expect(markPromoted).not.toHaveBeenCalled();
+    expect(addButton()?.disabled).toBe(true);
+    expect(panel?.contains(document.activeElement)).toBe(true);
+    await act(async () =>
+      refreshed.resolve(folders('billing', 'login', 'install')),
+    );
+    expect(text()).toContain(`${K}.promote.errors.stale_write`);
+    expect(text()).toContain(`${K}.promote.displaces(install)`);
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledTimes(1);
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenLastCalledWith(
+      't1',
+      { agent_id: 'a1', expected_displaced_folder: 'install' },
+      'token',
+    );
+    expect(markPromoted).toHaveBeenCalledWith('t1', 'owner01');
   });
 
   it('updates the preview when a new folder claims the name during promotion', async () => {

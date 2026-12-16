@@ -176,7 +176,12 @@ const userService = {
   /** Adds a discovered topic to the agent's own topics (needs edit access). */
   promoteDiscoveredTopic: (
     topicId: string,
-    data: { agent_id: string; name?: string; description?: string },
+    data: {
+      agent_id: string;
+      name?: string;
+      description?: string;
+      expected_displaced_folder?: string | null;
+    },
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(

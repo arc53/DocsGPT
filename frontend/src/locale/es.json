@@ -3667,7 +3667,7 @@
           "errors": {
             "failed": "No se pudo añadir el tema. Inténtalo de nuevo.",
             "name_taken": "Ya hay un tema o una carpeta de origen con este nombre.",
-            "stale_write": "Otra persona cambió el agente mientras tanto. Recarga la página e inténtalo de nuevo.",
+            "stale_write": "El agente o sus carpetas han cambiado. Revisa la vista previa y vuelve a intentarlo.",
             "topic_limit": "El agente ya tiene todos los temas que puede tener. Elimina uno primero en los ajustes de Insights."
           }
         },

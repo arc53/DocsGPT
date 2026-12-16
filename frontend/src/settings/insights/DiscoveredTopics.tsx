@@ -28,7 +28,6 @@ import { cn } from '@/lib/utils';
 
 import userService from '../../api/services/userService';
 import { canAgent } from '../../agents/agentAccess';
-import type { TopicText } from '../../agents/components/useTopicFields';
 import type { Agent, AnalyticsTopic } from '../../agents/types';
 import SkeletonLoader from '../../components/SkeletonLoader';
 import { selectToken } from '../../preferences/preferenceSlice';
@@ -40,7 +39,10 @@ import {
 import { revealElement } from '../logsLinks';
 import type { DiscoveredTopic } from '../types';
 import { formatShare, TOPIC_STATUS_LEVEL } from './format';
-import TopicPromotion, { type PromoteError } from './TopicPromotion';
+import TopicPromotion, {
+  type PromoteError,
+  type Promotion,
+} from './TopicPromotion';
 import type { useDiscoveredTopics } from './useDiscoveredTopics';
 
 /** A change against the weeks before as a signed whole percent, or "—". */
@@ -56,6 +58,7 @@ type DiscoveredTopicsProps = {
   topics: ReturnType<typeof useDiscoveredTopics>;
   /** The agent's config changed (a topic was promoted): reload it. */
   onTopicPromoted?: (topic: AnalyticsTopic) => void;
+  onTopicConflict?: () => void;
 };
 
 /**
@@ -72,6 +75,7 @@ export default function DiscoveredTopics({
   agent,
   topics,
   onTopicPromoted,
+  onTopicConflict,
 }: DiscoveredTopicsProps) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -128,7 +132,7 @@ export default function DiscoveredTopics({
     setError(null);
   };
 
-  const promote = async (row: DiscoveredTopic, override?: TopicText) => {
+  const promote = async (row: DiscoveredTopic, promotion: Promotion) => {
     if (inFlight.current) return;
     const request = Symbol();
     inFlight.current = request;
@@ -137,7 +141,7 @@ export default function DiscoveredTopics({
     try {
       const response = await userService.promoteDiscoveredTopic(
         row.id,
-        { agent_id: agentId, ...override },
+        { agent_id: agentId, ...promotion },
         token,
       );
       const body = await response.json().catch(() => ({}));
@@ -146,12 +150,14 @@ export default function DiscoveredTopics({
         topics.markPromoted(row.id, body.topic_id);
         onTopicPromoted?.({
           id: body.topic_id,
-          name: override?.name ?? row.name ?? '',
-          description: override?.description ?? row.description,
+          name: promotion.name ?? row.name ?? '',
+          description: promotion.description ?? row.description,
           overlap: false,
         });
       } else {
         const code = body?.code;
+        if (code === 'stale_write' || code === 'name_taken')
+          onTopicConflict?.();
         setError({
           topicId: row.id,
           code:
@@ -421,7 +427,7 @@ export default function DiscoveredTopics({
                   topic={open}
                   pending={promoting === open.id}
                   error={error?.topicId === open.id ? error.code : undefined}
-                  onPromote={(override) => promote(open, override)}
+                  onPromote={(promotion) => promote(open, promotion)}
                 />
               )}
             </PanelBody>

@@ -3537,7 +3537,7 @@
           "errors": {
             "failed": "Das Thema konnte nicht hinzugefügt werden. Versuche es erneut.",
             "name_taken": "Ein Thema oder ein Quellordner hat bereits diesen Namen.",
-            "stale_write": "Jemand anderes hat den Agenten inzwischen geändert. Lade die Seite neu und versuche es erneut.",
+            "stale_write": "Der Agent oder seine Ordner haben sich geändert. Prüfe die Vorschau und versuche es erneut.",
             "topic_limit": "Der Agent hat bereits so viele Themen, wie er haben kann. Entferne zuerst eines in den Insights-Einstellungen."
           }
         },

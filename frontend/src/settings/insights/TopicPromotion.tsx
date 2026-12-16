@@ -26,6 +26,10 @@ import { useAnalyticsAvailability } from './useAnalyticsAvailability';
 export type PromoteError =
   'topic_limit' | 'name_taken' | 'stale_write' | 'failed';
 
+export type Promotion = Partial<TopicText> & {
+  expected_displaced_folder: string | null;
+};
+
 /** Editors see what adding the topic will change before the agent is saved. */
 export default function TopicPromotion({
   agentId,
@@ -40,7 +44,7 @@ export default function TopicPromotion({
   topic: DiscoveredTopic;
   pending: boolean;
   error?: PromoteError;
-  onPromote: (override?: TopicText) => void;
+  onPromote: (promotion: Promotion) => void;
 }) {
   const { t } = useTranslation();
   const k = (key: string) => `settings.analytics.discovered.promote.${key}`;
@@ -64,6 +68,7 @@ export default function TopicPromotion({
   // A new folder can claim a name between the preview and the save. Keep
   // the rejected name unavailable while the editor corrects it here.
   const rejected = error === 'name_taken' ? (override ?? topic.name) : null;
+  const stale = error === 'stale_write';
   const editing =
     startedUnnamed ||
     !topic.name ||
@@ -81,12 +86,12 @@ export default function TopicPromotion({
   const submitted = useRef(false);
   const confirmation = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!rejected) return;
-    // A new folder can also change which options fit. Let the editor
-    // correct the name while we check the preview again.
-    nameRef.current?.focus();
+    if (!rejected && !stale) return;
+    // A source can change the preview without changing the agent record.
+    // Keep the draft in place while we read the new options.
+    if (rejected) nameRef.current?.focus();
     retry();
-  }, [nameRef, rejected, retry]);
+  }, [nameRef, rejected, stale, retry]);
   useEffect(() => {
     // The submit button leaves the panel on success. Keep keyboard focus
     // on the confirmation, including when it is below the fold on a phone.
@@ -111,7 +116,8 @@ export default function TopicPromotion({
       </Alert>
     );
 
-  if (loading && !rejected) return <LoadingState fill="block" size="sm" />;
+  if (loading && !rejected && !stale)
+    return <LoadingState fill="block" size="sm" />;
   if (failed)
     return (
       <Alert variant="destructive">
@@ -139,7 +145,10 @@ export default function TopicPromotion({
         event.currentTarget.focus({ preventScroll: true });
         submitted.current = true;
         if (editing) setOverride(draft.name);
-        onPromote(editing ? draft : undefined);
+        onPromote({
+          expected_displaced_folder: displaced ?? null,
+          ...(editing ? draft : {}),
+        });
       }}
     >
       {!full && (

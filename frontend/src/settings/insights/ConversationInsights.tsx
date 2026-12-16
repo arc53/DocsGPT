@@ -79,6 +79,8 @@ type ConversationInsightsProps = {
   onSetUpTopics?: () => void;
   /** A discovered topic became one of the agent's own: reload the agent. */
   onTopicPromoted?: (topic: AnalyticsTopic) => void;
+  /** Recheck the agent's topic settings after a promotion conflict. */
+  onTopicConflict?: () => void;
   filterOption: string;
   onRetry: () => void;
   /**
@@ -171,6 +173,7 @@ export default function ConversationInsights({
   onTurnOn,
   onSetUpTopics,
   onTopicPromoted,
+  onTopicConflict,
 }: ConversationInsightsProps) {
   const { t } = useTranslation();
   const canEditAgent = Boolean(agent) && canAgent(agent, 'edit');
@@ -268,6 +271,7 @@ export default function ConversationInsights({
           agent={agent}
           topics={discovered}
           onTopicPromoted={onTopicPromoted}
+          onTopicConflict={onTopicConflict}
         />
       )}
       {showsFigures(state) && data && (

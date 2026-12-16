@@ -88,6 +88,7 @@ export default function AgentInsights() {
             onRetry={insights.retry}
             onTurnOn={canEdit ? () => openSettings(true) : undefined}
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
+            onTopicConflict={refresh}
             onTopicPromoted={(topic) => {
               // Settings can open before the reload finishes. Include the
               // confirmed addition in its draft without duplicating a retry.

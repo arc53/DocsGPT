@@ -452,7 +452,7 @@ class TestRoutes:
         aid = str(agent["id"])
         tid = self._topic(pg_conn, aid, name=None)
         first = _promote(app, pg_conn, "owner", tid, {
-            "agent_id": aid, "name": "Billing", "description": "Finding invoices.",
+            "agent_id": aid, "name": "Billing", "description": "Finding invoices.", "expected_displaced_folder": None,
         })
         assert first.status_code == 200
         assert self._options(pg_conn, aid) == {}
@@ -488,7 +488,9 @@ class TestRoutes:
         before = {"billing": "Pages such as: Invoices", "install": "Pages such as: Windows"}
         assert self._options(pg_conn, aid) == before
         for override in ({}, {"name": "  INSTALL "}, {"name": "Login"}, {"name": "urgent"}):
-            response = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, **override})
+            response = _promote(app, pg_conn, "owner", tid, {
+                "agent_id": aid, "expected_displaced_folder": None, **override,
+            })
             assert response.status_code == 409 and response.json["code"] == "name_taken"
             assert self._options(pg_conn, aid) == before
             assert DiscoveredTopicsRepository(pg_conn).topic(tid)["promoted_topic_id"] is None
@@ -498,6 +500,36 @@ class TestRoutes:
         assert added.status_code == 200
         assert self._options(pg_conn, aid) == {"billing": before["billing"], "Support": "Contact us."}
         retry = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
+        assert retry.status_code == 200 and retry.json["topic_id"] == added.json["topic_id"]
+
+    def test_promotion_rechecks_the_displaced_folder_after_a_source_is_filed(
+        self, app: Flask, pg_conn: Connection, on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Filing can add or change the folder at risk without changing the agent's own settings."""
+        monkeypatch.setattr(settings, "ANALYTICS_MAX_TOPICS", 2)
+        source = _source(pg_conn, "Docs", "owner", {"billing": {"invoices.md": {"token_count": 60}}})
+        folder = _folder(pg_conn, "Extra docs", "owner")
+        agents = AgentsRepository(pg_conn)
+        agent = agents.create("owner", "Bot", "published", source_id=source, knowledge_folder_ids=[folder])
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid)
+        for expected, new_name, tokens in ((None, "install", 30), ("install", "login", 50)):
+            shown = topics.TopicRules.for_agent(pg_conn, agent).pushes_out(1)
+            assert shown == ([expected] if expected else [])
+            filed = _source(pg_conn, new_name, "owner", {new_name: {"guide.md": {"token_count": tokens}}})
+            FolderItemsRepository(pg_conn).file("owner", "source", filed, folder)
+            stale = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, "expected_displaced_folder": expected})
+            assert stale.status_code == 409 and stale.json["code"] == "stale_write"
+            assert agents.get_by_id(aid)["config"] == agent["config"]
+            assert DiscoveredTopicsRepository(pg_conn).topic(tid)["promoted_topic_id"] is None
+            assert set(self._options(pg_conn, aid)) == {"billing", new_name}
+
+        # The editor has seen the new preview. Replaying that same save must remain idempotent.
+        body = {"agent_id": aid, "expected_displaced_folder": "login"}
+        added = _promote(app, pg_conn, "owner", tid, body)
+        assert added.status_code == 200
+        assert set(self._options(pg_conn, aid)) == {"billing", "SSO setup"}
+        retry = _promote(app, pg_conn, "owner", tid, body)
         assert retry.status_code == 200 and retry.json["topic_id"] == added.json["topic_id"]
 
     def test_a_promotion_the_owner_removed_can_be_made_again(self, app, pg_conn, on):
@@ -537,7 +569,9 @@ class TestRoutes:
         full = _agent(pg_conn, topics=[{"id": f"topic{i:04d}", "name": f"T{i}"} for i in range(2)])
         monkeypatch.setattr(settings, "ANALYTICS_MAX_TOPICS", 2)
         other = self._topic(pg_conn, str(full["id"]))
-        limit = _promote(app, pg_conn, "owner", other, {"agent_id": str(full["id"])})
+        limit = _promote(app, pg_conn, "owner", other, {
+            "agent_id": str(full["id"]), "expected_displaced_folder": "old",
+        })
         assert limit.status_code == 409 and limit.json["code"] == "topic_limit"
 
         assert _promote(app, pg_conn, "stranger", other, {"agent_id": str(full["id"])}).status_code == 404

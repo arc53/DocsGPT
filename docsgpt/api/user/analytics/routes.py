@@ -1358,6 +1358,10 @@ class PromoteDiscoveredTopic(Resource):
                 "agent_id": fields.String(required=True, description="The agent the topic was found for"),
                 "name": fields.String(description="The topic's name; the discovered name when left out"),
                 "description": fields.String(description="Its description; the discovered one when left out"),
+                "expected_displaced_folder": fields.String(
+                    description="Folder the preview says will lose its place, or null for none. "
+                                "Omit to skip the preview check."
+                ),
             },
         )
     )
@@ -1366,8 +1370,8 @@ class PromoteDiscoveredTopic(Resource):
             "Add a discovered topic to the agent's own topics (one per question). Classification needs at least "
             "two options, including folders. Needs edit access to the agent. 409 with code 'topic_limit' when the "
             "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' for a topic or unhidden folder, and "
-            "'stale_write' when the agent changed meanwhile. Promoting a topic again returns the id it got, unless "
-            "that topic was removed from the agent since: then it is added again."
+            "'stale_write' when the agent changed or the folder preview is out of date. Promoting a topic again "
+            "returns the id it got, unless that topic was removed from the agent since: then it is added again."
         )
     )
     def post(self, topic_id):
@@ -1414,6 +1418,11 @@ class PromoteDiscoveredTopic(Resource):
                     return conflict("name_taken", "A topic or source folder already has this name")
                 if not rules.capacity()["one_per_question_max"]:
                     return conflict("topic_limit", "The agent already has as many topics as it can")
+                # Filing a source can change the preview without touching the agent's updated_at.
+                if "expected_displaced_folder" in data:
+                    displaced = rules.pushes_out(1)
+                    if data["expected_displaced_folder"] != (displaced[0] if displaced else None):
+                        return conflict("stale_write", "The folder this topic would displace has changed")
                 description = data.get("description")
                 description = (topic["description"] or "") if description is None else str(description)
                 config = dict(agent.get("config") or {})
