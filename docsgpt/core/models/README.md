@@ -119,6 +119,7 @@ defaults:                              # optional, applied to every model below
   api_flavor: <string>                  # chat_completions (default) or responses
   tool_result_images: <string>          # default: by API; native (inside the tool result) or follow_up (a user message after it)
   prompt_cache_breakpoints: bool        # default false; responses only: mark explicit prompt-cache breakpoints (GPT-5.6+; earlier models reject them)
+  responses_store: bool                 # default true; responses only: false sends this model's requests unchained even with OPENAI_RESPONSES_STORE on
   send_reasoning_content: bool          # default true; chat_completions only: send stored thoughts back as reasoning_content (false for Mistral, which refuses it)
 
 models:                                # required
