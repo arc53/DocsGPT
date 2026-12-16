@@ -68,6 +68,18 @@ describe('General danger zone', () => {
 });
 
 describe('General sections', () => {
+  it('groups appearance settings below a small heading in a full-width panel', async () => {
+    await act(async () => root.render(<General />));
+    const heading = container.querySelector('h2')!;
+    const section = heading.closest('section')!;
+    const panel = section.querySelector<HTMLElement>('[data-slot="card"]')!;
+    expect(section.parentElement?.classList).not.toContain('max-w-3xl');
+    expect(heading.classList).toContain('uppercase');
+    expect(panel.dataset.variant).toBe('subtle');
+    expect(panel.contains(heading)).toBe(false);
+    expect(panel.querySelectorAll('[data-slot="setting-row"]')).toHaveLength(2);
+  });
+
   // The chat prompt is picked on the Prompts page now.
   it('has Appearance, Models and the danger zone, and no Chat section', async () => {
     await act(async () => root.render(<General />));

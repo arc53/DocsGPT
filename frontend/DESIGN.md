@@ -1151,9 +1151,11 @@ the title, on its line. A row whose control the drafter set is a
 `DraftedSettingRow` (`drafter/DraftedBadge`): `drafted` + `onUndo` (+
 `fieldLabel` when the title isn't plain text) put the `DraftedBadge` there,
 since `DraftedField` frames only inputs, textareas and pickers; a field in
-its `after` keeps its own `DraftedField`. Settings → General is the page-level example:
-`PageToolbar` intro and rule, then `SectionHeader`ed groups of SettingRows in a
-`max-w-3xl` column. Inline "switch + label" pairs (a filter
+its `after` keeps its own `DraftedField`. Settings → General uses the full
+`SectionShell` column below the `PageToolbar` intro and rule. Each
+`GeneralSection` places a `SectionHeader size="sm"` 12px above a
+`Card variant="subtle"` with default padding. Groups are 32px apart.
+Inline "switch + label" pairs (a filter
 toggle) are not SettingRows.
 
 ### Checkbox (`ui/checkbox.tsx`)

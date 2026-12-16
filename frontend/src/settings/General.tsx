@@ -17,6 +17,7 @@ import PageToolbar from '../components/PageToolbar';
 import { useDarkTheme } from '../hooks';
 import { setModalStateDeleteConv } from '../preferences/preferenceSlice';
 import { selectCurrentWorkspace } from '../workspace/workspaceSlice';
+import GeneralSection from './GeneralSection';
 import TaskModelSection from './TaskModelSection';
 
 export default function General() {
@@ -70,9 +71,8 @@ export default function General() {
   return (
     <div>
       <PageToolbar intro={t('settings.general.subtitle')} divider />
-      <div className="flex max-w-3xl flex-col gap-10">
-        <section className="flex flex-col gap-4">
-          <SectionHeader title={t('settings.general.sections.appearance')} />
+      <div className="flex flex-col gap-8">
+        <GeneralSection title={t('settings.general.sections.appearance')}>
           <SettingRows>
             <SettingRow
               label={t('settings.general.theme')}
@@ -135,7 +135,7 @@ export default function General() {
               </Select>
             </SettingRow>
           </SettingRows>
-        </section>
+        </GeneralSection>
         <TaskModelSection />
         <Card
           tone="destructive"
