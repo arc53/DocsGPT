@@ -116,9 +116,9 @@ class AnalyticsSettings(SettingsGroup):
     ANALYTICS_DISCOVERY_ENABLED: bool = Field(
         default=True,
         description=(
-            "Group each agent's questions into discovered topics on Insights, while DECISION_ANALYTICS_ENABLED is "
-            "on. Needs the pgvector extension in the DocsGPT database (migration 0075); without it discovery stays "
-            "off by itself."
+            "Group each agent's questions into discovered topics in Insights. Requires DECISION_ANALYTICS_ENABLED "
+            "and pgvector in the DocsGPT database (migration 0077_discovered_topics). Discovery sends questions "
+            "to the embedding model and examples to the agent owner's task model for naming."
         ),
     )
     ANALYTICS_DISCOVERY_MODEL: str = Field(

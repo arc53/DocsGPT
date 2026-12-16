@@ -474,12 +474,29 @@ The index must be written exactly like this, or searches don't use it.
 
 #### Insights discovers topics, which needs pgvector
 
+<Callout type="warning">
+  **Check where questions will go before upgrading.** With conversation analytics enabled and pgvector
+  available, topic discovery turns on by default for agents with **Collect insights** on. Even if the
+  decision model runs locally, discovery can send question text to other services and incur model charges.
+  Set `ANALYTICS_DISCOVERY_ENABLED=false` before upgrading to keep Insights running without automatic
+  discovery.
+</Callout>
+
 Migration `0077_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
 three tables, so Insights can group an agent's questions into
 [discovered topics](/Using/analytics-and-logs#discovered-topics). `arc53/docsgpt-postgres`, the image the Compose files and the
-Kubernetes manifests run, ships pgvector, and so do most managed services. Discovery embeds questions with granite
-on the worker that consumes the `analytics` queue, whatever `EMBEDDINGS_NAME` says; that worker uses about
-800 MB more while a run is in progress.
+Kubernetes manifests run, ships pgvector, and so do most managed services.
+
+- **Embedding.** The hourly job can read previously analyzed questions going back 63 days by default.
+  It uses `ANALYTICS_DISCOVERY_MODEL` independently of `EMBEDDINGS_NAME`. The default local model,
+  Granite, uses about 800 MB more on the `analytics` worker during a run. If you set `EMBEDDINGS_BASE_URL`,
+  that server must serve the discovery model and receives question text before any group meets the
+  conversation minimum.
+- **Naming.** The agent owner's [task model](/Using/web-app#task-model) can receive example questions
+  from groups spanning at least 10 distinct conversations by default. Naming counts against the
+  `direct` allowance of the owner or, for a team agent, its published-access payer. DocsGPT defers
+  naming when nobody is eligible to pay or the allowance runs out. See
+  [Labels and privacy](/Using/analytics-and-logs#labels-and-privacy) for the data sent to each model.
 
 Where the extension can't be enabled (the server has no pgvector, or the role may not create it), the upgrade
 still succeeds without the tables and logs a warning. Insights works as before, without discovered topics. To

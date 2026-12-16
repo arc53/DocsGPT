@@ -177,20 +177,26 @@ On an agent's Insights page, below the figures, **Discovered topics** lists grou
 | **Topic** | Its name and description, written by the drafting model from the questions closest to the topic's centre. Until it is named, its first example question stands in. |
 | **Status** | **New** when it was first found in the last 7 days, **Rising** or **Falling** against the weeks before (see [Rising and falling](#rising-and-falling)), nothing when steady. **In your topics** once it was added to the agent's own. |
 | **This week** | Its questions in the last 7 days. |
-| **Vs. weeks before** | This week against the average of the weeks before, as a percentage. **—** for a new topic. |
+| **Vs. weeks before** | This week against the average of the weeks before, as a percentage. **—** for a new topic, no history or a previous average of zero. |
 | **Not answered** | The share of its answers from the last 28 days that were partially answered, said they didn't know or asked for details. **—** under 10 analyzed answers. |
 
-New topics come first, then rising ones, then the rest by their questions this week. Select a row for its figures, when it was first seen and its example questions. Someone who can edit the agent gets **Add to topics** there: it adds the topic, with its name and description, to the agent's own topics that sort questions (**One per question**), so new questions that fit it are sorted into it and it gets its own figures and docs gaps. The agent's 15 places (`ANALYTICS_MAX_TOPICS`) still apply: with all of them taken, remove one in the [insights settings](#analytics-settings-for-an-agent) first. A name the agent already has is refused too. The discovered topic stays in the list, marked **In your topics**, until that topic is removed from the agent's own; then it can be added again.
+New topics come first, then rising ones. Select a row to see when the topic first appeared, its figures and example questions.
+
+If you can edit the agent, **Add to topics** saves it under **One per question**. For an unnamed topic, enter a name and an optional description. If the name matches another topic or a source folder you haven't hidden, choose a different name in the panel. Capitalization makes no difference.
+
+Your own topics take priority over folders. If adding a topic would displace a folder, the panel names it before you save. If your own topics already fill all 15 places (`ANALYTICS_MAX_TOPICS`), remove one in [Insights settings](#analytics-settings-for-an-agent) first. You can save a first topic on an agent or workflow with no folders. Sorting new questions starts once there are at least two choices, including folders.
+
+The discovered topic stays in the list marked **In your topics**. If you remove it from the agent's own topics, you can add it again.
 
 ### How topics are found
 
 A background task, every hour on the `analytics` queue, reads what the insights sweep analyzed:
 
 1. **Questions.** Each user message the sweep analyzed as a request. A reply that mostly follows up, asks again, corrects or clarifies the turn before it, a thanks, and chit-chat are left out, so a long conversation about one thing counts once. A question that stops being one, because it was edited into a thanks or analyzed again as a follow-up, leaves its topic on the next run.
-2. **Embedding.** Each question is turned into a vector with granite (`ANALYTICS_DISCOVERY_MODEL`), a multilingual embedding model, whatever model the agent's sources use. The vectors are stored in the DocsGPT database with pgvector.
-3. **Grouping.** Once a week per agent (`ANALYTICS_DISCOVERY_REGROUP_DAYS`), the questions of the last 28 days (`ANALYTICS_DISCOVERY_WINDOW_DAYS`) are grouped by how similar they are. A group needs questions from at least 10 conversations (`ANALYTICS_DISCOVERY_MIN_CONVERSATIONS`); one with fewer is left out, so a rare question that could point at one person never becomes a named topic. Questions in no group wait for the next grouping, where they may form one.
+2. **Embedding.** A multilingual model (Granite by default, set by `ANALYTICS_DISCOVERY_MODEL`) turns each question into a vector. DocsGPT stores the vectors in its database with pgvector. See [where the question text goes](#labels-and-privacy).
+3. **Grouping.** Once a week per agent (`ANALYTICS_DISCOVERY_REGROUP_DAYS`), DocsGPT groups similar questions from the last 28 days (`ANALYTICS_DISCOVERY_WINDOW_DAYS`). A group needs questions from at least 10 distinct conversations by default (`ANALYTICS_DISCOVERY_MIN_CONVERSATIONS`). Questions outside a group can join one at the next grouping.
 4. **Keeping topics.** A group that matches a topic found before keeps its name and history; one that doesn't is a new topic. A topic that isn't found again stays in the list while it still has questions in the weeks a trend reads. Between groupings, each new question joins the closest topic, when one is close enough.
-5. **Naming.** New topics are named by the agent owner's [task model](/Using/web-app#task-model) from the questions closest to their centre, a few topics per call. The call is billed as the agent's other background work is. A topic the model fails to name three times keeps its example question as its name.
+5. **Naming.** The agent owner's [task model](/Using/web-app#task-model) names groups from the questions closest to their centre. DocsGPT checks the conversation minimum again before each naming attempt and when showing topics. After three unsuccessful attempts, the list keeps showing an example in place of the name. An editor can still name the topic when adding it.
 
 Discovered topics need the pgvector extension in the DocsGPT database (see the [upgrade notes](/upgrading#insights-discovers-topics-which-needs-pgvector)). Without it the section says they are off on this server; the rest of Insights works as before. The operator turns discovery off with `ANALYTICS_DISCOVERY_ENABLED=false`, and it is off wherever insights are. The settings that tune it are in the [settings reference](/Deploying/Settings-Reference).
 
@@ -256,21 +262,32 @@ Once a topic can overlap, the list splits into **One per question** and **Can ov
 
 On by default. Once a week everyone who can edit the agent gets a notification titled with the agent's name: its owner, the team editors it is shared with, and, for a team's agent, the team's editors, admins and owner. Viewers don't. It names, in this order and up to a few of each:
 
-- `✦` a [discovered topic](#discovered-topics) first found this week, with its questions, such as `✦ SSO setup 41`;
-- `↑` and `↓` a topic, discovered or the agent's own, [rising or falling](#rising-and-falling), with its change, such as `↑ API rate limits +140%`;
-- `⚠` the topics with the most expected docs gaps, such as `⚠ install 1.6`, or the total for an agent without topics.
+- `✦` marks a [discovered topic](#discovered-topics) first found this week, with its question count, as in `✦ SSO setup 41`.
+- `↑` and `↓` mark topics that are [rising or falling](#rising-and-falling), as in `↑ API rate limits +140%`. When the previous average was zero, a rise shows this week's count instead. For example, `↑ Billing 12` means 12 questions this week.
+- `⚠` marks the topics with the most expected docs gaps, such as `⚠ install 1.6`, or the total for an agent without topics.
 
-**Open** goes to the agent's **Insights** page: at its discovered topics when the summary names a new or rising one, else at its docs gaps. It shows as a toast while a DocsGPT tab is open and as a Web Push notification otherwise, when the operator has set Web Push up (see [Notifications](/Tools/background-jobs#notifications)); each agent's summary replaces only that agent's previous one on a device. A week with nothing to say sends nothing. Anyone who can edit the agent can turn it off for everyone with **Weekly Insights summary**.
+Once you add a discovered topic to the agent's own topics, the summary stops listing it as a discovery. Its own trend needs at least two full prior weeks in which the agent offered it as a choice.
+
+**Open** goes to **Discovered topics** if the summary mentions a discovery, otherwise to **Docs gaps** if it reports gaps, or to the top of **Insights**. The summary appears as a toast in an open DocsGPT tab or as a [Web Push notification](/Tools/background-jobs#notifications) when configured. Each agent's summary replaces only that agent's previous one on a device. A week with nothing to say sends nothing. Anyone who can edit the agent can turn it off for everyone with **Weekly Insights summary**.
 
 ## Labels and privacy
 
-- **Labels hold no text.** Each is a probability over fixed options, plus the owner's topic and tag names. The example questions under Docs gaps and in Logs are read from the conversation itself, as Logs always has.
-- **Discovered topics store a vector of each question.** Topic discovery keeps an embedding of each analyzed question (`discovered_questions`), and each topic's centre, name and description (`discovered_topics`). The question text itself stays in the conversation. They go with the message, the conversation or the agent, and the same daily task deletes those older than `ANALYTICS_RETENTION_DAYS`. A topic is named and shown only once it spans 10 conversations.
-- **They stay off the conversation.** Labels live in their own table (`conversation_labels`), never in the message, so the chat user and shared conversations never see them.
-- **They go with the conversation.** Deleting a conversation deletes its labels, and editing or regenerating a message deletes the labels that read it. A daily task deletes labels older than 90 days (`ANALYTICS_RETENTION_DAYS`).
-- **The same people see them as see the logs**: on an agent's **Insights** and **Logs** its owner and editors, and viewers when **Viewers can see logs** is on; on **Settings → Insights**, the traffic recorded under your account, except your chats with an agent someone else owns, whose labels name that owner's topics and sources and are theirs to read; and personal access tokens with `analytics:read`, within the agents the token may reach.
-- **Where the text goes.** By default the model runs inside your DocsGPT stack and the text never leaves it. In [API mode](/Models/decision-model#api-mode) the conversation text goes to the decision server the operator configured, which should be one trusted with that data, as an LLM provider is.
-- **They describe people's messages**, such as a reply that was frustrated. Turn off **Collect insights** for an agent whose users should not be analyzed; the operator stops all analysis with `DECISION_ANALYTICS_ENABLED=false`.
+**Even with a local decision model, DocsGPT can send questions to other services.** With analytics enabled and pgvector available, [topic discovery](#discovered-topics) runs by default for agents with **Collect insights** on. Check each model's destination separately.
+
+- **Labelling.** The decision model runs locally by default. In [API mode](/Models/decision-model#api-mode), DocsGPT sends conversation text to the configured decision server.
+- **Embedding.** Discovery embeds up to the first 1,000 characters of each qualifying question. If you set `EMBEDDINGS_BASE_URL` or choose a hosted discovery model, the service receives this text **before** the conversation minimum applies.
+- **Naming.** The agent owner's [task model](/Using/web-app#task-model) can receive up to 12 example questions per group, each up to 200 characters, along with the agent name, existing topic names and source folder names that aren't hidden. The default minimum of 10 distinct conversations applies to the group. One person can have several conversations, and examples can still contain personal information.
+
+The agent's owner pays for automatic naming. For a team agent, the person who pays for its published access pays for naming too. It counts against the same [usage quota](/Deploying/Usage-Quotas) as drafting (`direct` and any overall limit). DocsGPT records the usage as `insights_topics`. If the payer is ineligible or out of allowance, or no task model is available, DocsGPT defers naming without using an attempt.
+
+Set `ANALYTICS_DISCOVERY_ENABLED=false` to stop automatic discovery, including embedding and naming. Other Insights features stay on. **Suggest from conversations** still sends questions to your task model when you choose it. Turn off **Collect insights** for an individual agent, or set `DECISION_ANALYTICS_ENABLED=false` to stop conversation analytics across the instance.
+
+### What DocsGPT stores
+
+- **Labels** contain probabilities and option names, including the owner's topic and tag names. They live in `conversation_labels`, separate from the messages, so people reading a shared chat don't see them. Editing or regenerating a message removes the labels that used it.
+- **Discovery** stores vectors, hashes and references to questions in `discovered_questions` and each topic's centre, name and description in `discovered_topics`. DocsGPT reads example questions from the original conversations.
+- **Deletion and retention.** Deleting a conversation removes its labels and question vectors. A topic's name and description can outlive a conversation. A daily task removes labels and question vectors older than 90 days by default (`ANALYTICS_RETENTION_DAYS`) and removes topics with no questions left once they haven't been seen for that long.
+- **Access.** The agent's owner and editors can see its labels and example questions, as can viewers when **Viewers can see logs** is on. **Settings → Insights** covers traffic recorded under your account except chats with someone else's agent, since the labels can name that owner's topics and sources. Personal access tokens need `analytics:read` and access to the agent.
 
 ## Logs
 
