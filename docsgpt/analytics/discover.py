@@ -173,7 +173,7 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
     """Step 1: embed what the sweep labelled since the last run, and put each question in its closest topic.
 
     Returns:
-        Questions embedded.
+        Embeddings saved for questions that still match their source text.
     """
     since = now - datetime.timedelta(days=history_days())
     with db_readonly() as conn:
@@ -181,6 +181,7 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
         rows = repo.candidates(model.name, since, settings.ANALYTICS_DISCOVERY_BATCH, EMBED_CHARS)
         stored = repo.centroids({r["agent_id"] for r in rows}, model.name) if rows else {}
     done = 0
+    joined: set[str] = set()
     for start in range(0, len(rows), EMBED_CHUNK):
         if not keep_going():
             break
@@ -193,15 +194,14 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
                                                         stored.get(row["agent_id"], {}))
             out.append({**row, "embedding": vectors[i].tolist(), "topic_id": topic_id, "similarity": similarity})
         with db_session() as conn:
-            DiscoveredTopicsRepository(conn).add_questions(model.name, out)
-        done += len(chunk)
+            done += DiscoveredTopicsRepository(conn).add_questions(model.name, out)
+        joined.update(r["agent_id"] for r in out if r["topic_id"])
     # A backlog worked off over several runs puts older questions in topics found since: date each topic by its
     # first question again.
-    joined = sorted({r["agent_id"] for r in rows[:done] if stored.get(r["agent_id"])})
     if joined:
         with db_session() as conn:
             repo = DiscoveredTopicsRepository(conn)
-            for agent_id in joined:
+            for agent_id in sorted(joined):
                 repo.settle_first_seen(agent_id, model.name)
     return done
 

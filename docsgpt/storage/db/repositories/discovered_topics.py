@@ -31,6 +31,12 @@ EMBED_CHARS = 1000
 #: Characters of a question read for an example or a name.
 EXAMPLE_CHARS = 300
 _WEEK_SECONDS = 7 * 24 * 3600
+# A message can change after its vector was saved. Until the next run replaces or drops it,
+# leave it out of grouping, counts and examples. Compare only the text that was embedded.
+_EMBEDDED_TEXT = f"LEFT(m.prompt, {EMBED_CHARS})"
+_CURRENT_QUESTIONS = f"""discovered_questions d JOIN conversation_messages m
+    ON m.id = d.message_id AND d.prompt_hash = md5({_EMBEDDED_TEXT})"""
+
 #: SQL: user message ``m``, with its ``answer_status`` row ``a``, is a question of its own: labelled a request,
 #: with text, not a reply that mostly continues the turn before it or only thanks, and not chit-chat. Its
 #: parameters are ``p`` (``NOT_A_QUESTION_P``) and ``reactions`` (``NOT_A_QUESTION_REACTIONS``).
@@ -170,14 +176,12 @@ class DiscoveredTopicsRepository:
                 (floats), ``topic_id`` (or None) and ``similarity`` (or None).
 
         Returns:
-            Rows handed in (a message deleted meanwhile is skipped).
+            Rows stored. A message deleted or rewritten during embedding is skipped.
         """
         if not rows:
             return 0
         vector = self._vector_type()
-        # Read from the message, so one deleted while it was embedded (an edit drops a turn and those after it)
-        # is skipped rather than failing the batch on its foreign key.
-        self._conn.execute(
+        result = self._conn.execute(
             text(
                 f"""
                 INSERT INTO discovered_questions
@@ -185,7 +189,8 @@ class DiscoveredTopicsRepository:
                      occurred_at)
                 SELECT m.id, m.conversation_id, CAST(:agent_id AS uuid), :model, CAST(:embedding AS {vector}),
                        :prompt_hash, CAST(:topic_id AS uuid), :similarity, :occurred_at
-                FROM conversation_messages m WHERE m.id = CAST(:message_id AS uuid)
+                FROM conversation_messages m
+                WHERE m.id = CAST(:message_id AS uuid) AND md5({_EMBEDDED_TEXT}) = :prompt_hash
                 ON CONFLICT (message_id) DO UPDATE SET
                     conversation_id = EXCLUDED.conversation_id, agent_id = EXCLUDED.agent_id,
                     model = EXCLUDED.model, embedding = EXCLUDED.embedding, prompt_hash = EXCLUDED.prompt_hash,
@@ -195,12 +200,12 @@ class DiscoveredTopicsRepository:
             ),
             [
                 {"message_id": r["message_id"], "agent_id": r["agent_id"], "model": model,
-                 "embedding": vector_literal(r["embedding"]), "prompt_hash": prompt_hash(r.get("prompt") or ""),
+                 "embedding": vector_literal(r["embedding"]), "prompt_hash": prompt_hash(r["prompt"]),
                  "topic_id": r.get("topic_id"), "similarity": r.get("similarity"), "occurred_at": r["occurred_at"]}
                 for r in rows
             ],
         )
-        return len(rows)
+        return result.rowcount
 
     # ---- grouping ----------------------------------------------------------------------------------------------
 
@@ -227,7 +232,7 @@ class DiscoveredTopicsRepository:
         """Distinct conversations among the agent's questions under ``model`` since ``since``."""
         return int(self._conn.execute(
             text(
-                "SELECT COUNT(DISTINCT conversation_id) FROM discovered_questions "
+                f"SELECT COUNT(DISTINCT d.conversation_id) FROM {_CURRENT_QUESTIONS} "
                 "WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since"
             ),
             {"a": agent_id, "model": model, "since": since},
@@ -250,9 +255,9 @@ class DiscoveredTopicsRepository:
         result = self._conn.execute(
             text(
                 f"""
-                SELECT CAST(message_id AS text) AS message_id, CAST(conversation_id AS text) AS conversation_id,
+                SELECT CAST(message_id AS text) AS message_id, CAST(d.conversation_id AS text) AS conversation_id,
                        CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id
-                FROM discovered_questions
+                FROM {_CURRENT_QUESTIONS}
                 WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since{extra}
                 ORDER BY occurred_at DESC, message_id
                 LIMIT :limit OFFSET :offset
@@ -364,9 +369,9 @@ class DiscoveredTopicsRepository:
         """
         self._conn.execute(
             text(
-                """
+                f"""
                 UPDATE discovered_topics t SET first_seen = q.first
-                FROM (SELECT topic_id, MIN(occurred_at) AS first FROM discovered_questions
+                FROM (SELECT topic_id, MIN(occurred_at) AS first FROM {_CURRENT_QUESTIONS}
                       WHERE agent_id = CAST(:a AS uuid) AND model = :model AND topic_id IS NOT NULL
                       GROUP BY topic_id) q
                 WHERE t.id = q.topic_id AND q.first < t.first_seen
@@ -435,13 +440,12 @@ class DiscoveredTopicsRepository:
             return {}
         result = self._conn.execute(
             text(
-                """
+                f"""
                 WITH live AS (
                     SELECT d.topic_id, d.message_id, d.conversation_id, d.similarity,
-                           btrim(LEFT(m.prompt, :embed_chars)) AS prompt
-                    FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id
+                           btrim({_EMBEDDED_TEXT}) AS prompt
+                    FROM {_CURRENT_QUESTIONS}
                     WHERE d.topic_id = ANY(CAST(:ids AS uuid[]))
-                      AND d.prompt_hash = md5(LEFT(m.prompt, :embed_chars))
                 ), eligible AS (
                     SELECT topic_id FROM live
                     GROUP BY topic_id HAVING COUNT(DISTINCT conversation_id) >= :minimum
@@ -460,8 +464,7 @@ class DiscoveredTopicsRepository:
                 ORDER BY topic_id, n
                 """
             ),
-            {"ids": ids, "per": int(per_topic), "chars": int(chars), "minimum": int(min_conversations),
-             "embed_chars": EMBED_CHARS},
+            {"ids": ids, "per": int(per_topic), "chars": int(chars), "minimum": int(min_conversations)},
         )
         out: Dict[str, List[str]] = {}
         for row in result.fetchall():
@@ -548,10 +551,10 @@ class DiscoveredTopicsRepository:
                   "week": _WEEK_SECONDS}
         result = self._conn.execute(
             text(
-                """
+                f"""
                 SELECT CAST(topic_id AS text) AS topic_id,
                        FLOOR(EXTRACT(EPOCH FROM (:now - occurred_at)) / :week)::int AS week, COUNT(*) AS n
-                FROM discovered_questions
+                FROM {_CURRENT_QUESTIONS}
                 WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at <= :now
                   AND occurred_at > :now - make_interval(secs => :span)
                 GROUP BY 1, 2
@@ -572,7 +575,7 @@ class DiscoveredTopicsRepository:
             else:
                 topics.setdefault(row.topic_id, [0] * size)[row.week] += int(row.n)
         oldest = self._conn.execute(
-            text("SELECT MIN(occurred_at) FROM discovered_questions WHERE agent_id = CAST(:a AS uuid) "
+            text(f"SELECT MIN(occurred_at) FROM {_CURRENT_QUESTIONS} WHERE agent_id = CAST(:a AS uuid) "
                  "AND model = :model"),
             params,
         ).scalar()
@@ -587,12 +590,12 @@ class DiscoveredTopicsRepository:
         """
         result = self._conn.execute(
             text(
-                """
+                f"""
                 SELECT CAST(d.topic_id AS text) AS topic_id, COUNT(*) AS labelled,
                        SUM((SELECT COALESCE(SUM(v.value::float8), 0)
                             FROM jsonb_each_text(l.probabilities) AS v(key, value)
                             WHERE v.key = ANY(CAST(:options AS text[])))) AS expected
-                FROM discovered_questions d
+                FROM {_CURRENT_QUESTIONS}
                 JOIN conversation_labels l
                     ON l.message_id = d.message_id AND l.label = 'answer_status' AND l.schema_hash = :schema_hash
                 WHERE d.agent_id = CAST(:a AS uuid) AND d.model = :model AND d.topic_id IS NOT NULL

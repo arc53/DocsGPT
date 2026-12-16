@@ -346,7 +346,10 @@ class TestNaming:
                         "(SELECT message_id FROM discovered_questions LIMIT 1)"))
 
         named = discover.name_new("fake-model")
-        visible = emerging.discovered(db, agent, datetime.datetime.now(datetime.timezone.utc))["topics"]
+        now = datetime.datetime.now(datetime.timezone.utc)
+        data = emerging.discovered(db, agent, now)
+        assert data["week"]["questions"] == unchanged
+        visible = data["topics"]
         if unchanged < 10:
             assert named == 0 and names == [] and visible == []
             assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 0)
@@ -355,7 +358,16 @@ class TestNaming:
             (messages,) = names
             assert "rewritten question" not in messages[1]["content"]
             (topic,) = visible
+            assert topic["questions"] == unchanged
             assert topic["examples"] == ["install"]
+
+        repo = DiscoveredTopicsRepository(db)
+        aid = str(agent["id"])
+        since = now - datetime.timedelta(days=7)
+        assert repo.count_conversations(aid, "fake-model", since) == unchanged
+        assert len(repo.questions(aid, "fake-model", since)) == unchanged
+        (answers,) = repo.not_answered(aid, "fake-model", since, discover.schema.SCHEMA_HASH).values()
+        assert answers["labelled"] == unchanged
 
     def test_examples_do_not_reach_past_the_embedded_text(
         self, db: Connection, embedder: FakeEmbedder, names: list
@@ -496,6 +508,28 @@ class TestReviewFixes:
         assert report["embedded"] == 0 and report["dropped"] == 1
         left = db.execute(text("SELECT CAST(message_id AS text) FROM discovered_questions")).scalars().all()
         assert len(left) == 5 and mid not in left
+
+    @pytest.mark.parametrize("replacement", ["invoice", ""])
+    def test_an_edit_during_embedding_skips_only_the_stale_result(
+        self, db: Connection, embedder: FakeEmbedder, replacement: str
+    ) -> None:
+        """Only a question that still has text should be retried on the next run."""
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, ["install 1", "install 2"])
+        _label(db)
+        model = discover.load_model()
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def edit(texts: list[str]) -> list[list[float]]:
+            """Change the first prompt after discovery reads it, before the vectors are written."""
+            db.execute(text("UPDATE conversation_messages SET prompt = :p WHERE prompt = 'install 1'"),
+                       {"p": replacement})
+            return embedder.embed_documents(texts)
+
+        model.embed = edit
+        assert discover.embed_new(model, now) == 1
+        assert db.execute(text("SELECT COUNT(*) FROM discovered_questions")).scalar() == 1
+        assert discover.embed_new(discover.load_model(), now) == (1 if replacement else 0)
 
     def test_a_message_deleted_while_it_was_embedded_is_skipped(self, db):
         agent = _agent(db)
