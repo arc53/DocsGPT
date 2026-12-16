@@ -3531,7 +3531,8 @@
         "openRow": "Beispiele für {{name}} anzeigen",
         "promote": {
           "button": "Zu den Themen hinzufügen",
-          "description": "Füge es den eigenen Themen des Agenten hinzu: Neue Fragen, die dazu passen, werden dann ihm zugeordnet, und es bekommt eigene Zahlen und Doku-Lücken.",
+          "description": "Unter „Einblicke“ siehst du neue Fragen zu diesem Thema und Lücken in der Dokumentation.",
+          "displaces": "Wenn du dieses Thema hinzufügst, steht der Ordner „{{name}}“ für neue Fragen nicht mehr als Thema zur Verfügung.",
           "done": "Zu den Themen des Agenten hinzugefügt.",
           "errors": {
             "failed": "Das Thema konnte nicht hinzugefügt werden. Versuche es erneut.",

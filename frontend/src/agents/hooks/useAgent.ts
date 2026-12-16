@@ -29,7 +29,8 @@ type AgentState = { id?: string; agent?: Agent; error: boolean };
  *
  * Returns:
  *   `agent` once read (the last one stays while `reload` reads it again),
- *   `error` when the read failed (DESIGN › Load errors), `reload`, and
+ *   `error` when the read failed (DESIGN › Load errors), `reload`,
+ *   `refresh` to keep the record on a transient failure after a save, and
  *   `setAgent` to show a change before the server's copy comes back.
  */
 export function useAgent(agentId: string | undefined) {
@@ -37,42 +38,59 @@ export function useAgent(agentId: string | undefined) {
   const guarded = useContext(GuardedAgentContext);
   const seed = guarded && guarded.id === agentId ? guarded : undefined;
   const [state, setState] = useState<AgentState>({ error: false });
-  const [reloadKey, setReloadKey] = useState(0);
+  const [request, setRequest] = useState<{
+    keepFor?: { agentId?: string; token: string | null };
+  }>();
   // Read only once asked to reload when the guard handed the record over.
-  const useSeed = Boolean(seed) && reloadKey === 0;
+  const useSeed = Boolean(seed) && !request;
 
   useEffect(() => {
     if (!agentId || useSeed) return;
     let cancelled = false;
+    const background =
+      request?.keepFor?.agentId === agentId && request.keepFor.token === token;
     setState((prev) =>
       prev.id === agentId ? { ...prev, error: false } : { error: false },
     );
     userService
       .getAgent(agentId, token)
       .then((response) => {
-        if (!response.ok) throw new Error('agent');
+        if (!response.ok) throw response;
         return response.json();
       })
       .then((record: Agent) => {
         if (!cancelled) setState({ id: agentId, agent: record, error: false });
       })
-      .catch(() => {
+      .catch((error) => {
         if (cancelled) return;
-        setState((prev) => ({
-          id: agentId,
-          agent: prev.id === agentId ? prev.agent : undefined,
-          error: true,
-        }));
+        // A temporary outage after a save shouldn't dismiss its confirmation.
+        // A refusal or a deleted agent still replaces the page with an error.
+        setState((prev) => {
+          const retained = prev.id === agentId ? prev.agent : undefined;
+          if (background && retained && (!error?.status || error.status >= 500))
+            return prev;
+          return {
+            id: agentId,
+            agent: [401, 403, 404].includes(error?.status)
+              ? undefined
+              : retained,
+            error: true,
+          };
+        });
       });
     return () => {
       cancelled = true;
     };
-  }, [agentId, token, reloadKey, useSeed]);
+  }, [agentId, token, request, useSeed]);
 
   const current = state.id === agentId ? state : undefined;
   // The guard's record until this hook has read one of its own.
-  const agent = current?.agent ?? seed;
-  const reload = useCallback(() => setReloadKey((key) => key + 1), []);
+  const agent = current?.agent ?? (current?.error ? undefined : seed);
+  const reload = useCallback(() => setRequest({}), []);
+  const refresh = useCallback(
+    () => setRequest({ keepFor: { agentId, token } }),
+    [agentId, token],
+  );
   const setAgent = useCallback(
     (update: (prev: Agent) => Agent) =>
       setState((prev) => {
@@ -81,5 +99,5 @@ export function useAgent(agentId: string | undefined) {
       }),
     [agentId, seed],
   );
-  return { agent, error: current?.error ?? false, reload, setAgent };
+  return { agent, error: current?.error ?? false, reload, refresh, setAgent };
 }

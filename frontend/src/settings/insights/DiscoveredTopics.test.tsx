@@ -104,6 +104,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  store.state.preference.token = 'token';
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -162,6 +163,22 @@ const addButton = () =>
     button.textContent?.includes(`${K}.promote.button`),
   );
 
+function fill(field: 'input' | 'textarea', value: string) {
+  const element = document.querySelector(`[role="dialog"] ${field}`);
+  expect(element).not.toBeNull();
+  const prototype =
+    field === 'input'
+      ? HTMLInputElement.prototype
+      : HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(
+    element,
+    value,
+  );
+  act(() => {
+    element!.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 describe('formatChange', () => {
   it('signs a whole percent, and has a dash for none', () => {
     expect(formatChange(1.4)).toBe('+140%');
@@ -202,6 +219,99 @@ describe('DiscoveredTopics', () => {
     expect(text()).toContain('How do I set up SAML?');
   });
 
+  it('keeps long unnamed examples in the scrollable panel body', async () => {
+    const example = '問'.repeat(300);
+    render(data({ topics: [topic({ name: null, examples: [example] })] }));
+    await open(example);
+    const panel = document.querySelector('[role="dialog"]');
+    expect(panel?.querySelector('[data-slot="sheet-title"]')?.textContent).toBe(
+      `${K}.unnamed`,
+    );
+    expect(
+      panel?.querySelector('[data-slot="panel-body"]')?.textContent,
+    ).toContain(example);
+  });
+
+  it('lets an editor name an unnamed topic without changing its kind', async () => {
+    service.getTopicFolders.mockResolvedValue(folders('install'));
+    service.promoteDiscoveredTopic.mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, topic_id: 'owner01' }),
+    });
+    render(data({ topics: [topic({ name: null, description: '' })] }));
+    await open('How do I set up SAML?');
+    expect(
+      document.querySelector('[role="dialog"] [role="switch"]'),
+    ).toBeNull();
+    expect(addButton()?.disabled).toBe(true);
+    fill('input', 'none of these');
+    expect(text()).toContain('agents.form.analytics.errors.topicNameReserved');
+    fill('input', 'a'.repeat(61));
+    expect(text()).toContain('agents.form.analytics.errors.topicNameTooLong');
+    fill('input', 'INSTALL');
+    expect(text()).toContain(`${K}.promote.errors.name_taken`);
+    expect(addButton()?.disabled).toBe(true);
+    fill('input', '  Identity  ');
+    fill('textarea', '例'.repeat(51));
+    expect(text()).toContain(
+      'agents.form.analytics.errors.topicDescriptionTooLong',
+    );
+    expect(addButton()?.disabled).toBe(true);
+    fill('textarea', '  Connecting an identity provider.  ');
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
+      't1',
+      {
+        agent_id: 'a1',
+        name: 'Identity',
+        description: 'Connecting an identity provider.',
+      },
+      'token',
+    );
+  });
+
+  it('keeps a corrected name and description through a server collision and a retry', async () => {
+    service.promoteDiscoveredTopic
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ code: 'name_taken' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ code: 'name_taken' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, topic_id: 'owner01' }),
+      });
+    const { markPromoted } = render(data());
+    await open();
+    const panel = document.querySelector('[role="dialog"]');
+    await act(async () => addButton()!.click());
+    expect(panel?.querySelector('input')?.value).toBe('SSO setup');
+    expect(document.activeElement).toBe(panel?.querySelector('input'));
+    expect(addButton()?.disabled).toBe(true);
+    fill('input', 'Login');
+    expect(text()).not.toContain(`${K}.promote.errors.name_taken`);
+    await act(async () => addButton()!.click());
+    expect(panel?.querySelector('input')?.value).toBe('Login');
+    expect(document.activeElement).toBe(panel?.querySelector('input'));
+    expect(addButton()?.disabled).toBe(true);
+    fill('input', 'Account access');
+    await act(async () => addButton()!.click());
+    expect(document.querySelector('[role="dialog"]')).toBe(panel);
+    expect(service.promoteDiscoveredTopic).toHaveBeenLastCalledWith(
+      't1',
+      {
+        agent_id: 'a1',
+        name: 'Account access',
+        description: topic().description,
+      },
+      'token',
+    );
+    expect(markPromoted).toHaveBeenCalledWith('t1', 'owner01');
+  });
+
   it('adds a topic to the agent’s own from its panel', async () => {
     service.promoteDiscoveredTopic.mockResolvedValue({
       ok: true,
@@ -218,6 +328,30 @@ describe('DiscoveredTopics', () => {
     );
     expect(markPromoted).toHaveBeenCalledWith('t1', 'owner01');
     expect(onTopicPromoted).toHaveBeenCalled();
+  });
+
+  it('ignores an old session’s save while the new session adds the same topic', async () => {
+    const oldSave = Promise.withResolvers<Response>();
+    const newSave = Promise.withResolvers<Response>();
+    service.promoteDiscoveredTopic
+      .mockReturnValueOnce(oldSave.promise)
+      .mockReturnValueOnce(newSave.promise);
+    const previous = render(data());
+    await open();
+    await act(async () => addButton()!.click());
+
+    store.state.preference.token = 'new-session';
+    const current = render(data());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await open();
+    await act(async () => addButton()!.click());
+    expect(service.promoteDiscoveredTopic).toHaveBeenCalledTimes(2);
+    const saved = () => Response.json({ success: true, topic_id: 'owner01' });
+    await act(async () => oldSave.resolve(saved()));
+    expect(previous.markPromoted).not.toHaveBeenCalled();
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => newSave.resolve(saved()));
+    expect(current.markPromoted).toHaveBeenCalledWith('t1', 'owner01');
   });
 
   it('says why a promotion was refused', async () => {
@@ -260,7 +394,7 @@ describe('DiscoveredTopics', () => {
     await act(async () =>
       read.resolve(folders('billing', 'hidden', 'install', 'other')),
     );
-    expect(text()).toContain('drafter.topics.pushesOut(install)');
+    expect(text()).toContain(`${K}.promote.displaces(install)`);
     expect(text()).not.toContain('agents.form.analytics.notes.single');
     expect(addButton()?.disabled).toBe(false);
     expect(service.promoteDiscoveredTopic).not.toHaveBeenCalled();

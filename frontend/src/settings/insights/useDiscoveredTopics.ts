@@ -26,17 +26,21 @@ export function useDiscoveredTopics(agentId?: string, refreshKey?: string) {
   });
   const [reloadKey, setReloadKey] = useState(0);
   const requestId = useRef(0);
-  const loadedFor = useRef<string | undefined>(undefined);
+  const loadedFor = useRef<{ agentId: string; token: string | null } | null>(
+    null,
+  );
 
   useEffect(() => {
     const id = ++requestId.current;
     if (!agentId) {
-      loadedFor.current = undefined;
+      loadedFor.current = null;
       setState({ status: 'idle', data: null });
       return;
     }
-    const sameAgent = loadedFor.current === agentId;
-    loadedFor.current = agentId;
+    const sameAgent =
+      loadedFor.current?.agentId === agentId &&
+      loadedFor.current.token === token;
+    loadedFor.current = { agentId, token };
     setState((prev) => ({
       status: 'loading',
       data: sameAgent ? prev.data : null,
@@ -44,7 +48,7 @@ export function useDiscoveredTopics(agentId?: string, refreshKey?: string) {
     userService
       .getDiscoveredTopics(agentId, token)
       .then(async (response) => {
-        if (!response.ok) throw new Error('discovered topics');
+        if (!response.ok) throw response;
         const body = await response.json();
         if (!body?.success) throw new Error('discovered topics');
         if (id === requestId.current)
@@ -60,17 +64,27 @@ export function useDiscoveredTopics(agentId?: string, refreshKey?: string) {
             },
           });
       })
-      .catch(() => {
-        if (id === requestId.current) setState({ status: 'error', data: null });
+      .catch((error) => {
+        if (id !== requestId.current) return;
+        // A failed refresh needn't undo a confirmed save. Drop the data if
+        // the agent is no longer accessible, as on a change of agent or user.
+        const denied = [401, 403, 404].includes(error?.status);
+        setState((prev) =>
+          prev.data && !denied
+            ? { status: 'ready', data: prev.data }
+            : { status: 'error', data: null },
+        );
       });
   }, [agentId, token, reloadKey, refreshKey]);
 
   const reload = useCallback(() => setReloadKey((key) => key + 1), []);
   const markPromoted = useCallback((topicId: string, ownerTopicId: string) => {
+    // A read started before the save must not undo its confirmation.
+    ++requestId.current;
     setState((prev) =>
       prev.data
         ? {
-            ...prev,
+            status: 'ready',
             data: {
               ...prev.data,
               topics: prev.data.topics.map((topic) =>

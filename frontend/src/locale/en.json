@@ -3552,7 +3552,8 @@
         "openRow": "Show examples for {{name}}",
         "promote": {
           "button": "Add to topics",
-          "description": "Add it to the agent's own topics: new questions that fit it are then sorted into it, and it gets its own figures and docs gaps.",
+          "description": "Insights will track new questions about this topic and highlight gaps in the documentation.",
+          "displaces": "If you add this topic, the “{{name}}” folder will no longer be a topic for new questions.",
           "done": "Added to the agent's topics.",
           "errors": {
             "failed": "Could not add the topic. Try again.",

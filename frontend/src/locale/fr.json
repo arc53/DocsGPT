@@ -3661,7 +3661,8 @@
         "openRow": "Afficher les exemples de {{name}}",
         "promote": {
           "button": "Ajouter aux sujets",
-          "description": "Ajoutez-le aux sujets de l'agent : les nouvelles questions qui y correspondent y seront classées, avec ses propres chiffres et lacunes de la doc.",
+          "description": "La page « Analyses » suivra les nouvelles questions sur ce sujet et signalera les lacunes de la documentation.",
+          "displaces": "Si vous ajoutez ce sujet, le dossier « {{name}} » ne sera plus proposé comme sujet pour les nouvelles questions.",
           "done": "Ajouté aux sujets de l'agent.",
           "errors": {
             "failed": "Impossible d'ajouter le sujet. Réessayez.",

@@ -15,6 +15,7 @@ import TimeFilterSelect, {
   type TimeFilter,
 } from '../settings/TimeFilterSelect';
 import { canAgent } from './agentAccess';
+import { analyticsOf, withAnalytics } from './analyticsConfig';
 import AgentPageToolbar, { LastUsedMeta } from './components/AgentPageToolbar';
 import InsightsSettingsSheet from './components/InsightsSettingsSheet';
 import { useAgent } from './hooks/useAgent';
@@ -30,7 +31,7 @@ import { agentLogsPath } from './paths';
 export default function AgentInsights() {
   const { t } = useTranslation();
   const { agentId } = useParams();
-  const { agent, error, reload, setAgent } = useAgent(agentId);
+  const { agent, error, reload, refresh, setAgent } = useAgent(agentId);
   const [settings, setSettings] = useState<{
     open: boolean;
     startEnabled: boolean;
@@ -87,10 +88,23 @@ export default function AgentInsights() {
             onRetry={insights.retry}
             onTurnOn={canEdit ? () => openSettings(true) : undefined}
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
-            onTopicPromoted={() => {
-              // The agent's topics changed: its config, and the figures that list them.
-              reload();
-              insights.retry();
+            onTopicPromoted={(topic) => {
+              // Settings can open before the reload finishes. Include the
+              // confirmed addition in its draft without duplicating a retry.
+              setAgent((prev) => {
+                const config = analyticsOf(prev.config?.analytics);
+                if (config.topics.some((item) => item.id === topic.id))
+                  return prev;
+                return {
+                  ...prev,
+                  config: withAnalytics(prev.config, {
+                    ...config,
+                    topics: [...config.topics, topic],
+                  }),
+                };
+              });
+              refresh();
+              insights.refresh();
             }}
           />
         )

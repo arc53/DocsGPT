@@ -1,4 +1,5 @@
 import { Plus } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -11,12 +12,15 @@ import {
   nameTaken,
   topicCapacity,
 } from '../../agents/analyticsConfig';
+import {
+  useTopicFields,
+  type TopicText,
+} from '../../agents/components/useTopicFields';
 import { useTopicFolders } from '../../agents/hooks/useTopicFolders';
 import { isWorkflowAgent } from '../../agents/paths';
 import type { Agent } from '../../agents/types';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { DiscoveredTopic } from '../types';
-import { joinList } from './format';
 import { useAnalyticsAvailability } from './useAnalyticsAvailability';
 
 export type PromoteError =
@@ -36,7 +40,7 @@ export default function TopicPromotion({
   topic: DiscoveredTopic;
   pending: boolean;
   error?: PromoteError;
-  onPromote: () => void;
+  onPromote: (override?: TopicText) => void;
 }) {
   const { t } = useTranslation();
   const k = (key: string) => `settings.analytics.discovered.promote.${key}`;
@@ -53,6 +57,34 @@ export default function TopicPromotion({
     config,
     maxTopics,
   );
+  const [override, setOverride] = useState<string>();
+  // A new folder can claim a name between the preview and the save. Keep
+  // the rejected name unavailable while the editor corrects it here.
+  const rejected = error === 'name_taken' ? (override ?? topic.name) : null;
+  const editing =
+    !topic.name ||
+    !!override ||
+    !!rejected ||
+    nameTaken(topic.name, takenNames);
+  const { fields, draft, nameRef } = useTopicFields({
+    initial: topic,
+    others: rejected ? [...takenNames, rejected] : takenNames,
+    overlap: false,
+    disabled: pending,
+    labelSurface: 'background',
+    takenMessage: t(k('errors.name_taken')),
+  });
+  const submitted = useRef(false);
+  const confirmation = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (rejected) nameRef.current?.focus();
+  }, [nameRef, rejected]);
+  useEffect(() => {
+    // The submit button leaves the panel on success. Keep keyboard focus
+    // on the confirmation, including when it is below the fold on a phone.
+    if (submitted.current && topic.promoted_topic_id)
+      confirmation.current?.focus();
+  }, [topic.promoted_topic_id]);
 
   // The promotion is confirmed before the updated agent arrives. Count the
   // new option once across both reads.
@@ -63,7 +95,7 @@ export default function TopicPromotion({
   const singleNote = t('agents.form.analytics.notes.single');
   if (topic.promoted_topic_id)
     return (
-      <Alert variant="success">
+      <Alert variant="success" ref={confirmation} tabIndex={-1}>
         <AlertDescription>
           {t(k('done'))}
           {single && <> {singleNote}</>}
@@ -84,27 +116,35 @@ export default function TopicPromotion({
       </Alert>
     );
 
-  const blocked =
-    onePickRoom === 0
-      ? 'topic_limit'
-      : nameTaken(topic.name ?? '', takenNames)
-        ? 'name_taken'
-        : null;
-  const pushed = pushesOut(1);
-  const problem = blocked ?? error;
+  const full = onePickRoom === 0 || error === 'topic_limit';
+  const [displaced] = pushesOut(1);
+  const problem = full ? 'topic_limit' : error === 'name_taken' ? null : error;
   return (
-    <div className="flex flex-col gap-3">
-      {!blocked && (
+    <form
+      className="flex flex-col gap-3"
+      tabIndex={-1}
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (full || pending || !draft) return;
+        // Disabling the focused input or button would send focus to the page.
+        event.currentTarget.focus({ preventScroll: true });
+        submitted.current = true;
+        if (editing) setOverride(draft.name);
+        onPromote(editing ? draft : undefined);
+      }}
+    >
+      {!full && (
         <p className="text-muted-foreground text-sm">
           {single ? singleNote : t(k('description'))}
         </p>
       )}
-      {!blocked && pushed.length > 0 && (
+      {!full && editing && <div className="flex flex-col gap-5">{fields}</div>}
+      {!full && displaced && (
         <Alert variant="warning" role="note">
           <AlertDescription className="wrap-anywhere">
-            {t('drafter.topics.pushesOut', {
-              count: pushed.length,
-              names: joinList(pushed),
+            {t(k('displaces'), {
+              name: displaced,
               interpolation: { escapeValue: false },
             })}
           </AlertDescription>
@@ -117,16 +157,16 @@ export default function TopicPromotion({
       )}
       <div>
         <Button
-          type="button"
+          type="submit"
           variant="outline"
-          place="row"
-          disabled={pending || !topic.name || !!blocked}
-          onClick={onPromote}
+          place="form"
+          loading={pending}
+          disabled={full || !draft}
         >
           <Plus />
           {t(k('button'))}
         </Button>
       </div>
-    </div>
+    </form>
   );
 }

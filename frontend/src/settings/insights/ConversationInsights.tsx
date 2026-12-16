@@ -11,7 +11,7 @@ import { SectionHeader } from '@/components/ui/section-header';
 import { cn } from '@/lib/utils';
 
 import { canAgent } from '../../agents/agentAccess';
-import type { Agent } from '../../agents/types';
+import type { Agent, AnalyticsTopic } from '../../agents/types';
 import StatCard from '../../components/StatCard';
 import {
   EMPTY_VALUE,
@@ -78,7 +78,7 @@ type ConversationInsightsProps = {
   /** Opens the page's insights settings (an agent without topics). */
   onSetUpTopics?: () => void;
   /** A discovered topic became one of the agent's own: reload the agent. */
-  onTopicPromoted?: () => void;
+  onTopicPromoted?: (topic: AnalyticsTopic) => void;
   filterOption: string;
   onRetry: () => void;
   /**

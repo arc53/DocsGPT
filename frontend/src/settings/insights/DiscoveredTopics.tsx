@@ -28,7 +28,8 @@ import { cn } from '@/lib/utils';
 
 import userService from '../../api/services/userService';
 import { canAgent } from '../../agents/agentAccess';
-import type { Agent } from '../../agents/types';
+import type { TopicText } from '../../agents/components/useTopicFields';
+import type { Agent, AnalyticsTopic } from '../../agents/types';
 import SkeletonLoader from '../../components/SkeletonLoader';
 import { selectToken } from '../../preferences/preferenceSlice';
 import {
@@ -54,7 +55,7 @@ type DiscoveredTopicsProps = {
   agent?: Agent;
   topics: ReturnType<typeof useDiscoveredTopics>;
   /** The agent's config changed (a topic was promoted): reload it. */
-  onTopicPromoted?: () => void;
+  onTopicPromoted?: (topic: AnalyticsTopic) => void;
 };
 
 /**
@@ -80,11 +81,22 @@ export default function DiscoveredTopics({
   const [openId, setOpenId] = useState<string | null>(null);
   // Both belong to the topic they were started from, so another topic's panel never shows them.
   const [promoting, setPromoting] = useState<string | null>(null);
+  const inFlight = useRef<symbol | null>(null);
   const [error, setError] = useState<{
     topicId: string;
     code: PromoteError;
   } | null>(null);
   const { status, data } = topics;
+
+  useEffect(() => {
+    // Each session starts with its own panel, even for the same agent.
+    setOpenId(null);
+    setPromoting(null);
+    setError(null);
+    return () => {
+      inFlight.current = null;
+    };
+  }, [agentId, token]);
 
   useEffect(() => {
     if (status !== 'ready' || location.hash !== '#discovered-topics') return;
@@ -116,19 +128,28 @@ export default function DiscoveredTopics({
     setError(null);
   };
 
-  const promote = async (row: DiscoveredTopic) => {
+  const promote = async (row: DiscoveredTopic, override?: TopicText) => {
+    if (inFlight.current) return;
+    const request = Symbol();
+    inFlight.current = request;
     setPromoting(row.id);
     setError(null);
     try {
       const response = await userService.promoteDiscoveredTopic(
         row.id,
-        { agent_id: agentId },
+        { agent_id: agentId, ...override },
         token,
       );
       const body = await response.json().catch(() => ({}));
+      if (inFlight.current !== request) return;
       if (response.ok && body?.success && body.topic_id) {
         topics.markPromoted(row.id, body.topic_id);
-        onTopicPromoted?.();
+        onTopicPromoted?.({
+          id: body.topic_id,
+          name: override?.name ?? row.name ?? '',
+          description: override?.description ?? row.description,
+          overlap: false,
+        });
       } else {
         const code = body?.code;
         setError({
@@ -142,14 +163,19 @@ export default function DiscoveredTopics({
         });
       }
     } catch {
-      setError({ topicId: row.id, code: 'failed' });
+      if (inFlight.current === request)
+        setError({ topicId: row.id, code: 'failed' });
     } finally {
-      setPromoting(null);
+      if (inFlight.current === request) {
+        inFlight.current = null;
+        setPromoting(null);
+      }
     }
   };
 
   const statusBadge = (row: DiscoveredTopic) => {
     const level = TOPIC_STATUS_LEVEL[row.status];
+    if (!level && !row.promoted_topic_id) return null;
     return (
       <span className="inline-flex flex-wrap gap-1">
         {level && (
@@ -288,17 +314,17 @@ export default function DiscoveredTopics({
                   <button type="button" onClick={() => setOpenId(row.id)}>
                     <div className="flex w-full items-center gap-3">
                       <CardTitle
-                        className="min-w-0 flex-1 truncate"
+                        className="line-clamp-2 min-w-0 flex-1 wrap-anywhere"
                         title={name}
                       >
                         {name}
                       </CardTitle>
-                      {statusBadge(row)}
                       <ChevronRight
                         aria-hidden
                         className="text-muted-foreground size-4 shrink-0"
                       />
                     </div>
+                    {statusBadge(row)}
                     <div className="text-xs tabular-nums">
                       {t(k('questionsThisWeek'), {
                         count: row.questions,
@@ -334,12 +360,19 @@ export default function DiscoveredTopics({
         description={t(k('description'))}
       />
       {body}
-      <SidePanel open={open !== undefined} onOpenChange={(o) => !o && close()}>
+      <SidePanel
+        open={open !== undefined}
+        onOpenChange={(o) => !o && !promoting && close()}
+      >
         {open && (
           <>
             <PanelHeader
-              title={nameOf(open)}
-              description={open.description || undefined}
+              title={open.name ?? t(k('unnamed'))}
+              description={
+                open.description ? (
+                  <span className="wrap-anywhere">{open.description}</span>
+                ) : undefined
+              }
             >
               <div>{statusBadge(open)}</div>
             </PanelHeader>
@@ -388,7 +421,7 @@ export default function DiscoveredTopics({
                   topic={open}
                   pending={promoting === open.id}
                   error={error?.topicId === open.id ? error.code : undefined}
-                  onPromote={() => promote(open)}
+                  onPromote={(override) => promote(open, override)}
                 />
               )}
             </PanelBody>
