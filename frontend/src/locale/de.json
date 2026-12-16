@@ -3532,10 +3532,10 @@
         "promote": {
           "button": "Zu den Themen hinzufügen",
           "description": "Füge es den eigenen Themen des Agenten hinzu: Neue Fragen, die dazu passen, werden dann ihm zugeordnet, und es bekommt eigene Zahlen und Doku-Lücken.",
-          "done": "Zu den Themen des Agenten hinzugefügt. Neue Fragen, die dazu passen, werden ab jetzt ihm zugeordnet.",
+          "done": "Zu den Themen des Agenten hinzugefügt.",
           "errors": {
             "failed": "Das Thema konnte nicht hinzugefügt werden. Versuche es erneut.",
-            "name_taken": "Der Agent hat bereits ein Thema mit diesem Namen.",
+            "name_taken": "Ein Thema oder ein Quellordner hat bereits diesen Namen.",
             "stale_write": "Jemand anderes hat den Agenten inzwischen geändert. Lade die Seite neu und versuche es erneut.",
             "topic_limit": "Der Agent hat bereits so viele Themen, wie er haben kann. Entferne zuerst eines in den Insights-Einstellungen."
           }

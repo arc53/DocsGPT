@@ -10,12 +10,15 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
-from docsgpt.analytics import digest, emerging, schema, tasks
+from docsgpt.analytics import digest, emerging, schema, tasks, topics
+from docsgpt.analytics.config import AnalyticsConfig
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+from docsgpt.storage.db.repositories.folders import FolderItemsRepository
+from tests.analytics.test_topic_sources import _folder, _source
 
 pytestmark = pytest.mark.unit
 
@@ -312,13 +315,21 @@ def _promote(app, conn, user, topic_id, body):
 
 @pytest.mark.usefixtures("requires_pgvector")
 class TestRoutes:
+    @staticmethod
+    def _options(conn: Connection, aid: str) -> dict[str, str | None]:
+        """Read the classifier's actual options after the promotion transaction."""
+        agent = AgentsRepository(conn).get_by_id(aid)
+        config = AnalyticsConfig.parse((agent["config"] or {}).get("analytics"))
+        return topics.options(conn, agent, config)
+
     def _topic(self, conn, aid, name="SSO setup"):
         # The route reads the real clock, so the topic is found now, not at NOW.
         repo = DiscoveredTopicsRepository(conn)
         (tid,) = repo.save_grouping(aid, MODEL, [{"id": None, "centroid": [1.0, 0.0], "questions": 5,
                                                   "conversations": 5}],
                                     datetime.datetime.now(datetime.timezone.utc), 5)
-        repo.set_name(tid, name, "Single sign-on with Okta and Azure AD.")
+        if name is not None:
+            repo.set_name(tid, name, "Single sign-on with Okta and Azure AD.")
         return tid
 
     def test_reads_the_agents_discovered_topics(self, app, pg_conn, on):
@@ -343,6 +354,31 @@ class TestRoutes:
         agent = _agent(pg_conn)
         assert _get(app, pg_conn, "stranger", str(agent["id"])).json["topics"] == []
 
+    def test_logs_access_does_not_grant_folder_details_or_promotion(
+        self, app: Flask, pg_conn: Connection, on: None
+    ) -> None:
+        """An editor may check the folders and promote. A viewer with logs may only read Insights."""
+        from flask import request
+
+        from docsgpt.api.user.analytics.routes import GetTopicFolders
+        from docsgpt.api.user.resource_access import set_settings
+        from tests.api.user.test_analytics import _share_with
+
+        source = _source(pg_conn, "Docs", "owner", {"billing": {"invoices.md": {"token_count": 60}}})
+        aid = str(AgentsRepository(pg_conn).create("owner", "Bot", "published", source_id=source)["id"])
+        tid = self._topic(pg_conn, aid)
+        set_settings(pg_conn, "agent", aid, {"viewers_can_see_logs": True}, "owner")
+        for user, expected in (("viewer", 403), ("editor", 200)):
+            _share_with(pg_conn, "agent", aid, "owner", user, user)
+            discovery = _get(app, pg_conn, user, aid)
+            assert discovery.status_code == 200 and "folders" not in discovery.json
+            with _db(pg_conn), app.test_request_context(f"/api/analytics/topic_folders?agent_id={aid}"):
+                request.decoded_token = {"sub": user}
+                folders = GetTopicFolders().get()
+            assert folders.status_code == expected
+            assert ("folders" in folders.json) == (user == "editor")
+            assert _promote(app, pg_conn, user, tid, {"agent_id": aid}).status_code == expected
+
     def test_promote_adds_the_topic_once(self, app, pg_conn, on):
         agent = _agent(pg_conn, topics=[{"id": "billing01", "name": "Billing"}])
         aid = str(agent["id"])
@@ -356,6 +392,63 @@ class TestRoutes:
         again = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
         assert again.json["topic_id"] == added
         assert len(AgentsRepository(pg_conn).get_by_id(aid)["config"]["analytics"]["topics"]) == 2
+
+    @pytest.mark.parametrize("agent_type", ["classic", "workflow"])
+    def test_first_promotion_waits_for_a_second_classifier_option(
+        self, app: Flask, pg_conn: Connection, on: None, agent_type: str
+    ) -> None:
+        """The first save is allowed even without folders. Two choices start classification."""
+        agent = AgentsRepository(pg_conn).create("owner", "Bot", "published", agent_type=agent_type)
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, name=None)
+        first = _promote(app, pg_conn, "owner", tid, {
+            "agent_id": aid, "name": "Billing", "description": "Finding invoices.",
+        })
+        assert first.status_code == 200
+        assert self._options(pg_conn, aid) == {}
+
+        second = _promote(app, pg_conn, "owner", self._topic(pg_conn, aid), {"agent_id": aid})
+        assert second.status_code == 200
+        assert self._options(pg_conn, aid) == {
+            "Billing": "Finding invoices.", "SSO setup": "Single sign-on with Okta and Azure AD.",
+        }
+
+    def test_promotion_reserves_live_folders_even_beyond_capacity_and_preserves_descriptions(
+        self, app: Flask, pg_conn: Connection, on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The settings list, including newly filed sources, controls names and folder displacement."""
+        monkeypatch.setattr(settings, "ANALYTICS_MAX_TOPICS", 2)
+        direct = _source(pg_conn, "Docs", "owner", {
+            "billing": {"invoices.md": {"token_count": 60}},
+            "install": {"windows.md": {"token_count": 50}},
+            "support": {"contact.md": {"token_count": 40}},
+        })
+        folder = _folder(pg_conn, "Extra docs", "owner")
+        agent = AgentsRepository(pg_conn).create(
+            "owner", "Bot", "published", source_id=direct, knowledge_folder_ids=[folder],
+            config={"analytics": {"hidden_folders": ["SUPPORT"], "topics": [
+                {"id": "overlap1", "name": "Urgent", "overlap": True},
+            ]}},
+        )
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, name="Billing")
+        # Filed after discovery. Too small to be offered, but still a folder in the editor.
+        filed = _source(pg_conn, "More", "owner", {"login": {"sso.md": {"token_count": 10}}})
+        FolderItemsRepository(pg_conn).file("owner", "source", filed, folder)
+        before = {"billing": "Pages such as: Invoices", "install": "Pages such as: Windows"}
+        assert self._options(pg_conn, aid) == before
+        for override in ({}, {"name": "  INSTALL "}, {"name": "Login"}, {"name": "urgent"}):
+            response = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, **override})
+            assert response.status_code == 409 and response.json["code"] == "name_taken"
+            assert self._options(pg_conn, aid) == before
+            assert DiscoveredTopicsRepository(pg_conn).topic(tid)["promoted_topic_id"] is None
+
+        # A hidden name is available. The smallest offered folder makes way for the new option.
+        added = _promote(app, pg_conn, "owner", tid, {"agent_id": aid, "name": "Support", "description": "Contact us."})
+        assert added.status_code == 200
+        assert self._options(pg_conn, aid) == {"billing": before["billing"], "Support": "Contact us."}
+        retry = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
+        assert retry.status_code == 200 and retry.json["topic_id"] == added.json["topic_id"]
 
     def test_a_promotion_the_owner_removed_can_be_made_again(self, app, pg_conn, on):
         agent = _agent(pg_conn, topics=[{"id": "billing01", "name": "Billing"}])

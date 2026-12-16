@@ -1363,9 +1363,9 @@ class PromoteDiscoveredTopic(Resource):
     )
     @api.doc(
         description=(
-            "Add a discovered topic to the agent's own topics (one per question), so the decision model sorts "
-            "questions into it from then on. Needs edit access to the agent. 409 with code 'topic_limit' when the "
-            "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' when one of them has the name, and "
+            "Add a discovered topic to the agent's own topics (one per question). Classification needs at least "
+            "two options, including folders. Needs edit access to the agent. 409 with code 'topic_limit' when the "
+            "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' for a topic or unhidden folder, and "
             "'stale_write' when the agent changed meanwhile. Promoting a topic again returns the id it got, unless "
             "that topic was removed from the agent since: then it is added again."
         )
@@ -1409,6 +1409,11 @@ class PromoteDiscoveredTopic(Resource):
                 name = (data.get("name") or topic["name"] or "").strip()
                 if not name:
                     return make_response(jsonify({"success": False, "message": "the topic needs a name"}), 400)
+                rules = analytics_topics.TopicRules.for_agent(conn, agent)
+                if name.lower() in rules.taken_names():
+                    return conflict("name_taken", "A topic or source folder already has this name")
+                if not rules.capacity()["one_per_question_max"]:
+                    return conflict("topic_limit", "The agent already has as many topics as it can")
                 description = data.get("description")
                 description = (topic["description"] or "") if description is None else str(description)
                 config = dict(agent.get("config") or {})
@@ -1419,12 +1424,7 @@ class PromoteDiscoveredTopic(Resource):
                                                    "overlap": False}]}
                 try:
                     AnalyticsConfig.model_validate(analytics, context={STORED_CONTEXT: stored})
-                except ValidationError as err:
-                    message = "; ".join(str(e.get("msg", "")) for e in err.errors())
-                    if "at most" in message and "topics" in message:
-                        return conflict("topic_limit", "The agent already has as many topics as it can")
-                    if "duplicate topic" in message:
-                        return conflict("name_taken", "The agent already has a topic with this name")
+                except ValidationError:
                     return make_response(jsonify({"success": False, "message": "The topic is not valid"}), 400)
                 written = agents.update_by_id(str(agent["id"]), {"config": {**config, "analytics": analytics}},
                                               expected_updated_at=agent.get("updated_at"))

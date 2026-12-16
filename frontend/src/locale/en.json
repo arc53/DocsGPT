@@ -3553,10 +3553,10 @@
         "promote": {
           "button": "Add to topics",
           "description": "Add it to the agent's own topics: new questions that fit it are then sorted into it, and it gets its own figures and docs gaps.",
-          "done": "Added to the agent's topics. New questions that fit it are sorted into it from now on.",
+          "done": "Added to the agent's topics.",
           "errors": {
             "failed": "Could not add the topic. Try again.",
-            "name_taken": "The agent already has a topic with this name.",
+            "name_taken": "A topic or source folder already has this name.",
             "stale_write": "Someone else changed the agent meanwhile. Reload the page and try again.",
             "topic_limit": "The agent already has as many topics as it can. Remove one in the insights settings first."
           }

@@ -213,3 +213,28 @@ export function topicsOfKind(
 ): AnalyticsTopic[] {
   return config.topics.filter((topic) => topic.overlap === overlap);
 }
+
+/**
+ * The names and room available to suggested and discovered topics. A folder
+ * past the limit still reserves its name. A hidden one gives its name back.
+ * As additions can't take an offered name, they push out the smallest
+ * folders only once the empty slots have filled.
+ */
+export function topicCapacity(
+  folders: TopicFolder[],
+  config: AnalyticsConfig,
+  maxTopics: number,
+) {
+  const { shown, cut } = visibleFolders(folders, config, maxTopics);
+  const own = topicsOfKind(config, false).length;
+  const onePickRoom = Math.max(0, maxTopics - own);
+  return {
+    takenNames: [...config.topics, ...shown, ...cut].map((item) => item.name),
+    onePickRoom,
+    onePickCount: own + shown.length,
+    pushesOut: (added: number) =>
+      shown
+        .slice(Math.max(0, onePickRoom - added))
+        .map((folder) => folder.name),
+  };
+}

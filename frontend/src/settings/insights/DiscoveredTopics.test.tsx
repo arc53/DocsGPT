@@ -2,11 +2,18 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+import { DEFAULT_ANALYTICS } from '../../agents/analyticsConfig';
 import type { Agent } from '../../agents/types';
 import type { DiscoveredTopic, DiscoveredTopics as Data } from '../types';
 
 const store = vi.hoisted(() => ({
-  state: { preference: { token: 'token', roles: [] as string[] } },
+  state: {
+    preference: {
+      token: 'token',
+      roles: [] as string[],
+      analyticsMaxTopics: 3,
+    },
+  },
 }));
 vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) => selector(store.state),
@@ -27,11 +34,14 @@ vi.mock('react-i18next', () => ({
 }));
 
 const service = vi.hoisted(() => ({
+  getTopicFolders: vi.fn(),
   promoteDiscoveredTopic: vi.fn(),
 }));
 vi.mock('../../api/services/userService', () => ({ default: service }));
 
 import DiscoveredTopics, { formatChange } from './DiscoveredTopics';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const K = 'settings.analytics.discovered';
 
@@ -76,6 +86,19 @@ function data(overrides: Partial<Data> = {}): Data {
 }
 
 const editor = { id: 'a1', name: 'Docs bot' } as unknown as Agent;
+const folders = (...names: string[]) => ({
+  ok: true,
+  json: async () => ({
+    success: true,
+    folders: names.map((name) => ({ name, description: 'Pages' })),
+  }),
+});
+const own = (name: string, overlap = false) => ({
+  id: name.toLowerCase(),
+  name,
+  description: '',
+  overlap,
+});
 
 let container: HTMLDivElement;
 let root: Root;
@@ -84,6 +107,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  service.getTopicFolders.mockReset().mockResolvedValue(folders());
   service.promoteDiscoveredTopic.mockReset();
 });
 
@@ -127,6 +151,16 @@ function render(
 }
 
 const text = () => document.body.textContent ?? '';
+const open = async (name = 'SSO setup') => {
+  const row = container.querySelector<HTMLElement>(
+    `[aria-label="${K}.openRow(${name})"]`,
+  );
+  await act(async () => row!.click());
+};
+const addButton = () =>
+  Array.from(document.body.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes(`${K}.promote.button`),
+  );
 
 describe('formatChange', () => {
   it('signs a whole percent, and has a dash for none', () => {
@@ -174,15 +208,9 @@ describe('DiscoveredTopics', () => {
       json: async () => ({ success: true, topic_id: 'owner01' }),
     });
     const { markPromoted, onTopicPromoted } = render(data());
-    const row = container.querySelector(
-      `[aria-label="${K}.openRow(SSO setup)"]`,
-    ) as HTMLElement;
-    act(() => row.click());
+    await open();
     expect(text()).toContain('Okta login fails');
-    const add = Array.from(document.body.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes(`${K}.promote.button`),
-    ) as HTMLButtonElement;
-    await act(async () => add.click());
+    await act(async () => addButton()!.click());
     expect(service.promoteDiscoveredTopic).toHaveBeenCalledWith(
       't1',
       { agent_id: 'a1' },
@@ -198,17 +226,8 @@ describe('DiscoveredTopics', () => {
       json: async () => ({ success: false, code: 'topic_limit' }),
     });
     render(data());
-    act(() =>
-      (
-        container.querySelector(
-          `[aria-label="${K}.openRow(SSO setup)"]`,
-        ) as HTMLElement
-      ).click(),
-    );
-    const add = Array.from(document.body.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes(`${K}.promote.button`),
-    ) as HTMLButtonElement;
-    await act(async () => add.click());
+    await open();
+    await act(async () => addButton()!.click());
     expect(text()).toContain(`${K}.promote.errors.topic_limit`);
   });
 
@@ -218,35 +237,120 @@ describe('DiscoveredTopics', () => {
       json: async () => ({ success: false, code: 'name_taken' }),
     });
     render(data({ topics: [topic(), topic({ id: 't3', name: 'Billing' })] }));
-    const open = (name: string) =>
-      act(() =>
-        (
-          container.querySelector(
-            `[aria-label="${K}.openRow(${name})"]`,
-          ) as HTMLElement
-        ).click(),
-      );
-    open('SSO setup');
-    const add = Array.from(document.body.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes(`${K}.promote.button`),
-    ) as HTMLButtonElement;
-    await act(async () => add.click());
+    await open();
+    await act(async () => addButton()!.click());
     expect(text()).toContain(`${K}.promote.errors.name_taken`);
-    open('Billing');
+    await open('Billing');
     expect(text()).not.toContain(`${K}.promote.errors.name_taken`);
   });
 
-  it('offers no promotion to someone who cannot edit the agent', () => {
+  it('warns which folder will lose its place before the editor adds the topic', async () => {
+    const read = Promise.withResolvers<ReturnType<typeof folders>>();
+    service.getTopicFolders.mockReturnValue(read.promise);
+    const analytics = {
+      ...DEFAULT_ANALYTICS,
+      topics: [own('Login'), own('Bugs', true)],
+      hidden_folders: ['HIDDEN'],
+    };
+    render(data(), { agent: { ...editor, config: { analytics } } });
+    expect(service.getTopicFolders).not.toHaveBeenCalled();
+    await open();
+    expect(service.getTopicFolders).toHaveBeenCalledWith('a1', 'token');
+    expect(addButton()).toBeUndefined();
+    await act(async () =>
+      read.resolve(folders('billing', 'hidden', 'install', 'other')),
+    );
+    expect(text()).toContain('drafter.topics.pushesOut(install)');
+    expect(text()).not.toContain('agents.form.analytics.notes.single');
+    expect(addButton()?.disabled).toBe(false);
+    expect(service.promoteDiscoveredTopic).not.toHaveBeenCalled();
+  });
+
+  it('allows a hidden name but reserves a cut folder and an overlapping topic', async () => {
+    service.getTopicFolders.mockResolvedValue(
+      folders('SSO Setup', 'a', 'b', 'c', 'api rate limits'),
+    );
+    const analytics = {
+      ...DEFAULT_ANALYTICS,
+      topics: [own('Bugs', true)],
+      hidden_folders: ['sso setup'],
+    };
+    render(
+      data({ topics: [...data().topics, topic({ id: 't3', name: 'BUGS' })] }),
+      {
+        agent: { ...editor, config: { analytics } },
+      },
+    );
+    await open();
+    expect(addButton()?.disabled).toBe(false);
+    for (const name of ['API rate limits', 'BUGS']) {
+      await open(name);
+      expect(text()).toContain(`${K}.promote.errors.name_taken`);
+      expect(addButton()?.disabled).toBe(true);
+    }
+  });
+
+  it('refuses promotion when all slots are already owned', async () => {
+    const analytics = {
+      ...DEFAULT_ANALYTICS,
+      topics: [own('A'), own('B'), own('C')],
+    };
+    render(data(), { agent: { ...editor, config: { analytics } } });
+    await open();
+    expect(text()).toContain(`${K}.promote.errors.topic_limit`);
+    expect(addButton()?.disabled).toBe(true);
+  });
+
+  it.each(['classic', 'workflow'])(
+    'lets a %s save its first topic and explains when sorting begins',
+    async (agent_type) => {
+      const agent = { ...editor, agent_type };
+      render(data(), { agent });
+      await open();
+      expect(service.getTopicFolders).toHaveBeenCalledTimes(
+        agent_type === 'workflow' ? 0 : 1,
+      );
+      expect(addButton()?.disabled).toBe(false);
+      expect(text()).toContain('agents.form.analytics.notes.single');
+      const promoted = data({
+        topics: [topic({ promoted_topic_id: 'owner001' })],
+      });
+      render(promoted, { agent });
+      expect(text()).toContain(`${K}.promote.done`);
+      expect(text()).toContain('agents.form.analytics.notes.single');
+
+      const first = { ...own('SSO setup'), id: 'owner001' };
+      const withTopics = (...topics: ReturnType<typeof own>[]) => ({
+        ...agent,
+        config: { analytics: { ...DEFAULT_ANALYTICS, topics } },
+      });
+      render(promoted, { agent: withTopics(first, own('Bugs', true)) });
+      expect(text()).toContain('agents.form.analytics.notes.single');
+      render(promoted, { agent: withTopics(first, own('Billing')) });
+      expect(text()).not.toContain('agents.form.analytics.notes.single');
+    },
+  );
+
+  it('offers a retry before promotion when the folder check failed', async () => {
+    service.getTopicFolders.mockRejectedValueOnce(new Error('offline'));
+    render(data());
+    await open();
+    expect(text()).toContain('agents.form.analytics.notes.foldersFailed');
+    expect(addButton()).toBeUndefined();
+    const retry = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent === 'retry',
+    );
+    await act(async () => retry!.click());
+    expect(service.getTopicFolders).toHaveBeenCalledTimes(2);
+    expect(addButton()?.disabled).toBe(false);
+  });
+
+  it('offers no promotion or folder details to someone who cannot edit the agent', async () => {
     render(data(), {
       agent: { ...editor, access: 'viewer' } as unknown as Agent,
     });
-    act(() =>
-      (
-        container.querySelector(
-          `[aria-label="${K}.openRow(SSO setup)"]`,
-        ) as HTMLElement
-      ).click(),
-    );
+    await open();
+    expect(service.getTopicFolders).not.toHaveBeenCalled();
     expect(text()).not.toContain(`${K}.promote.button`);
   });
 });

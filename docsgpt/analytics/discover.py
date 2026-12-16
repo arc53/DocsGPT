@@ -38,8 +38,9 @@ from itertools import groupby
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
+from sqlalchemy import Connection
 
-from docsgpt.analytics import discovery, schema
+from docsgpt.analytics import discovery, schema, topics
 from docsgpt.analytics.config import TOPIC_DESCRIPTION_UNITS, TOPIC_NAME_CHARS, AnalyticsConfig
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
@@ -304,7 +305,7 @@ def naming_messages(agent_name: str, taken: Sequence[str], groups: Dict[str, Lis
 
     Args:
         agent_name: The agent's name.
-        taken: Names the agent already has (its own topics and earlier discovered ones).
+        taken: Names of configured topics, unhidden source folders and earlier discoveries.
         groups: Questions per group key.
     """
     from docsgpt.drafter.fencing import clean_text, fence
@@ -395,12 +396,15 @@ def ask_names(owner: str, agent_id: str, messages: List[dict]) -> Optional[Any]:
             return None
 
 
-def _taken_names(conn, agent_id: str, model_name: str) -> List[str]:
+def _taken_names(conn: Connection, agent_id: str, model_name: str) -> List[str]:
+    """Reserve the drafter's names and any already given to this agent's discoveries."""
     from docsgpt.storage.db.repositories.agents import AgentsRepository
 
     agent = AgentsRepository(conn).get_by_id(agent_id)
-    config = AnalyticsConfig.parse(((agent or {}).get("config") or {}).get("analytics"))
-    return [t.name for t in config.topics] + DiscoveredTopicsRepository(conn).names(agent_id, model_name)
+    if agent is None:
+        return []
+    reserved = topics.TopicRules.for_agent(conn, agent).taken_names()
+    return [*reserved.values(), *DiscoveredTopicsRepository(conn).names(agent_id, model_name)]
 
 
 def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> int:
@@ -438,9 +442,10 @@ def name_new(model_name: str, keep_going: Callable[[], bool] = lambda: True) -> 
                 raw = ""
             if raw is None:
                 continue  # no model or nobody to pay: not an attempt
-            names = parse_names(raw, list(keys), taken)
             with db_session() as conn:
                 repo = DiscoveredTopicsRepository(conn)
+                # A source or the agent's topics may have changed while the model was answering.
+                names = parse_names(raw, list(keys), _taken_names(conn, agent_id, model_name)) if raw else {}
                 for key, topic_id in keys.items():
                     if key in names:
                         repo.set_name(topic_id, *names[key])

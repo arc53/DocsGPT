@@ -3662,10 +3662,10 @@
         "promote": {
           "button": "Ajouter aux sujets",
           "description": "Ajoutez-le aux sujets de l'agent : les nouvelles questions qui y correspondent y seront classées, avec ses propres chiffres et lacunes de la doc.",
-          "done": "Ajouté aux sujets de l'agent. Les nouvelles questions qui y correspondent y sont classées désormais.",
+          "done": "Ajouté aux sujets de l'agent.",
           "errors": {
             "failed": "Impossible d'ajouter le sujet. Réessayez.",
-            "name_taken": "L'agent a déjà un sujet portant ce nom.",
+            "name_taken": "Un sujet ou un dossier source porte déjà ce nom.",
             "stale_write": "Quelqu'un d'autre a modifié l'agent entre-temps. Rechargez la page et réessayez.",
             "topic_limit": "L'agent a déjà autant de sujets qu'il peut en avoir. Supprimez-en un d'abord dans les réglages d'Insights."
           }

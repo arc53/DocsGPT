@@ -18,9 +18,11 @@ from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.quotas.payer import current_run_billing
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+from docsgpt.storage.db.repositories.folders import FolderItemsRepository
 from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from tests.analytics.test_sweep import ANSWERS, TOPICS, _agent, _conversation, _message
+from tests.analytics.test_topic_sources import _folder, _source
 from tests.quotas.test_pause_states import _deactivate, _policy, _set_role, _team, _team_agent
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("requires_pgvector")]
@@ -211,6 +213,48 @@ class TestRun:
 
 
 class TestNaming:
+    def test_naming_reserves_configured_topics_and_unhidden_folders_even_after_limits_drop(
+        self, db: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The drafter and automatic naming reserve both kinds and every unhidden folder."""
+        from docsgpt.drafter.topics_recipe import TopicsWorkspace
+
+        monkeypatch.setattr(settings, "ANALYTICS_MAX_OVERLAPPING_TOPICS", 0)
+        direct = _source(db, "Docs", "owner", {
+            "billing": {"invoices.md": {"token_count": 60}}, "help": {"contact.md": {"token_count": 50}},
+        })
+        folder = _folder(db, "More docs", "owner")
+        filed = _source(db, "More", "owner", {"login": {"sso.md": {"token_count": 10}}})
+        FolderItemsRepository(db).file("owner", "source", filed, folder)
+        agent = AgentsRepository(db).create(
+            "owner", "Bot", "published", source_id=direct, knowledge_folder_ids=[folder],
+            config={"analytics": {"topics": [*TOPICS, {"id": "overlap1", "name": "Urgent", "overlap": True}],
+                                  "hidden_folders": ["HELP"]}},
+        )
+        aid = str(agent["id"])
+        taken = discover._taken_names(db, aid, "fake-model")
+        assert set(taken) == {"install", "auth", "Urgent", "billing", "login"}
+        assert set(TopicsWorkspace.for_agent(db, agent).taken_names().values()) == set(taken)
+
+    def test_naming_rechecks_folders_added_while_the_model_was_answering(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A newly attached source reserves its names before the answer is saved."""
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, [f"invoice {i}" for i in range(6)])
+        _label(db)
+        source = _source(db, "Docs", "owner", {"billing": {"invoices.md": {"token_count": 60}}})
+
+        def answer(owner: str, agent_id: str, messages: list[dict]) -> str:
+            """Attach the source between reading the prompt and saving its answer."""
+            AgentsRepository(db).update(agent_id, owner, {"source_id": source})
+            return '{"topics": [{"key": "g1", "name": "Billing"}]}'
+
+        monkeypatch.setattr(discover, "ask_names", answer)
+        assert discover.run()["named"] == 0
+        assert discover._taken_names(db, aid, "fake-model") == ["billing"]
+        assert db.execute(text("SELECT name, name_attempts FROM discovered_topics")).one() == (None, 1)
+
     def test_deferred_naming_waits_for_ten_live_conversations_again(
         self, db: Connection, embedder: FakeEmbedder, names: list, monkeypatch: pytest.MonkeyPatch
     ) -> None:

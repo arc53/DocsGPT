@@ -1,13 +1,11 @@
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { StatusTag } from '@/components/ui/status-mark';
-import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardTitle } from '@/components/ui/card';
 import {
   DescriptionItem,
@@ -41,10 +39,8 @@ import {
 import { revealElement } from '../logsLinks';
 import type { DiscoveredTopic } from '../types';
 import { formatShare, TOPIC_STATUS_LEVEL } from './format';
+import TopicPromotion, { type PromoteError } from './TopicPromotion';
 import type { useDiscoveredTopics } from './useDiscoveredTopics';
-
-/** Why a promotion was refused, by the server's code. */
-type PromoteError = 'topic_limit' | 'name_taken' | 'stale_write' | 'failed';
 
 /** A change against the weeks before as a signed whole percent, or "—". */
 export function formatChange(change: number | null): string {
@@ -88,7 +84,6 @@ export default function DiscoveredTopics({
     topicId: string;
     code: PromoteError;
   } | null>(null);
-  const canEdit = Boolean(agent) && canAgent(agent, 'edit');
   const { status, data } = topics;
 
   useEffect(() => {
@@ -385,41 +380,16 @@ export default function DiscoveredTopics({
                   </Card>
                 </div>
               )}
-              {canEdit && (
-                <div className="flex flex-col gap-3">
-                  {open.promoted_topic_id ? (
-                    <Alert variant="success">
-                      <AlertDescription>
-                        {t(k('promote.done'))}
-                      </AlertDescription>
-                    </Alert>
-                  ) : (
-                    <>
-                      <p className="text-muted-foreground text-sm">
-                        {t(k('promote.description'))}
-                      </p>
-                      <div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          place="row"
-                          disabled={promoting === open.id || !open.name}
-                          onClick={() => promote(open)}
-                        >
-                          <Plus />
-                          {t(k('promote.button'))}
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                  {error?.topicId === open.id && (
-                    <Alert variant="destructive">
-                      <AlertDescription>
-                        {t(k(`promote.errors.${error.code}`))}
-                      </AlertDescription>
-                    </Alert>
-                  )}
-                </div>
+              {agent && canAgent(agent, 'edit') && (
+                <TopicPromotion
+                  key={open.id}
+                  agentId={agentId}
+                  agent={agent}
+                  topic={open}
+                  pending={promoting === open.id}
+                  error={error?.topicId === open.id ? error.code : undefined}
+                  onPromote={() => promote(open)}
+                />
               )}
             </PanelBody>
           </>
