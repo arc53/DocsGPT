@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import json
 import zlib
+from collections.abc import Callable
 from unittest.mock import Mock
 
 import numpy as np
@@ -432,6 +433,48 @@ class TestNaming:
 
 
 class TestHistory:
+    def test_history_reaches_matches_after_full_pages_of_unrelated_questions(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unmatched rows stay unassigned, and tied timestamps can span a page boundary."""
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MAX_QUESTIONS", 5)
+        monkeypatch.setattr(discover, "HISTORY_PAGE", 2)
+        # Scale the former 20,000-row cutoff with the page size so the old loop fails this test.
+        monkeypatch.setattr(discover, "HISTORY_MAX", 20, raising=False)
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, ["install"] * 5 + ["invoice"] * 20 + ["install"] * 3)
+        _label(db)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        model = discover.load_model()
+        assert discover.embed_new(model, now) == 28
+        db.execute(text(
+            "UPDATE discovered_questions SET occurred_at = now() - interval '35 days' WHERE message_id IN "
+            "(SELECT message_id FROM discovered_questions ORDER BY occurred_at LIMIT 3)"
+        ))
+
+        discover.regroup_agent(model, aid, now)
+
+        assert db.execute(text("SELECT COUNT(*) FROM discovered_questions WHERE topic_id IS NOT NULL")).scalar() == 8
+        (topic,) = _topics(db, aid)
+        assert topic["first_seen"] < now - datetime.timedelta(days=34)
+
+    def test_a_lost_lock_stops_the_history_scan_between_pages(
+        self, db: Connection, embedder: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A long history scan checks the run lock before reading another page."""
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MAX_QUESTIONS", 5)
+        monkeypatch.setattr(discover, "HISTORY_PAGE", 1)
+        aid = str(_agent(db)["id"])
+        _ask(db, aid, ["install"] * 7)
+        _label(db)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        model = discover.load_model()
+        assert discover.embed_new(model, now) == 7
+        keep_going = Mock(side_effect=[True, True, False])  # agent, first page, second page
+
+        assert discover.regroup(model, now, keep_going) == 1
+        assert db.execute(text("SELECT COUNT(*) FROM discovered_questions WHERE topic_id IS NULL")).scalar() == 1
+
     def test_a_first_grouping_sorts_older_questions_and_dates_topics_by_their_first(self, db, embedder, names):
         """Rolled out on an agent with weeks of traffic: older questions join the topics found, which are not new."""
         agent = _agent(db, topics=TOPICS)
@@ -717,10 +760,13 @@ class TestEdges:
         _label(db)
         real = discover.regroup_agent
 
-        def flaky(model, agent_id, now):
+        def flaky(
+            model: discover.Model, agent_id: str, now: datetime.datetime, keep_going: Callable[[], bool]
+        ) -> dict | None:
+            """Fail the first agent and let the next one group normally."""
             if agent_id == str(first["id"]):
                 raise RuntimeError("boom")
-            return real(model, agent_id, now)
+            return real(model, agent_id, now, keep_going)
 
         monkeypatch.setattr(discover, "regroup_agent", flaky)
         assert discover.run()["grouped"] == 1

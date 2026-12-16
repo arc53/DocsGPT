@@ -58,9 +58,8 @@ NAME_ATTEMPTS = 3
 NAME_TOPICS_PER_CALL = 8
 NAME_EXAMPLES = 12
 NAME_EXAMPLE_CHARS = 200
-#: Older unsorted questions a grouping puts in topics: per page, and at most per grouping.
+#: Unassigned questions a grouping reads at a time after it has found its topics.
 HISTORY_PAGE = 2000
-HISTORY_MAX = 20000
 #: The token usage source of the naming calls.
 TOKEN_USAGE_SOURCE = "insights_topics"
 
@@ -206,8 +205,16 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
     return done
 
 
-def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Optional[dict]:
+def regroup_agent(
+    model: Model, agent_id: str, now: datetime.datetime, keep_going: Callable[[], bool] = lambda: True
+) -> Optional[dict]:
     """Step 2 for one agent; see the module docstring.
+
+    Args:
+        model: Embedding model used for this grouping.
+        agent_id: Agent whose questions to group.
+        now: End of the grouping and history windows.
+        keep_going: Refresh the run lock before each page of unassigned questions.
 
     Returns:
         ``{"topics", "new", "questions"}``, or None when the agent has too few conversations to group or another
@@ -248,18 +255,15 @@ def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Option
         repo.save_grouping(agent_id, model.name, payload, now, len(rows))
         stored = repo.centroids([agent_id], model.name).get(agent_id, {})
         repo.set_topics(_assignments([r["message_id"] for r in rows], centred, stored))
-    # Questions the trends read that are still in no topic (older than the grouping's window, past its sample cap,
-    # or embedded before there was a topic for them) join the closest topic now, a page at a time, up to
-    # HISTORY_MAX; then each topic is dated by its first question. A page's questions that join a topic leave the
-    # unsorted set, so the next page starts after the ones left unsorted.
+    # A question outside the grouping window or sample can still count towards a topic's trend.
+    # Page past the last question read even if nothing matched. A fixed cap here can leave older
+    # matches behind the same unassigned questions every week.
     history_since = now - datetime.timedelta(days=history_days())
-    left = 0
-    for _ in range(HISTORY_MAX // HISTORY_PAGE):
-        if not stored:
-            break
+    before = None
+    while stored and keep_going():
         with db_readonly() as conn:
             older = DiscoveredTopicsRepository(conn).questions(
-                agent_id, model.name, history_since, HISTORY_PAGE, unassigned=True, offset=left)
+                agent_id, model.name, history_since, HISTORY_PAGE, unassigned=True, before=before)
         if not older:
             break
         vectors = discovery.centre(np.asarray([r["embedding"] for r in older], dtype=np.float32), model.mean)
@@ -267,9 +271,9 @@ def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Option
         if found:
             with db_session() as conn:
                 DiscoveredTopicsRepository(conn).set_topics(found)
-        left += len(older) - len(found)
         if len(older) < HISTORY_PAGE:
             break
+        before = (older[-1]["occurred_at"], older[-1]["message_id"])
     with db_session() as conn:
         DiscoveredTopicsRepository(conn).settle_first_seen(agent_id, model.name)
     return {"topics": len(groups), "new": sum(k is None for k in kept), "questions": len(rows)}
@@ -289,7 +293,7 @@ def regroup(model: Model, now: datetime.datetime, keep_going: Callable[[], bool]
         if not keep_going():
             break
         try:
-            if regroup_agent(model, agent_id, now) is not None:
+            if regroup_agent(model, agent_id, now, keep_going) is not None:
                 grouped += 1
         except Exception:  # noqa: BLE001 - one agent's failure must not stop the others
             logger.exception("Topic discovery could not group agent %s", agent_id)

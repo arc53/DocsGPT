@@ -240,31 +240,39 @@ class DiscoveredTopicsRepository:
 
     def questions(self, agent_id: str, model: str, since: datetime.datetime,
                   limit: Optional[int] = None, *, until: Optional[datetime.datetime] = None,
-                  unassigned: bool = False, offset: int = 0) -> List[dict]:
+                  unassigned: bool = False, before: Optional[tuple[datetime.datetime, str]] = None) -> List[dict]:
         """The agent's embedded questions under ``model`` in ``[since, until)``, newest first.
 
         Args:
+            agent_id: Agent whose questions to read.
+            model: Model that embedded them.
+            since: Inclusive start time.
+            limit: Maximum page size.
+            until: Exclusive end time.
             unassigned: Only those in no topic.
-            offset: Rows to skip, in that order.
+            before: Last page's final (time, message ID), excluded from this page.
 
         Returns:
-            ``message_id``, ``conversation_id``, ``embedding`` (a list of floats), ``topic_id``.
+            ``message_id``, ``conversation_id``, ``embedding`` (a list of floats), ``topic_id``, ``occurred_at``.
         """
         extra = (" AND occurred_at < :until" if until is not None else "") + (
             " AND topic_id IS NULL" if unassigned else "")
+        params = {"a": agent_id, "model": model, "since": since, "until": until, "limit": int(limit) if limit else None}
+        if before is not None:
+            extra += " AND (occurred_at, d.message_id) < (:before, CAST(:before_id AS uuid))"
+            params["before"], params["before_id"] = before
         result = self._conn.execute(
             text(
                 f"""
                 SELECT CAST(message_id AS text) AS message_id, CAST(d.conversation_id AS text) AS conversation_id,
-                       CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id
+                       CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id, occurred_at
                 FROM {_CURRENT_QUESTIONS}
                 WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since{extra}
-                ORDER BY occurred_at DESC, message_id
-                LIMIT :limit OFFSET :offset
+                ORDER BY occurred_at DESC, d.message_id DESC
+                LIMIT :limit
                 """
             ),
-            {"a": agent_id, "model": model, "since": since, "until": until,
-             "limit": int(limit) if limit else None, "offset": int(offset)},
+            params,
         )
         return [dict(row._mapping) for row in result.fetchall()]
 
