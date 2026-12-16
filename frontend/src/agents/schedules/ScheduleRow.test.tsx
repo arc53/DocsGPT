@@ -97,24 +97,45 @@ describe('ScheduleRow', () => {
     expect(container.querySelector('svg.lucide-repeat')).not.toBeNull();
   });
 
-  it('offers Resume while paused and flags a failure streak', async () => {
-    await render({ ...base, status: 'paused', consecutive_failure_count: 2 });
+  it('shows one failure tag for an automatic pause and keeps Run now', async () => {
+    await render({
+      ...base,
+      status: 'paused',
+      autopaused: true,
+      consecutive_failure_count: 2,
+    });
     expect(
-      buttons().some((b) => b.textContent?.includes('agents.schedules.resume')),
+      buttons().some((b) => b.textContent?.includes('agents.schedules.runNow')),
     ).toBe(true);
-    const streak = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-slot="badge"]'),
-    ).find((b) => b.textContent?.includes('agents.schedules.failureStreak'))!;
-    expect(streak.dataset.variant).toBe('destructive');
-    expect(streak.textContent).toContain(':2');
+    const tags = container.querySelectorAll<HTMLElement>('[data-status-level]');
+    expect(tags).toHaveLength(1);
+    expect(tags[0].dataset.statusLevel).toBe('danger');
+    expect(tags[0].textContent).toContain(
+      'agents.schedules.status.autoPaused:2',
+    );
+  });
+
+  it('shows an active streak but suppresses stale failures on a manual pause', async () => {
+    await render({ ...base, consecutive_failure_count: 2 });
+    expect(container.querySelectorAll('[data-status-level]')).toHaveLength(2);
+    await render({ ...base, status: 'paused', consecutive_failure_count: 2 });
+    expect(container.querySelectorAll('[data-status-level]')).toHaveLength(1);
+    expect(
+      container.querySelector('[data-status-level="neutral"]'),
+    ).not.toBeNull();
   });
 
   it('toggles its runs with a chevron and shows them flush in the card', async () => {
     await render(base, true);
     const toggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="agents.schedules.hideRuns"]',
+      'button[aria-label$="agents.schedules.hideRuns"]',
     )!;
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain(base.name);
+    expect(toggle.querySelector('svg.lucide-chevron-down')).not.toBeNull();
+    expect(
+      container.querySelectorAll('button[aria-expanded]:not([aria-haspopup])'),
+    ).toHaveLength(1);
     expect(container.querySelector('[data-testid="runlog"]')).not.toBeNull();
     await act(async () => toggle.click());
     expect(handlers.onToggleRuns).toHaveBeenCalledWith('s1');
@@ -133,7 +154,9 @@ describe('ScheduleRow', () => {
     ).toBe(false);
     // One-time tasks open their run log too, so a finished task shows its result.
     expect(
-      container.querySelector('button[aria-label="agents.schedules.showRuns"]'),
+      container.querySelector(
+        'button[aria-label$="agents.schedules.showRuns"]',
+      ),
     ).not.toBeNull();
   });
 

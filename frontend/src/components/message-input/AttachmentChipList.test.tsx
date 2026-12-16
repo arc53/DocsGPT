@@ -64,7 +64,8 @@ describe('AttachmentChipList failed chip', () => {
     await render([att()]);
 
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector('.text-destructive')).toBeNull();
+    expect(container.querySelector('[data-level=danger]')).toBeTruthy();
+    expect(container.querySelector('p.text-destructive')).toBeNull();
   });
 
   it('shows the reason in a tooltip when the chip is hovered', async () => {

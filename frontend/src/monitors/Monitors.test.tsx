@@ -23,7 +23,12 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 
 import Monitors from './Monitors';
 import reducer from './monitorsSlice';
-import { sampleMonitor } from './testing';
+import {
+  chooseSecret,
+  modalAction,
+  openMonitorMenu,
+  sampleMonitor,
+} from './testing';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -80,11 +85,6 @@ describe('Monitors page', () => {
     has_secret: true,
     ...overrides,
   });
-  const buttons = (label: string) =>
-    Array.from(container.querySelectorAll('button')).filter(
-      (b) => b.textContent === label,
-    );
-
   it("reveals a live signed link's secret, as the chat card does", async () => {
     service.revealSecret.mockResolvedValue({ state: 'ok', secret: 's3cret' });
     service.list.mockResolvedValue([
@@ -96,10 +96,13 @@ describe('Monitors page', () => {
       }),
     ]);
     await render();
-    const reveal = buttons('monitors.linkCard.revealSecret');
-    // The table and the narrow-screen list each carry the row.
-    expect(reveal).toHaveLength(2);
-    await act(async () => reveal[0].click());
+    expect(
+      container.querySelectorAll('button[aria-label="monitors.menu"]'),
+    ).toHaveLength(2);
+    expect(container.querySelector('tbody a')?.getAttribute('href')).toBe(
+      '/c/c-1',
+    );
+    await chooseSecret(container, 'revealSecret');
     expect(service.revealSecret).toHaveBeenCalledWith('hook', 'tok');
     expect(
       container.querySelector('[data-testid="monitor-link-secret"]')
@@ -110,7 +113,7 @@ describe('Monitors page', () => {
       container.querySelector('[data-testid="monitor-secret-note"]')
         ?.textContent,
     ).toBe('monitors.linkCard.secretNoteSettings');
-    await act(async () => buttons('monitors.linkCard.hideSecret')[0].click());
+    await chooseSecret(container, 'hideSecret');
     expect(container.textContent).not.toContain('s3cret');
   });
 
@@ -130,14 +133,31 @@ describe('Monitors page', () => {
       }),
     ]);
     await render();
-    expect(buttons('monitors.linkCard.setSecret')).toHaveLength(4);
+    const first = await openMonitorMenu(container);
+    expect(first.map((item) => item.textContent)).toEqual([
+      'monitors.openConversation',
+      'monitors.linkCard.setSecret',
+      'monitors.pause',
+      'monitors.cancel',
+    ]);
+    await act(async () => {
+      first[1].click();
+    });
+    await modalAction('cancelSecret');
     // Only the one still waiting says calls are refused.
     expect(
       container.textContent?.split('monitors.linkCard.senderSecretNote').length,
     ).toBe(3);
     // Nothing to reveal or show until the secret is set: only the Slack link offers them.
-    expect(buttons('monitors.linkCard.revealSecret')).toHaveLength(2);
-    expect(buttons('monitors.linkCard.exposeSecret')).toHaveLength(2);
+    const second = await openMonitorMenu(container, 1);
+    expect(second.map((item) => item.textContent)).toEqual([
+      'monitors.openConversation',
+      'monitors.linkCard.setSecret',
+      'monitors.linkCard.revealSecret',
+      'monitors.linkCard.exposeSecret',
+      'monitors.pause',
+      'monitors.cancel',
+    ]);
   });
 
   it('stacks the set-secret field full width on a narrow screen', async () => {
@@ -150,13 +170,15 @@ describe('Monitors page', () => {
       }),
     ]);
     await render();
-    await act(async () => buttons('monitors.linkCard.setSecret')[0].click());
-    const input = container.querySelector(
-      'input[type="password"]',
-    ) as HTMLInputElement;
+    await chooseSecret(container, 'setSecret', 1);
+    const input = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[type="password"]',
+    )!;
     expect(input.className).toContain('w-full');
-    expect(input.closest('form')?.className).toContain('flex-col');
-    expect(input.closest('form')?.className).toContain('sm:flex-row');
+    expect(input.closest('form')?.id).toBeTruthy();
+    await modalAction('cancelSecret');
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(service.setSecret).not.toHaveBeenCalled();
   });
 
   it('shows a secret to the assistant only after the owner confirms the warning', async () => {
@@ -170,22 +192,25 @@ describe('Monitors page', () => {
       }),
     ]);
     await render();
-    await act(async () => buttons('monitors.linkCard.exposeSecret')[0].click());
+    await chooseSecret(container, 'exposeSecret');
+    expect(document.body.textContent).toContain(
+      'monitors.linkCard.exposeTitle',
+    );
+    expect(document.body.textContent).toContain(
+      'monitors.linkCard.exposeDescription',
+    );
     expect(service.setExposure).not.toHaveBeenCalled();
     expect(
-      container.querySelector('[data-testid="monitor-expose-confirm"]')
-        ?.textContent,
+      document.querySelector(
+        '[data-testid="monitor-expose-confirm"][data-level="warning"]',
+      )?.textContent,
     ).toContain('monitors.linkCard.exposeWarning');
-    await act(async () =>
-      buttons('monitors.linkCard.exposeConfirm')[0].click(),
-    );
+    await modalAction('exposeConfirm');
     expect(service.setExposure).toHaveBeenCalledWith('hook', true, 'tok');
     expect(
       container.querySelector('[data-testid="monitor-secret-exposed"]'),
     ).not.toBeNull();
-    await act(async () =>
-      buttons('monitors.linkCard.unexposeSecret')[0].click(),
-    );
+    await chooseSecret(container, 'unexposeSecret', 1);
     expect(service.setExposure).toHaveBeenLastCalledWith('hook', false, 'tok');
   });
 
@@ -210,7 +235,20 @@ describe('Monitors page', () => {
       sampleMonitor(),
     ]);
     await render();
-    expect(buttons('monitors.linkCard.revealSecret')).toHaveLength(0);
+    expect(
+      container.querySelectorAll('[data-testid="monitor-secret-exposed"]'),
+    ).toHaveLength(0);
+    for (const index of [0, 1, 2, 3]) {
+      const items = await openMonitorMenu(container, index);
+      expect(items.map((item) => item.textContent)).not.toContain(
+        'monitors.linkCard.revealSecret',
+      );
+      await act(async () => {
+        items[0].dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
+        );
+      });
+    }
   });
 
   it('lists what is watched, how often, wakes left, live ones first', async () => {
@@ -247,6 +285,42 @@ describe('Monitors page', () => {
     expect(text).toContain('https://shop.example.com');
     expect(text).toContain('1 / 1');
     expect(text).toContain('monitors.pausedBecause');
+  });
+
+  it('uses the same localized pause level on table and phone, including unknown pauses', async () => {
+    service.list.mockResolvedValue(
+      ['user', 'budget', 'errors', null].map((paused_kind, i) =>
+        sampleMonitor({
+          monitor_id: String(i),
+          status: 'paused',
+          paused_kind,
+          paused_reason: 'legacy',
+        }),
+      ),
+    );
+    await render();
+    for (const selector of ['tbody tr', 'li']) {
+      const rows = Array.from(container.querySelectorAll(selector));
+      expect(
+        rows.map((row) =>
+          row
+            .querySelector('[data-status-level]')
+            ?.getAttribute('data-status-level'),
+        ),
+      ).toEqual(['neutral', 'warning', 'danger', 'danger']);
+      expect(
+        rows.map(
+          (row) =>
+            row.querySelector('[data-testid="monitor-status-line"]')
+              ?.textContent,
+        ),
+      ).toEqual([
+        'monitors.paused.user',
+        'monitors.paused.budget',
+        'monitors.paused.errors',
+        'monitors.pausedBecause',
+      ]);
+    }
   });
 
   it('says why a monitor ended, and shows a problem only when there is one', async () => {
@@ -311,6 +385,37 @@ describe('Monitors page', () => {
     );
     await act(async () => retry?.click());
     expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns keyboard focus to the signed webhook menu after cancellation', async () => {
+    const monitor = sampleMonitor({
+      source_type: 'webhook',
+      links: [webhookLink()],
+    });
+    service.list.mockResolvedValue([monitor]);
+    service.act.mockResolvedValue({
+      ...monitor,
+      status: 'cancelled',
+      links: [],
+    });
+    await render();
+    const menu = await openMonitorMenu(container);
+    await act(async () =>
+      menu.find((item) => item.textContent === 'monitors.cancel')!.click(),
+    );
+    const submit = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((b) => b.textContent === 'monitors.cancel')!;
+    vi.useFakeTimers();
+    try {
+      await act(async () => submit.click());
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(document.activeElement).toBe(
+        container.querySelector('tbody button[aria-label="monitors.menu"]'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Cancel stops the monitor; the row stays, so it is not a delete glyph.

@@ -131,6 +131,9 @@ describe('WorkflowPreview execution sections', () => {
       '[data-slot="card"][data-variant="subtle"]',
     )!;
     expect(step.dataset.padding).toBe('sm');
+    expect(
+      step.querySelector('[data-level=success]')?.getAttribute('aria-label'),
+    ).toBe('actions.done');
     const well = step.querySelector<HTMLElement>(
       '[data-slot="card"][data-variant="filled"]',
     )!;
@@ -142,6 +145,31 @@ describe('WorkflowPreview execution sections', () => {
         'div.bg-muted:not([data-slot="card"]), span.bg-muted',
       ),
     ).toBeNull();
+  });
+
+  it('announces a failed step error as a plain line', async () => {
+    await act(async () => {
+      root.render(
+        <ExecutionDetails
+          steps={[
+            {
+              nodeId: 'n1',
+              nodeType: 'agent',
+              nodeTitle: 'Summarise',
+              status: 'failed',
+              error: 'The email tool timed out after 30 s.',
+            },
+          ]}
+          nodes={nodes}
+          isOpen
+          onToggle={() => undefined}
+        />,
+      );
+    });
+    const line = container.querySelector('p[role="status"]');
+    expect(line?.textContent).toContain('The email tool timed out after 30 s.');
+    expect(line?.classList.contains('text-sm')).toBe(true);
+    expect(line?.classList.contains('text-foreground')).toBe(true);
   });
 
   it('shows state changes as mono neutral badges, without query', async () => {

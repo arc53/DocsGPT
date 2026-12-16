@@ -173,15 +173,22 @@ const GraphView: React.FC<GraphViewProps> = ({
   useEffect(() => {
     const element = containerRef.current;
     if (!element) return;
+    const host = element.parentElement;
     const measure = () => {
+      // Redraw the force graph once at the final width on release.
+      if (host?.hasAttribute('data-resizing-panel')) return;
       // A hidden tab measures 0: keep the last size so the canvas survives.
       if (element.clientWidth === 0) return;
       setSize({ width: element.clientWidth, height: element.clientHeight });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    host?.addEventListener('panelresizeend', measure);
     measure();
-    return () => observer.disconnect();
+    return () => {
+      host?.removeEventListener('panelresizeend', measure);
+      observer.disconnect();
+    };
   }, [status, data.nodes.length]);
 
   const hasCanvas = size.width > 0;
@@ -633,7 +640,7 @@ const GraphView: React.FC<GraphViewProps> = ({
         </div>
         <SidePanel
           variant="docked"
-          expandable="graph-node"
+          surface="graph-node"
           open={!!panel && active}
           onOpenChange={(open) => {
             if (!open) onSelect(null);

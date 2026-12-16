@@ -154,10 +154,41 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
 
   const downloadPng = (): void => {
     const canvas = containerRef.current?.querySelector('canvas');
-    if (!canvas) return;
+    if (!canvas || !chart || !canvas.width || !canvas.height) return;
     try {
+      // Keep the original theme colours and include only the series shown.
+      const legend = visibleDatasets.filter(({ hidden }) => !hidden);
+      const scale = canvas.width / (canvas.clientWidth || canvas.width);
+      const padding = Math.round(12 * scale);
+      const rowHeight = Math.round(21 * scale);
+      const swatchSize = Math.round(9 * scale);
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = canvas.width;
+      exportCanvas.height =
+        canvas.height +
+        (legend.length ? padding + legend.length * rowHeight : 0);
+      const context = exportCanvas.getContext('2d');
+      if (!context) return;
+      context.fillStyle = readCssVar('--card', '#ffffff');
+      context.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      context.drawImage(canvas, 0, 0);
+      context.font = `${Math.round(12 * scale)}px sans-serif`;
+      context.textBaseline = 'middle';
+      legend.forEach(({ label, backgroundColor }, index) => {
+        const y = canvas.height + padding + (index + 0.5) * rowHeight;
+        context.fillStyle = backgroundColor;
+        context.fillRect(padding, y - swatchSize / 2, swatchSize, swatchSize);
+        context.fillStyle = foreground;
+        context.fillText(
+          label ?? '',
+          padding * 2 + swatchSize,
+          y,
+          Math.max(1, canvas.width - padding * 3 - swatchSize),
+        );
+      });
+
       const link = document.createElement('a');
-      link.href = canvas.toDataURL('image/png');
+      link.href = exportCanvas.toDataURL('image/png');
       link.download = 'chart.png';
       document.body.appendChild(link);
       link.click();
@@ -176,7 +207,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
           <Button
             type="button"
             variant="ghost-muted"
-            size="xs"
+            place="row"
             onClick={downloadPng}
           >
             <Download aria-hidden="true" />
@@ -195,7 +226,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
                     key={seriesId}
                     type="button"
                     variant="ghost-muted"
-                    size="xs"
+                    place="row"
                     aria-pressed={!hiddenSeries.has(index)}
                     onClick={() => toggleSeries(index)}
                     className="h-auto min-h-7 max-w-full min-w-0 whitespace-normal"

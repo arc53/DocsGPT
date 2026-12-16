@@ -264,17 +264,10 @@ export function categoryTone(category: string): Tone {
   return CATEGORY_TONES[category] ?? 'neutral';
 }
 
-// Outcome values the two side journals actually write.
-//
-// guardrail_events.outcome is "triggered" / "not_evaluated"
-// (guardrails/runtime.py) and its .action carries flag/block; the device feed
-// writes decision="dispatched" (agents/tools/remote_device.py). An earlier
-// map here guessed at blocked/denied/allowed, none of which are ever
-// produced, so every outcome rendered neutral grey -- including a guardrail
-// that fired, which is the one signal the merged feed exists to surface.
+// Successful dispatches and guardrail triggers are event categories.
+// Activity renders Not evaluated separately as a failure status.
 const OUTCOME_TONES: Record<string, Tone> = {
   triggered: 'destructive',
-  not_evaluated: 'neutral',
   dispatched: 'success',
 };
 

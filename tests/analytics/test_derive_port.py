@@ -7,7 +7,7 @@ import pytest
 
 from docsgpt.analytics import calibration
 from docsgpt.analytics import derive as D
-from docsgpt.decisions.models import V01, V02, version
+from docsgpt.decisions.models import V01, V02, V03, version
 
 GOLDEN = json.loads(
     (Path(__file__).resolve().parent.parent / "fixtures" / "analytics_schema.json").read_text(encoding="utf-8")
@@ -85,9 +85,14 @@ class TestDerivePort:
 @pytest.mark.unit
 class TestCalibration:
     def test_the_shipped_model_gets_its_own_constants(self):
+        assert calibration.constants(version(V03)) is calibration.ECE_V03
         assert calibration.constants(version(V02)) is calibration.ECE_V02
         assert calibration.constants(version(V01)) is calibration.ECE_V01
         assert calibration.ece("goal_met", version(V02)) == 0.067
+
+    def test_v03_has_every_label_and_only_measured_values(self):
+        assert set(calibration.ECE_V03) == set(calibration.ECE_V02)
+        assert calibration.ece("goal_met", version(V03)) == 0.049 and calibration.ece("tag:x", version(V03)) == 0.026
 
     def test_the_issue_table_is_v01s(self):
         assert calibration.ECE_V01 == {

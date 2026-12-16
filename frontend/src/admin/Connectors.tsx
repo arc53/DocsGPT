@@ -1,4 +1,5 @@
-import { ExternalLink } from 'lucide-react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { BookOpen, ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
@@ -120,9 +121,10 @@ function SettingsList({
           key={setting.name}
           label={<code className="font-mono">{setting.name}</code>}
         >
-          <Badge variant={setting.set ? 'success' : 'warning'}>
-            {setting.set ? 'Set' : 'Missing'}
-          </Badge>
+          <StatusTag
+            level={setting.set ? 'success' : 'warning'}
+            label={setting.set ? 'Set' : 'Missing'}
+          />
         </DescriptionItem>
       ))}
     </DescriptionList>
@@ -159,13 +161,7 @@ function SetupGuide({
           : 'Register DocsGPT as an OAuth app with the provider, then set these server settings and restart the API and the worker.'
       }
       footer={
-        <Button
-          ref={focusDone}
-          autoFocus
-          size="lg"
-          shape="pill"
-          onClick={onClose}
-        >
+        <Button place="footer" ref={focusDone} autoFocus onClick={onClose}>
           Done
         </Button>
       }
@@ -324,14 +320,15 @@ export default function Connectors() {
   const statusBadge = (connector: AdminConnector) => (
     <span className="inline-flex flex-wrap gap-1">
       {connector.configured && blocked ? (
-        <Badge variant="destructive">Blocked</Badge>
+        <StatusTag level="danger" label="Blocked" />
       ) : (
         <>
-          <Badge variant={connector.configured ? 'success' : 'warning'}>
-            {connector.configured ? 'Ready' : 'Needs setup'}
-          </Badge>
+          <StatusTag
+            level={connector.configured ? 'success' : 'warning'}
+            label={connector.configured ? 'Ready' : 'Needs setup'}
+          />
           {connector.configured && tokensOnly(connector) && (
-            <Badge variant="neutral">Tokens only</Badge>
+            <StatusTag level="neutral" label="Tokens only" />
           )}
         </>
       )}
@@ -523,11 +520,12 @@ export default function Connectors() {
                   <TableCell align="right">
                     {hasSetupGuide(connector) && (
                       <Button
+                        place="row"
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => setGuide(connector)}
                       >
+                        <BookOpen />
                         Setup guide
                       </Button>
                     )}
@@ -627,12 +625,13 @@ export default function Connectors() {
             )}
             {hasSetupGuide(detail) && (
               <Button
+                place="row"
                 type="button"
                 variant="outline"
-                size="sm"
                 className="w-fit"
                 onClick={() => setGuide(detail)}
               >
+                <BookOpen />
                 Setup guide
               </Button>
             )}

@@ -395,7 +395,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
     expect(onLeaveTo).toHaveBeenCalledWith('/settings/connectors');
   });
 
-  it("shows a device's Online or Offline, as the other tool pickers do", async () => {
+  it("omits a device's Online tag, as the other tool pickers do", async () => {
     devices.list.mockResolvedValue({
       devices: [{ id: 'dev-1', last_seen_at: new Date().toISOString() }],
     });
@@ -408,7 +408,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
     await render(makeNode(), { tools: [...TOOLS, device] });
     await open(toolsTrigger());
     expect(devices.list).toHaveBeenCalledWith('tok');
-    expect(row('Laptop').textContent).toContain('settings.devices.online');
+    expect(row('Laptop').textContent).not.toContain('settings.devices.online');
   });
 
   it('saves the picked tools as ids, as before', async () => {

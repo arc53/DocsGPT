@@ -75,7 +75,7 @@ vi.mock('../../utils/browserUtils', async (importOriginal) => ({
 
 import { PayerApiError } from '../../api/services/payerService';
 import type { Team } from '../teamsSlice';
-import SettingsTab from './SettingsTab';
+import TeamHeaderActions from './TeamHeaderActions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -127,17 +127,29 @@ describe('SettingsTab: Export chats', () => {
     act(() => {
       root.render(
         <MemoryRouter>
-          <SettingsTab team={TEAM} role={role} />
+          <TeamHeaderActions
+            team={{ ...TEAM, is_owner: role === 'owner' }}
+            role={role}
+          />
         </MemoryRouter>,
+      );
+    });
+    await flush();
+    const trigger = body().querySelector<HTMLButtonElement>(
+      '[aria-haspopup="menu"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
       );
     });
     await flush();
   };
 
   const exportButton = () =>
-    Array.from(body().querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === 'payer.team.export.action',
-    );
+    Array.from(
+      body().querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((b) => b.textContent === 'payer.team.export.title');
 
   const toasts = () =>
     mockDispatch.mock.calls
@@ -148,7 +160,7 @@ describe('SettingsTab: Export chats', () => {
   it('shows the Export row to an admin when the setting is on', async () => {
     await render('admin');
     expect(body().textContent).toContain('payer.team.export.title');
-    expect(body().textContent).toContain('payer.team.export.description');
+    expect(body().textContent).toContain('settings.teams.leave.action');
     expect(exportButton()).toBeDefined();
   });
 

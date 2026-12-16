@@ -4,20 +4,14 @@ import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
+import { ACTIONS } from '../components/ui/actions';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Button } from '../components/ui/button';
 import { Checkbox } from '../components/ui/checkbox';
 import { Label } from '../components/ui/label';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { SettingRows } from '../components/ui/setting-row';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '../components/ui/tooltip';
 import { ActiveState, Doc } from '../models/misc';
 import type { Model } from '../models/types';
-import { cn, focusRing } from '../lib/utils';
 import { selectToken } from '../preferences/preferenceSlice';
 import {
   type SyncFrequency,
@@ -493,41 +487,6 @@ export default function SourceConfigModal({
   // The backend rejects an incoherent prescreen config; block save up-front.
   const prescreenValid = isPrescreenConfigValid(options);
 
-  // A sync fetches with the saved settings: off until the edits are saved,
-  // or they'd be lost when the dialog closes behind it.
-  const syncNow = (
-    <Button
-      type="button"
-      variant="outline"
-      size="lg"
-      shape="pill"
-      disabled={saving || hasChanges || syncing}
-      onClick={() => {
-        onSyncNow?.();
-        closeModal();
-      }}
-    >
-      {t('settings.sources.syncNow')}
-    </Button>
-  );
-  const syncNowButton = hasChanges ? (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className={cn('flex flex-col rounded-full outline-none', focusRing)}
-        >
-          {syncNow}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        {t('settings.sources.configModal.syncAfterSave')}
-      </TooltipContent>
-    </Tooltip>
-  ) : (
-    syncNow
-  );
-
   const footer = reingestPrompt ? (
     <ModalActions
       cancelLabel={t('settings.sources.configModal.reingestLater')}
@@ -546,7 +505,25 @@ export default function SourceConfigModal({
       onSubmit={handleSave}
       pending={saving}
       disabled={!hasChanges || !prescreenValid || nameMissing}
-      footerStart={section && onSyncNow ? syncNowButton : undefined}
+      // A sync fetches with the saved settings: off until the edits are
+      // saved, or they'd be lost when the dialog closes behind it.
+      extra={
+        section && onSyncNow
+          ? {
+              kind: 'action',
+              label: t('settings.sources.syncNow'),
+              icon: ACTIONS.syncNow.icon,
+              onClick: () => {
+                onSyncNow();
+                closeModal();
+              },
+              disabled: saving || hasChanges || syncing,
+              disabledReason: hasChanges
+                ? t('settings.sources.configModal.syncAfterSave')
+                : undefined,
+            }
+          : undefined
+      }
     />
   );
 

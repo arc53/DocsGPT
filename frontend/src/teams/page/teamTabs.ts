@@ -1,3 +1,4 @@
+import type { Team } from '../teamsSlice';
 import type { TeamRole } from '../../api/services/teamsService';
 
 /** Where the teams list lives; a team's page is under it. */
@@ -78,4 +79,13 @@ export function visibleTeamTabs(role: TeamRole): TeamTab[] {
 export function teamPath(teamId: string, tab: TeamTabKey = 'members'): string {
   const root = `${TEAMS_ROOT}/${encodeURIComponent(teamId)}`;
   return tab === 'members' ? root : `${root}/${tab}`;
+}
+
+/** Resolve ownership using the live role and the legacy team list fields. */
+export function ownsTeam(team: Team, role: TeamRole, userId?: string): boolean {
+  if (role !== 'owner' && (role !== 'admin' || team.role != null)) return false;
+  return (
+    team.is_owner ??
+    (role === 'owner' || (!!userId && userId === team.owner_id))
+  );
 }

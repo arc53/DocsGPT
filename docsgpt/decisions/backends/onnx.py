@@ -16,9 +16,10 @@ around it:
   buffer behind: otherwise one long hot call plus a long background call hold two full-size buffers (~220 MB more
   than one at 2,048 tokens) for the life of the process.
 - **Passes, not calls.** Each call runs the pass plan in ``speed.plan`` one pass at a time through the gate, so
-  hot work waits at most one background pass, and every pass is timed into the latency model.
-- **Temperatures by family.** ``tag:billing`` is answered with ``tag``'s fitted temperature; the release client
-  only matches whole keys.
+  hot work waits at most one background pass, and every pass is timed into the latency model. A choice the model
+  reads one option per pass (``choice_readout: branch``) is one pass per option, each continuing the state.
+- **Answers as ``readout`` reads them**: calibrated by family, a choice's ``confidence`` its top probability, and
+  ``fits`` where the model gives it.
 """
 
 from __future__ import annotations
@@ -31,14 +32,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from docsgpt.decisions import features, files, memory, tokens
+from docsgpt.decisions import features, files, memory, readout, tokens
 from docsgpt.decisions.backends import Outcome
 from docsgpt.decisions.gate import Gate, GateTimeout
 from docsgpt.decisions.models import ModelSpec, calibration_hash
-from docsgpt.decisions.questions import FIXED, Q, family
+from docsgpt.decisions.questions import FIXED, Q
 from docsgpt.decisions.latency import TIMING_SINGLE, TIMING_STATE, TIMING_TEXT, Pass, SpeedProfile, fit, plan
 from docsgpt.decisions.types import Lane, Request
-from docsgpt.decisions.vendor.arc_decide import PROMPT_HASH, prefix_text, suffix_text, to_text
+from docsgpt.decisions.vendor.arc_decide import PROMPT_HASH, prefix_text, suffix_text
 from docsgpt.decisions.vendor.arc_decide_onnx import Decider as ReleaseDecider
 from docsgpt.decisions.vendor.arc_decide_onnx import SharedKV
 
@@ -69,15 +70,14 @@ class LoadRefused(Exception):
         self.reason = reason
 
 
-class Engine(ReleaseDecider):
-    """The release ONNX client with family temperatures and extra KV buffers on its one session."""
+class Engine(readout.Readout, ReleaseDecider):
+    """The release ONNX client, read as ``readout`` reads answers, with extra KV buffers on its one session."""
+
+    _answer = staticmethod(readout.answer)
 
     def __init__(self, path: str, threads: int):
         super().__init__(path, threads=threads)
         self.threads = threads
-
-    def _temperature(self, kind: str, name: str) -> float:
-        return super()._temperature(kind, family(name))
 
     def new_buffer(self) -> SharedKV:
         """Another low-memory KV buffer bound to this session, as the client's own ``kv`` is."""
@@ -85,11 +85,6 @@ class Engine(ReleaseDecider):
 
         return SharedKV(self.session, self.past_names, self.present_names, self._kv_shape,
                         ort.OrtValue.ortvalue_from_numpy, self.kv.run_options)
-
-    def answer(self, logits: Any, key: str, question: dict) -> dict:
-        """The wire-shaped answer to one question from its label logits."""
-        kind, p = self._probs(logits, key, question)
-        return self._answer(question, kind, p)
 
 
 def _read(path: Path) -> Optional[str]:
@@ -447,16 +442,14 @@ class OnnxBackend:
     def _run_one(self, engine: Engine, request: Request, lane: Lane, deadline: float) -> Outcome | str:
         enc = engine.tokenizer.encode
         try:
-            text = to_text(request.state)
             # The tokenizer raises TypeError on a lone surrogate (a ``\ud800`` escape in a server's JSON body).
-            ids = enc(text)
-            truncated = len(ids) > engine.max_state_tokens
-            if truncated:  # as the release client's state_text, which this needs the flag from
-                text = engine.tokenizer.decode(ids[: engine.max_state_tokens]) + " ...[truncated]"
+            text, truncated = readout.state_text(engine.tokenizer, request.state, engine.max_state_tokens,
+                                                 bool(engine.meta.get("fit_states")))
             prefix = enc(prefix_text(text))
-            suffixes = [enc(suffix_text(q)) for q in request.questions.values()]
+            groups = [[enc(s) for s in engine.suffixes(q)] for q in request.questions.values()]
         except (TypeError, ValueError):
             return "bad_item"
+        suffixes = [s for group in groups for s in group]
         passes = plan(len(prefix), [len(s) for s in suffixes], lane, self.PLAN)
         needed = len(prefix) + max(map(len, suffixes))
         predicted = sum(map(self._predict, passes)) * 1000 if self.profile else None
@@ -485,7 +478,10 @@ class OnnxBackend:
                 if self.profile:
                     self.profile.observe(step, elapsed)
                 logits[max(step.segment, 0)] = out
-            answers = {key: engine.answer(logits[i], key, q) for i, (key, q) in enumerate(request.questions.items())}
+            answers, first = {}, 0
+            for (key, q), group in zip(request.questions.items(), groups):
+                answers[key] = engine.read(key, q, [logits[first + j] for j in range(len(group))])
+                first += len(group)
         except Exception:  # noqa: BLE001 -- one failed pass never fails the batch
             logger.exception("A decision-model pass failed")
             return "backend_error"

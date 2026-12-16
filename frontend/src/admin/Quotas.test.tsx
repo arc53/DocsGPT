@@ -9,9 +9,11 @@ vi.mock('react-i18next', () => ({
 
 const getQuotas = vi.fn();
 const deleteQuota = vi.fn();
+const setQuota = vi.fn();
 const searchTeams = vi.fn();
 vi.mock('../api/services/adminService', () => ({
   default: {
+    setQuota: (...args: unknown[]) => setQuota(...args),
     getQuotas: (...a: unknown[]) => getQuotas(...a),
     deleteQuota: (...a: unknown[]) => deleteQuota(...a),
   },
@@ -205,6 +207,101 @@ describe('Quotas paging', () => {
     expect(add.className).not.toContain('h-8');
   });
 
+  it('keeps disabled policy input and the error when a save is refused', async () => {
+    getQuotas.mockResolvedValue({
+      json: async () => ({
+        ...(await quotas(0, 0).json()),
+        instance: [
+          {
+            ...policy(0, 'team'),
+            scope: 'instance',
+            subject_id: null,
+            enabled: false,
+          },
+        ],
+      }),
+    });
+    setQuota.mockResolvedValue({
+      ok: false,
+      json: async () => ({ message: 'Quota update refused' }),
+    });
+    await render();
+    const click = async (label: string) => {
+      await act(async () =>
+        Array.from(document.querySelectorAll('button'))
+          .find((b) => b.textContent === label)!
+          .click(),
+      );
+    };
+    await click('Edit');
+    const note = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Note"]',
+    )!;
+    expect(
+      document.querySelector('[role="dialog"] [data-slot="alert"]')
+        ?.textContent,
+    ).toContain('disabled');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(note, 'draft');
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('Save');
+    expect(setQuota.mock.lastCall![2]).toMatchObject({
+      enabled: false,
+      note: 'draft',
+    });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Quota update refused',
+    );
+    expect(note.value).toBe('draft');
+  });
+
+  it('asks before saving a cleared policy and leaves its edits intact after Cancel', async () => {
+    getQuotas.mockResolvedValue(quotas(1, 0));
+    await render();
+    const click = async (label: string, parent: ParentNode = document) => {
+      await act(async () =>
+        Array.from(parent.querySelectorAll('button'))
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    };
+    await click('Edit');
+    for (const name of ['Tokens mode', 'Cost (USD) mode']) {
+      const trigger = document.querySelector<HTMLButtonElement>(
+        `button[aria-label="${name}"]`,
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            pointerType: 'mouse',
+            button: 0,
+            bubbles: true,
+          }),
+        );
+      });
+      const inherit = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((el) => el.textContent === 'Not set here')!;
+      await act(async () => {
+        inherit.click();
+      });
+    }
+    await click('Save');
+    const confirm = Array.from(
+      document.querySelectorAll('[role="dialog"]'),
+    ).find((d) => d.textContent?.includes('Remove this quota?'))!;
+    expect(confirm).toBeDefined();
+    expect(deleteQuota).not.toHaveBeenCalled();
+    await click('cancel', confirm);
+    expect(
+      document.querySelector('button[aria-label="Tokens mode"]')?.textContent,
+    ).toContain('Not set here');
+    expect(deleteQuota).not.toHaveBeenCalled();
+  });
   // Remove deletes the quota only once its confirm is accepted.
   it('asks before Remove deletes a quota', async () => {
     getQuotas.mockResolvedValue(quotas(2, 1));
@@ -224,6 +321,11 @@ describe('Quotas paging', () => {
 
     await act(async () => named('Edit')[0].click());
     expect(named('Remove')).toHaveLength(1);
+    const footer = named('Remove')[0].closest('[data-slot="modal-footer"]');
+    expect(footer).not.toBeNull();
+    expect(footer?.textContent).toContain('Save');
+    expect(footer?.textContent).toContain('Cancel');
+    expect(named('Remove')[0].dataset.variant).toBe('ghost-destructive');
 
     await openConfirm();
     expect(deleteQuota).not.toHaveBeenCalled();

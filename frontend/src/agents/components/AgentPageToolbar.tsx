@@ -1,3 +1,8 @@
+import {
+  ActionBar,
+  ActionBarTitle,
+  type ActionBarProps,
+} from '@/components/ui/action-bar';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,6 +19,7 @@ type AgentPageToolbarProps = {
   meta?: ReactNode;
   /** The tab's buttons, on the right of the row. */
   actions?: ReactNode;
+  bar?: Pick<ActionBarProps, 'items' | 'menu' | 'menuLabel' | 'views'>;
   /** The agent's ⋯ (an ActionMenu, size `toolbar`), after the actions. */
   menu?: ReactNode;
   /** A line of its own in place of the name byline (the new-agent form). */
@@ -42,15 +48,25 @@ export default function AgentPageToolbar({
   name,
   status,
   meta,
+  bar,
   actions,
   menu,
   intro,
   children,
 }: AgentPageToolbarProps) {
   const byline = intro ?? (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      {name ? <span className="wrap-break-word">{name}</span> : null}
-      {status}
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {bar ? (
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <ActionBarTitle>{name ?? ''}</ActionBarTitle>
+          {status}
+        </span>
+      ) : (
+        <>
+          {name ? <span className="wrap-break-word">{name}</span> : null}
+          {status}
+        </>
+      )}
       {meta ? (
         status ? (
           // With a status badge the first line is full on a phone: the meta
@@ -71,6 +87,22 @@ export default function AgentPageToolbar({
     </span>
   );
 
+  if (bar)
+    return (
+      <div className="border-border mb-6 border-b pb-4">
+        <ActionBar
+          place="chrome"
+          start={
+            <div className="text-muted-foreground flex min-w-0 items-center text-sm">
+              {byline}
+            </div>
+          }
+          {...bar}
+        />
+        <OwnerInactiveNotice className="mt-4" />
+        {children}
+      </div>
+    );
   // The buttons fill the stacked row on a narrow page (the main one stretches),
   // with the ⋯ at its end.
   const action =

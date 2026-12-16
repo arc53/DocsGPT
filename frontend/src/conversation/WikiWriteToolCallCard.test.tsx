@@ -53,6 +53,18 @@ describe('WikiWriteToolCallCard', () => {
     expect(html).toContain('shimmer-text');
   });
 
+  it('shows progress for a pending write only while the answer is live', () => {
+    const pending: ToolCallsType = {
+      tool_name: 'wiki',
+      action_name: 'wiki_create',
+      call_id: 'c1',
+      arguments: { path: '/policy.md' },
+      status: 'pending',
+    };
+    expect(render(pending, true)).toContain('data-level="progress"');
+    expect(render(pending, false)).not.toContain('data-level="progress"');
+  });
+
   it('drops the shimmer once the write has settled', () => {
     const html = render({
       tool_name: 'wiki',

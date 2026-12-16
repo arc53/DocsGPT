@@ -1,3 +1,6 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { InlineMessage } from '@/components/ui/inline-message';
+import { StatusTag } from '@/components/ui/status-mark';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -233,21 +236,24 @@ export default function GuardrailsSection({
             </CollapsibleTrigger>
           </h2>
           {config.enabled && (
-            <Badge variant="success" data-testid="guardrails-active-badge">
-              {t('agents.form.guardrails.activeCount', {
-                count: config.controls.length + floorCount,
-              })}
-            </Badge>
+            <span data-testid="guardrails-active-badge">
+              <StatusTag
+                level="success"
+                label={t('agents.form.guardrails.activeCount', {
+                  count: config.controls.length + floorCount,
+                })}
+              />
+            </span>
           )}
           {incompleteCount > 0 && (
-            <Badge
-              variant="destructive"
-              data-testid="guardrails-incomplete-badge"
-            >
-              {t('agents.form.guardrails.needsSetup', {
-                count: incompleteCount,
-              })}
-            </Badge>
+            <span data-testid="guardrails-incomplete-badge">
+              <StatusTag
+                level="danger"
+                label={t('agents.form.guardrails.needsSetup', {
+                  count: incompleteCount,
+                })}
+              />
+            </span>
           )}
         </div>
 
@@ -512,21 +518,22 @@ export function GuardrailsEditor({
                   key={key(control.check, control.stage)}
                   tone="destructive"
                   padding="sm"
-                  className="flex-row items-center justify-between"
+                  className="flex-row flex-wrap items-center justify-between"
                   data-testid={`guardrail-orphan-${control.check}`}
                 >
-                  <p className="text-xs">
+                  <p className="min-w-0 text-xs wrap-anywhere">
                     {t('agents.form.guardrails.unknownCheck', {
                       check: control.check,
                     })}
                   </p>
                   <Button
+                    place="row"
                     type="button"
-                    variant="ghost-destructive-on-accent"
-                    size="xs"
+                    variant="destructive-outline"
                     disabled={disabled}
                     onClick={() => removeControl(control.check, control.stage)}
                   >
+                    <ACTIONS.remove.icon aria-hidden="true" />
                     {t('agents.form.guardrails.remove')}
                   </Button>
                 </Card>
@@ -738,9 +745,10 @@ function CheckCard({
             {latencyLabel(info.latency_hint_ms)}
           </Badge>
           {unavailable && (
-            <Badge variant="warning">
-              {t('agents.form.guardrails.notConfigured')}
-            </Badge>
+            <StatusTag
+              level="warning"
+              label={t('agents.form.guardrails.notConfigured')}
+            />
           )}
         </div>
         <p className="text-muted-foreground mt-1 text-xs">{info.description}</p>
@@ -811,7 +819,7 @@ function CheckCard({
               <span className="text-xs font-medium">
                 {t(STAGE_KEYS[control.stage] ?? control.stage)}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Select
                   value={control.action}
                   disabled={disabled}
@@ -842,9 +850,9 @@ function CheckCard({
                 </Select>
                 {hasSettings(info.name) && (
                   <Button
+                    place="row"
                     type="button"
                     variant="ghost"
-                    size="xs"
                     data-testid={`guardrail-configure-${control.check}-${control.stage}`}
                     onClick={() =>
                       setOpenSettings(
@@ -852,17 +860,23 @@ function CheckCard({
                       )
                     }
                   >
+                    <ACTIONS.settings.icon aria-hidden />
                     {t('agents.form.guardrails.configure')}
                   </Button>
                 )}
+                {/* On the red needs-setup tint the action takes the
+                    surface's look (Button › On a tinted surface). */}
                 <Button
+                  place="row"
                   type="button"
-                  variant="ghost-destructive"
-                  size="xs"
+                  variant={
+                    needsSetup ? 'destructive-outline' : 'ghost-destructive'
+                  }
                   disabled={disabled}
                   data-testid={`guardrail-remove-${control.check}-${control.stage}`}
                   onClick={() => removeControl(control.check, control.stage)}
                 >
+                  <ACTIONS.remove.icon aria-hidden="true" />
                   {t('agents.form.guardrails.remove')}
                 </Button>
               </div>
@@ -870,7 +884,7 @@ function CheckCard({
             {needsSetup && (
               <p
                 role="alert"
-                className="text-destructive mt-1 text-xs"
+                className="text-muted-foreground mt-1 text-xs"
                 data-testid={`guardrail-needs-setup-${control.check}-${control.stage}`}
               >
                 {t('agents.form.guardrails.setupRequired')}
@@ -1084,9 +1098,9 @@ function CheckSettings({
             );
           })}
           {(s.entities ?? []).length === 0 && (
-            <p role="alert" className="text-destructive text-xs">
+            <InlineMessage level="danger">
               {t('agents.form.guardrails.pickAtLeastOne')}
-            </p>
+            </InlineMessage>
           )}
         </div>
       )}

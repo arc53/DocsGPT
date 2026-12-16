@@ -65,7 +65,12 @@ describe('GraphChunkReader', () => {
   const saveEdit = async (chunk: GraphNodeChunk, value: string) => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={chunk}
@@ -117,7 +122,12 @@ describe('GraphChunkReader', () => {
   it('the edit drawer edits the title like Chunks', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Body', metadata: { title: 'Old' } }}
@@ -158,7 +168,12 @@ describe('GraphChunkReader', () => {
     const onOpenInFiles = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -189,7 +204,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Old body', metadata: {} }}
@@ -213,7 +233,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Old', metadata: {} }}
@@ -243,7 +268,12 @@ describe('GraphChunkReader', () => {
   it('shows the location when the chunk names no document', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -270,7 +300,12 @@ describe('GraphChunkReader', () => {
   const renderChunk = async (chunk: Partial<GraphNodeChunk>) => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -309,7 +344,12 @@ describe('GraphChunkReader', () => {
   it('shows the location when the file name is the title', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -332,7 +372,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: '# Brief\n\nBody', metadata: {} }}

@@ -1,3 +1,5 @@
+import { foldSeries, OTHER_SERIES_KEY } from '../settings/foldSeries';
+
 /**
  * The ``chart`` fenced block: a small JSON chart specification a model can
  * write reliably. Validation is deliberately literal — the renderer shows the
@@ -135,27 +137,26 @@ export function foldChartDatasets(
 ): ChartDataset[] | null {
   if (datasets.length <= 5) return datasets;
 
-  const ranked = datasets.map(({ data }, index) => ({
-    index,
-    total: data.reduce((sum, value) => sum + value, 0),
-  }));
-  if (ranked.some(({ total }) => !Number.isFinite(total))) return null;
+  const entries: Parameters<typeof foldSeries>[0] = datasets.map(
+    ({ data }, index) => [
+      String(index),
+      Object.fromEntries(data.map((value, point) => [String(point), value])),
+    ],
+  );
+  if (
+    datasets.some(
+      ({ data }) =>
+        !Number.isFinite(data.reduce((sum, value) => sum + value, 0)),
+    )
+  )
+    return null;
 
-  const retained = new Set(
-    ranked
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 4)
-      .map(({ index }) => index),
+  const result = foldSeries(entries).map(([key, data]) =>
+    key === OTHER_SERIES_KEY
+      ? { label: otherLabel, data: Object.values(data) }
+      : datasets[Number(key)],
   );
-  const other = datasets[0].data.map((_value, point) =>
-    datasets.reduce(
-      (sum, { data }, index) => (retained.has(index) ? sum : sum + data[point]),
-      0,
-    ),
-  );
-  if (other.some((value) => !Number.isFinite(value))) return null;
-  return [
-    ...datasets.filter((_dataset, index) => retained.has(index)),
-    { label: otherLabel, data: other },
-  ];
+  return result.every(({ data }) => data.every(Number.isFinite))
+    ? result
+    : null;
 }

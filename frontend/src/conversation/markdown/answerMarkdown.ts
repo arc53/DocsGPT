@@ -242,26 +242,52 @@ export function remarkNestedDiagrams() {
 }
 
 /**
- * Cuts an answer into independently rendered top-level blocks when possible.
- * Definitions belong to the entire answer, so keep a shared parse in that
- * case and render its diagrams through the nested-diagram path instead.
+ * Answers with link or footnote definitions retain main's shared Markdown
+ * groups between independently rendered top-level diagrams.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
-  let hasDefinitions = false;
-  visit(tree, ['definition', 'footnoteDefinition'], () => {
-    hasDefinitions = true;
+  const definitions: { start: number; end: number }[] = [];
+  visit(tree, ['definition', 'footnoteDefinition'], (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined)
+      definitions.push({ start, end });
   });
-  if (hasDefinitions) return [{ type: 'markdown', content }];
-
-  return tree.children.map((node): AnswerBlock => {
+  const keepWhole = definitions.length > 0;
+  const markdown = (start: number, end: number): AnswerBlock => {
+    const source = content.slice(start, end);
+    // Each independently rendered group still needs definitions on either
+    // side of its diagrams. Definitions themselves produce no visible nodes.
+    const external = definitions
+      .filter((definition) => definition.start < start || definition.end > end)
+      .map((definition) => content.slice(definition.start, definition.end));
+    return {
+      type: 'markdown',
+      content: external.length ? [source, ...external].join('\n\n') : source,
+    };
+  };
+  const blocks: AnswerBlock[] = [];
+  let groupStart: number | null = null;
+  for (const node of tree.children) {
     const start = lineStart(content, node.position?.start.offset ?? 0);
     const end = node.position?.end.offset ?? content.length;
     const source = content.slice(start, end);
     const type = diagramType(node, source);
     if (type && node.type === 'code') {
-      return { type, content: node.value.trim() };
+      if (groupStart !== null) {
+        blocks.push(markdown(groupStart, start));
+        groupStart = null;
+      }
+      blocks.push({ type, content: node.value.trim() });
+    } else if (keepWhole) {
+      groupStart ??= start;
+    } else {
+      blocks.push({ type: 'markdown', content: source });
     }
-    return { type: 'markdown', content: source };
-  });
+  }
+  if (groupStart !== null) {
+    blocks.push(markdown(groupStart, content.length));
+  }
+  return blocks;
 }

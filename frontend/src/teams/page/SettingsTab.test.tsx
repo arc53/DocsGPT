@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -96,14 +96,30 @@ vi.mock('../../api/services/teamsService', async (importOriginal) => ({
   },
 }));
 
-// Searches answer at once here.
-vi.mock('../../hooks', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../hooks')>()),
-  useDebouncedValue: <T,>(value: T) => value,
-}));
-
 import type { Team } from '../teamsSlice';
-import SettingsTab from './SettingsTab';
+import SettingsForm from './SettingsTab';
+import TeamHeaderActions from './TeamHeaderActions';
+
+// Render the page's Settings pair, including the same queued save in both exits.
+function SettingsTab({
+  onLeaveSave,
+  ...props
+}: Parameters<typeof SettingsForm>[0]) {
+  const [save, setSave] = useState<(() => Promise<void>) | null>(null);
+  const expose = useCallback(
+    (next: (() => Promise<void>) | null) => {
+      onLeaveSave?.(next);
+      setSave(() => next);
+    },
+    [onLeaveSave],
+  );
+  return (
+    <>
+      <TeamHeaderActions team={props.team} role={props.role} save={save} />
+      <SettingsForm {...props} onLeaveSave={expose} />
+    </>
+  );
+}
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -162,6 +178,7 @@ describe('SettingsTab', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root.unmount());
     container.remove();
     document.body.innerHTML = '';
@@ -183,14 +200,42 @@ describe('SettingsTab', () => {
   };
 
   const button = (label: string, scope: ParentNode = body()) =>
-    Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === label,
-    );
+    Array.from(
+      scope.querySelectorAll<HTMLButtonElement>('button,[role="menuitem"]'),
+    ).find((b) => b.textContent === label);
+
+  const nameField = () =>
+    body().querySelector<HTMLInputElement>('input[name="team-name"]')!;
+
+  const typeInto = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(field),
+        'value',
+      )!.set!.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 
   const actions = () =>
     mockDispatch.mock.calls.map(([action]) => action as { type?: string });
 
+  const openActions = async () => {
+    const trigger = body().querySelector<HTMLButtonElement>(
+      '[aria-haspopup="menu"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+  };
+
   const deleteAndConfirm = async () => {
+    await openActions();
     act(() => button('settings.teams.deleteTeam')!.click());
     await flush();
     const confirm = body().querySelector('[data-testid="confirm"]')!;
@@ -419,6 +464,378 @@ describe('SettingsTab', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
+  // The page's leave dialog saves through the tab: offered only while the
+  // edit can be saved, and a refused save rejects with what to show.
+  it("gives the page a save for its leave dialog while the name isn't blank", async () => {
+    const onLeaveSave = vi.fn();
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('Ops desk');
+    const save = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    expect(save).toBeTypeOf('function');
+    await act(async () => save());
+    expect(update).toHaveBeenCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    update.mockResolvedValue({ success: false, message: 'Name taken' });
+    await expect(
+      (onLeaveSave.mock.lastCall![0] as () => Promise<void>)(),
+    ).rejects.toThrow('Name taken');
+
+    type('  ');
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+    act(() => root.render(<MemoryRouter />));
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+  });
+
+  // The inline Save is running: the leave dialog's save waits for it, then
+  // saves what the form holds, so the older edit can't land last.
+  it('runs the leave save after a running save, with the newer edit', async () => {
+    const onLeaveSave = vi.fn();
+    let finishFirst!: (value: { success: boolean }) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockResolvedValue({ success: true });
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    type('Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishFirst({ success: true }));
+    await act(async () => saved);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+  });
+
+  it('runs the leave save even when the running save fails', async () => {
+    const onLeaveSave = vi.fn();
+    let failFirst!: (reason: unknown) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failFirst = reject;
+        }),
+      )
+      .mockResolvedValue({ success: true });
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    type('Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await act(async () => failFirst(new Error('down')));
+    await act(async () => expect(saved).resolves.toBeUndefined());
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+  });
+
+  // A save reloads the teams list; the reader may type on before it lands.
+  // The refresh takes over only fields nobody has edited since.
+  const settingsPage = (
+    team: Team,
+    props: Partial<Parameters<typeof SettingsTab>[0]> = {},
+  ) => (
+    <MemoryRouter initialEntries={['/teams/t1/settings']}>
+      <SettingsTab team={team} role="owner" {...props} />
+    </MemoryRouter>
+  );
+
+  it('keeps what was typed after a save when its refresh lands', async () => {
+    const onDirtyChange = vi.fn();
+    const onLeaveSave = vi.fn();
+    const page = (team: Team) =>
+      settingsPage(team, { onDirtyChange, onLeaveSave });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+    typeInto(name, 'Second');
+
+    act(() => root.render(page({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Second');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(button('settings.teams.save')!.disabled).toBe(false);
+    expect(onLeaveSave.mock.lastCall![0]).toBeTypeOf('function');
+  });
+
+  it('keeps the newer edit when its leave save is refused after an earlier refresh', async () => {
+    const onLeaveSave = vi.fn();
+    let finishFirst!: (value: { success: boolean }) => void;
+    let finishSecond!: (value: { success: boolean; message?: string }) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+      );
+    const page = (team: Team) => settingsPage(team, { onLeaveSave });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    typeInto(name, 'Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await act(async () => finishFirst({ success: true }));
+    await flush();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    // The first save's refresh lands, then the second save is refused.
+    act(() => root.render(page({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Second');
+    const refused = expect(saved).rejects.toThrow('Name taken');
+    await act(async () =>
+      finishSecond({ success: false, message: 'Name taken' }),
+    );
+    await act(async () => refused);
+    await flush();
+    expect(name.value).toBe('Second');
+    expect(button('settings.teams.save')!.disabled).toBe(false);
+    expect(onLeaveSave.mock.lastCall![0]).toBeTypeOf('function');
+  });
+
+  it('takes a change made elsewhere into a field left alone', async () => {
+    act(() => root.render(settingsPage(TEAM)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+    typeInto(description, 'Quotes desk');
+
+    act(() =>
+      root.render(
+        settingsPage({ ...TEAM, name: 'Ops desk', description: 'Billing' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Ops desk');
+    expect(description.value).toBe('Quotes desk');
+  });
+
+  it('takes a rename made elsewhere before its refresh into a field saved and left alone', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+
+    // Another admin renames the team before the save's refresh reads it.
+    act(() => root.render(page({ ...TEAM, name: 'Ops desk' })));
+    await flush();
+    expect(name.value).toBe('Ops desk');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    // A later save sends the rename back, not the name saved before it.
+    typeInto(body().querySelector('textarea')!, 'Billing');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Billing' },
+      TOKEN,
+    );
+  });
+
+  it('keeps an edit back to the old name made after a save when its refresh lands', async () => {
+    act(() => root.render(settingsPage(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    typeInto(name, 'Operations');
+
+    act(() => root.render(settingsPage({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Operations');
+  });
+
+  // The server stores what an API client sends, padding included.
+  it('opens clean on a padded name and description', async () => {
+    const onDirtyChange = vi.fn();
+    act(() =>
+      root.render(
+        settingsPage(
+          { ...TEAM, name: '  Operations  ', description: 'Freight desk\n' },
+          { onDirtyChange },
+        ),
+      ),
+    );
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(button('settings.teams.save')!.disabled).toBe(true);
+  });
+
+  it('takes a change made elsewhere into a field left alone on a padded value', async () => {
+    const padded = {
+      ...TEAM,
+      name: '  Operations  ',
+      description: 'Freight desk\n',
+    };
+    act(() => root.render(settingsPage(padded)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+
+    act(() =>
+      root.render(
+        settingsPage({ ...padded, name: 'Sales', description: 'Billing' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Sales');
+    expect(description.value).toBe('Billing');
+  });
+
+  it('is clean after a save the refresh brings back trimmed', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, '  Ops desk  ');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    act(() => root.render(page({ ...TEAM, name: 'Ops desk' })));
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(button('settings.teams.save')!.disabled).toBe(true);
+  });
+
+  it('shows another team as it is, dropping unsaved edits', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+    typeInto(name, 'Ops desk');
+    typeInto(description, 'Quotes desk');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    act(() =>
+      root.render(
+        page({ ...TEAM, id: 't2', name: 'Sales', description: 'Quotes' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Sales');
+    expect(description.value).toBe('Quotes');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('reports nothing unsaved once it closes', async () => {
     const onDirtyChange = vi.fn();
     act(() =>
@@ -446,6 +863,12 @@ describe('SettingsTab', () => {
   });
 
   const openPicker = async () => {
+    expect(listMembers).not.toHaveBeenCalled();
+    await openActions();
+    expect(button('settings.teams.leave.action')).toBeUndefined();
+    await act(async () => button('settings.teams.transfer.title')!.click());
+    await flush();
+    expect(body().querySelector('[role="dialog"]')).not.toBeNull();
     const trigger = body().querySelector<HTMLElement>(
       '[role="combobox"][aria-label="settings.teams.transfer.memberLabel"]',
     )!;
@@ -480,6 +903,34 @@ describe('SettingsTab', () => {
     act(() => button('settings.teams.transfer.submit', confirm)!.click());
     await flush();
     expect(transferOwner).toHaveBeenCalledWith('t1', 'dana', TOKEN);
+  });
+
+  it('reopens Transfer immediately without reissuing the previous search', async () => {
+    await render();
+    await openPicker();
+    vi.useFakeTimers();
+    typeInto(
+      body().querySelector<HTMLInputElement>('[data-slot="command-input"]')!,
+      'zed',
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(listMembers.mock.lastCall![2].q).toBe('zed');
+    // Dismiss the combobox, then the transfer dialog.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(body().querySelector('[role="dialog"]')).toBeNull();
+    listMembers.mockClear();
+    await openPicker();
+    expect(listMembers.mock.calls.map((call) => call[2].q)).toEqual([
+      undefined,
+    ]);
+    expect(pickerOptions().map((o) => o.textContent)).toEqual(['dana@x.io']);
   });
 
   // A team can be larger than one page of members: the server searches.
@@ -517,14 +968,9 @@ describe('SettingsTab', () => {
     const input = body().querySelector<HTMLInputElement>(
       '[data-slot="command-input"]',
     )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, 'zed');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flush();
+    vi.useFakeTimers();
+    typeInto(input, 'zed');
+    await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(listMembers).toHaveBeenCalledWith(
       't1',
       TOKEN,
@@ -544,8 +990,9 @@ describe('SettingsTab', () => {
   it('gives an Admin who is not the owner no transfer or delete', async () => {
     await render({ ...TEAM, is_owner: false, owner_id: 'lena' }, 'admin');
     expect(button('settings.teams.save')).toBeDefined();
+    await openActions();
     expect(button('settings.teams.deleteTeam')).toBeUndefined();
-    expect(button('settings.teams.transfer.action')).toBeUndefined();
+    expect(button('settings.teams.transfer.title')).toBeUndefined();
     expect(listMembers).not.toHaveBeenCalled();
   });
 });

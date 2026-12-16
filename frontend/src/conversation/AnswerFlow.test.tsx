@@ -1,9 +1,11 @@
 import { configureStore } from '@reduxjs/toolkit';
 import i18n from 'i18next';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { Provider } from 'react-redux';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import en from '../locale/en.json';
 import { AnswerSegment } from './answerSegments';
@@ -49,7 +51,35 @@ const render = (props: {
   );
 
 describe('AnswerFlow', () => {
-  it('shows the webhook link a monitor made as its link card, with Reveal secret when signed', () => {
+  it.each([1, 2, 3])(
+    'names failed calls and preserves the working code icon for %i calls',
+    (count) => {
+      const calls = Array.from({ length: count }, (_, i) =>
+        search({
+          call_id: String(i),
+          tool_name: 'code_executor',
+          action_name: 'run_code',
+          status: i === 2 ? 'completed' : 'error',
+          error: i === 2 ? undefined : 'Timed out',
+        }),
+      );
+      const root = document.createElement('div');
+      root.innerHTML = render({ toolCalls: calls });
+      const marks = root.querySelectorAll('[data-level=danger]');
+      expect(marks).toHaveLength(count === 3 ? 3 : count);
+      expect(
+        root.querySelector('.text-destructive.shrink-0.text-xs'),
+      ).toBeNull();
+      if (count === 3) {
+        const header = root.querySelector('button')!;
+        expect(header.textContent).toContain('Tools3');
+        expect(header.textContent).toContain('2 failed');
+        expect(header.querySelector('[data-level=danger]')).toBeTruthy();
+        expect(root.textContent?.match(/Ran code/g)).toHaveLength(3);
+      }
+    },
+  );
+  it('offers Reveal secret in the signed webhook link card menu', async () => {
     const store = configureStore({
       reducer: { preference: () => ({ token: null }) },
     });
@@ -64,20 +94,40 @@ describe('AnswerFlow', () => {
           'hidden from you; the user reveals it on the link card in this chat',
       },
     });
-    const html = renderToStaticMarkup(
-      <Provider store={store}>
-        <I18nextProvider i18n={testI18n}>
-          <AnswerFlow
-            toolCalls={[call]}
-            renderApproval={() => null}
-            renderWikiWrite={() => null}
-          />
-        </I18nextProvider>
-      </Provider>,
-    );
-    expect(html).toContain('Webhook link');
-    expect(html).toContain('https://docs.example.com/api/triggers/trg_abc');
-    expect(html).toContain('Reveal secret');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <Provider store={store}>
+            <I18nextProvider i18n={testI18n}>
+              <AnswerFlow
+                toolCalls={[call]}
+                renderApproval={() => null}
+                renderWikiWrite={() => null}
+              />
+            </I18nextProvider>
+          </Provider>,
+        );
+      });
+      expect(container.textContent).toContain('Webhook link');
+      expect(container.textContent).toContain(
+        'https://docs.example.com/api/triggers/trg_abc',
+      );
+      expect(container.textContent).not.toContain('Reveal secret');
+      const menu = container.querySelector('button[aria-haspopup="menu"]')!;
+      await act(async () => {
+        menu.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+      const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
+      expect(items.map((item) => item.textContent)).toContain('Reveal secret');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   it('renders the same markup whether the steps arrived live or were fetched', () => {
@@ -257,6 +307,24 @@ describe('AnswerFlow activity indicator', () => {
     { kind: 'tool', call_id: 'c1' },
   ];
 
+  it.each([1, 3])(
+    'stops showing progress when the stream ends with a pending call (%i calls)',
+    (count) => {
+      const toolCalls = Array.from({ length: count }, (_, i) =>
+        search({
+          call_id: String(i),
+          status: i === count - 1 ? 'pending' : 'completed',
+        }),
+      );
+      expect(render({ toolCalls, isStreaming: true })).toContain(
+        'data-level="progress"',
+      );
+      expect(render({ toolCalls, isStreaming: false })).not.toContain(
+        'data-level="progress"',
+      );
+    },
+  );
+
   it('shows the status line once every step has settled', () => {
     const html = render({
       thought: 'reasoning here',
@@ -399,6 +467,49 @@ describe('AnswerFlow step groups', () => {
     });
     expect(settled).not.toContain('h-21');
     expect(settled).toContain('aria-expanded="false"');
+  });
+
+  it('uses a meaningful line of the failed result in the group hint', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      const failed = todo('b', {
+        status: 'error',
+        result: { status_code: 401, message: 'Unauthorized' },
+      });
+      await act(async () => {
+        root.render(
+          <I18nextProvider i18n={testI18n}>
+            <AnswerFlow
+              toolCalls={[todo('a'), failed, todo('c')]}
+              renderApproval={() => null}
+              renderWikiWrite={() => null}
+            />
+          </I18nextProvider>,
+        );
+      });
+      const header = container.querySelector('button[aria-expanded]')!;
+      const mark = header.querySelector('[data-slot="status-mark"]')!;
+      await act(async () => {
+        mark.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerType: 'mouse',
+          }),
+        );
+        vi.advanceTimersByTime(800);
+      });
+      expect(
+        document.body.querySelector('[data-slot="tooltip-content"]')
+          ?.textContent,
+      ).toContain('401');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
   });
 
   it('shows the result of a call that failed in-band', () => {

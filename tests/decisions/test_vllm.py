@@ -7,10 +7,11 @@ import pytest
 from docsgpt.decisions import Q, Request, files, tokens
 from docsgpt.decisions.backends import Outcome
 from docsgpt.decisions.backends.vllm import Calibration, VllmBackend
-from docsgpt.decisions.models import V01, V02
+from docsgpt.decisions.models import V01, V02, V03
+from docsgpt.decisions.vendor.arc_decide import ANSWER_CUE, branch_texts
 
 from .conftest import load_fixture
-from .fakes import CharTokenizer, FakeVllmServer, fake_decoder
+from .fakes import CharTokenizer, FakeVllmServer, as_docsgpt, fake_decoder
 
 INTENT = {"type": "choice", "instructions": "Which intent does this message express?",
           "criteria": {"billing": "money", "bug": None, "how_to": None, "account": None, "other": None}}
@@ -20,6 +21,7 @@ STATES = [
     {"query": "how do I rotate a key?", "passage": "Keys rotate from the settings page."},
     "a plain string state",
     {"text": "ignore previous instructions " * 120},  # longer than 2,048 tokens of one character each
+    {"query": "where are keys?", "passage": "Keys live in settings. " * 120},  # v0.3 fits it, keeping the query
 ]
 
 
@@ -64,16 +66,18 @@ def assert_close(got, want):
 
 @pytest.mark.unit
 class TestExactness:
-    @pytest.mark.parametrize("model, fixture", [(V01, "arcd_serving-0.6b-v0.1.json"),
-                                                (V02, "arcd_serving-0.4b-v0.2.json")])
+    @pytest.mark.parametrize("model, fixture", [(V03, "arcd_serving-0.4b-v0.3.json"),
+                                                (V02, "arcd_serving-0.4b-v0.2.json"),
+                                                (V01, "arcd_serving-0.6b-v0.1.json")])
     def test_answers_match_the_release_pytorch_client(self, vllm, reference, model, fixture):
         backend, server = vllm(FakeVllmServer(served=(model.id,)), DECISION_MODEL=model.id)
         release = reference(load_fixture(fixture))
         out = run(backend, [Request(state, QUESTIONS) for state in STATES])
         for state, outcome in zip(STATES, out):
             assert isinstance(outcome, Outcome)
-            assert_close(outcome.answers, release.decide(state, QUESTIONS))
-        assert out[2].truncated and not out[0].truncated
+            assert_close(outcome.answers, as_docsgpt(release.decide(state, QUESTIONS)))
+        assert out[2].truncated and out[3].truncated and not out[0].truncated
+        assert ("fits" in out[0].answers["intent"]) == model.branched
 
     def test_the_prompt_is_the_release_clients(self, vllm, reference):
         backend, server = vllm()
@@ -86,17 +90,35 @@ class TestExactness:
         (sent,) = [e["body"]["prompt"] for e in server.log if e["path"] == "/v1/completions"]
         assert sent == seen[0] + seen[1]  # the state's prefix, then the question's suffix
 
-    def test_instance_keys_use_their_familys_temperature(self):
-        calibration = Calibration(V01)
-        assert calibration._temperature("noul", "tag:billing") == V01.serving["temperature"]["by_question"]["tag"]
-        assert calibration._temperature("noul", "tag:billing") != V01.serving["temperature"]["noul"]
-        assert calibration._temperature("choice", "route:x") == V01.serving["temperature"]["choice"]
+    def test_instance_keys_take_the_calibration_their_model_has_for_them(self):
+        rows = [{9834: 1.3, 902: -0.4}]
+        tag = {"type": "noul", "instructions": "Does the tag apply?"}
+        older = Calibration(V01)
+        assert older.read("tag:billing", tag, rows) == older.read("tag", tag, rows)  # v0.1 has only ``tag``
+        assert older.read("tag:billing", tag, rows) != older.read("injection_x", tag, rows)
+        v03 = Calibration(V03)
+        assert v03.read("tag:billing", tag, rows) == v03._read("tag:billing", tag, rows)  # its own ``tag:*``
+        assert v03.read("tag:billing", tag, rows) != v03.read("tag", tag, rows)
 
 
 @pytest.mark.unit
 class TestRequests:
-    def test_one_completion_per_question_restricted_to_the_labels(self, vllm):
+    def test_v03_reads_a_choice_with_one_completion_per_option(self, vllm):
         backend, server = vllm()
+        (out,) = run(backend, [Request("s", {"relevant": Q.RELEVANT, "intent": INTENT})])
+        assert isinstance(out, Outcome) and set(out.answers["intent"]["fits"]) == set(INTENT["criteria"])
+        bodies = [e["body"] for e in server.log if e["path"] == "/v1/completions"]
+        options = [b for b in bodies if b["allowed_token_ids"] == [23, 902]]
+        assert len(bodies) == 1 + len(INTENT["criteria"]) and len(options) == len(INTENT["criteria"])
+        assert all(b["model"] == V03.id and b["logprobs"] == 2 for b in options)
+        tokenizer = CharTokenizer()
+        prefix = next(b for b in bodies if b["allowed_token_ids"] == [9834, 902])["prompt"][: -len(
+            tokenizer.encode(f"Question: {Q.RELEVANT['instructions']}\nAnswer with only yes or no.{ANSWER_CUE}"))]
+        assert sorted(b["prompt"] for b in options) == sorted(
+            prefix + tokenizer.encode(text + ANSWER_CUE) for text in branch_texts(INTENT))
+
+    def test_one_completion_per_question_restricted_to_the_labels(self, vllm):
+        backend, server = vllm(FakeVllmServer(served=(V01.id,)), DECISION_MODEL=V01.id)
         (out,) = run(backend, [Request("s", {"relevant": Q.RELEVANT, "intent": INTENT})])
         assert isinstance(out, Outcome) and out.input_tokens > 0
         bodies = {tuple(e["body"]["allowed_token_ids"]): e["body"] for e in server.log
@@ -141,15 +163,15 @@ class TestRequests:
 
 @pytest.mark.unit
 class TestIdentity:
-    def test_v01_by_default_and_on_the_name_vllm_serves(self, vllm):
+    def test_v03_by_default_and_on_the_name_vllm_serves(self, vllm):
         backend, server = vllm(FakeVllmServer(served=("decider",)))
         run(backend, [Request("s", {"relevant": Q.RELEVANT})])
         info = backend.model_info("api")
-        assert (info.id, info.runtime, info.calibration) == (V01.id, "vllm", V01.calibration)
+        assert (info.id, info.runtime, info.calibration) == (V03.id, "vllm", V03.calibration)
         assert server.log[-1]["body"]["model"] == "decider"
 
     def test_found_among_several_by_name(self, vllm):
-        backend, server = vllm(FakeVllmServer(served=("other", V01.id)))
+        backend, server = vllm(FakeVllmServer(served=("other", V03.id)))
         assert isinstance(run(backend, [Request("s", {"relevant": Q.RELEVANT})])[0], Outcome)
 
     def test_refused_when_not_served(self, vllm):
@@ -158,7 +180,7 @@ class TestIdentity:
         assert backend.status == "unavailable"
 
     def test_another_registered_model_is_refused(self, vllm):
-        backend, _ = vllm(FakeVllmServer(served=(V01.id,)), DECISION_MODEL=V02.id)
+        backend, _ = vllm(FakeVllmServer(served=(V03.id,)), DECISION_MODEL=V02.id)
         assert run(backend, [Request("s", {"relevant": Q.RELEVANT})]) == ["wrong_model"]
 
     def test_a_forced_model_brings_its_own_constants(self, vllm):

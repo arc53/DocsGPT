@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import apiClient from '../client';
 import devicesService, { DevicesApiError } from './devicesService';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -41,7 +44,51 @@ describe('devicesService HTTP errors', () => {
     );
     expect(err).toBeInstanceOf(DevicesApiError);
     expect(err.status).toBe(401);
+    expect(err.code).toBe('auth');
   });
+
+  it.each(['get', 'patch'] as const)(
+    'keeps the %s refusal status when its body stalls past the deadline',
+    async (method) => {
+      vi.useFakeTimers();
+      vi.spyOn(apiClient, method).mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: () => new Promise(() => {}),
+      });
+      const result = rejection(
+        method === 'get'
+          ? devicesService.get('dev-1', 't')
+          : devicesService.update('dev-1', { approval_mode: 'full' }, 't'),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const err = await result;
+      expect(err).toBeInstanceOf(DevicesApiError);
+      expect(err.status).toBe(403);
+      expect(err.code).toBeUndefined();
+    },
+  );
+
+  it.each(['before headers', 'during a successful body'])(
+    'keeps a PATCH timeout %s unconfirmed',
+    async (stage) => {
+      vi.useFakeTimers();
+      const patch = vi.spyOn(apiClient, 'patch');
+      if (stage === 'before headers')
+        patch.mockReturnValue(new Promise(() => {}));
+      else
+        patch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: () => new Promise(() => {}),
+        });
+      const result = rejection(
+        devicesService.update('dev-1', { approval_mode: 'full' }, 't'),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await result).toMatchObject({ name: 'AbortError' });
+    },
+  );
 
   it('rejects a pairing the server could not create', async () => {
     vi.spyOn(apiClient, 'post').mockResolvedValue(

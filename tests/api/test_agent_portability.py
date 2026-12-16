@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.api.user.agents.portability import (
@@ -1072,16 +1073,27 @@ def _stored_api_tool_config():
     }
 
 
-def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
+@pytest.mark.parametrize("sealed", [False, True])
+def test_api_tool_actions_round_trip_redacted(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, sealed: bool
+) -> None:
     """api_tool actions live in config, not the actions column — they must
     travel (redacted) or the imported tool is dead (executor resolves calls
     exclusively through ``config["actions"]``)."""
+    from docsgpt.api.user.tools.routes import _seal_api_tool_secrets
+
     user = "u_api_tool"
     _fake_api_tool(monkeypatch)
+    config = _stored_api_tool_config()
+    config["actions"]["get_pet"]["parameters"] = {
+        "properties": {"limit": {"type": "integer", "filled_by_llm": False, "value": 5}}
+    }
+    if sealed:
+        config = _seal_api_tool_secrets(config, {}, user)
     tool = UserToolsRepository(pg_conn).create(
         user,
         "api_tool",
-        config=_stored_api_tool_config(),
+        config=config,
         custom_name="Petstore",
         display_name="Petstore",
         description="pets",
@@ -1101,6 +1113,8 @@ def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
     assert exported["url"] == "https://api.example.com/pets/{petId}"
     auth = exported["headers"]["properties"]["Authorization"]
     assert auth["filled_by_llm"] is False and auth["value"] == ""
+    assert "has_value" not in auth
+    assert "has_value" not in exported["query_params"]["properties"]["petId"]
     assert exported["query_params"]["properties"]["petId"]["filled_by_llm"] is True
 
     doc = parse_agent_yaml(text)
@@ -1116,9 +1130,33 @@ def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
     action = row["config"]["actions"]["get_pet"]
     assert action["url"] == "https://api.example.com/pets/{petId}"
     assert action["method"] == "GET"
+    assert action["parameters"]["properties"]["limit"]["value"] == 5
     # The blanked pinned header is called out — the request would silently
     # omit it until the importer sets a value in the tool's settings.
     assert any("Authorization" in w for w in result["warnings"])
+
+
+def test_api_tool_import_ignores_saved_secret_markers_from_old_exports(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file from a different workspace cannot refer to its saved secrets."""
+    _fake_api_tool(monkeypatch)
+    config = _stored_api_tool_config()
+    action = config["actions"]["get_pet"]
+    action["url"] = "https://api.example.com/pets"
+    fields = (("headers", "Authorization"), ("query_params", "petId"))
+    for section, name in fields:
+        action[section]["properties"][name].update(value="", has_value=True, filled_by_llm=False)
+    doc = _doc(tools=[{"type": "api_tool", "name": "Petstore", "config": config}])
+    user = "importer"
+    result = apply_import(pg_conn, user, parse_agent_yaml(agent_to_yaml(doc)), resolution={})
+    agent = AgentsRepository(pg_conn).get(result["agent_id"], user)
+    row = UserToolsRepository(pg_conn).get_any(agent["tools"][0], user)
+    imported = row["config"]["actions"]["get_pet"]
+    for section, name in fields:
+        param = imported[section]["properties"][name]
+        assert param["has_value"] is False and param["value"] == ""
+        assert any(f"{section}.{name}" in warning for warning in result["warnings"])
 
 
 def test_api_tool_without_actions_imports_with_warning(pg_conn, monkeypatch):

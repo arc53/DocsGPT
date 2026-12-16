@@ -120,7 +120,14 @@ describe('ChartRenderer', () => {
     expect(container.querySelector('pre')?.textContent).toContain(code);
   });
 
-  it('downloads the canvas as a PNG', async () => {
+  it('downloads a PNG with a background and the visible series legend', async () => {
+    const fillRect = vi.fn();
+    const drawImage = vi.fn();
+    const fillText = vi.fn();
+    const context = { fillRect, drawImage, fillText };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    );
     const toDataURL = vi
       .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
       .mockReturnValue('data:image/png;base64,abc');
@@ -128,10 +135,21 @@ describe('ChartRenderer', () => {
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {});
 
-    await render(BAR_SPEC);
-    container
-      .querySelector('[role="img"]')
-      ?.appendChild(document.createElement('canvas'));
+    await render(
+      JSON.stringify({
+        ...JSON.parse(BAR_SPEC),
+        datasets: [
+          { label: 'Sales', data: [10, 8] },
+          { label: 'Services', data: [15, 16] },
+        ],
+      }),
+    );
+    const source = document.createElement('canvas');
+    container.querySelector('[role="img"]')?.appendChild(source);
+    const hidden = container.querySelector<HTMLButtonElement>(
+      'button[aria-pressed]',
+    );
+    await act(async () => hidden?.click());
     const button = Array.from(container.querySelectorAll('button')).find(
       (element) => element.textContent === 'chart.downloadPng',
     );
@@ -139,6 +157,21 @@ describe('ChartRenderer', () => {
 
     await act(async () => button?.click());
 
+    expect(fillRect).toHaveBeenNthCalledWith(
+      1,
+      0,
+      0,
+      source.width,
+      expect.any(Number),
+    );
+    expect(drawImage).toHaveBeenCalledWith(source, 0, 0);
+    expect(fillText).toHaveBeenCalledTimes(1);
+    expect(fillText).toHaveBeenCalledWith(
+      'Services',
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+    );
     expect(toDataURL).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
   });

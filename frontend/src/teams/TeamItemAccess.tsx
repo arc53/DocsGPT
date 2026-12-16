@@ -1,4 +1,7 @@
-import { Trash2 } from 'lucide-react';
+import TeamRowAction from './TeamRowAction';
+import { useSmallScreen } from '@/hooks/useSmallScreen';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -95,6 +98,7 @@ export default function TeamItemAccess({
   const noEscape = { interpolation: { escapeValue: false } };
   const team = info.workspace.name ?? '';
   const role = info.team_role ?? 'viewer';
+  const compact = useSmallScreen();
   const given = resourceType === 'agent' ? info.outside_access : null;
   // The block as last answered: the dialog's read, then a Take over's.
   const [outside, setOutside] = useState(given ?? null);
@@ -108,15 +112,16 @@ export default function TeamItemAccess({
     return person.label || null;
   };
   const paused = outside?.paused_for ?? null;
-  const pausedText = (): string => {
-    const reason = pauseReasonText(t, paused, outside?.paid_by?.label, team, {
+  const pausedReason = pauseReasonText(
+    t,
+    paused,
+    outside?.paid_by?.label,
+    team,
+    {
       you: !!currentUserId && outside?.paid_by?.user_id === currentUserId,
       language: i18n?.language,
-    });
-    return reason
-      ? t('payer.access.pausedBecause', { reason, ...noEscape })
-      : t('payer.access.paused');
-  };
+    },
+  );
   const state = (on: boolean): string => {
     if (!on) return t('workspace.share.off');
     const name = payer(outside?.paid_by);
@@ -173,6 +178,16 @@ export default function TeamItemAccess({
     );
   }
 
+  const manageMembers = roleAtLeast(role, 'admin') ? (
+    <Button asChild variant="link" size="inline">
+      <Link
+        to={`/teams/${encodeURIComponent(info.workspace.team_id)}`}
+        onClick={onNavigate}
+      >
+        {t('workspace.share.manageMembers')}
+      </Link>
+    </Button>
+  ) : null;
   return (
     <div className="flex flex-col gap-6">
       <p className="text-muted-foreground text-sm">
@@ -182,29 +197,27 @@ export default function TeamItemAccess({
         <SectionHeader as="h3" size="xs" title={t('workspace.share.access')} />
         <ListRows>
           <ListRow
+            wrap
             leading={
               <Avatar alt="" variant="primary" size="default" shape="square">
                 {initialOf(team)}
               </Avatar>
             }
             title={t('workspace.share.everyoneInTeam', { team, ...noEscape })}
-            description={t('workspace.share.members', {
-              count: info.members_count ?? 0,
-            })}
-            trailing={
-              roleAtLeast(role, 'admin') ? (
-                <Button asChild variant="link" size="inline">
-                  <Link
-                    to={`/teams/${encodeURIComponent(info.workspace.team_id)}`}
-                    onClick={onNavigate}
-                  >
-                    {t('workspace.share.manageMembers')}
-                  </Link>
-                </Button>
-              ) : null
+            description={
+              <>
+                {t('workspace.share.members', {
+                  count: info.members_count ?? 0,
+                })}
+                {compact && manageMembers && (
+                  <span className="block">{manageMembers}</span>
+                )}
+              </>
             }
+            trailing={compact ? null : manageMembers}
           />
           <ListRow
+            wrap
             leading={
               <Avatar alt="" variant="primary" size="default" shape="circle">
                 {initialOf(t('workspace.common.you'))}
@@ -247,23 +260,30 @@ export default function TeamItemAccess({
                 title={t(`workspace.share.${row.key}`)}
                 description={
                   row.on && paused ? (
-                    <span className="text-warning">{pausedText()}</span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      {paused.reason !== 'team_locked' && (
+                        <StatusTag
+                          level="warning"
+                          label={t('payer.access.paused')}
+                        />
+                      )}
+                      {pausedReason}
+                    </span>
                   ) : (
                     state(row.on)
                   )
                 }
                 trailing={
                   row.on && canTakeOver ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      shape="pill"
-                      className="shrink-0"
+                    <TeamRowAction
+                      action="takeOver"
+                      text={t('payer.common.takeOver.submit')}
+                      label={t('payer.team.paused.takeOverLabel', {
+                        name: t(`workspace.share.${row.key}`),
+                        ...noEscape,
+                      })}
                       onClick={() => setTakeOverState('ACTIVE')}
-                    >
-                      {t('payer.common.takeOver.submit')}
-                    </Button>
+                    />
                   ) : null
                 }
               />
@@ -388,7 +408,7 @@ function OtherTeams({
   const rowDescription = (row: OutsideShare): ReactNode => {
     if (row.paused_reason === 'team_locked') {
       return (
-        <span className="text-warning">
+        <span>
           {t('workspace.share.outside.pausedLocked', {
             owner,
             ...noEscape,
@@ -447,8 +467,8 @@ function OtherTeams({
             className="min-w-0 flex-1"
           />
           <Button
+            place="form"
             type="button"
-            size="field"
             disabled={!picked}
             loading={sharing}
             onClick={share}
@@ -512,9 +532,9 @@ function OtherTeams({
               trailing={
                 row.can_revoke ? (
                   <IconButton
+                    place="row"
                     variant="ghost-destructive"
-                    size="icon-sm"
-                    icon={Trash2}
+                    icon={ACTIONS.remove.icon}
                     label={t('workspace.share.outside.revoke')}
                     onClick={() => setToRevoke(row)}
                   />

@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -32,11 +33,11 @@ vi.mock('../api/services/userService', () => ({
   default: { getAgent: mocks.getAgent },
 }));
 
+import AgentPageHeader from './AgentPageHeader';
 import AgentPageToolbar from './components/AgentPageToolbar';
 import OwnerInactiveNotice, {
   AgentNoticeContext,
   OutsideAccessNotice,
-  OwnerInactiveBadge,
   rememberOutsideAccess,
 } from './OwnerInactiveNotice';
 import type { OutsideAccess } from '../payer/types';
@@ -82,7 +83,9 @@ describe("an agent whose owner's account is deactivated", () => {
   it("the builder's header carries a short badge", () => {
     const html = renderToStaticMarkup(
       <AgentNoticeContext.Provider value={agent(true)}>
-        <OwnerInactiveBadge />
+        <MemoryRouter>
+          <AgentPageHeader agentName="Desk" onNameClick={vi.fn()} />
+        </MemoryRouter>
       </AgentNoticeContext.Provider>,
     );
     expect(html).toContain('workspace.notices.ownerInactiveShort');
@@ -179,18 +182,6 @@ describe('why outside access is paused', () => {
       ),
     ).toBe('');
   });
-
-  it("the builder's badge shows for a payer pause too", () => {
-    const html = renderToStaticMarkup(
-      <AgentNoticeContext.Provider
-        value={withAccess('p6', { paused_for: { reason: 'no_payer' } })}
-      >
-        <OwnerInactiveBadge />
-      </AgentNoticeContext.Provider>,
-    );
-    expect(html).toContain('workspace.notices.ownerInactiveShort');
-    expect(html).toContain('payer.common.pause.noPayer');
-  });
 });
 
 describe('an opened agent read from the list', () => {
@@ -218,6 +209,62 @@ describe('an opened agent read from the list', () => {
       );
     });
   };
+
+  const mountHeader = async (opened: Agent) => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <AgentNoticeContext.Provider value={opened}>
+            <AgentPageHeader
+              agentId={opened.id}
+              agentName={opened.name}
+              onNameClick={vi.fn()}
+            />
+          </AgentNoticeContext.Provider>
+        </MemoryRouter>,
+      );
+    });
+  };
+
+  it('shows the payer pause reason when the builder badge gets focus', async () => {
+    await mountHeader(withAccess('p6', { paused_for: { reason: 'no_payer' } }));
+    const tag = container.querySelector<HTMLElement>(
+      '[data-status-level="warning"]',
+    );
+    expect(tag?.textContent).toContain('workspace.notices.ownerInactiveShort');
+    expect(tag?.tabIndex).toBe(0);
+    await act(async () => tag?.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'payer.common.pause.noPayer',
+    );
+  });
+
+  it('reads outside access just once when the builder measures its header', async () => {
+    const width = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(1200);
+    mocks.getAgent.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        outside_access: { api_key: true, paused_for: { reason: 'no_payer' } },
+      }),
+    });
+    try {
+      await mountHeader(withAccess('builder', undefined));
+      expect(
+        container.querySelector('[data-slot="action-bar-measure"]'),
+      ).not.toBeNull();
+      expect(mocks.getAgent).toHaveBeenCalledTimes(1);
+      expect(mocks.getAgent).toHaveBeenCalledWith('builder', 'tok');
+      expect(
+        container.querySelector(
+          '[data-slot="action-bar-start"] [data-status-level="warning"]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      width.mockRestore();
+    }
+  });
 
   it("reads the agent once for an admin, since the list doesn't carry who pays", async () => {
     mocks.getAgent.mockResolvedValue({

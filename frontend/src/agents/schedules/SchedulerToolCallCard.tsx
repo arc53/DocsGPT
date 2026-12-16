@@ -1,12 +1,14 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { CalendarClock, CalendarX2, CircleAlert } from 'lucide-react';
+import { CalendarClock, CalendarX2 } from 'lucide-react';
 
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
-import { Spinner } from '../../components/ui/spinner';
+import { StatusTag } from '../../components/ui/status-mark';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { AppDispatch, RootState } from '../../store';
 import { formatTimestamp } from '../../utils/dateTimeUtils';
@@ -15,7 +17,9 @@ import {
   loadSchedulesForAgent,
   selectScheduleById,
 } from './schedulesSlice';
-import ScheduleStatusBadge from './StatusBadge';
+import ScheduleStatusBadge, {
+  type ScheduleStatusBadgeStatus,
+} from './StatusBadge';
 
 export type SchedulerToolCallCardProps = {
   /** Outcome JSON the scheduler tool returned (action result). */
@@ -24,6 +28,9 @@ export type SchedulerToolCallCardProps = {
   actionName: string;
   /** Status of this tool call (pending → completed). */
   status?: string;
+  error?: string;
+  /** Whether this answer is still streaming, including after this call completes. */
+  isLive?: boolean;
   /** Agent id, for live-refresh of the cancel action. */
   agentId?: string;
 };
@@ -57,12 +64,16 @@ export default function SchedulerToolCallCard({
   result,
   actionName,
   status,
+  error,
+  isLive = status === 'pending',
   agentId,
 }: SchedulerToolCallCardProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
   const token = useSelector(selectToken);
-  const [cancelled, setCancelled] = useState<boolean>(false);
+  const [observedLive] = useState(isLive);
+  const [cancelPending, setCancelPending] = useState(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
   const parsed = parseResult(result);
   const taskId =
     parsed && typeof parsed.task_id === 'string' ? parsed.task_id : null;
@@ -74,8 +85,9 @@ export default function SchedulerToolCallCard({
     parsed && typeof parsed.instruction === 'string'
       ? parsed.instruction
       : null;
-  const error =
-    parsed && typeof parsed.error === 'string' ? parsed.error : null;
+  const cancelling = actionName.startsWith('cancel_scheduled_task');
+  const listing = actionName.startsWith('list_scheduled_tasks');
+  const pending = status === 'pending';
   const runAtMs = runAt ? Date.parse(runAt) : NaN;
   const [due, setDue] = useState<boolean>(() => runAtMs <= Date.now());
 
@@ -84,6 +96,9 @@ export default function SchedulerToolCallCard({
   // past a run time beat or the worker delayed.
   const schedule = useSelector((state: RootState) =>
     selectScheduleById(state, taskId, agentId),
+  );
+  const cancelled = useSelector((state: RootState) =>
+    Boolean(taskId && state.schedules.cancelledIds?.[taskId] === true),
   );
   // Until the store has it, the run time stands in: once it passes the task
   // has most likely fired. A timer flips it for a card left open on screen.
@@ -101,62 +116,90 @@ export default function SchedulerToolCallCard({
   }, [runAtMs]);
   const cancellable = schedule
     ? schedule.status === 'active' || schedule.status === 'paused'
-    : !due;
+    : !Number.isNaN(runAtMs) && !due;
 
   // Agent-bound chats prime the Schedules tab cache; agentless chats have
   // no per-agent listing, so skip the fetch.
   useEffect(() => {
-    if (agentId) dispatch(loadSchedulesForAgent({ agentId, token }));
-  }, [dispatch, agentId, token]);
+    if (agentId && taskId && !cancelled)
+      dispatch(
+        loadSchedulesForAgent({ agentId, token, replay: !observedLive }),
+      );
+  }, [dispatch, agentId, token, taskId, cancelled, observedLive]);
 
   const cancel = async () => {
     if (!taskId) return;
-    setCancelled(true);
+    setCancelFailed(false);
+    setCancelPending(true);
     try {
       await dispatch(deleteSchedule({ id: taskId, token })).unwrap();
-    } catch (err) {
-      setCancelled(false);
-      console.error(err);
+    } catch {
+      setCancelFailed(true);
+    } finally {
+      setCancelPending(false);
     }
   };
 
-  if (actionName.startsWith('cancel_scheduled_task')) {
-    // The tool returns a plain "Error: …" string when the cancel fails
-    // (not found, already terminal, invalid id). Don't claim success.
-    const cancelError = extractToolError(result);
-    if (cancelError) {
-      return (
-        <Card>
-          <div className="flex items-start gap-3">
-            <CircleAlert className="text-destructive mt-0.5 size-4 shrink-0" />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <p className="text-destructive font-semibold">
-                {t('agents.schedules.toolCard.cancelFailed')}
-              </p>
-              <p className="text-muted-foreground">{cancelError}</p>
-            </div>
-          </div>
-        </Card>
-      );
-    }
+  if (status === 'denied' || status === 'skipped' || (pending && !isLive)) {
     return (
       <Card>
-        <div className="flex items-start gap-3">
-          <CalendarX2 className="text-muted-foreground mt-0.5 size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <p className="font-semibold">
-              {t('agents.schedules.toolCard.taskCancelled')}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <CalendarClock
+            className="text-muted-foreground size-4 shrink-0"
+            aria-hidden
+          />
+          <span className="font-semibold">
+            {t('agents.schedules.toolCard.scheduled')}
+          </span>
+          {status === 'pending' ? (
+            <StatusTag
+              level="neutral"
+              label={t('conversation.workflow.stopped')}
+            />
+          ) : (
+            <ScheduleStatusBadge status={status} />
+          )}
         </div>
       </Card>
     );
   }
 
-  if (actionName.startsWith('list_scheduled_tasks')) {
-    const tasks = Array.isArray(parsed?.tasks)
-      ? (parsed?.tasks as Array<Record<string, unknown>>)
-      : [];
+  // Tool validation failures can arrive as successful calls returning
+  // "Error: …". Executor errors have a status but no required prefix.
+  const message =
+    error ||
+    (typeof parsed?.error === 'string' && parsed.error) ||
+    extractToolError(result);
+  if (status === 'error' || message) {
+    const detail = message || (typeof result === 'string' && result);
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>
+          {t(
+            cancelling
+              ? 'agents.schedules.toolCard.cancelFailed'
+              : listing
+                ? 'agents.schedules.loadFailed'
+                : 'agents.schedules.toolCard.schedulingFailed',
+          )}
+        </AlertTitle>
+        {detail && <AlertDescription>{detail}</AlertDescription>}
+      </Alert>
+    );
+  }
+
+  if (listing && !pending) {
+    const tasks = parsed?.tasks;
+    if (
+      !Array.isArray(tasks) ||
+      !tasks.every((task) => typeof task?.task_id === 'string')
+    ) {
+      return (
+        <Alert variant="destructive">
+          <AlertTitle>{t('agents.schedules.loadFailed')}</AlertTitle>
+        </Alert>
+      );
+    }
     return (
       <Card>
         <div className="flex items-start gap-3">
@@ -183,61 +226,66 @@ export default function SchedulerToolCallCard({
     );
   }
 
-  // ``error`` may be JSON-shaped (``{"error": "…"}``) or a plain
-  // ``"Error: …"`` string returned by the tool on validation failures.
-  const schedulingError = error || extractToolError(result);
-  if (schedulingError) {
-    return (
-      <Card>
-        <div className="flex items-start gap-3">
-          <CircleAlert className="text-destructive mt-0.5 size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <p className="text-destructive font-semibold">
-              {t('agents.schedules.toolCard.schedulingFailed')}
-            </p>
-            <p className="text-muted-foreground">{schedulingError}</p>
-          </div>
-        </div>
-      </Card>
-    );
-  }
-
-  const iconClass = 'text-muted-foreground mt-0.5 size-4 shrink-0';
+  // A creation result in history cannot tell us whether a future task is
+  // still active. Keep Cancel within its time bounds while the list loads.
+  let taskStatus: ScheduleStatusBadgeStatus | undefined;
+  if (pending) taskStatus = 'pending';
+  else if (cancelled || (cancelling && parsed?.status === 'cancelled'))
+    taskStatus = 'cancelled';
+  else if (!cancelling && taskId)
+    taskStatus =
+      schedule?.status ?? (observedLive && cancellable ? 'active' : undefined);
+  const Icon = taskStatus === 'cancelled' ? CalendarX2 : CalendarClock;
   return (
     <Card>
       <div className="flex items-start gap-3">
-        {status === 'pending' ? (
-          <Spinner size="xs" className="text-muted-foreground mt-0.5" />
-        ) : cancelled ? (
-          <CalendarX2 className={iconClass} />
-        ) : (
-          <CalendarClock className={iconClass} />
-        )}
+        <Icon
+          aria-hidden
+          className="text-muted-foreground mt-0.5 size-4 shrink-0"
+        />
         <div className="flex min-w-0 flex-1 flex-col">
-          <p className="font-semibold">
-            {status === 'pending'
-              ? t('agents.schedules.toolCard.scheduling')
-              : t('agents.schedules.toolCard.scheduled')}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">
+              {t('agents.schedules.toolCard.scheduled')}
+            </span>
+            {taskStatus && (
+              <ScheduleStatusBadge
+                status={taskStatus}
+                label={
+                  pending && !listing && !cancelling
+                    ? t('agents.schedules.toolCard.scheduling')
+                    : undefined
+                }
+                context={schedule}
+              />
+            )}
+          </div>
           {runAt && (
             <span className="text-muted-foreground text-xs">
               {formatTimestamp(runAt)}
             </span>
           )}
         </div>
-        {taskId && !cancelled && cancellable && (
+        {taskId && !pending && !cancelling && !cancelled && cancellable && (
           <Button
+            place="row"
             type="button"
-            variant="destructive-outline"
-            size="xs"
-            shape="pill"
+            variant="ghost-destructive"
+            loading={cancelPending}
             onClick={cancel}
           >
+            <ACTIONS.cancelJob.icon />
             {t('agents.schedules.cancel')}
           </Button>
         )}
-        {cancelled && <ScheduleStatusBadge status="cancelled" />}
       </div>
+      {cancelFailed && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t('agents.schedules.toolCard.cancelFailed')}
+          </AlertDescription>
+        </Alert>
+      )}
       {instruction && (
         <p className="text-muted-foreground pl-7">{instruction}</p>
       )}

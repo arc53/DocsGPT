@@ -26,6 +26,29 @@ describe('splitAnswerBlocks chart fences', () => {
     ]);
   });
 
+  it('keeps top-level Mermaid and chart blocks when references are defined', () => {
+    const link = '[report]: https://example.com/report';
+    const footnote = '[^note]: More information.';
+    const blocks = splitAnswerBlocks(
+      [
+        '[Read][report] and note[^note].',
+        fence('mermaid', 'flowchart LR\nA --> B'),
+        fence('chart', '{"type":"bar"}'),
+        'Read [again][report].',
+        link,
+        footnote,
+      ].join('\n\n'),
+    );
+    expect(blocks.map(({ type }) => type)).toEqual([
+      'markdown',
+      'mermaid',
+      'chart',
+      'markdown',
+    ]);
+    expect(blocks[0].content).toContain(link);
+    expect(blocks[0].content).toContain(footnote);
+  });
+
   it('does not turn another language fence into a chart', () => {
     const body = '{"type":"bar","labels":[],"datasets":[]}';
     const blocks = splitAnswerBlocks(fence('json', body));

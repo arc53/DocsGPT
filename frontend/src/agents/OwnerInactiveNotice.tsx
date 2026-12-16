@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
 import {
   createContext,
@@ -10,7 +11,6 @@ import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { pauseReasonText } from '../payer/pauseReason';
 import {
   isPausedFor,
@@ -173,11 +173,12 @@ function useOutsideAccess(agent: NoticeAgent | null | undefined): {
 }
 
 /** Reads the agent once for its outside access, which the list leaves out. */
-function ReadOutsideAccess({ agentId }: { agentId: string }) {
+function useReadOutsideAccess(agentId?: string) {
   const token = useSelector(
     (state: { preference?: ReaderState }) => state.preference?.token ?? null,
   );
   useEffect(() => {
+    if (!agentId) return;
     let cancelled = false;
     userService
       .getAgent(agentId, token)
@@ -194,6 +195,11 @@ function ReadOutsideAccess({ agentId }: { agentId: string }) {
       cancelled = true;
     };
   }, [agentId, token]);
+}
+
+// Keep the standalone notice independent of Redux until a read is needed.
+function ReadOutsideAccess({ agentId }: { agentId: string }) {
+  useReadOutsideAccess(agentId);
   return null;
 }
 
@@ -306,35 +312,33 @@ function PayerPausedBadge({
 }) {
   const { t } = useTranslation();
   return (
-    <Badge variant="warning" title={usePausedSentence(agent, access)}>
-      {t('workspace.notices.ownerInactiveShort')}
-    </Badge>
+    <StatusTag
+      level="warning"
+      hint={usePausedSentence(agent, access)}
+      label={t('workspace.notices.ownerInactiveShort')}
+    />
   );
 }
 
-/** The same notice as a status Badge, for the workflow builder's one-row header. */
-export function OwnerInactiveBadge() {
+/**
+ * Read access in the workflow header so ActionBar's measuring copies only
+ * render the resulting badge.
+ */
+export function useOwnerInactiveBadge() {
   const { t } = useTranslation();
   const opened = useContext(AgentNoticeContext);
   const { access, needsRead } = useOutsideAccess(opened);
+  useReadOutsideAccess(needsRead ? opened?.id : undefined);
   if (!opened) return null;
-  const read =
-    needsRead && opened.id ? <ReadOutsideAccess agentId={opened.id} /> : null;
   if (ownerOff(opened, access))
     return (
-      <>
-        {read}
-        <Badge variant="warning" title={t('workspace.notices.ownerInactive')}>
-          {t('workspace.notices.ownerInactiveShort')}
-        </Badge>
-      </>
+      <StatusTag
+        level="warning"
+        hint={t('workspace.notices.ownerInactive')}
+        label={t('workspace.notices.ownerInactiveShort')}
+      />
     );
-  return (
-    <>
-      {read}
-      {payerPaused(access) ? (
-        <PayerPausedBadge agent={opened} access={access} />
-      ) : null}
-    </>
-  );
+  return payerPaused(access) ? (
+    <PayerPausedBadge agent={opened} access={access} />
+  ) : null;
 }

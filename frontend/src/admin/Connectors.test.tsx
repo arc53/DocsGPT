@@ -166,6 +166,12 @@ describe('Admin Connectors', () => {
     const row = container.querySelector('tbody tr')!;
     expect(row.textContent).toContain('Ready');
     expect(row.textContent).toContain('Tokens only');
+    expect(
+      row.querySelector('[data-status-level="success"]')?.textContent,
+    ).toBe('Ready');
+    expect(
+      row.querySelector('[data-status-level="neutral"]')?.textContent,
+    ).toBe('Tokens only');
     const guide = Array.from(row.querySelectorAll('button')).find(
       (b) => b.textContent === 'Setup guide',
     )!;

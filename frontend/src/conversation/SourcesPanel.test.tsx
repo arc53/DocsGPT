@@ -71,7 +71,12 @@ describe('SourcesPanel', () => {
   ) => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <SourcesPanel
             sources={sources}
             answeredAt="2026-11-30T09:00:00"
@@ -141,7 +146,12 @@ describe('SourcesPanel', () => {
   it('marks a withheld source and never shows its placeholder text', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <SourcesPanel
             sources={[
               {
@@ -177,7 +187,12 @@ describe('SourcesPanel', () => {
   it('labels a scored source by its relevance band, and others not at all', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <SourcesPanel
             sources={[
               { ...sources[0], relevance: 0.82 },
