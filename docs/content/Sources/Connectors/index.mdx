@@ -63,7 +63,9 @@ Enter a connection string with a user and one TCP host, for example `postgresql:
 
 The database defaults to the username and the port to `5432`. If the API or worker sets `PGDATABASE` or `PGPORT`, include the corresponding value in the connection string. Check saved connections before upgrading.
 
-Enter the password in the connection string when required. The connector does not use password files, client certificates or service profiles. For a certificate-only database, arrange another sign-in method with the database administrator first. Run the API and workers with libpq 16 or newer and leave `PGSERVICE` unset.
+Enter the password in the connection string when required. The connector does not use password files, client certificates or service profiles. If your deployment requires client certificates or GSS encryption, check with your database administrator before upgrading.
+
+Run the API and workers with libpq 16 or newer. The connector respects sign-in restrictions in `PGREQUIREAUTH` and needs `PGSERVICE` and `PGHOSTADDR` unset. If you use a fixed server address, confirm that the connection hostname resolves to the intended server before migrating.
 
 For a private database, ask the operator to [allow the database host](/Deploying/Security#allowing-private-hosts) in `SAFE_URL_ALLOWED_HOSTS`. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
 

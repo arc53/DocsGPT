@@ -62,11 +62,26 @@ class TestPostgresConnection:
         assert params["sslmode"] == "verify-full" and params["passfile"] == os.devnull
         assert params["sslcertmode"] == "disable"
 
-    def test_worker_service_is_not_inherited(self, tool, monkeypatch):
-        monkeypatch.setenv("PGSERVICE", "local")
+    @pytest.mark.parametrize("variable, value", [
+        ("PGSERVICE", "local"), ("PGHOSTADDR", "93.184.216.35"), ("PGGSSENCMODE", "require"),
+        ("PGSSLCERTMODE", "require"), ("PGREQUIREAUTH", "gss"), ("PGREQUIREAUTH", "password,!md5"),
+    ])
+    def test_incompatible_worker_settings_stop_before_connect(self, tool, variable, value, monkeypatch):
+        monkeypatch.setenv(variable, value)
         with patch("psycopg.connect") as connect:
             assert tool.execute_action("postgres_get_schema")["status_code"] == 400
         connect.assert_not_called()
+
+    @pytest.mark.parametrize("policy, expected", [
+        ("scram-sha-256", "scram-sha-256"),
+        ("!none,!md5", "password,scram-sha-256"),
+        ("gss,scram-sha-256", "scram-sha-256"),
+    ])
+    def test_worker_sign_in_methods_are_respected(self, tool, policy, expected, monkeypatch):
+        monkeypatch.setenv("PGREQUIREAUTH", policy)
+        with patch("psycopg.connect") as connect:
+            assert tool.execute_action("postgres_get_schema")["status_code"] == 200
+            assert connect.call_args.kwargs["require_auth"] == expected
 
     @pytest.mark.parametrize("variable, value", [("PGDATABASE", "reports"), ("PGPORT", "6543")])
     def test_explicit_destination_required_for_worker_overrides(self, variable, value, monkeypatch):

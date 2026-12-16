@@ -860,6 +860,8 @@ def _validate_postgres_edit(user: str, data: dict) -> None:
     The tool type is fixed at creation. Read it from the stored tool, then
     check permissions again in the write transaction as for any other edit.
     """
+    from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
     config = data.get("config")
     if not isinstance(config, dict) or config.get("token") in (None, ""):
         return
@@ -869,6 +871,9 @@ def _validate_postgres_edit(user: str, data: dict) -> None:
         if not tool or tool.get("name") != "postgres":
             return
         check_action(access, "edit_credentials")
+        if connection_id := tool.get("connection_id"):
+            if ConnectorSessionsRepository(conn).get_for_user(str(connection_id), user) is None:
+                raise AccessDenied(403, "Only the owner can change the credentials")
     connection_params(config["token"])
 
 

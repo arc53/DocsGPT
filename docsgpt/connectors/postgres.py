@@ -12,10 +12,36 @@ _FIELDS = {
     "host", "port", "dbname", "user", "password", "sslmode", "connect_timeout", "channel_binding", "application_name",
 }
 _SSL_MODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+_AUTH_METHODS = ("none", "password", "md5", "scram-sha-256")
 
 
 class InvalidPostgresConnection(ValueError):
     """A connection settings error safe to show to the person editing the tool."""
+
+
+def _client_auth_methods() -> str:
+    """Keep only sign-in methods permitted by both the deployment and the connector.
+
+    libpq accepts either a list of required methods or a list of exclusions
+    with a ``!`` on every entry. Reject mixed, unknown or incompatible settings.
+    """
+    if os.getenv("PGGSSENCMODE", "prefer") not in {"disable", "prefer"} or os.getenv(
+        "PGSSLCERTMODE", "allow"
+    ) not in {"disable", "allow"}:
+        raise InvalidPostgresConnection("The server requires an unsupported PostgreSQL sign-in method.")
+    policy = os.getenv("PGREQUIREAUTH")
+    if not policy:
+        return ",".join(_AUTH_METHODS)
+    excluded = policy.startswith("!")
+    entries = policy.split(",")
+    methods = {entry.removeprefix("!") if excluded else entry for entry in entries}
+    allowed = [method for method in _AUTH_METHODS if (method in methods) != excluded]
+    if (
+        not allowed or len(methods) != len(entries) or methods - {*_AUTH_METHODS, "gss", "sspi"}
+        or any(entry.startswith("!") != excluded for entry in entries)
+    ):
+        raise InvalidPostgresConnection("The server's PostgreSQL sign-in policy is incompatible with the connector.")
+    return ",".join(allowed)
 
 
 def connection_params(token: object) -> dict[str, str]:
@@ -47,8 +73,9 @@ def connection_params(token: object) -> dict[str, str]:
         raise InvalidPostgresConnection(invalid)
     # A saved string may have relied on the worker's defaults. Never silently
     # switch databases or ports, or copy server settings into a user's connection.
-    if os.environ.get("PGSERVICE"):
-        raise InvalidPostgresConnection("The PostgreSQL connector requires a server without PGSERVICE set.")
+    if os.environ.get("PGSERVICE") or os.environ.get("PGHOSTADDR"):
+        raise InvalidPostgresConnection("The PostgreSQL connector requires a server without PGSERVICE or PGHOSTADDR.")
+    auth_methods = _client_auth_methods()
     if not params.get("dbname"):
         if os.environ.get("PGDATABASE"):
             raise InvalidPostgresConnection("Specify the database name in the PostgreSQL connection string.")
@@ -78,6 +105,6 @@ def connection_params(token: object) -> dict[str, str]:
     params.setdefault("password", "")
     params.update(
         passfile=os.devnull, sslcertmode="disable", gssencmode="disable",
-        require_auth="none,password,md5,scram-sha-256",
+        require_auth=auth_methods,
     )
     return params

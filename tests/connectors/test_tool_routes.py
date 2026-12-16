@@ -58,6 +58,21 @@ def _connection_row(conn, connection_id):
 class TestPostgresSettings:
     """Tool edits and connector edits use the same PostgreSQL settings."""
 
+    def test_edit_checks_the_connection_owner_before_lookup(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool, UpdateTool, UpdateToolConfig
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True,
+                   "config": {"token": "postgresql://reader@93.184.216.34/db"}}
+        with _db(pg_conn):
+            tool_id = _call(app, CreateTool, payload).get_json()["id"]
+            edit = {"id": tool_id, "config": {"token": "postgresql://reader@db.example/reports"}}
+            with patch.object(ConnectorSessionsRepository, "get_for_user", return_value=None), \
+                    patch("docsgpt.security.safe_url._resolve") as resolve:
+                for resource in (UpdateTool, UpdateToolConfig):
+                    assert _call(app, resource, edit).status_code == 403
+                resolve.assert_not_called()
+
     def test_disabled_connector_stops_before_lookup(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import CreateTool
 
