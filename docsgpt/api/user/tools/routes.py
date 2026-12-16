@@ -1372,7 +1372,8 @@ class CreateTool(Resource):
                         return personal_only_response(refusal)
                 owner_id, created_by = workspace.owner_for_create(user)
                 definition = definition_for_tool(data["name"])
-                if data["name"] == "postgres" and not data.get("connection_id"):
+                new_postgres_connection = data["name"] == "postgres" and not data.get("connection_id")
+                if new_postgres_connection:
                     ensure_connector_allowed(conn, "postgres")
                 built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
                 key = _tool_create_key(user, workspace) if built_in else None
@@ -1383,10 +1384,10 @@ class CreateTool(Resource):
                 folder_pg = filing_folder(conn, owner_id, data.get("folder_id"))
         except (WorkspaceError, FolderError) as err:
             return err.response()
-        except ConnectorDisabled as err:
-            return make_response(jsonify({"success": False, "message": str(err)}), 403)
+        except ConnectorDisabled:
+            return make_response(jsonify({"success": False, "message": "PostgreSQL is turned off by an admin."}), 403)
         try:
-            if data["name"] == "postgres" and not data.get("connection_id"):
+            if new_postgres_connection:
                 connection_params((data.get("config") or {}).get("token"))
             if data["name"] == "mcp_tool":
                 server_url = (data.get("config", {}).get("server_url") or "").strip()
