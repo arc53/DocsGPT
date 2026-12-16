@@ -4573,6 +4573,7 @@
       "switchToAsk": "Cambiar a «Preguntar»"
     },
     "general": {
+      "conversations": "Conversaciones",
       "dark": "Oscuro",
       "deleteAllInWorkspace": "Elimina de forma permanente todos los chats que iniciaste en {{name}}. No se puede deshacer.",
       "deleteAllLabel": "Eliminar todas las conversaciones",

@@ -4573,6 +4573,7 @@
       "switchToAsk": "Passer à « Demander »"
     },
     "general": {
+      "conversations": "Conversations",
       "dark": "Sombre",
       "deleteAllInWorkspace": "Supprime définitivement tous les chats que vous avez commencés dans {{name}}. Cette action est irréversible.",
       "deleteAllLabel": "Supprimer toutes les conversations",

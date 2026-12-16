@@ -129,6 +129,24 @@ def _cache_key_for_user(user_id: Any) -> Optional[str]:
     return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
 
 
+def _responses_store_on(llm: Any) -> bool:
+    """Whether ``llm``'s Responses calls are stored and chained across turns.
+
+    Mirrors ``OpenAILLM.responses_store_enabled``: ``OPENAI_RESPONSES_STORE``
+    turns store mode on, and a model whose catalog entry sets
+    ``responses_store: false`` opts out of it.
+
+    Args:
+        llm: The agent's LLM.
+
+    Returns:
+        True when a turn may chain onto the previous turn's response id.
+    """
+    if not settings.OPENAI_RESPONSES_STORE:
+        return False
+    return getattr(getattr(llm, "capabilities", None), "responses_store", True) is not False
+
+
 def _int_or_none(value: Any) -> Optional[int]:
     """``value`` when it is an int (a bool is not), else None."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -616,7 +634,7 @@ class BaseAgent(ABC):
                 "response_id": response_id,
                 "response_chain_key": chain_key,
             }
-            if settings.OPENAI_RESPONSES_STORE
+            if _responses_store_on(self.llm)
             else {}
         )
         metadata = {
@@ -3356,7 +3374,7 @@ class BaseAgent(ABC):
         uses_responses = getattr(self.llm, "_uses_responses_api", None)
         if callable(uses_responses) and uses_responses():
             previous_response_id, chain_reset = None, "disabled"
-            if settings.OPENAI_RESPONSES_STORE:
+            if _responses_store_on(self.llm):
                 previous_response_id, chain_reset = self._previous_response_choice()
             # The LLM logs the reason when this turn's first call goes out
             # unchained (it alone knows whether the request really chained).
