@@ -222,6 +222,10 @@ class ConnectionsList(Resource):
                 return _error(str(err), 502)
         try:
             if definition.key == "postgres":
+                # Check access before resolving, then recheck in the write transaction.
+                with db_readonly() as conn:
+                    creation_owner(conn, user_id, body.get("owner"))
+                    service.ensure_connector_allowed(conn, definition.key)
                 connection_params(credentials.get("token"))
             with db_session() as conn:
                 owner_id, connected_by = creation_owner(conn, user_id, body.get("owner"))

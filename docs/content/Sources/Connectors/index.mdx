@@ -61,6 +61,10 @@ You can connect the same service more than once, for example two Telegram bots. 
 
 Enter a connection string with a user and one TCP host, for example `postgresql://reader@db.example.org/reports?sslmode=verify-full`. You can also use PostgreSQL's keyword format. The connector accepts `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `channel_binding`, `application_name` and `connect_timeout` (1 to 60 seconds, default 10).
 
+The database defaults to the username and the port to `5432`. If the API or worker sets `PGDATABASE` or `PGPORT`, include the corresponding value in the connection string. Check saved connections before upgrading.
+
+Enter the password in the connection string when required. The connector does not use password files, client certificates or service profiles. For a certificate-only database, arrange another sign-in method with the database administrator first. Run the API and workers with libpq 16 or newer and leave `PGSERVICE` unset.
+
 For a private database, ask the operator to [allow the database host](/Deploying/Security#allowing-private-hosts) in `SAFE_URL_ALLOWED_HOSTS`. These settings also apply to saved connections. Use **Reconnect** to update a connection string.
 
 ### Fixed values

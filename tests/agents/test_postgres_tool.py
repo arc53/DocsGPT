@@ -68,6 +68,20 @@ class TestPostgresConnection:
             assert tool.execute_action("postgres_get_schema")["status_code"] == 400
         connect.assert_not_called()
 
+    @pytest.mark.parametrize("variable, value", [("PGDATABASE", "reports"), ("PGPORT", "6543")])
+    def test_explicit_destination_required_for_worker_overrides(self, variable, value, monkeypatch):
+        monkeypatch.setenv(variable, value)
+        with patch("psycopg.connect") as connect:
+            implicit = PostgresTool({"token": "postgresql://reader@93.184.216.34"})
+            result = implicit.execute_action("postgres_execute_sql", sql_query="SELECT 1")
+            assert result["status_code"] == 400
+            assert value not in str(result)
+            connect.assert_not_called()
+            explicit = PostgresTool({"token": "postgresql://reader@93.184.216.34:5433/testdb"})
+            assert explicit.execute_action("postgres_get_schema")["status_code"] == 200
+            assert connect.call_args.kwargs["dbname"] == "testdb"
+            assert connect.call_args.kwargs["port"] == "5433"
+
     def test_operator_selected_network(self, monkeypatch):
         monkeypatch.setattr(settings, "SAFE_URL_ALLOWED_HOSTS", ["10.0.0.0/24"])
         tool = PostgresTool({"token": "postgresql://reader@10.0.0.5/db"})

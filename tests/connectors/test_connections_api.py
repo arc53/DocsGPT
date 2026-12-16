@@ -56,6 +56,20 @@ def _connection(conn, user="alice", provider="telegram", auth_kind="api_key", se
 
 
 class TestCreate:
+    def test_postgres_checks_creation_access_before_resolving(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionsList
+        from docsgpt.storage.db.repositories.connector_policies import ConnectorPoliciesRepository
+
+        body = {"connector_key": "postgres", "credentials": {"token": "postgresql://reader@db.example/reports"}}
+        with _db(pg_conn), patch("docsgpt.security.safe_url._resolve") as resolve:
+            response = _call(app, ConnectionsList, "post", "/api/connections", body={**body, "owner": "team"})
+            assert response.status_code == 400
+            resolve.assert_not_called()
+            ConnectorPoliciesRepository(pg_conn).upsert("postgres", enabled=False)
+            response = _call(app, ConnectionsList, "post", "/api/connections", body=body)
+            assert response.status_code == 403
+            resolve.assert_not_called()
+
     def test_postgres_resolves_before_opening_a_write_session(self, app, pg_conn):
         """A hostname lookup must not keep the connection row locked."""
         from docsgpt.api.connector.connections import ConnectionReconnect, ConnectionsList

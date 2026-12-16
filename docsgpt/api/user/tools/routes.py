@@ -54,7 +54,7 @@ from docsgpt.connectors.catalog import (
     definition_for_tool,
 )
 from docsgpt.connectors.resolve import carry_removed_connection
-from docsgpt.connectors.service import account_tool_names
+from docsgpt.connectors.service import account_tool_names, ConnectorDisabled, ensure_connector_allowed
 from docsgpt.connectors.permissions import action_access, owner_credential_writes
 from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.core.settings import settings
@@ -1372,6 +1372,8 @@ class CreateTool(Resource):
                         return personal_only_response(refusal)
                 owner_id, created_by = workspace.owner_for_create(user)
                 definition = definition_for_tool(data["name"])
+                if data["name"] == "postgres" and not data.get("connection_id"):
+                    ensure_connector_allowed(conn, "postgres")
                 built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
                 key = _tool_create_key(user, workspace) if built_in else None
                 # A completed create no longer needs its original folder or template.
@@ -1381,11 +1383,11 @@ class CreateTool(Resource):
                 folder_pg = filing_folder(conn, owner_id, data.get("folder_id"))
         except (WorkspaceError, FolderError) as err:
             return err.response()
+        except ConnectorDisabled as err:
+            return make_response(jsonify({"success": False, "message": str(err)}), 403)
         try:
-            if data["name"] == "postgres":
-                token = (data.get("config") or {}).get("token")
-                if token not in (None, "") or not data.get("connection_id"):
-                    connection_params(token)
+            if data["name"] == "postgres" and not data.get("connection_id"):
+                connection_params((data.get("config") or {}).get("token"))
             if data["name"] == "mcp_tool":
                 server_url = (data.get("config", {}).get("server_url") or "").strip()
                 if server_url:

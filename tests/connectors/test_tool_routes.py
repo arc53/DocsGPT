@@ -58,6 +58,20 @@ def _connection_row(conn, connection_id):
 class TestPostgresSettings:
     """Tool edits and connector edits use the same PostgreSQL settings."""
 
+    def test_attach_uses_only_the_selected_connection(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        valid = {"token": "postgresql://reader@93.184.216.34/db"}
+        payload = {"name": "postgres", "displayName": "Reports", "description": "Reports", "status": True,
+                   "config": valid}
+        with _db(pg_conn):
+            cid = _call(app, CreateTool, payload).get_json()["connection_id"]
+            payload.update(connection_id=cid, config={"token": "unused"})
+            response = _call(app, CreateTool, payload)
+            assert response.status_code == 200
+            assert response.get_json()["connection_id"] == cid
+            assert service.read_secrets(_connection_row(pg_conn, cid))["credentials"] == valid
+
     def test_create_and_update(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import CreateTool, UpdateTool, UpdateToolConfig
 

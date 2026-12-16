@@ -45,6 +45,16 @@ def connection_params(token: object) -> dict[str, str]:
     host = params.get("host", "")
     if not params.get("user") or not re.fullmatch(r"[\w.:-]+", host):
         raise InvalidPostgresConnection(invalid)
+    # A saved string may have relied on the worker's defaults. Never silently
+    # switch databases or ports, or copy server settings into a user's connection.
+    if os.environ.get("PGSERVICE"):
+        raise InvalidPostgresConnection("The PostgreSQL connector requires a server without PGSERVICE set.")
+    if not params.get("dbname"):
+        if os.environ.get("PGDATABASE"):
+            raise InvalidPostgresConnection("Specify the database name in the PostgreSQL connection string.")
+        params["dbname"] = params["user"]
+    if "port" not in params and os.environ.get("PGPORT"):
+        raise InvalidPostgresConnection("Specify the port in the PostgreSQL connection string.")
     port = params.setdefault("port", "5432")
     if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
         raise InvalidPostgresConnection("Enter a PostgreSQL port between 1 and 65535.")
@@ -64,10 +74,7 @@ def connection_params(token: object) -> dict[str, str]:
     params["host"] = ",".join([host] * len(addresses))
     params["hostaddr"] = ",".join(map(str, addresses))
 
-    # Keep the connector independent of the worker's libpq service and login files.
-    if os.environ.get("PGSERVICE"):
-        raise InvalidPostgresConnection("The PostgreSQL connector requires a server without PGSERVICE set.")
-    params.setdefault("dbname", params["user"])
+    # Keep the connector independent of the worker's login files.
     params.setdefault("password", "")
     params.update(
         passfile=os.devnull, sslcertmode="disable", gssencmode="disable",
