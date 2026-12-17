@@ -147,6 +147,7 @@ class TestDispatch:
         # The chat's link card hears why it ended.
         assert events[-1]["payload"]["status"] == "completed"
         assert events[-1]["payload"]["paused_reason"] == "expired"
+        assert events[-1]["payload"]["paused_kind"] is None
 
     def test_lost_deliveries_are_requeued(self, mon_db, conversation_id, queued):
         monitor = make_monitor(mon_db, conversation_id, source={"type": "webhook", "signature": "none"}, check=None)
@@ -313,6 +314,8 @@ class TestFailures:
         assert [tick.run_tick(monitor["id"])["state"] for _ in range(3)] == ["error", "error", "paused"]
         after = reload(mon_db, monitor["id"])
         assert after["status"] == "paused" and after["paused_reason"] == "repeated errors"
+        assert after["paused_kind"] == "errors"
+        assert events[-1]["payload"]["paused_kind"] == "errors"
         assert len(wakes) == 1 and wakes[0]["payload"]["error"] == "HTTP 404"
         assert "HTTP 404" not in wakes[0]["body"]
 

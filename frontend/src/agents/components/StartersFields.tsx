@@ -57,6 +57,7 @@ export default function StartersFields({
             />
           </FormField>
           <IconButton
+            place="row"
             variant="ghost-muted"
             icon={X}
             label={t('agents.form.starters.remove', { number: index + 1 })}

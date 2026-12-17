@@ -1,6 +1,6 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '../components/ui/badge';
 import { Card } from '../components/ui/card';
 import { PanelBody, PanelHeader } from '../components/ui/side-panel';
 import ConnectorIcon from '../connectors/ConnectorIcon';
@@ -92,9 +92,11 @@ function SourceTile({
           {`${position}. ${source.title}`}
         </span>
         {source.withheld ? (
-          <Badge variant="warning" className="self-start">
-            {t('conversation.sources.withheld')}
-          </Badge>
+          <StatusTag
+            level="warning"
+            className="self-start"
+            label={t('conversation.sources.withheld')}
+          />
         ) : (
           <SourceRelevance relevance={source.relevance} />
         )}

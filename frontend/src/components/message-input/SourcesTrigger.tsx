@@ -1,3 +1,4 @@
+import { ComposerButton, type ComposerFit } from './ComposerButton';
 import { Database, Folder as FolderIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,9 +13,8 @@ import {
 } from '../MultiSelectPopover';
 import SourcesPopoverFooter from '../SourcesPopoverFooter';
 import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 
-type SourcesTriggerProps = {
+type SourcesTriggerProps = ComposerFit & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   items: MultiSelectPopoverItem[];
@@ -27,18 +27,20 @@ type SourcesTriggerProps = {
   /** Whole folders picked, named on the pill when one is all there is. */
   selectedFolders?: SelectedFolder[];
 } & Partial<
-  Pick<
-    MultiSelectPopoverProps,
-    | 'header'
-    | 'search'
-    | 'onSearchChange'
-    | 'shouldFilter'
-    | 'selectedFirst'
-    | 'onBack'
-  >
->;
+    Pick<
+      MultiSelectPopoverProps,
+      | 'header'
+      | 'search'
+      | 'onSearchChange'
+      | 'shouldFilter'
+      | 'selectedFirst'
+      | 'onBack'
+    >
+  >;
 
 export default function SourcesTrigger({
+  compact = false,
+  measuring = false,
   open,
   onOpenChange,
   items,
@@ -60,7 +62,49 @@ export default function SourcesTrigger({
     ...docs.map((doc) => doc.name),
   ];
   const loneFolder = docs.length === 0 && selectedFolders.length === 1;
+  const label = count === 1 ? names[0] : t('conversation.sources.knowledge');
 
+  const trigger = (
+    <ComposerButton
+      measuring={measuring}
+      compact={compact}
+      iconOnly={compact && count < 2}
+      type="button"
+      variant="outline"
+      label={label}
+      aria-label={
+        count > 1
+          ? t('conversation.sources.triggerLabel', {
+              count,
+              formatted: formatCount(count),
+            })
+          : label
+      }
+    >
+      {/* One folder and nothing else reads as the folder. */}
+      {loneFolder ? (
+        <FolderIcon className="size-4" />
+      ) : (
+        <Database className="size-4" />
+      )}
+      {!compact && (
+        <span
+          className="text-foreground"
+          title={count > 0 ? names.join(', ') : undefined}
+        >
+          {label}
+        </span>
+      )}
+      {/* One source is named; several are counted, like the Tools pill.
+              The aria-label says it for screen readers. */}
+      {count > 1 && (
+        <Badge className="tabular-nums" aria-hidden="true">
+          {formatCount(count)}
+        </Badge>
+      )}
+    </ComposerButton>
+  );
+  if (measuring) return trigger;
   return (
     <MultiSelectPopover
       open={open}
@@ -84,43 +128,7 @@ export default function SourcesTrigger({
           onUploadClick={onUploadClick}
         />
       }
-      trigger={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          shape="pill"
-          className="max-w-[130px] justify-start sm:max-w-[150px]"
-          aria-label={
-            count > 1
-              ? t('conversation.sources.triggerLabel', {
-                  count,
-                  formatted: formatCount(count),
-                })
-              : undefined
-          }
-        >
-          {/* One folder and nothing else reads as the folder. */}
-          {loneFolder ? (
-            <FolderIcon className="size-3.5 sm:size-4" />
-          ) : (
-            <Database className="size-3.5 sm:size-4" />
-          )}
-          <span
-            className="text-foreground truncate overflow-hidden text-xs sm:text-sm"
-            title={count > 0 ? names.join(', ') : undefined}
-          >
-            {count === 1 ? names[0] : t('conversation.sources.knowledge')}
-          </span>
-          {/* One source is named; several are counted, like the Tools pill.
-              The aria-label says it for screen readers. */}
-          {count > 1 && (
-            <Badge className="tabular-nums" aria-hidden="true">
-              {formatCount(count)}
-            </Badge>
-          )}
-        </Button>
-      }
+      trigger={trigger}
     />
   );
 }

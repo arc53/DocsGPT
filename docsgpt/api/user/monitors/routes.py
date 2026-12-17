@@ -224,7 +224,9 @@ class MonitorAction(Resource):
         else:
             status = "paused" if action == "pause" else "cancelled"
             reason = "paused by the user" if action == "pause" else "cancelled by the user"
-            changed = service.end(monitor_id, user_id, status, reason=reason)
+            changed = service.end(
+                monitor_id, user_id, status, reason=reason, kind="user" if action == "pause" else None
+            )
         if changed is None:
             return _err(f"This monitor can't be {_PAST[action]} now", 409)
         with db_readonly() as conn:

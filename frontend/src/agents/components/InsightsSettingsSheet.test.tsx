@@ -28,6 +28,9 @@ const service = vi.hoisted(() => ({
   getConfig: vi.fn(),
 }));
 vi.mock('../../api/services/userService', () => ({ default: service }));
+vi.mock('../../drafter/drafterApi', () => ({
+  getDrafterConfig: async () => ({ enabled: false }),
+}));
 
 import InsightsSettingsSheet from './InsightsSettingsSheet';
 
@@ -282,6 +285,10 @@ describe('InsightsSettingsSheet', () => {
 
     it('lets Escape close it once no save is out', async () => {
       const { onOpenChange } = await render(classic());
+      // jsdom counts the open auto-focus on the X as keyboard focus, which
+      // opens its tooltip, and Escape would close that first. A panel opened
+      // by a click shows none.
+      await act(async () => (document.activeElement as HTMLElement).blur());
       await act(async () => {
         document.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -336,7 +343,17 @@ describe('InsightsSettingsSheet', () => {
     expect(save().disabled).toBe(true);
   });
 
-  it('gives a workflow its own topic list only', async () => {
+  it('shows source folders on a workflow with attached sources', async () => {
+    await render({
+      ...classic(),
+      agent_type: 'workflow',
+      sources: ['docs'],
+    });
+    expect(service.getTopicFolders).toHaveBeenCalledWith('a1', 'token');
+    expect(panel().textContent).toContain('billing');
+  });
+
+  it('gives a workflow without sources its own topic list only', async () => {
     await render({
       ...classic({ ...DEFAULT_ANALYTICS }),
       agent_type: 'workflow',

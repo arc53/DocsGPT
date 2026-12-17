@@ -26,6 +26,23 @@ describe('ToolCallCard header', () => {
     expect(row.children[1].className).toContain('ml-auto');
   });
 
+  it('keeps a duration readable when the status wraps', () => {
+    const row = header(
+      renderToStaticMarkup(
+        <ToolCallCard
+          wrapHeader
+          title="Running code"
+          meta="1m 15s"
+          state="Waiting for device"
+          actions={null}
+        />,
+      ),
+    );
+    expect(row.className).toContain('flex-wrap');
+    expect(row.children[1].className).toContain('shrink-0');
+    expect(row.children[2].textContent).toBe('Waiting for device');
+  });
+
   it('puts the meta between the title and the state', () => {
     const row = header(
       renderToStaticMarkup(

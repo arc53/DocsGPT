@@ -1,13 +1,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-redux', () => ({ useSelector: () => 'token' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
-}));
-vi.mock('../hooks', () => ({
-  useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
 
 // A stand-in for the drop target: one click drops a valid spec.
@@ -30,6 +28,8 @@ vi.mock('../api/services/userService', () => ({
   default: { parseSpec: (...a: unknown[]) => parseSpec(...a) },
 }));
 
+import ToolConfig from '../settings/ToolConfig';
+import type { APIActionType } from '../settings/types';
 import ImportSpecModal from './ImportSpecModal';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -101,6 +101,83 @@ describe('ImportSpecModal action rows', () => {
       );
     }
   });
+});
+
+it('suffixes names already in the draft and duplicates within the imported batch', async () => {
+  const setTool = vi.fn();
+  const action: APIActionType = {
+    name: 'get_status',
+    method: 'GET',
+    url: 'https://example.com/original',
+    description: '',
+    active: true,
+    headers: { type: 'object', properties: {} },
+    body: { type: 'object', properties: {} },
+    query_params: { type: 'object', properties: {} },
+  };
+  const names = ['get_status', 'get_status', 'get_status_1', 'get_status'];
+  parseSpec.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({
+      success: true,
+      metadata: {
+        title: 'Example',
+        description: '',
+        version: '1',
+        base_url: 'https://example.com',
+      },
+      actions: names.map((name, i) => ({
+        ...action,
+        name,
+        url: `https://example.com/${i}`,
+      })),
+    }),
+  });
+  await act(async () =>
+    root.render(
+      <MemoryRouter>
+        <ToolConfig
+          tool={{
+            id: '',
+            name: 'api_tool',
+            displayName: 'API',
+            description: '',
+            status: true,
+            config: { actions: { get_status: action } },
+          }}
+          setTool={setTool}
+          handleGoBack={vi.fn()}
+        />
+      </MemoryRouter>,
+    ),
+  );
+  const click = async (key: string) =>
+    act(async () => {
+      const button = Array.from(document.querySelectorAll('button')).find(
+        (el) =>
+          !el.closest('[inert]') &&
+          (el.textContent === key || el.getAttribute('aria-label') === key),
+      )!;
+      button.click();
+    });
+  await click('settings.tools.importSpec');
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('[data-testid="drop"]')!.click(),
+  );
+  await click('modals.importSpec.parse');
+  await click('modals.importSpec.import');
+  expect(setTool).toHaveBeenCalledTimes(1);
+  const actions = setTool.mock.calls[0][0].config.actions;
+  expect(actions.get_status).toEqual(action);
+  ['get_status_1', 'get_status_2', 'get_status_1_1', 'get_status_3'].forEach(
+    (name, i) => {
+      expect(actions[name]).toEqual({
+        ...action,
+        name,
+        url: `https://example.com/${i}`,
+      });
+    },
+  );
 });
 
 describe('ImportSpecModal metadata', () => {

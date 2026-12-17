@@ -27,9 +27,9 @@ type SidebarLevelProps = {
  * so it occludes the one behind while it slides.
  *
  * `visibility` is in the transition on purpose: CSS keeps an element visible
- * for the whole duration when either end of the transition is `visible`, so a
- * panel stays on screen while it leaves and only drops out of the tab order
- * once it has gone. Panels are never unmounted, which is what lets the chat
+ * for the whole duration when either end of the transition is `visible`.
+ * The leaving panel becomes inert immediately, even while still fading.
+ * Panels stay mounted, which is what lets the chat
  * list keep its scroll position across a trip into settings.
  */
 export default function SidebarLevel({
@@ -43,6 +43,7 @@ export default function SidebarLevel({
   return (
     <div
       aria-hidden={offset !== 0}
+      inert={offset !== 0}
       className={cn(
         'bg-sidebar absolute inset-0 flex flex-col',
         'transition-[translate,opacity,visibility] duration-400',

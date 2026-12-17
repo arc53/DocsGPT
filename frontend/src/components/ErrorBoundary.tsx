@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -29,7 +30,8 @@ function DefaultFallback({ onRetry }: { onRetry: () => void }) {
       className="text-muted-foreground flex flex-col items-center gap-3 p-6 text-sm"
     >
       <p>{t('errorBoundary.message')}</p>
-      <Button type="button" variant="outline" onClick={onRetry}>
+      <Button place="row" type="button" variant="outline" onClick={onRetry}>
+        <ACTIONS.retry.icon />
         {t('errorBoundary.tryAgain')}
       </Button>
     </div>

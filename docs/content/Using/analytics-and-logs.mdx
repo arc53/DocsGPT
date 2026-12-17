@@ -2,7 +2,7 @@
 title: Analytics and Logs
 sidebarTitle: 📈 Analytics and Logs
 description: Read the Analytics charts, the Insights figures and docs gaps, filter the Logs list by label and open an execution trace in the DocsGPT web app, for your whole account or for one agent.
-lastUpdated: 2026-12-01
+lastUpdated: 2026-12-16
 ---
 
 # Analytics and Logs
@@ -69,7 +69,7 @@ A chart that fails to load says **Could not load this chart.** with **Retry**; t
 
 Thumbs are rarely given. **Insights** estimate from the conversations themselves whether answers helped, what people ask about, how they react and where the docs fall short. The [decision model](/Models/decision-model) reads each stored conversation in the background and labels it with probabilities; nothing runs while someone is chatting. For your account, the figures are on **Settings → Insights**; for one agent, on the agent's **Insights** page. Both follow the period picked in their toolbar.
 
-Insights are off until the operator sets `DECISION_ANALYTICS_ENABLED=true` (see [Conversation analytics](/Models/decision-model#conversation-analytics)). Until then neither Insights page is listed, and a link to one, such as the [weekly docs-gap summary](#weekly-docs-gap-summary)'s, opens **Settings → Analytics**, or the agent's **Logs**. Once they are on, every agent's conversations are analyzed unless someone who can edit the agent turns off **Collect insights** in its [insights settings](#analytics-settings-for-an-agent).
+Insights are off until the operator sets `DECISION_ANALYTICS_ENABLED=true` (see [Conversation analytics](/Models/decision-model#conversation-analytics)). Until then neither Insights page is listed, and a link to one, such as the [weekly Insights summary](#weekly-insights-summary)'s, opens **Settings → Analytics**, or the agent's **Logs**. Once they are on, every agent's conversations are analyzed unless someone who can edit the agent turns off **Collect insights** in its [insights settings](#analytics-settings-for-an-agent).
 
 Messages are analyzed a few minutes after they are sent: a background sweep runs every 5 minutes and leaves a message a minute to settle. **Goal met** and topics that can overlap wait until a conversation has been quiet for 30 minutes. The sweep analyzes only the last 7 days (`ANALYTICS_BACKFILL_DAYS`), newest first, taking turns between agents so a busy one never holds up the others; an operator can analyze further back with [`docsgpt analytics backfill`](/Deploying/Background-Jobs#labelling-past-conversations).
 
@@ -108,6 +108,8 @@ The panels below them:
 - **Request type**: **Troubleshooting**, **How-to**, **Fact lookup**, **Explanation**, **Comparison**, **Feature request**, **Account or billing**, **Small talk** or **Other**, as a share of user messages.
 - **Topics**: what people ask about, from the agent's [topics](#topics), across the full width in two halves. **One per question** is each message's topic as a share of messages, with **None of these topics** last; a short follow-up such as "and on Windows?" takes the topic of the question it follows, weighted by how likely it is a follow-up. **Can overlap** is the share of conversations each topic that can overlap applies to; a conversation can count under several, so these don't add up to 100%, and one with fewer than 10 analyzed conversations shows **—**. An agent with one kind only shows that kind across the panel. Topics are on an agent's Insights page only, since every agent has its own list. On an agent that asks no topic question and has no topics that can overlap, the panel is left out, and its editors see **No topics yet** with **Set up topics**, which opens its [insights settings](#analytics-settings-for-an-agent).
 
+A topic that doesn't overlap is marked **Rising** or **Falling** when its questions in the last 7 days are well above or below the weeks before; see [Rising and falling](#rising-and-falling).
+
 **Answer status** and **How users replied** open with the period's figure: the share of questions fully answered, and the share of replies that asked again or pushed back (**Negative** on the **Sentiment** side). Under it, a strip shows the whole mix, and **Previous period: 63%** gives the same figure for the period of the same length just before, once that period has at least 10 items.
 
 Below the figure, each column is one interval of the period, such as a day. While intervals average fewer than 10 analyzed answers each, they are one step longer: weeks instead of days, days instead of hours, hours instead of minutes. Answer status stacks each interval's questions by outcome, so a quiet week is a short column. How users replied draws the helpful kind up from a zero line and the others down: **Thanks or confirmed** or **Positive** above, **Asked again** and **Pushback or complaint** or **Negative** below. **Moved on** and **Neutral** are in the strip only. Hover a column for each count and the number of items behind it. When fewer than three intervals hold 10 items each, there is no trend to draw, and the panel shows the period's mix as bars instead.
@@ -137,7 +139,7 @@ How each label holds up was measured on 2,500 real conversations from Arc53's ho
 | Request type | `estimated` | 57.1% | ±15.4 points |
 | Topics, one per question | `experimental` | Not measured; about 52% on simulated conversations | ±10.2 points |
 
-For a yes/no label, AUROC is the chance that a random "yes" scores above a random "no": 1 is perfect, 0.5 is chance. The calibration errors are those of the default CPU model, `arc53/arc-decide-0.4b-v0.2`. The docs-gap figure is computed from why not fully answered, so its range carries that label's error.
+For a yes/no label, AUROC is the chance that a random "yes" scores above a random "no": 1 is perfect, 0.5 is chance. The calibration errors in the table are those of `arc53/arc-decide-0.4b-v0.2`, real conversations included. The default model, `arc53/arc-decide-0.4b-v0.3`, was measured on simulated and realistic-profile conversations only, so its ranges use those errors (2.9 points for answer status, 3.4 for why not fully answered, 4.7 for replies to answers, 3.1 for request type, 4.9 for goal met) and are likely too narrow for the three `estimated` labels on real traffic. The docs-gap figure is computed from why not fully answered, so its range carries that label's error.
 
 ### Replies only
 
@@ -165,6 +167,42 @@ Every stored conversation, however it arrived: chats in the app, shared agents a
 - An answer that failed or was stopped is not analyzed as an answer; the question still counts for its request type.
 
 When the model or the questions' wording changes, recent conversations are analyzed again, newest first, and the count beside the intro shows the progress. Labels made with other wording are never mixed into the figures.
+
+## Discovered topics
+
+On an agent's Insights page, below the figures, **Discovered topics** lists groups of similar questions the agent's users asked, found without anyone naming them first. The agent's own [topics](#topics) sort questions into what its owner expects; discovered topics show what the owner didn't think of, such as a new product, an error after a release, or a feature people keep asking for. A question asked in Spanish joins the same topic as the same question in English.
+
+| Column | Shows |
+| --- | --- |
+| **Topic** | Its name and description, written by the drafting model from the questions closest to the topic's centre. Until it is named, its first example question stands in. |
+| **Status** | **New** when it was first found in the last 7 days, **Rising** or **Falling** against the weeks before (see [Rising and falling](#rising-and-falling)), nothing when steady. **In your topics** once it was added to the agent's own. |
+| **This week** | Its questions in the last 7 days. |
+| **Vs. weeks before** | This week against the average of the weeks before, as a percentage. **—** for a new topic, no history or a previous average of zero. |
+| **Not answered** | The share of its answers from the last 28 days that were partially answered, said they didn't know or asked for details. **—** under 10 analyzed answers. |
+
+New topics come first, then rising ones. Select a row to see when the topic first appeared, its figures and example questions.
+
+If you can edit the agent, **Add to topics** saves it under **One per question**. For an unnamed topic, enter a name and an optional description. If the name matches another topic or a source folder you haven't hidden, choose a different name in the panel. Capitalization makes no difference.
+
+Your own topics take priority over folders. If adding a topic would displace a folder, the panel names it before you save. If your own topics already fill all 15 places (`ANALYTICS_MAX_TOPICS`), remove one in [Insights settings](#analytics-settings-for-an-agent) first. You can save a first topic on an agent or workflow with no folders. Sorting new questions starts once there are at least two choices, including folders.
+
+The discovered topic stays in the list marked **In your topics**. If you remove it from the agent's own topics, you can add it again.
+
+### How topics are found
+
+A background task, every hour on the `analytics` queue, reads what the insights sweep analyzed:
+
+1. **Questions.** Each user message the sweep analyzed as a request. A reply that mostly follows up, asks again, corrects or clarifies the turn before it, a thanks, and chit-chat are left out, so a long conversation about one thing counts once. A question that stops being one, because it was edited into a thanks or analyzed again as a follow-up, leaves its topic on the next run.
+2. **Embedding.** A multilingual model (Granite by default, set by `ANALYTICS_DISCOVERY_MODEL`) turns each question into a vector. DocsGPT stores the vectors in its database with pgvector. See [where the question text goes](#labels-and-privacy).
+3. **Grouping.** Once a week per agent (`ANALYTICS_DISCOVERY_REGROUP_DAYS`), DocsGPT groups similar questions from the last 28 days (`ANALYTICS_DISCOVERY_WINDOW_DAYS`). A group needs questions from at least 10 distinct conversations by default (`ANALYTICS_DISCOVERY_MIN_CONVERSATIONS`). Questions outside a group can join one at the next grouping.
+4. **Keeping topics.** A group that matches a topic found before keeps its name and history; one that doesn't is a new topic. A topic that isn't found again stays in the list while it still has questions in the weeks a trend reads. Between groupings, each new question joins the closest topic, when one is close enough.
+5. **Naming.** The agent owner's [task model](/Using/web-app#task-model) names groups from the questions closest to their centre. DocsGPT checks the conversation minimum again before each naming attempt and when showing topics. After three unsuccessful attempts, the list keeps showing an example in place of the name. An editor can still name the topic when adding it.
+
+Discovered topics need the pgvector extension in the DocsGPT database (see the [upgrade notes](/upgrading#insights-discovers-topics-which-needs-pgvector)). Without it the section says they are off on this server; the rest of Insights works as before. The operator turns discovery off with `ANALYTICS_DISCOVERY_ENABLED=false`, and it is off wherever insights are. The settings that tune it are in the [settings reference](/Deploying/Settings-Reference).
+
+### Rising and falling
+
+A topic's questions in the last 7 days are compared with the 8 weeks before them (`ANALYTICS_TREND_WEEKS`), counting only the weeks since the agent's first analyzed question, so a new agent's first busy week is not a rise, and nothing is rising or falling with fewer than two weeks to compare. A topic is **Rising** when this week has at least 10 questions (`ANALYTICS_TREND_MIN_QUESTIONS`), half as many again as the average and clearly more than the usual week-to-week change; **Falling** is the mirror: down to half or less from an average of at least 5, and clearly more than the usual week-to-week change. The same rule marks the agent's own topics in the Topics panel, counting each question by how likely it is about the topic. An own topic is compared only with the weeks it was in the agent's list: a renamed topic starts again under its new name, with no trend until it has two weeks, and the old name is neither falling nor listed.
 
 ## Docs gaps
 
@@ -216,20 +254,42 @@ Each topic either sorts questions or can overlap:
 
 If an administrator lowers either limit below what an agent already has, its topics stay: the first ones added, up to the new limit, are used, and a note under the list says so. The agent still saves, but no more of that kind can be added until some are removed. At `0`, the switch still shows on a topic that can overlap, so you can turn it off and keep the topic for sorting questions.
 
-Once a topic can overlap, the list splits into **One per question** and **Can overlap**, the same halves as the Topics panel on Insights. Changing a topic from one kind to the other starts its figures over, and the dialog says so. A workflow has no sources of its own, so its list starts empty.
+Once a topic can overlap, the list splits into **One per question** and **Can overlap**, the same halves as the Topics panel on Insights. Changing a topic from one kind to the other starts its figures over, and the dialog says so.
 
-### Weekly docs-gap summary
+For a workflow, Insights uses folders from sources attached directly to the agent. Sources attached only to workflow nodes don't add topic folders.
 
-Off by default. Once a week the agent's owner gets a notification titled with the agent's name, listing its top docs-gap topics with their expected counts (the total, for an agent without topics); **Open** goes to the docs gaps on the agent's **Insights** page. It shows as a toast while a DocsGPT tab is open and as a Web Push notification otherwise, when the operator has set Web Push up (see [Notifications](/Tools/background-jobs#notifications)). A week with less than half an expected gap sends nothing. Editors can turn it on, but only the owner receives it.
+<a id="weekly-docs-gap-summary"></a>
+
+### Weekly Insights summary
+
+On by default. Once a week everyone who can edit the agent gets a notification titled with the agent's name: its owner, the team editors it is shared with, and, for a team's agent, the team's editors, admins and owner. Viewers don't. It names, in this order and up to a few of each:
+
+- `✦` marks a [discovered topic](#discovered-topics) first found this week, with its question count, as in `✦ SSO setup 41`.
+- `↑` and `↓` mark topics that are [rising or falling](#rising-and-falling), as in `↑ API rate limits +140%`. When the previous average was zero, a rise shows this week's count instead. For example, `↑ Billing 12` means 12 questions this week.
+- `⚠` marks the topics with the most expected docs gaps, such as `⚠ install 1.6`, or the total for an agent without topics.
+
+Once you add a discovered topic to the agent's own topics, the summary stops listing it as a discovery. Its own trend needs at least two full prior weeks in which the agent offered it as a choice.
+
+**Open** goes to **Discovered topics** if the summary mentions a discovery, otherwise to **Docs gaps** if it reports gaps, or to the top of **Insights**. The summary appears as a toast in an open DocsGPT tab or as a [Web Push notification](/Tools/background-jobs#notifications) when configured. Each agent's summary replaces only that agent's previous one on a device. A week with nothing to say sends nothing. Anyone who can edit the agent can turn it off for everyone with **Weekly Insights summary**.
 
 ## Labels and privacy
 
-- **Labels hold no text.** Each is a probability over fixed options, plus the owner's topic and tag names. The example questions under Docs gaps and in Logs are read from the conversation itself, as Logs always has.
-- **They stay off the conversation.** Labels live in their own table (`conversation_labels`), never in the message, so the chat user and shared conversations never see them.
-- **They go with the conversation.** Deleting a conversation deletes its labels, and editing or regenerating a message deletes the labels that read it. A daily task deletes labels older than 90 days (`ANALYTICS_RETENTION_DAYS`).
-- **The same people see them as see the logs**: on an agent's **Insights** and **Logs** its owner and editors, and viewers when **Viewers can see logs** is on; on **Settings → Insights**, the traffic recorded under your account, except your chats with an agent someone else owns, whose labels name that owner's topics and sources and are theirs to read; and personal access tokens with `analytics:read`, within the agents the token may reach.
-- **Where the text goes.** By default the model runs inside your DocsGPT stack and the text never leaves it. In [API mode](/Models/decision-model#api-mode) the conversation text goes to the decision server the operator configured, which should be one trusted with that data, as an LLM provider is.
-- **They describe people's messages**, such as a reply that was frustrated. Turn off **Collect insights** for an agent whose users should not be analyzed; the operator stops all analysis with `DECISION_ANALYTICS_ENABLED=false`.
+**Even with a local decision model, DocsGPT can send questions to other services.** With analytics enabled and pgvector available, [topic discovery](#discovered-topics) runs by default for agents with **Collect insights** on. Check each model's destination separately.
+
+- **Labelling.** The decision model runs locally by default. In [API mode](/Models/decision-model#api-mode), DocsGPT sends conversation text to the configured decision server.
+- **Embedding.** Discovery embeds up to the first 1,000 characters of each qualifying question. If you set `EMBEDDINGS_BASE_URL` or choose a hosted discovery model, the service receives this text **before** the conversation minimum applies.
+- **Naming.** The agent owner's [task model](/Using/web-app#task-model) can receive up to 12 example questions per group, each up to 200 characters, along with the agent name, existing topic names and source folder names that aren't hidden. The default minimum of 10 distinct conversations applies to the group. One person can have several conversations, and examples can still contain personal information.
+
+The agent's owner pays for automatic naming. For a team agent, the person who pays for its published access pays for naming too. It counts against the same [usage quota](/Deploying/Usage-Quotas) as drafting (`direct` and any overall limit). DocsGPT records the usage as `insights_topics`. If the payer is ineligible or out of allowance, or no task model is available, DocsGPT defers naming without using an attempt.
+
+Set `ANALYTICS_DISCOVERY_ENABLED=false` to stop automatic discovery, including embedding and naming. Other Insights features stay on. **Suggest from conversations** still sends questions to your task model when you choose it. Turn off **Collect insights** for an individual agent, or set `DECISION_ANALYTICS_ENABLED=false` to stop conversation analytics across the instance.
+
+### What DocsGPT stores
+
+- **Labels** contain probabilities and option names, including the owner's topic and tag names. They live in `conversation_labels`, separate from the messages, so people reading a shared chat don't see them. Deleting a message removes the labels that reference it, including when regeneration replaces the original message. An in-place edit keeps the message ID, so the old labels can remain until DocsGPT analyzes the message again.
+- **Discovery** stores vectors, hashes and references to questions in `discovered_questions` and each topic's centre, name and description in `discovered_topics`. DocsGPT reads example questions from the original conversations.
+- **Deletion and retention.** Deleting a conversation removes its labels and question vectors. A topic's name and description can outlive a conversation. A daily task removes labels and question vectors older than 90 days by default (`ANALYTICS_RETENTION_DAYS`) and removes topics with no questions left once they haven't been seen for that long.
+- **Access.** The agent's owner and editors can see its labels and example questions, as can viewers when **Viewers can see logs** is on. **Settings → Insights** covers traffic recorded under your account except chats with someone else's agent, since the labels can name that owner's topics and sources. Personal access tokens need `analytics:read` and access to the agent.
 
 ## Logs
 
@@ -283,7 +343,9 @@ An agent's **Logs** opens with **Guardrail activity**: every [guardrail](/Agents
 
 The same data is available over the API, scoped the same way, with an agent's id as `api_key_id` to limit it to that agent: `POST /api/get_message_analytics`, `/api/get_token_analytics`, `/api/get_feedback_analytics`, `/api/get_tool_analytics`, `/api/get_schedule_analytics`, `/api/get_conversation_insights`, `/api/get_docs_gaps` and `/api/get_user_logs`, and `GET /api/traces`. A [personal access token](/API/personal-access-tokens) needs the `analytics:read` scope. See the [REST API reference](/API/reference).
 
-`/api/get_conversation_insights` returns `available` (the operator's switch is on), `enabled` (and, with an agent, the agent's), `backfill_days` and `labelling_from` (how far back the sweep analyzes), `coverage` (turns, replies and conversations in the period against how many are labelled, with the unlabelled turns split into `unlabelled_recent_turns`, still to be analyzed, and `unlabelled_older_turns`, older than `labelling_from`, and `failed_turns`, answers the model could not analyze), `languages`, `language_warnings`, with an agent its `one_pick` (the options of its topic question, empty when it asks none) and `overlapping` (its topics that can overlap, as `id` and `name`, with totals under `tag:<id>`), and `totals` and `series` per label, with the label's `tier` and each option's `expected` count and its `rate`, `low` and `high`. `series` is in `bucket_unit` (`minute`, `hour`, `day` or `week`: the filter's own unit, or the next coarser one while its intervals average fewer than 10 analyzed answers); a week is named by its first day in the period and carries its last as `bucket_end`. `previous` holds the `answer_status`, `reaction` and `sentiment` totals over the period of the same length just before. `/api/get_docs_gaps` takes `group_by` (`page`, `source` or `topic`) and `limit` (1 to 50, 25 by default), and returns `previous_labelled` (the analyzed answers in the period before, `0` while it has none) and the table's rows with `key`, `name`, `source` (by page, the source's name), `expected_gaps`, `turns`, `rate`, `low`, `high`, `previous_expected` and up to five `examples`. `GET /api/analytics/topic_folders?agent_id=` returns the folders of the agent's sources (those its Knowledge folders feed included), largest first, as the list shows them; it needs edit access to the agent and, for a token, `agents:read`. `GET /api/analytics/topics?agent_id=` returns every topic the agent's conversations are labelled with, each with the `label` that filters Logs by it; it needs access to the agent's logs and, for a token, `analytics:read`. Topics are reported for an agent only: on the account's figures, `totals` has no `topic_effective`.
+`/api/get_conversation_insights` returns `available` (the operator's switch is on), `enabled` (and, with an agent, the agent's), `backfill_days` and `labelling_from` (how far back the sweep analyzes), `coverage` (turns, replies and conversations in the period against how many are labelled, with the unlabelled turns split into `unlabelled_recent_turns`, still to be analyzed, and `unlabelled_older_turns`, older than `labelling_from`, and `failed_turns`, answers the model could not analyze), `languages`, `language_warnings`, with an agent its `one_pick` (the options of its topic question, empty when it asks none) and `overlapping` (its topics that can overlap, as `id` and `name`, with totals under `tag:<id>`), and `totals` and `series` per label, with the label's `tier` and each option's `expected` count and its `rate`, `low` and `high`. `series` is in `bucket_unit` (`minute`, `hour`, `day` or `week`: the filter's own unit, or the next coarser one while its intervals average fewer than 10 analyzed answers); a week is named by its first day in the period and carries its last as `bucket_end`. `previous` holds the `answer_status`, `reaction` and `sentiment` totals over the period of the same length just before. `/api/get_docs_gaps` takes `group_by` (`page`, `source` or `topic`) and `limit` (1 to 50, 25 by default), and returns `previous_labelled` (the analyzed answers in the period before, `0` while it has none) and the table's rows with `key`, `name`, `source` (by page, the source's name), `expected_gaps`, `turns`, `rate`, `low`, `high`, `previous_expected` and up to five `examples`. `GET /api/analytics/topic_folders?agent_id=` returns the folders of the agent's sources (those its Knowledge folders feed included), largest first, as the list shows them; it needs edit access to the agent and, for a token, `agents:read`. `GET /api/analytics/topics?agent_id=` returns every topic the agent's conversations are labelled with, each with the `label` that filters Logs by it; it needs access to the agent's logs and, for a token, `analytics:read`. Topics are reported for an agent only: on the account's figures, `totals` has no `topic_effective`. `GET /api/analytics/discovered_topics?agent_id=` returns the agent's discovered topics: `reason` (why there are none to show: `disabled`, `no_pgvector` or `agent_off`, else `null`), `grouped_at` (the last grouping), `weeks` (weeks of history a trend reads), `week` (this week's `questions` and those in no topic, `unassigned`), `topics` (each with `id`, `name`, `description`, `examples`, `status`, `questions`, `history`, `change`, `not_answered`, `first_seen` and `promoted_topic_id`), and `owner_topics`, the trend of each of the agent's own topics by name; it needs access to the agent's logs and, for a token, `analytics:read`.
+
+`POST /api/analytics/discovered_topics/<topic_id>/promote` takes `agent_id` and optionally `name` and `description`. It adds a discovered topic to the agent's topics and returns `topic_id` and the saved `topic` (`id`, `name`, `description` and `overlap`). If the agent already has that topic, the response contains its current values and the request leaves them unchanged. The endpoint requires edit access and, for a token, `agents:write`. A 409 response has the `code` `topic_limit`, `name_taken` or `stale_write`.
 
 `/api/get_user_logs` takes the list's filters and a few more. Chat rows carry `conversation_id`, `passthrough`, `feedback` (`{"text": "like" | "dislike", "timestamp"}`) and `labels` (the chip keys, such as `["docs_gap", "frustrated", "tag:a1b2c3d4"]`, empty when none), and the response's `tag_names` names the topics that can overlap on the page (`{"a1b2c3d4": "Pricing question"}`):
 

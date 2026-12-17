@@ -423,6 +423,50 @@ describe('team connections, kept per team', () => {
     );
   });
 
+  it.each([PERSONAL_WORKSPACE, 't1'])(
+    'keeps %s catalog names searchable when a preset has a non-string name',
+    async (workspace) => {
+      const preset = (key: string, name: unknown) => ({
+        key,
+        name,
+        publisher: 'preset',
+        capabilities: ['read'],
+        available: true,
+        description: 'Find issues.',
+      });
+      const valid = preset('mcp:linear', 'Linear');
+      vi.spyOn(connectorsService, 'getCatalog').mockResolvedValue({
+        success: true,
+        connectors: [
+          preset('mcp:number', 123),
+          preset('mcp:boolean', true),
+          preset('mcp:object', { label: 'Invalid' }),
+          preset('mcp:array', ['Invalid']),
+          preset('mcp:missing', null),
+          null,
+          valid,
+        ],
+      });
+      vi.spyOn(connectorsService, 'listConnections').mockResolvedValue({
+        success: true,
+        connections: [],
+      });
+      const load =
+        workspace === PERSONAL_WORKSPACE
+          ? loadConnectors(arg)
+          : loadTeamConnectors(teamArg(workspace));
+      const { catalog } = await load(vi.fn(), () => ({}), undefined).unwrap();
+      expect(catalog).toEqual([
+        preset('mcp:number', '123'),
+        preset('mcp:boolean', 'true'),
+        valid,
+      ]);
+      expect(
+        catalog.filter((entry) => entry.name.toLowerCase().includes('lin')),
+      ).toEqual([valid]);
+    },
+  );
+
   it("asks for the team's list with owner=team, sent to that team", async () => {
     const catalog = vi
       .spyOn(connectorsService, 'getCatalog')

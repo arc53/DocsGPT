@@ -1,8 +1,8 @@
+import { SidebarButton } from '@/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { NavLink } from 'react-router-dom';
 
-import { Button } from '../components/ui/button';
 import { IconButton } from '../components/ui/icon-button';
 import { selectWorkspaceId } from '../workspace/workspaceSlice';
 import { teamNavItem } from './sections';
@@ -31,17 +31,17 @@ export default function SidebarTeamEntry({
   if (rail)
     return (
       <IconButton
+        place="chrome"
         label={t(team.labelKey)}
         side="right"
         variant="ghost-muted"
-        size="icon"
         onClick={() => onNavigate(team.path)}
       >
         <Icon aria-hidden />
       </IconButton>
     );
   return (
-    <Button variant="sidebar-item" asChild className="mx-4 mt-2 flex">
+    <SidebarButton asChild className="mx-4 mt-2 flex">
       <NavLink
         to={team.path}
         onClick={(event) => {
@@ -53,6 +53,6 @@ export default function SidebarTeamEntry({
         <Icon className="text-muted-foreground size-5 shrink-0" aria-hidden />
         <span className="truncate">{t(team.labelKey)}</span>
       </NavLink>
-    </Button>
+    </SidebarButton>
   );
 }

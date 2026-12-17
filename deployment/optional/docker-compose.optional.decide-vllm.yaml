@@ -1,5 +1,5 @@
 # The decision model on an NVIDIA GPU: stock vLLM serving
-# arc53/arc-decide-0.6b-v0.1 at its pinned revision, which the backend and the
+# arc53/arc-decide-0.4b-v0.3 at its pinned revision, which the backend and the
 # worker call instead of the model on the CPU. Layer it on a stack file, e.g.
 #   docker compose --env-file .env -f deployment/docker-compose-hub.yaml \
 #     -f deployment/optional/docker-compose.optional.decide-vllm.yaml up -d
@@ -9,7 +9,7 @@
 #
 # amd64 hosts with the NVIDIA container toolkit only. Nothing here runs a
 # decision until a decision feature is turned on in .env; vLLM itself loads the
-# model (~1.2 GB of weights, downloaded once into its own volume) when it
+# model (~1.1 GB of weights, downloaded once into its own volume) when it
 # starts. The backend then loads no model, and the decider profile has nothing
 # to do: leave it off.
 #
@@ -29,10 +29,11 @@ services:
     image: vllm/vllm-openai:v0.31.0
     entrypoint: ["vllm", "serve"]
     command:
-      - arc53/arc-decide-0.6b-v0.1
+      - arc53/arc-decide-0.4b-v0.3
       - --revision
-      - a03cd6bc45fa7b75e05489454e2084bd3516db17
-      # the decision protocol reads one label token's processed log-probabilities
+      - c804955b550f67aee3384da243342ec2f9972683
+      # the decision protocol reads one label token's processed log-probabilities;
+      # 16 covers the letter heads of v0.2 and v0.1 when DECISION_MODEL picks one
       - --logprobs-mode
       - processed_logprobs
       - --max-logprobs

@@ -7,6 +7,7 @@ import pytest
 
 from docsgpt.vectorstore import pgvector as pgvector_module
 from docsgpt.vectorstore.lexical import LexicalStatus
+from tests.vectorstore.test_index_lock import LockRedis, _Down
 from tests.vectorstore.test_pgvector import _make_store
 
 pytestmark = pytest.mark.unit
@@ -307,67 +308,168 @@ class TestDocumentKeyIndex:
         ],)
 
 
-def _build(fetches, fail_on=None):
-    """Run ``ensure_document_key_index`` on a mocked connection; ``(outcome, statements, psycopg)``."""
+class _RecordingLockRedis(LockRedis):
+    """A ``LockRedis`` that records each ``set`` of the build lock."""
+
+    def __init__(self):
+        super().__init__()
+        self.sets = []
+
+    def set(self, key, value, nx=False, xx=False, ex=None):
+        self.sets.append({"key": key, "nx": nx, "ex": ex})
+        return super().set(key, value, nx=nx, xx=xx, ex=ex)
+
+
+_LOCK = "docsgpt:vectors:doc_key_index_lock:documents"
+_TABLE = ("documents",)
+_CREATE = pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True)
+_DROP = "DROP INDEX CONCURRENTLY IF EXISTS documents_source_doc_key_idx;"
+_PROGRESS = "pg_stat_progress_create_index"
+
+
+_OID = 4242
+
+
+def _row(index, oid=_OID):
+    return None if index is None else (oid, index)
+
+
+def _state(index, building=False, then=..., then_oid=_OID):
+    """The ``fetchone`` answers of one ``_document_key_index_state``.
+
+    ``index`` is None (missing), True (valid) or False (invalid); ``then`` is
+    what the second read of it, after the progress check, finds (``index`` by
+    default), with the index's oid ``then_oid``.
+    """
+    if index is True:
+        return [_TABLE, _row(True)]
+    if building:
+        return [_TABLE, _row(index), (True,)]
+    return [_TABLE, _row(index), (False,), _row(index if then is ... else then, then_oid)]
+
+
+def _build(fetches, redis="fake", fail_on=None):
+    """Run ``ensure_document_key_index`` on a mocked connection; ``(outcome, statements, psycopg, redis)``."""
     psycopg = MagicMock()
     cursor = psycopg.connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
     cursor.fetchone.side_effect = fetches
     statements = []
+    if redis == "fake":
+        redis = _RecordingLockRedis()
+    held_during = []
 
     def execute(sql, params=None):
         statements.append(sql)
+        if "CREATE INDEX" in sql and isinstance(redis, LockRedis):
+            held_during.append(redis.get(_LOCK) is not None)
         if fail_on and fail_on in sql:
             raise RuntimeError("build failed")
 
     cursor.execute.side_effect = execute
-    with patch.dict("sys.modules", {"psycopg": psycopg}):
+    with patch.dict("sys.modules", {"psycopg": psycopg}), patch(
+        "docsgpt.vectorstore.index_lock.get_redis_instance", return_value=redis
+    ), patch("docsgpt.vectorstore.index_lock._RENEW_SECONDS", 3600):
         try:
             outcome = pgvector_module.ensure_document_key_index(connection_string="postgresql://x/y")
         except RuntimeError as exc:
             outcome = exc
-    return outcome, statements, psycopg
+    if isinstance(redis, LockRedis):
+        redis.held_during_build = held_during
+    return outcome, statements, psycopg, redis
+
+
+def _ddl(statements):
+    return [sql for sql in statements if "CREATE INDEX" in sql or "DROP INDEX" in sql]
 
 
 class TestConcurrentBuild:
-    UNLOCK = "SELECT pg_advisory_unlock(hashtext(%s));"
-
-    def test_runs_on_an_autocommit_connection_under_a_session_lock(self):
-        _, statements, psycopg = _build([(True,), ("documents",), (True,)])
+    def test_runs_on_an_autocommit_connection_without_a_session_lock(self):
+        _, statements, psycopg, _ = _build(_state(None) + _state(None))
         assert psycopg.connect.call_args.args == ("postgresql://x/y",)
         assert psycopg.connect.call_args.kwargs == {"autocommit": True}
-        assert statements[0] == "SELECT pg_try_advisory_lock(hashtext(%s));"
-        assert statements[-1] == self.UNLOCK
+        # Behind a transaction pooler a session advisory lock leaks onto a pooled server connection.
+        assert not any("advisory" in sql for sql in statements)
 
-    def test_a_valid_index_is_left_alone(self):
-        outcome, statements, _ = _build([(True,), ("documents",), (True,)])
+    def test_a_valid_index_is_left_alone_without_taking_the_lock(self):
+        outcome, statements, _, redis = _build(_state(True))
         assert outcome == "present"
-        assert not any("CREATE INDEX" in sql or "DROP INDEX" in sql for sql in statements)
+        assert not _ddl(statements) and redis.sets == []
 
-    def test_a_missing_index_is_built_concurrently(self):
-        outcome, statements, _ = _build([(True,), ("documents",), None])
+    def test_a_missing_index_is_built_concurrently_under_the_lock(self):
+        outcome, statements, _, redis = _build(_state(None) + _state(None))
         assert outcome == "built"
-        assert pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True) in statements
-        assert not any("DROP INDEX" in sql for sql in statements)
-        assert statements[-1] == self.UNLOCK
+        assert _ddl(statements) == [_CREATE]
+        assert redis.held_during_build == [True]
+        # Taken once, only if free, with an expiry; released after the build.
+        assert redis.sets == [{"key": _LOCK, "nx": True, "ex": 600}]
+        assert redis.get(_LOCK) is None
 
     def test_an_invalid_index_is_dropped_concurrently_and_built_again(self):
-        outcome, statements, _ = _build([(True,), ("documents",), (False,)])
+        outcome, statements, _, redis = _build(_state(False) + _state(False))
         assert outcome == "rebuilt"
-        drop = statements.index("DROP INDEX CONCURRENTLY IF EXISTS documents_source_doc_key_idx;")
-        create = statements.index(pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True))
-        assert drop < create
+        assert _ddl(statements) == [_DROP, _CREATE]
+        assert redis.held_during_build == [True]
 
-    def test_a_held_lock_skips_the_build(self):
-        outcome, statements, _ = _build([(False,)])
+    def test_a_lock_another_process_holds_skips_the_build_and_is_left_held(self):
+        redis = _RecordingLockRedis()
+        redis.set(_LOCK, "another-build", nx=True, ex=600)
+        outcome, statements, _, _ = _build(_state(None), redis=redis)
         assert outcome == "locked"
-        assert statements == ["SELECT pg_try_advisory_lock(hashtext(%s));"]
+        assert not _ddl(statements)
+        assert redis.get(_LOCK) == b"another-build"
+
+    def test_an_invalid_index_another_backend_is_building_is_not_dropped(self):
+        # A concurrent build's index is invalid until it ends; with no lock (no
+        # Redis, or another install's Redis) it must not be taken for a failed one.
+        outcome, statements, _, redis = _build(_state(False, building=True))
+        assert outcome == "locked"
+        assert not _ddl(statements) and redis.sets == []
+        assert any(_PROGRESS in sql for sql in statements)
+
+    def test_a_build_begun_while_the_lock_was_taken_is_left_alone(self):
+        outcome, statements, _, redis = _build(_state(False) + _state(False, building=True))
+        assert outcome == "locked"
+        assert not _ddl(statements)
+        assert redis.get(_LOCK) is None
+
+    def test_an_index_built_while_the_lock_was_taken_is_left_alone(self):
+        outcome, statements, _, _ = _build(_state(None) + _state(True))
+        assert outcome == "present"
+        assert not _ddl(statements)
+
+    def test_an_index_a_build_finished_between_the_reads_is_left_alone(self):
+        # Invalid at the first read, the build ended before the progress check: the valid index stays.
+        outcome, statements, _, redis = _build(_state(False, then=True))
+        assert outcome == "present"
+        assert not _ddl(statements) and redis.sets == []
+
+    def test_the_same_holds_under_the_lock(self):
+        outcome, statements, _, _ = _build(_state(False) + _state(False, then=True))
+        assert outcome == "present"
+        assert not _ddl(statements)
+
+    @pytest.mark.parametrize(
+        "first, then_oid", [(None, _OID), (False, _OID + 1)], ids=["appeared", "replaced"]
+    )
+    def test_an_invalid_index_begun_between_the_reads_is_left_to_its_build(self, first, then_oid):
+        # No build seen, but by the second read an invalid index is there that was not
+        # at the first: a build begun since, not a failed one.
+        outcome, statements, _, redis = _build(_state(first, then=False, then_oid=then_oid))
+        assert outcome == "locked"
+        assert not _ddl(statements) and redis.sets == []
 
     def test_no_table_builds_nothing(self):
-        outcome, statements, _ = _build([(True,), (None,)])
+        outcome, statements, _, redis = _build([(None,)])
         assert outcome == "no_table"
-        assert not any("CREATE INDEX" in sql for sql in statements) and statements[-1] == self.UNLOCK
+        assert not _ddl(statements) and redis.sets == []
 
     def test_a_failed_build_raises_and_releases_the_lock(self):
-        outcome, statements, _ = _build([(True,), ("documents",), None], fail_on="CREATE INDEX CONCURRENTLY")
+        outcome, _, _, redis = _build(_state(None) + _state(None), fail_on="CREATE INDEX CONCURRENTLY")
         assert isinstance(outcome, RuntimeError)
-        assert statements[-1] == self.UNLOCK
+        assert redis.get(_LOCK) is None
+
+    @pytest.mark.parametrize("redis", [None, _Down()], ids=["no-redis", "redis-down"])
+    def test_without_a_working_redis_it_builds_unlocked(self, redis):
+        outcome, statements, _, _ = _build(_state(None) + _state(None), redis=redis)
+        assert outcome == "built"
+        assert _ddl(statements) == [_CREATE]

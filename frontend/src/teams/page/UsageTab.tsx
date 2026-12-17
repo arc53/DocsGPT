@@ -1,4 +1,6 @@
+import TeamRowAction from '../TeamRowAction';
 import {
+  ArrowRight,
   Bot,
   KeyRound,
   Plug,
@@ -385,7 +387,17 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         key={`${item.type}-${item.id}`}
         wrap
         leading={
-          <Avatar aria-hidden="true" size="sm" shape="square" variant="icon">
+          <Avatar
+            aria-hidden="true"
+            size="sm"
+            shape="square"
+            variant={
+              item.type !== 'source_sync' &&
+              item.paused_for?.reason === 'team_locked'
+                ? 'icon'
+                : 'warning'
+            }
+          >
             <Icon className="size-4" aria-hidden />
           </Avatar>
         }
@@ -393,16 +405,14 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         description={
           <>
             <span className="block">{kindLine}</span>
-            {reason ? (
-              <span className="text-warning block">{reason}</span>
-            ) : null}
+            {reason ? <span className="block">{reason}</span> : null}
           </>
         }
         trailing={
           connectionPath ? (
             <Button
-              variant="outline"
-              size="sm"
+              variant="link"
+              size="inline"
               className="shrink-0"
               aria-label={t('payer.team.paused.openConnectionLabel', {
                 name: title,
@@ -411,20 +421,18 @@ export default function UsageTab({ team, role }: UsageTabProps) {
               onClick={() => connectionPath && openInTeam(connectionPath)}
             >
               {t('payer.team.paused.openConnection')}
+              <ArrowRight />
             </Button>
           ) : target ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0"
-              aria-label={t('payer.team.paused.takeOverLabel', {
+            <TeamRowAction
+              action="takeOver"
+              text={t('payer.common.takeOver.submit')}
+              label={t('payer.team.paused.takeOverLabel', {
                 name: title,
                 ...noEscape,
               })}
               onClick={() => openInTeam(target)}
-            >
-              {t('payer.common.takeOver.submit')}
-            </Button>
+            />
           ) : null
         }
       />

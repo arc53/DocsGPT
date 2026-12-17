@@ -90,19 +90,17 @@ export default function PushPermissionToast() {
       </ToastContent>
       <ToastFooter>
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="xs"
-          shape="pill"
           onClick={notNow}
           disabled={busy}
         >
           {t('backgroundJobs.push.notNow')}
         </Button>
         <Button
+          place="row"
           type="button"
-          size="xs"
-          shape="pill"
           onClick={() => void enable()}
           disabled={busy}
         >

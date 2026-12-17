@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 /**
  * The frame every in-chat card for a paused tool call shares (the approval
  * card and the Connect card): a header row with the connector's logo, a
- * readable title ("GitHub · Create issue") and a state Badge, then an
+ * readable title ("GitHub · Create issue") and a status, then an
  * optional body and the actions row. It never grows past the chat column:
  * the title truncates, the body wraps and the actions wrap.
  *
@@ -18,16 +18,15 @@ import { cn } from '@/lib/utils';
  *   `subtle`: a quiet one on the page background.
  * @param title - The call's name, one line.
  * @param meta - A muted one-line extra after the title (an arguments preview).
- * @param state - The call's state, a Badge. A caller whose Badge would
- *   squeeze the title on a phone passes it `hidden sm:inline-flex` with a
- *   `sm:hidden` dot that keeps its words for screen readers (the Ask a
- *   Person card does).
+ * @param state - The state of the call.
+ * @param wrapHeader - Allow the status to wrap so a duration remains readable.
  * @param children - The body: a sentence, the arguments well.
- * @param actions - The row of `xs` pill buttons; none drops the row.
+ * @param actions - The actions row, omitted when empty.
  */
 export default function ToolCallCard({
   icon,
   leading,
+  wrapHeader = false,
   surface = 'muted',
   title,
   meta,
@@ -39,6 +38,7 @@ export default function ToolCallCard({
 }: {
   icon?: ReactNode;
   leading?: ReactNode;
+  wrapHeader?: boolean;
   surface?: 'muted' | 'subtle';
   title: ReactNode;
   meta?: ReactNode;
@@ -56,7 +56,12 @@ export default function ToolCallCard({
       )}
       {...rest}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div
+        className={cn(
+          'flex min-w-0 items-center gap-2',
+          wrapHeader && 'flex-wrap',
+        )}
+      >
         {leading ??
           (icon && (
             <span className="flex size-5 shrink-0 items-center justify-center">
@@ -71,8 +76,14 @@ export default function ToolCallCard({
         </span>
         {/* No meta, no empty span: it would cost the title a gap. The state
             keeps to the end with `ml-auto`. */}
-        {meta ? <span className="min-w-0 flex-1">{meta}</span> : null}
-        {state && <span className="ml-auto flex shrink-0">{state}</span>}
+        {meta ? (
+          <span className={wrapHeader ? 'shrink-0' : 'min-w-0 flex-1'}>
+            {meta}
+          </span>
+        ) : null}
+        {state && (
+          <span className="ml-auto flex max-w-full shrink-0">{state}</span>
+        )}
       </div>
       {children && (
         <div className="min-w-0 text-sm wrap-break-word">{children}</div>

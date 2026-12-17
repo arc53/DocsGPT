@@ -392,8 +392,7 @@ describe('Upload source-type tiles', () => {
       (t) => t.querySelector('[data-slot="card-title"]')?.textContent === name,
     )!;
   const statusLine = (name: string) =>
-    serviceTile(name).querySelector('[data-slot="card-description"]')
-      ?.textContent;
+    serviceTile(name).querySelector('[data-status-level]')?.textContent;
 
   afterEach(() => {
     connectorsState.catalog = [];
@@ -459,7 +458,7 @@ describe('Upload source-type tiles', () => {
     launch.mockClear();
     await render();
     expect(statusLine('Amazon S3')).toBe(
-      'settings.connectors.status.connected',
+      'settings.connectors.connectionStatus.connected',
     );
     expect(serviceTile('Amazon S3').textContent).not.toContain('bucket-reader');
     await act(async () => serviceTile('Amazon S3').click());
@@ -479,7 +478,7 @@ describe('Upload source-type tiles', () => {
     launch.mockClear();
     await render();
     expect(statusLine('Amazon S3')).toBe(
-      'settings.connectors.status.connected',
+      'settings.connectors.connectionStatus.connected',
     );
     await act(async () => serviceTile('Amazon S3').click());
     expect(launch).toHaveBeenLastCalledWith(
@@ -497,7 +496,7 @@ describe('Upload source-type tiles', () => {
     launch.mockClear();
     await render();
     expect(statusLine('Google Drive')).toBe(
-      'settings.connectors.status.reconnect',
+      'settings.connectors.status.needsReconnecting',
     );
     await act(async () => serviceTile('Google Drive').click());
     expect(launch).toHaveBeenLastCalledWith(
@@ -694,7 +693,7 @@ describe('Upload source-type tiles', () => {
         'modals.uploadDoc.ingestors.github.label',
       ]);
       expect(statusLine('Google Drive')).toBe(
-        'settings.connectors.status.connected',
+        'settings.connectors.connectionStatus.connected',
       );
       await act(async () => serviceTile('Google Drive').click());
       expect(launch).toHaveBeenLastCalledWith(
@@ -729,7 +728,7 @@ describe('Upload source-type tiles', () => {
       launch.mockClear();
       await render(vi.fn());
       expect(statusLine('Google Drive')).toBe(
-        'settings.connectors.status.reconnect',
+        'settings.connectors.status.needsReconnecting',
       );
       await act(async () => serviceTile('Google Drive').click());
       expect(launch).toHaveBeenLastCalledWith(
@@ -865,7 +864,9 @@ describe('Upload source-type tiles', () => {
         },
       ];
       await render();
-      expect(statusLine('GitHub')).toBe('settings.connectors.status.connected');
+      expect(statusLine('GitHub')).toBe(
+        'settings.connectors.connectionStatus.connected',
+      );
       await act(async () => serviceTile('GitHub').click());
       expect(launch).toHaveBeenCalledWith(githubConnector, {
         mode: 'sync',

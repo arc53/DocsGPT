@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -210,46 +211,46 @@ export default function ResourceStatusNotice({
               <div className="flex flex-wrap gap-2">
                 {item.can_reconnect && onReconnect && (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
                     aria-label={t('agents.form.resourceStates.reconnectLabel', {
                       ...plain,
                       name,
                     })}
                     onClick={() => onReconnect(item)}
                   >
+                    <ACTIONS.reconnect.icon />
                     {t('settings.connectors.status.reconnect')}
                   </Button>
                 )}
                 {item.can_confirm && onTakeOver && (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
                     aria-label={t('agents.form.sponsors.takeOverLabel', {
                       ...plain,
                       name,
                     })}
                     onClick={() => onTakeOver(item)}
                   >
+                    <ACTIONS.takeOver.icon />
                     {t('agents.form.sponsors.takeOver')}
                   </Button>
                 )}
                 {onRemove && (
                   <Button
+                    place="row"
                     type="button"
-                    variant="outline"
-                    size="sm"
-                    shape="pill"
+                    variant="ghost-destructive"
                     aria-label={t('agents.form.resourceStates.removeLabel', {
                       ...plain,
                       name,
                     })}
                     onClick={() => onRemove(item)}
                   >
+                    <ACTIONS.remove.icon />
                     {t('agents.form.resourceStates.remove')}
                   </Button>
                 )}

@@ -31,8 +31,9 @@ from docsgpt.decisions.types import BatchResult, Budget, Decision, FeatureSpec, 
 
 __all__ = [
     "BatchResult", "Budget", "Decision", "FeatureSpec", "ModelInfo", "Q", "Request", "Shape", "auto_on",
-    "available", "count_tokens", "decide", "decide_batch", "get_decider", "max_state_tokens", "model_info",
-    "model_version", "predict_s", "reset", "speed", "start", "state_tokens", "states", "status", "warm",
+    "available", "count_tokens", "decide", "decide_batch", "get_decider", "gives_fits", "max_state_tokens",
+    "model_info", "model_version", "predict_s", "reset", "speed", "start", "state_tokens", "states", "status",
+    "warm",
 ]
 
 _client = None
@@ -120,6 +121,16 @@ def auto_on(feature: str) -> bool:
 def model_info() -> Optional[ModelInfo]:
     """The model calls go to, without loading it; ``None`` in mode ``none``."""
     return get_decider().model_info()
+
+
+def gives_fits() -> bool:
+    """Whether the model calls go to answers a choice with ``fits`` (it reads one option per pass, as v0.3 does), so
+    a caller can tell "none fits" without a catch-all option; needs no load or network."""
+    from docsgpt.decisions.models import lookup
+
+    info = model_info()
+    spec = lookup(info.id) if info is not None else None
+    return spec is not None and spec.branched
 
 
 def model_version() -> Optional[str]:

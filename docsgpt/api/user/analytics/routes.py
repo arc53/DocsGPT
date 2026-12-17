@@ -3,7 +3,7 @@
 import datetime
 from typing import Iterable, Optional, Tuple
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from sqlalchemy import Connection, text as _sql_text
 
@@ -1300,6 +1300,160 @@ class GetAgentTopics(Resource):
             return make_response(jsonify({"success": False}), 400)
         listed.sort(key=lambda topic: topic["name"].lower())
         return make_response(jsonify({"success": True, "topics": listed}), 200)
+
+
+def _iso(value):
+    return value.isoformat() if isinstance(value, (datetime.datetime, datetime.date)) else value
+
+
+@analytics_ns.route("/analytics/discovered_topics")
+class GetDiscoveredTopics(Resource):
+    @api.doc(
+        description=(
+            "An agent's discovered topics: groups of similar questions its users asked, found without anyone "
+            "naming them first, each with its questions in the last 7 days, the weeks before, its status (new, "
+            "rising, falling or steady), its not-answered rate and a few example questions; and the trend of each "
+            "of the agent's own topics. 'reason' says why there are none to show (disabled, no_pgvector, "
+            "agent_off). Needs the agent's logs; an agent the caller can't see gives an empty result."
+        ),
+        params={"agent_id": "Agent id"},
+    )
+    def get(self):
+        from docsgpt.analytics import emerging
+
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        agent_id = request.args.get("agent_id")
+        if not agent_id:
+            return make_response(jsonify({"success": False, "message": "agent_id is required"}), 400)
+        empty = {"success": True, "reason": None, "grouped_at": None, "weeks": 0,
+                 "week": {"questions": 0, "unassigned": 0}, "topics": [], "owner_topics": {}}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            with db_readonly() as conn:
+                agent, _api_key, agent_pg_id = _resolve_agent(conn, agent_id, user)
+                if agent is None:
+                    return make_response(jsonify(empty), 200)
+                data = emerging.discovered(conn, agent, now)
+                owner_topics = emerging.owner_topic_trends(conn, agent, now)
+        except AccessDenied as denied:
+            return _denied(denied)
+        except Exception as err:
+            current_app.logger.error(f"Error reading discovered topics: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        data["grouped_at"] = _iso(data["grouped_at"])
+        for topic in data["topics"]:
+            topic["first_seen"] = _iso(topic["first_seen"])
+        return make_response(jsonify({"success": True, **data, "owner_topics": owner_topics}), 200)
+
+
+@analytics_ns.route("/analytics/discovered_topics/<string:topic_id>/promote")
+class PromoteDiscoveredTopic(Resource):
+    @api.expect(
+        api.model(
+            "PromoteDiscoveredTopic",
+            {
+                "agent_id": fields.String(required=True, description="The agent the topic was found for"),
+                "name": fields.String(description="The topic's name; the discovered name when left out"),
+                "description": fields.String(description="Its description; the discovered one when left out"),
+                "expected_displaced_folder": fields.String(
+                    description="Folder the preview says will lose its place, or null for none. "
+                                "Omit to skip the preview check."
+                ),
+            },
+        )
+    )
+    @api.doc(
+        description=(
+            "Add a discovered topic to the agent's own topics (one per question). Classification needs at least "
+            "two options, including folders. Needs edit access to the agent. 409 with code 'topic_limit' when the "
+            "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' for a topic or unhidden folder, and "
+            "'stale_write' when the agent changed or the folder preview is out of date. Returns topic_id and the "
+            "saved topic. A retry returns the current topic without changing it, or adds it again if removed."
+        )
+    )
+    def post(self, topic_id: str) -> Response:
+        """Add a discovered topic once and return the current saved topic on retries."""
+        import secrets
+
+        from pydantic import ValidationError
+
+        from docsgpt.analytics import emerging
+        from docsgpt.analytics.config import STORED_CONTEXT
+        from docsgpt.api.audit import record_event
+        from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+        from docsgpt.storage.db.session import db_session
+
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        data = request.get_json(silent=True) or {}
+        agent_id = data.get("agent_id")
+        if not agent_id or not looks_like_uuid(topic_id):
+            return make_response(jsonify({"success": False, "message": "agent_id and a topic id are required"}), 400)
+
+        def conflict(code: str, message: str) -> Response:
+            return make_response(jsonify({"success": False, "code": code, "message": message}), 409)
+
+        def promoted(saved: dict) -> Response:
+            """Return the saved topic even if another editor supplied its name and description."""
+            return jsonify(success=True, topic_id=saved["id"], topic=saved)
+
+        try:
+            with db_session() as conn:
+                access = require(conn, "agent", agent_id, user, "edit")
+                agents = AgentsRepository(conn)
+                agent = agents.get_by_id(access.resource_id)
+                repo = DiscoveredTopicsRepository(conn)
+                topic = repo.topic(topic_id) if agent and repo.available() else None
+                if topic is None or topic["agent_id"] != str(agent["id"]):
+                    raise AccessDenied(404, "Topic not found")
+                # Promoting again returns the topic it made, while the agent still has it; one the owner removed
+                # since is added afresh.
+                if topic["promoted_topic_id"]:
+                    existing = emerging.owner_topics_by_id(agent).get(topic["promoted_topic_id"])
+                    if existing is not None:
+                        return promoted(existing)
+                name = (data.get("name") or topic["name"] or "").strip()
+                if not name:
+                    return make_response(jsonify({"success": False, "message": "the topic needs a name"}), 400)
+                rules = analytics_topics.TopicRules.for_agent(conn, agent)
+                if name.lower() in rules.taken_names():
+                    return conflict("name_taken", "A topic or source folder already has this name")
+                if not rules.capacity()["one_per_question_max"]:
+                    return conflict("topic_limit", "The agent already has as many topics as it can")
+                # Filing a source can change the preview without touching the agent's updated_at.
+                if "expected_displaced_folder" in data:
+                    displaced = rules.pushes_out(1)
+                    if data["expected_displaced_folder"] != (displaced[0] if displaced else None):
+                        return conflict("stale_write", "The folder this topic would displace has changed")
+                description = data.get("description")
+                description = (topic["description"] or "") if description is None else str(description)
+                config = dict(agent.get("config") or {})
+                stored = config.get("analytics") if isinstance(config.get("analytics"), dict) else {}
+                new_topic = {"id": secrets.token_hex(8), "name": name, "description": description, "overlap": False}
+                analytics = {**stored, "topics": [*(stored.get("topics") or []), new_topic]}
+                try:
+                    AnalyticsConfig.model_validate(analytics, context={STORED_CONTEXT: stored})
+                except ValidationError:
+                    return make_response(jsonify({"success": False, "message": "The topic is not valid"}), 400)
+                written = agents.update_by_id(str(agent["id"]), {"config": {**config, "analytics": analytics}},
+                                              expected_updated_at=agent.get("updated_at"))
+                if written is None:
+                    return conflict("stale_write", "Agent was modified by someone else")
+                if not written:
+                    raise AccessDenied(404, "Agent not found")  # deleted since it was read
+                repo.promote(topic_id, new_topic["id"])
+                record_event(conn, "agent.updated", actor=user, agent_id=str(agent["id"]), fields=["config"])
+        except AccessDenied as denied:
+            return _denied(denied)
+        except Exception as err:
+            current_app.logger.error(f"Error promoting a discovered topic: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return promoted(new_topic)
 
 
 # Scheduled runs the timeline lists: running ones and every finished state the

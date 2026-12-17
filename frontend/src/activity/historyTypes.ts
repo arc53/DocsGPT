@@ -55,6 +55,8 @@ export type HistoryRun = {
   conversation_name: string | null;
   trigger: string | null;
   status: HistoryStatus;
+  /** Only a waiting run can have a live answer for the reader. */
+  you_can_answer?: boolean;
   at: string;
   duration_ms: number | null;
   tokens: number | null;

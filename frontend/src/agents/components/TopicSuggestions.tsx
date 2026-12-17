@@ -1,4 +1,6 @@
-import { CircleCheck, WandSparkles } from 'lucide-react';
+import { StatusGlyph } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { WandSparkles } from 'lucide-react';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
@@ -24,7 +26,7 @@ import { useDrafterConfigFor } from '../../drafter/useDrafterConfig';
 import { useDrafterSession } from '../../drafter/useDrafterSession';
 import { formatShare, joinList } from '../../settings/insights/format';
 import { formatCount } from '../../utils/dateTimeUtils';
-import { nameTaken, topicsOfKind, visibleFolders } from '../analyticsConfig';
+import { nameTaken, topicCapacity, topicsOfKind } from '../analyticsConfig';
 import type { AnalyticsConfig, TopicFolder } from '../types';
 import type { TopicDraft } from './TopicModal';
 
@@ -155,14 +157,13 @@ export function useTopicSuggestions({
   const button =
     ready && room && !open ? (
       <Button
+        place="row"
         type="button"
-        variant="outline-primary"
-        size="sm"
-        shape="pill"
+        variant="outline"
         data-drafter-entry=""
         onClick={start}
       >
-        <WandSparkles />
+        <WandSparkles className="text-primary" />
         {t('drafter.topics.suggest')}
       </Button>
     ) : null;
@@ -252,7 +253,13 @@ export function TopicSuggestionsCard({
   const message = items.findLast((item) => item.kind === 'message');
 
   const discard = (
-    <Button type="button" variant="ghost" size="sm" onClick={onDiscard}>
+    <Button
+      place="row"
+      type="button"
+      variant="ghost-destructive"
+      onClick={onDiscard}
+    >
+      <ACTIONS.discard.icon />
       {t('drafter.topics.discard')}
     </Button>
   );
@@ -276,9 +283,9 @@ export function TopicSuggestionsCard({
           {t('drafter.topics.reading')}
         </div>
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="sm"
           onClick={() => {
             session.stop();
             onDiscard();
@@ -363,14 +370,12 @@ function Suggestions({
 
   // A name taken since the suggestions came (a topic added by hand) can't be
   // added. A hidden folder's name is free: its subject can come back as a topic.
-  const view = visibleFolders(folders ?? [], config, maxTopics);
-  const taken = [
-    ...config.topics.map((topic) => topic.name),
-    ...(folders ?? [])
-      .map((folder) => folder.name)
-      .filter((name) => !nameTaken(name, config.hidden_folders)),
-  ];
-  const isTaken = (topic: TopicSuggestion) => nameTaken(topic.name, taken);
+  const { takenNames, onePickRoom, pushesOut } = topicCapacity(
+    folders ?? [],
+    config,
+    maxTopics,
+  );
+  const isTaken = (topic: TopicSuggestion) => nameTaken(topic.name, takenNames);
   // A measured share that comes to less than one of the questions it was
   // tried on: it starts unticked and says why. An estimate, or a sample with
   // no count, starts ticked.
@@ -395,10 +400,6 @@ function Suggestions({
   const overlapping = chosen.filter((topic) => topic.overlap);
   // A limit lowered below the topics the agent has leaves no room (the
   // server keeps those it has), not less than none.
-  const onePickRoom = Math.max(
-    0,
-    maxTopics - topicsOfKind(config, false).length,
-  );
   const overlapRoom = Math.max(
     0,
     maxOverlapping - topicsOfKind(config, true).length,
@@ -408,20 +409,7 @@ function Suggestions({
   // the folders when they are loaded, else from the server's list.
   let pushed: string[];
   if (folders) {
-    const after = visibleFolders(
-      folders,
-      {
-        ...config,
-        topics: [
-          ...config.topics,
-          ...onePick.map((topic) => ({ ...topic, overlap: false })),
-        ],
-      },
-      maxTopics,
-    ).shown.map((folder) => folder.name);
-    pushed = view.shown
-      .map((folder) => folder.name)
-      .filter((name) => !after.includes(name));
+    pushed = pushesOut(onePick.length);
   } else {
     const over = Math.max(
       0,
@@ -492,9 +480,9 @@ function Suggestions({
           className="flex items-start gap-2 text-sm"
           aria-live="polite"
         >
-          <CircleCheck
-            className="text-success mt-0.5 size-4 shrink-0"
-            aria-hidden="true"
+          <StatusGlyph
+            level="success"
+            label={t('activity.history.status.success')}
           />
           <div className="flex min-w-0 flex-col">
             <span>
@@ -665,8 +653,8 @@ function Suggestions({
         {discard}
         {topics.length > 0 && (
           <Button
+            place="row"
             type="button"
-            size="sm"
             disabled={chosen.length === 0 || overOnePick || overOverlap}
             onClick={() =>
               onAdd(

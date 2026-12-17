@@ -1,3 +1,4 @@
+import { PickerButton } from '@/components/ui/button';
 import {
   ChevronDown,
   ChevronRight,
@@ -10,7 +11,6 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMediaQuery } from '@/hooks';
 import { cn } from '@/lib/utils';
 
-import { Button } from '../ui/button';
 import {
   Command,
   CommandEmpty,
@@ -318,11 +318,9 @@ export default function SourceNavigator({
       : findNode(nodes, selectedId);
   return (
     <>
-      <Button
+      <PickerButton
+        place="chrome"
         type="button"
-        variant="combobox"
-        size="field"
-        shape="pill"
         className={cn('w-full justify-between', className)}
         onClick={() => setSheetOpen(true)}
         data-placeholder={current ? undefined : ''}
@@ -332,7 +330,7 @@ export default function SourceNavigator({
           {current?.label ?? title}
         </span>
         <ChevronDown className="opacity-50" />
-      </Button>
+      </PickerButton>
       <Modal open={sheetOpen} onOpenChange={setSheetOpen} title={title}>
         <div className="flex flex-col gap-2">{list}</div>
       </Modal>

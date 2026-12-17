@@ -133,13 +133,13 @@ export default function FormSection() {
             />
             <IconButton
               variant="ghost-muted"
-              size="icon-xs"
+              place="row"
               label="Save"
               icon={Check}
             />
             <IconButton
               variant="ghost-muted"
-              size="icon-xs"
+              place="row"
               label="Cancel"
               icon={X}
             />

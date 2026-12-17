@@ -3,6 +3,21 @@
     "openNewChat": "Ouvrir une nouvelle conversation",
     "share": "Partager"
   },
+  "actions": {
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "copy": "Copier",
+    "discard": "Abandonner",
+    "done": "Terminé",
+    "download": "Télécharger",
+    "edit": "Modifier",
+    "reconnect": "Reconnecter",
+    "remove": "Retirer",
+    "retry": "Réessayer",
+    "save": "Enregistrer",
+    "syncNow": "Synchroniser maintenant",
+    "takeOver": "Reprendre"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agent",
@@ -274,7 +289,6 @@
       "reconnect": "{{name}} doit être reconnecté",
       "reconnectAction": "Reconnecter",
       "review": "Examiner",
-      "running": "En cours",
       "runningTitle": "En cours",
       "since": "depuis {{time}}",
       "stats": {
@@ -443,8 +457,8 @@
       "analytics": {
         "addTopic": "Ajouter un sujet",
         "countOf": "{{count}} sur {{max}}",
-        "digest": "Synthèse hebdomadaire des lacunes de la doc",
-        "digestDescription": "Une fois par semaine, le propriétaire de l’agent reçoit une notification listant les principales lacunes de la doc.",
+        "digest": "Synthèse hebdomadaire d'Insights",
+        "digestDescription": "Une fois par semaine, toutes les personnes qui peuvent modifier l'agent reçoivent une notification avec ses sujets nouveaux ou en évolution et ses principales lacunes de la doc.",
         "edit": "Modifier",
         "empty": {
           "allHidden": "Tous les dossiers des sources de cet agent sont masqués, les questions ne sont donc pas classées.",
@@ -563,7 +577,7 @@
         "flagThreshold": "Seuil de signalement",
         "flagThresholdHint": "À partir de ce score, le texte est signalé et enregistré, sans rien bloquer (0,5 par défaut).",
         "floorControl": "{{stage}} : {{action}} — requis par la politique de l’instance",
-        "floorNotice": "{{count}} contrôle(s) sont requis par cette instance et s’appliquent toujours.",
+        "floorNotice": "Contrôles obligatoires toujours appliqués : {{count}}",
         "instanceDisabled": "Les garde-fous sont désactivés sur cette instance : rien de ce qui est configuré ici ne s’exécutera. Demandez à votre administrateur de définir GUARDRAILS_ENABLED.",
         "itemLevelHint": "Bloquer retient uniquement la source ou le fichier signalé.",
         "latencyHint": "Latence ajoutée approximative lorsque cette vérification s’exécute",
@@ -610,11 +624,6 @@
         "description": "Description",
         "name": "Nom",
         "sources": "Connaissances"
-      },
-      "leave": {
-        "description": "Les modifications apportées ici seront perdues.",
-        "submit": "Quitter",
-        "title": "Quitter sans enregistrer ?"
       },
       "modelsPopup": {
         "noOptionsMessage": "Aucun modèle disponible",
@@ -898,7 +907,7 @@
           "warning": "Les actions d’un outil coché qui nécessitent une approbation s’exécutent sans demander, à chaque exécution de cette planification."
         },
         "at": "À",
-        "create": "Créer la tâche",
+        "create": "Créer",
         "customTiming": "Cette planification utilise un horaire personnalisé : {{pattern}}. Modifiez l’horaire ci-dessous pour le remplacer.",
         "dayOfWeek": "Jour de la semaine",
         "days": {
@@ -997,6 +1006,9 @@
       },
       "status": {
         "active": "Active",
+        "autoPaused_many": "En pause après {{count}} échecs",
+        "autoPaused_one": "En pause après {{count}} échec",
+        "autoPaused_other": "En pause après {{count}} échecs",
         "cancelled": "Annulée",
         "completed": "Terminée",
         "failed": "Échec",
@@ -1015,8 +1027,7 @@
         "pendingCount_other": "{{count}} tâches planifiées en attente",
         "scheduled": "Tâche planifiée",
         "scheduling": "Planification…",
-        "schedulingFailed": "Échec de la planification",
-        "taskCancelled": "Tâche planifiée annulée."
+        "schedulingFailed": "Échec de la planification"
       },
       "trigger": {
         "cron": "Planifié",
@@ -1154,15 +1165,25 @@
       },
       "builder": {
         "addAssignment": "Ajouter une affectation",
+        "addBranch": "Ajouter une branche",
         "addCondition": "Ajouter une condition",
         "advancedSettings": "Paramètres avancés",
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
+        "aiInput": "Entrée",
+        "aiInputPlaceholder": "Vide utilise le message de l'utilisateur. Utilisez {{example}} pour un autre contenu",
+        "aiInstructions": "Question",
+        "aiInstructionsPlaceholder": "Facultatif, p. ex. Quelle équipe doit traiter ce ticket ?",
+        "aiIntro": "Le modèle de décision (arc-decide) lit l'entrée et choisit la branche qui lui correspond le mieux. Nommez et décrivez chaque branche ; Sinon s'exécute quand le modèle n'est pas sûr (Confiance minimale) et, si vous l'activez, quand aucune branche ne correspond.",
+        "aiOutputHint": "Contient la branche choisie, sa confiance et la probabilité de chaque branche.",
         "approvalToolWarning": "Certaines actions de {{tools}} sont réglées sur « Demander d’abord », et une étape de workflow ne peut pas encore attendre une approbation : l’exécution s’arrête si cette étape en utilise une. Réglez ces actions sur « Autoriser » dans les paramètres de l’outil.",
         "askPersonHint": "Attendre une approbation ou une réponse",
         "assignValue": "Attribuer une valeur",
         "assignment": "Affectation {{index}}",
+        "branchDescription": "Description",
+        "branchDescriptionPlaceholder": "Ce qui relève de cette branche",
         "branchName": "Nom de la branche",
+        "branchNamePlaceholder": "p. ex. Facturation",
         "cannotDeleteStart": "Impossible de supprimer le nœud de départ",
         "caseNamePlaceholder": "Nom du cas (facultatif)",
         "celHint": "Utilisez Common Expression Language pour créer une expression personnalisée. Faites référence à l’état par son nom seul (<code>query</code>), et non <code>{{braced}}</code>.",
@@ -1185,10 +1206,15 @@
         "documentsHint": "Documents transmis à cet agent depuis les imports ou les nœuds en amont.",
         "duplicateNode": "Dupliquer",
         "editDetailsMenu": "Modifier les détails",
+        "elseWhenNoFit": "Aller à Sinon quand aucune branche ne correspond",
+        "elseWhenNoFitDescription": "Utilise le degré de correspondance de la branche choisie avec l'entrée, qu'arc-decide v0.3 donne pour chaque branche. Les modèles qui ne le donnent pas ignorent ce réglage.",
         "endNode": "Nœud de fin",
         "examplePlaceholder": "par ex. {{example}}",
         "filePassing": "Transmission des fichiers",
         "filePassingHint": "Auto : envoi natif si le modèle le prend en charge, sinon extraction du texte. Lignes numérotées : le texte entier, chaque ligne marquée [D#:L#] pour la citer.",
+        "fitThreshold": "Seuil de correspondance",
+        "fitThresholdHint": "De 0 à 1. En dessous, Sinon s'exécute. 0,5 si vide.",
+        "fitThresholdPlaceholder": "0,5",
         "fromAgent": {
           "confirmDescription": "Son prompt, ses connaissances, ses outils, son type d’agent, son modèle et son schéma JSON remplacent ceux de cette étape.",
           "confirmSubmit": "Copier",
@@ -1238,7 +1264,10 @@
         "loopResultVariableHint": "La variable dont la valeur est le résultat de chaque élément. Si elle est vide, la sortie du dernier nœud exécuté est utilisée.",
         "message": "Message",
         "messageHint": "Ce que cette étape envoie à l’agent. Laissez vide pour envoyer le message de l’utilisateur.",
+        "minConfidence": "Confiance minimale",
+        "minConfidenceHint": "De 0 à 1. En dessous, Sinon s'exécute. 0 désactive le seuil.",
         "modeAdvanced": "Avancé",
+        "modeAi": "IA",
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "Le modèle sélectionné ne prend pas en charge la sortie structurée.",
         "modelPlaceholder": "Sélectionnez un modèle",
@@ -1319,7 +1348,9 @@
       },
       "nodes": {
         "agent": "Agent",
+        "aiDecision": "Décision IA",
         "askPerson": "Demander à une personne",
+        "branch": "Branche {{index}}",
         "code": "Code",
         "condition": "Si / Sinon",
         "else": "Sinon",
@@ -1382,6 +1413,7 @@
       "redo": "Rétablir",
       "redoHint": "Rétablir (Ctrl+Shift+Z)",
       "removeAssignment": "Retirer l’affectation {{index}}",
+      "removeBranch": "Retirer la branche {{index}}",
       "removeCondition": "Retirer la condition {{index}}",
       "retry": {
         "attempts": "Tentatives max.",
@@ -1421,6 +1453,14 @@
         "agentPrompt": "L’agent « {{name}} » a besoin d’un prompt : écrivez-en un ou choisissez un prompt enregistré",
         "agentSchema": "Agent « {{name}} » : le schéma JSON {{error}}",
         "agentStructuredOutput": "Le modèle sélectionné pour l’agent « {{name}} » ne prend pas en charge la sortie structurée",
+        "aiBranchNoConnection": "La branche « {{handle}} » de la décision IA « {{name}} » a un nom mais aucune connexion de branche",
+        "aiBranchNoName": "La branche « {{handle}} » de la décision IA « {{name}} » a une connexion de branche mais aucun nom",
+        "aiDuplicateName": "La décision IA « {{name}} » a plusieurs branches nommées « {{branch}} »",
+        "aiFitThreshold": "Le seuil de correspondance de la décision IA « {{name}} » doit être un nombre de 0 à 1",
+        "aiMinConfidence": "La confiance minimale de la décision IA « {{name}} » doit être un nombre de 0 à 1",
+        "aiNeedsBranch": "La décision IA « {{name}} » doit avoir au moins une branche nommée",
+        "aiReservedName": "La décision IA « {{name}} » ne peut pas nommer une branche « {{branch}} » : Sinon reçoit ce qui ne correspond à aucune branche",
+        "aiTooManyBranches": "La décision IA « {{name}} » peut avoir au plus {{max}} branches",
         "askPerson": {
           "answerConnections": "La réponse « {{answer}} » de « {{name}} » a plus d’une connexion : n’en gardez qu’une",
           "answerHandle": "L’étape « {{name}} » a une réponse impossible à relier : supprimez-la et ajoutez-la de nouveau",
@@ -1546,6 +1586,7 @@
         "continuation": "Conversation poursuivie",
         "default": "Nouvelle réponse",
         "docs_gaps": "Synthèse hebdomadaire des lacunes de la doc",
+        "insights_digest": "Synthèse hebdomadaire d'Insights",
         "job": "Tâche en arrière-plan terminée",
         "lost": "Tâche en arrière-plan interrompue",
         "monitor": "Moniteur déclenché",
@@ -1619,6 +1660,7 @@
       },
       "preview": "Aperçu de l’artefact",
       "restore": "Restaurer",
+      "restoreConfirm": "Restaurer cette version ?",
       "restoreFailed": "Échec de la restauration",
       "todo": {
         "done": "Terminées : {{count}}",
@@ -1650,6 +1692,16 @@
     },
     "profile": {
       "avatarAlt": "Avatar de l’utilisateur"
+    },
+    "unsavedChanges": {
+      "dontSave": "Ne pas enregistrer",
+      "leave": "Quitter",
+      "leaveDescription": "Les modifications apportées ici seront perdues.",
+      "leaveTitle": "Quitter sans enregistrer ?",
+      "save": "Enregistrer",
+      "saveDescription": "Si vous n’enregistrez pas, vos modifications seront perdues.",
+      "saveDescriptionNamed": "Si vous n’enregistrez pas, vos modifications de « {{name}} » seront perdues.",
+      "saveTitle": "Enregistrer les modifications avant de quitter ?"
     }
   },
   "convTile": {
@@ -2014,6 +2066,7 @@
       "wikiRead": "Page wiki {{path}} lue"
     },
     "voice": {
+      "fileFallback": "{{message}} Choisissez ou enregistrez un fichier audio à la place.",
       "finalizeFailed": "Échec de la finalisation de la transcription en direct.",
       "insecure": "La saisie vocale nécessite une connexion sécurisée (HTTPS ou localhost).",
       "micBlocked": "L’accès au microphone a été bloqué. Autorisez le microphone et réessayez.",
@@ -2054,8 +2107,10 @@
       "attempts_many": "{{count}} tentatives",
       "attempts_one": "{{count}} tentative",
       "attempts_other": "{{count}} tentatives",
+      "failedAt": "Échec à l’étape « {{step}} »",
       "loopItems": "{{done}} éléments sur {{total}}",
       "loopItemsFailed": "{{count}} en échec",
+      "notStarted": "Non commencé",
       "retrying": "Nouvelle tentative · tentative {{attempt}}",
       "retryingOf": "Nouvelle tentative · tentative {{attempt}} sur {{total}}",
       "step": "Étape {{step}}",
@@ -2063,6 +2118,7 @@
       "stepCount_one": "{{count}} étape",
       "stepCount_other": "{{count}} étapes",
       "stepOf": "Étape {{step}} sur {{total}}",
+      "stopped": "Arrêté",
       "title": "Workflow"
     }
   },
@@ -2073,7 +2129,7 @@
         "allFilled": "Toutes les étapes remplies",
         "changePlaceholder": "Ou dites-moi quoi modifier…",
         "check": "Vérifiez {{step}}",
-        "checkForm": "Vérifier d’abord le formulaire",
+        "checkForm": "Vérifier le formulaire",
         "continue": "Continuez avec {{step}}.",
         "continueStep": "Continuer : {{step}}",
         "describePlaceholder": "Décrivez l’agent…",
@@ -2366,12 +2422,12 @@
         "worthALook": "À regarder"
       },
       "reviewLabel": "Modifications proposées",
-      "reviewOneByOne": "Examiner une par une",
+      "reviewOneByOne": "Vérifier",
       "savePrompt": "Enregistrer le prompt",
       "skipMessage": "Rédigez-le avec ce que vous savez.",
       "suggestions": {
         "clearer": "Rendez-le plus clair et plus court",
-        "review": "Relisez-le",
+        "review": "Vérifier",
         "reviewDescription": "Public, périmètre, transferts et ton, et ce qui contredit les instructions propres à DocsGPT",
         "unsure": "Ajoutez quoi faire quand il ne sait pas"
       },
@@ -2504,7 +2560,7 @@
       "share": "{{share}} des questions",
       "similar": "Proche de « {{name}} ».",
       "statusFailed": "Impossible de vérifier si des suggestions à partir des conversations sont disponibles.",
-      "suggest": "Suggérer à partir des conversations",
+      "suggest": "Suggérer",
       "taken": "Déjà un sujet",
       "tooManyOnePick_many": "Il ne reste de la place que pour {{formatted}} sujets qui classent les questions. Décochez-en quelques-uns avant d’ajouter.",
       "tooManyOnePick_one": "Il ne reste de la place que pour {{formatted}} sujet qui classe les questions. Décochez-en quelques-uns avant d’ajouter.",
@@ -2700,9 +2756,7 @@
     "addAction": {
       "actionNamePlaceholder": "Nom de l’action",
       "addButton": "Ajouter",
-      "formatHelp": "Utilisez uniquement des lettres, des chiffres, des traits de soulignement et des tirets (par ex. `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Format de nom de fonction non valide. Utilisez uniquement des lettres, des chiffres, des traits de soulignement et des tirets.",
-      "title": "Nouvelle action"
+      "formatHelp": "Utilisez des lettres, des chiffres, des traits de soulignement ou des tirets."
     },
     "agentDetails": {
       "actionFailed": "Cela n’a pas fonctionné. Veuillez réessayer.",
@@ -2722,6 +2776,7 @@
       },
       "generate": "Générer",
       "learnMore": "En savoir plus",
+      "notGenerated": "Non généré",
       "publicLink": "Lien public",
       "reset": "Réinitialiser",
       "resetKey": "Réinitialiser la clé",
@@ -2776,6 +2831,8 @@
       "importError": "Échec de l’import",
       "invalidFileType": "Seuls les fichiers .yaml ou .yml sont pris en charge",
       "leaveUnattached": "Laisser non associé",
+      "matched": "Trouvé",
+      "missing": "Manquant",
       "modelCustom": "{{name}} : modèle personnalisé",
       "modelLeftOff": "{{name}} : pas encore un modèle de l’équipe, sera ignoré",
       "models": "Modèles",
@@ -3038,9 +3095,11 @@
       "copyUrl": "Copier le lien",
       "expires": "Expire le {{date}}",
       "exposeConfirm": "Le montrer à l’assistant",
+      "exposeDescription": "Ses appels d’outils utilisent toujours la référence et demandent toujours votre approbation. N’activez cette option que si l’assistant doit lire la valeur lui-même.",
       "exposeFailed": "Impossible de modifier ce paramètre. Réessayez.",
       "exposeSecret": "Montrer à l’assistant",
-      "exposeWarning": "L’assistant verra le secret en clair lorsqu’il listera ses moniteurs ; le secret sera donc envoyé au fournisseur du modèle. Ses appels d’outils utilisent toujours la référence et demandent toujours votre approbation. N’activez cette option que si l’assistant doit lire la valeur lui-même.",
+      "exposeTitle": "Montrer ce secret à l’assistant ?",
+      "exposeWarning": "L’assistant verra le secret en clair lorsqu’il listera ses moniteurs ; le secret sera donc envoyé au fournisseur du modèle.",
       "exposedNote": "L’assistant peut voir ce secret.",
       "hideSecret": "Masquer le secret",
       "revealFailed": "Impossible de charger le secret. Réessayez.",
@@ -3056,6 +3115,7 @@
       "setSecret": "Définir le secret de signature",
       "setSecretFailed": "Impossible d’enregistrer le secret de signature. Réessayez.",
       "setSecretInvalid": "Cela ne ressemble pas au secret de signature de ce lien. {{reason}}",
+      "signingSecretSet": "Secret de signature défini",
       "state": {
         "active": "Actif",
         "decided": "Décidé",
@@ -3070,6 +3130,14 @@
     "onEvent": "Sur événement",
     "openConversation": "Ouvrir la conversation",
     "pause": "Mettre en pause",
+    "paused": {
+      "breaker": "En pause car l’assistant a été sollicité trop souvent",
+      "budget": "En pause car le budget d’évaluation est épuisé",
+      "errors": "En pause après plusieurs erreurs",
+      "revoked": "En pause car l’accès à la source a été révoqué",
+      "unreachable": "En pause car la source est inaccessible",
+      "user": "Mis en pause par vous"
+    },
     "pausedBecause": "En pause : {{reason}}",
     "resume": "Reprendre",
     "source": {
@@ -3155,7 +3223,6 @@
       "notice": "L’accès externe est en pause. {{reason}}",
       "noticeUnknown": "L’accès externe est en pause.",
       "paused": "En pause",
-      "pausedBecause": "En pause · {{reason}}",
       "takenOver": "Vous payez désormais l’utilisation externe de cet agent."
     },
     "common": {
@@ -3281,8 +3348,6 @@
       },
       "empty": "Personne n’a rien utilisé ici sur cette période.",
       "export": {
-        "action": "Exporter",
-        "description": "Un fichier avec chaque conversation de cet espace de travail : qui, quand, quel agent. Les conversations personnelles n’y figurent jamais. Chaque export est inscrit au journal d’audit.",
         "failed": "Impossible d’exporter les conversations. Veuillez réessayer.",
         "title": "Exporter les conversations"
       },
@@ -3437,6 +3502,11 @@
     },
     "textAriaLabel": "Texte du prompt"
   },
+  "pwa": {
+    "chatScreenshot": "Une réponse de DocsGPT citant deux documents",
+    "description": "Assistant IA privé open source et plateforme RAG auto-hébergée qui répond à vos questions en citant vos propres documents.",
+    "sourceScreenshot": "Le passage original correspondant à une citation en mode sombre"
+  },
   "questions": {
     "answeredInMessage": "Réponse dans votre message",
     "justAnswer": "Répondre directement",
@@ -3452,6 +3522,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Actions",
+      "actionsFor": "Actions du jeton {{name}}",
       "allResources": "Toutes les ressources",
       "create": {
         "allSelected": "Tout (aucune restriction)",
@@ -3476,11 +3547,11 @@
         "scopes": "Portées",
         "scopesHint": "Choisissez ce que ce jeton peut faire. L’accès en écriture inclut l’accès en lecture.",
         "searchResources": "Rechercher…",
-        "submit": "Créer le jeton",
+        "submit": "Créer",
         "subtitle": "Le jeton agit en votre nom, dans la limite des portées et ressources que vous choisissez ici.",
         "title": "Créer un jeton d’accès"
       },
-      "createToken": "Créer un jeton",
+      "createToken": "Nouveau jeton",
       "created": {
         "createTool": "Créer un outil pour les agents",
         "done": "Terminé",
@@ -3527,7 +3598,6 @@
       "never": "Jamais",
       "regenerate": {
         "action": "Régénérer",
-        "aria": "Régénérer le jeton {{name}}",
         "done": {
           "subtitle": "Le nouveau secret de « {{name}} » est prêt. L’ancien ne fonctionne plus.",
           "title": "Jeton régénéré"
@@ -3557,7 +3627,6 @@
         "workflows_other": "{{count}} workflows"
       },
       "revoke": "Révoquer",
-      "revokeAria": "Révoquer le jeton {{name}}",
       "revokeConsequence": "Tout ce qui l’utilise encore cesse de fonctionner immédiatement. Cette action est irréversible.",
       "revokeError": "Échec de la révocation du jeton. Veuillez réessayer.",
       "revokeWarning": "Révoquer « {{name}} » ?",
@@ -3567,6 +3636,53 @@
     },
     "analytics": {
       "completed": "Terminées",
+      "discovered": {
+        "columns": {
+          "change": "Vs semaines précédentes",
+          "notAnswered": "Sans réponse",
+          "open": "Exemples",
+          "questions": "Cette semaine",
+          "status": "Statut",
+          "topic": "Sujet"
+        },
+        "description": "Des groupes de questions semblables posées par les utilisateurs de l'agent, trouvés sans que personne ait à les nommer d'abord. Les questions sont regroupées chaque semaine ; les chiffres couvrent les 7 derniers jours.",
+        "empty": {
+          "description": "Un sujet apparaît dès que des questions d'au moins 10 conversations portent sur la même chose. Les questions sont regroupées chaque semaine.",
+          "title": "Aucun sujet trouvé pour l'instant"
+        },
+        "examples": "Exemples de questions",
+        "firstSeen": "Vu pour la première fois",
+        "heading": "Sujets découverts",
+        "loadError": "Impossible de charger les sujets découverts.",
+        "noPgvector": {
+          "description": "Ils ont besoin de l'extension pgvector dans la base de données de DocsGPT. Un administrateur peut l'ajouter, comme l'expliquent les notes de mise à niveau.",
+          "title": "Les sujets découverts sont désactivés sur ce serveur"
+        },
+        "openRow": "Afficher les exemples de {{name}}",
+        "promote": {
+          "button": "Ajouter aux sujets",
+          "description": "La page « Analyses » suivra les nouvelles questions sur ce sujet et signalera les lacunes de la documentation.",
+          "displaces": "Si vous ajoutez ce sujet, le dossier « {{name}} » ne sera plus proposé comme sujet pour les nouvelles questions.",
+          "done": "Ajouté aux sujets de l'agent.",
+          "errors": {
+            "failed": "Impossible d'ajouter le sujet. Réessayez.",
+            "name_taken": "Un sujet ou un dossier source porte déjà ce nom.",
+            "stale_write": "L’agent ou ses dossiers ont changé. Vérifiez l’aperçu avant de réessayer.",
+            "topic_limit": "L'agent a déjà autant de sujets qu'il peut en avoir. Supprimez-en un d'abord dans les réglages d'Insights."
+          }
+        },
+        "promoted": "Dans vos sujets",
+        "questionsThisWeek_many": "{{formatted}} questions cette semaine",
+        "questionsThisWeek_one": "{{formatted}} question cette semaine",
+        "questionsThisWeek_other": "{{formatted}} questions cette semaine",
+        "status": {
+          "falling": "En baisse",
+          "new": "Nouveau",
+          "rising": "En hausse",
+          "steady": "Stable"
+        },
+        "unnamed": "Sujet sans nom"
+      },
       "failed": "Échecs",
       "filterOptions": {
         "hour": "Heure",
@@ -3929,7 +4045,6 @@
         "expired": "La connexion a expiré. Reconnectez-vous pour continuer à utiliser cette connexion.",
         "failed": "Impossible de charger cette connexion.",
         "firstSyncStarted": "Première synchronisation lancée {{time}}",
-        "indexing": "Indexation",
         "keyEnding": "Clé {{hint}}",
         "lastSync": "Synchronisé {{when}}",
         "noAccounts": "Aucun compte connecté pour l’instant.",
@@ -4011,6 +4126,7 @@
         "chooseRepositories": "Choisir les dépôts sur GitHub",
         "loadFailed": "Impossible de charger vos dépôts.",
         "noAppRepositories": "DocsGPT ne voit encore aucun dépôt. Choisissez sur GitHub ceux qu’il peut lire.",
+        "noMatches": "Aucun dépôt ne correspond à votre recherche.",
         "noTokenRepositories": "Ce jeton ne peut lire aucun dépôt. Accordez-lui l’accès sur GitHub, puis reconnectez-vous.",
         "rateLimited": "GitHub limite les requêtes de ce compte jusqu’à {{time}}. Réessayez ensuite.",
         "repositories": "Dépôts",
@@ -4038,7 +4154,10 @@
         "flagged": "Injection de prompt possible",
         "notice_many": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser.",
         "notice_one": "La description de {{formatted}} action ressemble à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-la dans Personnaliser avant de l’autoriser.",
-        "notice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser."
+        "notice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser.",
+        "readOnlyNotice_many": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt.",
+        "readOnlyNotice_one": "La description de {{formatted}} action ressemble à des instructions placées à l’intention de l’IA, une possible injection de prompt.",
+        "readOnlyNotice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt."
       },
       "label": "Connecteurs",
       "linear": {
@@ -4080,7 +4199,14 @@
         "groupLabel": "Autorisation pour tout {{group}}",
         "label": "Autorisation pour {{action}}",
         "off": "Désactivé",
-        "saveFailed": "Impossible d’enregistrer l’autorisation. Réessayez."
+        "saveFailed": "Impossible d’enregistrer l’autorisation. Réessayez.",
+        "summary": {
+          "always": "Toutes autorisées",
+          "ask": "Toujours demander d’abord",
+          "off": "Toutes désactivées"
+        },
+        "viewActions": "Voir les actions",
+        "viewActionsFor": "Voir les actions de {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Intégré",
@@ -4137,12 +4263,17 @@
         "ownerShortShared": "Compte du propriétaire"
       },
       "status": {
+        "accountCount_many": "{{formatted}} comptes",
+        "accountCount_one": "{{formatted}} compte",
+        "accountCount_other": "{{formatted}} comptes",
         "connect": "Connecter",
         "connected": "Connecté",
         "connectedCount": "{{formatted}} connecté(s)",
+        "connectedOfTotal": "{{connected}} sur {{formatted}} connectés",
         "custom": "Personnalisé",
         "disabledByAdmin": "Désactivé par un admin",
         "needsAdminSetup": "Configuration admin requise",
+        "needsReconnecting": "À reconnecter",
         "paused": "En pause",
         "reconnect": "Reconnecter"
       },
@@ -4223,6 +4354,7 @@
         "methodOauth": "Se connecter avec {{name}}",
         "methodToken": "Utiliser un jeton d’accès",
         "openSignIn": "Ouvrir la connexion {{name}}",
+        "permissionChanges": "Les modifications des autorisations sont enregistrées immédiatement.",
         "rateLimited": "{{name}} limite les requêtes de ce compte jusqu’à {{time}}. Réessayez ensuite.",
         "reconnectTitle": "Reconnecter {{name}}",
         "retrievalSettings": "Paramètres de récupération avancés",
@@ -4373,7 +4505,7 @@
         "pickerGroup": "Modèles de l’équipe",
         "teamModel": "Modèle de l’équipe"
       },
-      "testConnection": "Tester la connexion",
+      "test": "Tester",
       "testHintNew": "Renseignez l’URL de base, l’ID du modèle et la clé API pour tester la connexion.",
       "testSuccess": "Connexion réussie."
     },
@@ -4382,25 +4514,28 @@
       "approvalAsk": "Demander",
       "approvalAskDescription": "Approuvez chaque commande avant son exécution.",
       "approvalFull": "Accès complet",
-      "approvalFullDescription": "Exécute toutes les commandes sans demander, sauf celles de la liste de blocage de sécurité.",
       "approvalMode": "Mode d’approbation",
-      "auditDecision": "Décision",
+      "auditCommands": "Commandes récentes",
       "auditDuration": "Durée",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "Aucune activité pour l’instant.",
-      "auditExit": "Code de sortie",
+      "auditError": "Impossible de charger les commandes récentes.",
+      "auditExit": "Code de sortie {{value}}",
       "auditHide": "Masquer les commandes récentes",
       "auditLoading": "Chargement…",
       "auditShow": "Afficher les commandes récentes",
       "auditTitle": "Activité récente",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "Cet appareil a maintenant un accès complet. Enregistrez à nouveau pour passer à « Demander ».",
       "connection": "Connexion",
-      "descriptionLabel": "Description (visible par l’agent)",
+      "descriptionHint": "Visible par l’agent",
+      "descriptionLabel": "Description",
       "descriptionPlaceholder": "À quoi sert cette machine ?",
       "deviceIdLabel": "ID de l’appareil",
       "edit": "Modifier",
       "empty": "Aucun appareil associé.",
       "fallbackName": "appareil",
-      "fullAccessWarning": "Accès complet : les agents peuvent exécuter n’importe quelle commande sur cette machine sans demander. La liste de blocage de sécurité s’applique toujours.",
+      "fullAccessWarning": "Les agents peuvent exécuter n’importe quelle commande sur cette machine sans demander. La liste de blocage de sécurité s’applique toujours.",
       "hostLabel": "Hôte",
       "identity": "Identité",
       "label": "Appareils",
@@ -4409,7 +4544,7 @@
       "loadError": "Impossible de charger cet appareil.",
       "nameLabel": "Nom de l’appareil",
       "offline": "Hors ligne",
-      "offlineHint": "Non connecté. Exécutez `docsgpt-cli host` sur la machine pour la mettre en ligne.",
+      "offlineHint": "Non connecté. Exécutez <code>{{command}}</code> sur la machine pour la mettre en ligne.",
       "online": "En ligne",
       "pair": "Associer un appareil",
       "pairing": {
@@ -4418,7 +4553,6 @@
         "descriptionPlaceholder": "Visible par l’agent pour qu’il choisisse le bon appareil.",
         "expired": "Ce code a expiré. Générez-en un nouveau pour associer l’appareil.",
         "formSubtitle": "Définissez un nom, une description et un mode d’approbation pour le nouvel appareil.",
-        "fullAccessWarning": "Accès complet : les agents peuvent exécuter n’importe quelle commande sur cette machine sans demander. La liste de blocage de sécurité s’applique toujours.",
         "installLink": "Vous n’avez pas docsgpt-cli ? Installez-le",
         "nameLabel": "Nom de l’appareil (facultatif)",
         "namePlaceholder": "p. ex. edge-server",
@@ -4429,13 +4563,17 @@
         "title": "Associer une machine distante",
         "waitingForCli": "En attente de l’utilisation du code par la CLI…"
       },
+      "refreshConflict": "Les paramètres ont changé. Réessayez de charger les derniers paramètres avant d’enregistrer.",
       "revoke": "Révoquer",
       "revokeConsequence": "La CLI de cet appareil est déconnectée et l’association supprimée. Associez-le de nouveau pour le reconnecter.",
       "revokeWarning": "Révoquer « {{name}} » ?",
-      "seen": "vu {{time}}",
-      "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell."
+      "saveError": "Impossible d’enregistrer les modifications apportées à « {{name}} ».",
+      "seen": "{{status}} · vu {{time}}",
+      "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell.",
+      "switchToAsk": "Passer à « Demander »"
     },
     "general": {
+      "conversations": "Conversations",
       "dark": "Sombre",
       "deleteAllInWorkspace": "Supprime définitivement tous les chats que vous avez commencés dans {{name}}. Cette action est irréversible.",
       "deleteAllLabel": "Supprimer toutes les conversations",
@@ -4695,7 +4833,6 @@
         "shared": "Partagés"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos prompts.",
       "loadPromptError": "Impossible de charger ce prompt.",
       "manage": "Aller aux prompts",
@@ -4705,14 +4842,12 @@
         "default": "Répond à partir de vos documents et les cite. S’ils ne couvrent pas la question, il le dit, puis répond avec des connaissances générales.",
         "strict": "Répond uniquement à partir de vos documents, de vos outils et de la conversation. Signale ce qui manque au lieu de deviner."
       },
-      "saveAndLeave": "Enregistrer et quitter",
       "saveAsCopy": "Enregistrer une copie",
       "saveBlocked": {
         "content": "Écrivez le texte du prompt pour l’enregistrer.",
         "name": "Donnez un nom au prompt pour l’enregistrer.",
         "review": "Terminez d’abord la revue : « Tout accepter » ou « Abandonner » dans le panneau."
       },
-      "saveCopyAndLeave": "Enregistrer une copie et quitter",
       "saveFailed": "Impossible d’enregistrer ce prompt.",
       "searchPlaceholder": "Rechercher des prompts…",
       "sections": {
@@ -4725,7 +4860,6 @@
       "select": "Sélectionner un prompt",
       "shareWithTeam": "Partager",
       "subtitle": "Les prompts système indiquent au modèle comment répondre. Celui que vous choisissez sert aux conversations sans agent ; les agents choisissent le leur.",
-      "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "useInChats": "Utiliser {{name}} dans les conversations",
       "view": "Afficher",
       "viewNamed": "Afficher {{name}}"
@@ -4921,8 +5055,6 @@
       "editConfig": "Paramètres",
       "editor": {
         "cancel": "Annuler",
-        "discard": "Abandonner",
-        "discardMessage": "Abandonner vos modifications non enregistrées ?",
         "preview": "Aperçu",
         "previewEmpty": "Rien à afficher pour l’instant.",
         "write": "Écrire"
@@ -5054,6 +5186,7 @@
           "otherTypesMore_other": "{{formatted}} de plus",
           "quote": "« {{quote}} »",
           "rebuildForEvidence": "Reconstruisez pour obtenir une preuve de chaque fait",
+          "rebuildMissing": "Reconstruisez le graphe pour extraire les segments manquants et restaurer les preuves des faits anciens.",
           "relatedTo": "lié à",
           "relationshipCount_many": "{{formatted}} relations",
           "relationshipCount_one": "{{formatted}} relation",
@@ -5086,6 +5219,7 @@
         }
       },
       "ingestFailed": "Échec de l’indexation",
+      "ingestFailedNotice": "Impossible d’indexer cette source. Ajoutez à nouveau ses fichiers ou supprimez-la.",
       "ingestProcessing": "Indexation…",
       "injection": {
         "flaggedNotice": "Ce fragment ressemble à une injection de prompt (score {{percent}} %). Les agents qui contrôlent les sources récupérées le signalent ou l’écartent de leurs réponses.",
@@ -5261,6 +5395,7 @@
       "size": "Taille",
       "staleHint": "Récupération impossible depuis le {{when}}. Dernière erreur : {{error}}",
       "status": {
+        "ocrSkipped": "OCR ignoré",
         "ocrSkippedBudgetHint": "Le reste est indexé. Ces fichiers seront relus quand le quota sera réinitialisé ou augmenté.",
         "ocrSkippedBudget_many": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",
         "ocrSkippedBudget_one": "OCR ignoré sur {{files}} fichier : votre quota d’utilisation est épuisé.",
@@ -5274,7 +5409,8 @@
         "ocrSkippedOff_one": "OCR désactivé : {{files}} fichier contenant des pages numérisées n’a pas été lu en entier.",
         "ocrSkippedOff_other": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
-        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste."
+        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste.",
+        "partlyIndexed": "Indexation partielle"
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",
@@ -5307,6 +5443,7 @@
         "tooManyTokens": "Synchronisation en pause : cette source contient plus de {{limit}} jetons de texte, le maximum pour une source. Divisez-la en sources plus petites."
       },
       "syncStarted": "Synchronisation de {{name}}…",
+      "syncedIngestFailedNotice": "Impossible d’indexer cette source lors de la synchronisation.",
       "syncing": "Synchronisation…",
       "testRetrieval": {
         "action": "Tester la récupération",
@@ -5359,7 +5496,6 @@
         "resultSummary_other": "{{count}} fragments récupérés · {{retriever}}",
         "run": "Exécuter",
         "runToSave": "Lancez le test pour enregistrer ces paramètres.",
-        "saveToSource": "Enregistrer dans la source",
         "scoreKinds": {
           "cosine_similarity": "similarité",
           "l2_distance": "distance",
@@ -5673,6 +5809,7 @@
           }
         }
       },
+      "actionsFor": "Actions de l’équipe {{name}}",
       "add": "Ajouter",
       "addMember": "Ajouter un membre",
       "addMemberDescription": "Invitez une personne par e-mail. Elle doit s’être connectée au moins une fois.",
@@ -5991,7 +6128,6 @@
       "selectTeamHint": "Sélectionnez une équipe pour gérer ses membres et ses ressources partagées.",
       "selectTeamTitle": "Aucune équipe sélectionnée",
       "settingsTab": {
-        "deleteHint": "Seule une équipe vide peut être supprimée. Déplacez ou supprimez d’abord ses agents, connaissances, outils, prompts et dossiers.",
         "details": "Détails"
       },
       "share": {
@@ -6143,10 +6279,16 @@
       "actions": "Actions",
       "add": "Ajouter",
       "addAction": "Ajouter une action",
+      "addChecked": "J’ai vérifié la liste des outils",
+      "addEarlier": "L’outil a été ajouté avec vos paramètres précédents. Envoyez à nouveau la demande pour créer un autre outil.",
       "addNew": "Ajouter",
+      "addParameter": "Ajouter un paramètre dans {{section}}",
       "addProperty": "Ajouter une propriété",
       "addTool": "Ajouter un outil",
+      "addUnconfirmed": "Impossible de confirmer l’ajout de l’outil. Vérifiez la liste des outils avant de réessayer.",
+      "adding": "Ajout de l’outil…",
       "authentication": "Authentification",
+      "availableLoadFailed": "Impossible de charger les outils intégrés.",
       "body": "Corps",
       "bodyContentType": "Type de contenu du corps",
       "bodyTypeHint": {
@@ -6166,8 +6308,10 @@
       "configureToolAria": "Configurer {{toolName}}",
       "connectService": "Connecter un service",
       "customName": "Nom personnalisé",
+      "customNameHint": "Laissez ce champ vide pour utiliser « {{name}} ».",
       "customNamePlaceholder": "Saisissez un nom personnalisé (facultatif)",
       "delete": "Supprimer",
+      "deleteAction": "Supprimer l’action « {{name}} »",
       "deleteActionConsequence": "Elle sera supprimée lorsque vous enregistrerez l’outil.",
       "deleteActionWarning": "Supprimer « {{name}} » ?",
       "deleteConsequence": "Ses paramètres et actions sont également supprimés. Cette action est irréversible.",
@@ -6184,6 +6328,7 @@
       "fieldType": "Type du champ",
       "fileFailed": "L’outil a été ajouté, mais il n’a pas pu être placé dans ce dossier.",
       "filledBy": "Renseigné par",
+      "filteredGroup": "{{shown}} sur {{total}} affichées. Les changements du groupe s’appliquent aux {{total}} actions.",
       "filters": {
         "all": "Tous"
       },
@@ -6201,7 +6346,6 @@
       "inMyChats": "Dans mes conversations",
       "kindFilterLabel": "Filtrer par type",
       "label": "Outils",
-      "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
@@ -6271,8 +6415,8 @@
           "teamOnceHint": "Toute l’équipe utilise le compte avec lequel vous vous connectez. Il devient la connexion de l’équipe, connectée par vous.",
           "whoSignsIn": "Qui se connecte"
         },
+        "test": "Tester",
         "testBeforeSave": "Testez la connexion avant d’enregistrer.",
-        "testConnection": "Tester la connexion",
         "timeout": "Délai d’expiration (secondes)",
         "username": "Nom d’utilisateur"
       },
@@ -6283,14 +6427,23 @@
       "noToolsFound": "Aucun outil trouvé",
       "noToolsYet": "Aucun outil pour l’instant",
       "off": "Désactivé",
+      "openApiLoadFailed": "Impossible de charger l’éditeur d’outil OpenAPI.",
       "pageRange_many": "{{from}}–{{to}} sur {{formatted}} outils",
       "pageRange_one": "{{from}}–{{to}} sur {{formatted}} outil",
       "pageRange_other": "{{from}}–{{to}} sur {{formatted}} outils",
+      "parameterAlreadyExists": "Un paramètre de cette section porte déjà ce nom.",
+      "parameterField": "{{section}}, {{field}} de {{name}}",
+      "parameterTypes": {
+        "integer": "Entier",
+        "string": "Chaîne"
+      },
+      "parameters": "Paramètres",
       "propertyName": "Clé de la nouvelle propriété",
       "queryParameters": "Paramètres de requête",
       "reconnect": "Reconnecter",
+      "removeParameter": "Supprimer {{name}} de {{section}}",
+      "renameParameter": "Renommer {{name}} dans {{section}}",
       "save": "Enregistrer",
-      "saveAndLeave": "Enregistrer et quitter",
       "saveFailed": "Échec de l’enregistrement de la configuration de l’outil",
       "savedSecretPlaceholder": "Enregistré · saisissez une nouvelle valeur pour le remplacer",
       "searchActions": "Rechercher des actions…",
@@ -6323,7 +6476,7 @@
       "triggerLabel_one": "Outils, {{formatted}} sélectionné",
       "triggerLabel_other": "Outils, {{formatted}} sélectionnés",
       "type": "Type",
-      "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
+      "unsavedChanges": "Modifications non enregistrées",
       "url": "URL",
       "urlPlaceholder": "Saisissez l’URL",
       "useInMyChatsAria": "Utiliser {{toolName}} dans mes conversations",
@@ -6368,7 +6521,8 @@
     "back": "Retour",
     "close": "Fermer",
     "collapse": "Réduire",
-    "expand": "Agrandir"
+    "expand": "Agrandir",
+    "resize": "Redimensionner le panneau"
   },
   "sourceDocs": "Source",
   "tagline": "DocsGPT utilise l’IA générative, vérifiez les informations importantes à l’aide des sources.",

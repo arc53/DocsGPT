@@ -2,7 +2,7 @@
 title: Upgrading DocsGPT
 sidebarTitle: Upgrading
 description: "Upgrade DocsGPT installed with the installer, pip, Docker Compose or Kubernetes: back up, run database migrations, roll back, and read each release's notes."
-lastUpdated: 2026-12-08
+lastUpdated: 2026-12-16
 ---
 
 # Upgrading DocsGPT
@@ -170,7 +170,7 @@ Newest first. Each note says what an existing deployment has to do.
 
 ### Upgrading to 1.3.0
 
-These apply to the release after 1.2.0.
+These apply to 1.3.0.
 
 #### Kubernetes: stop the API and the worker first
 
@@ -472,6 +472,48 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source
 
 The index must be written exactly like this, or searches don't use it.
 
+#### Insights discovers topics, which needs pgvector
+
+<Callout type="warning">
+  **Check where questions will go before upgrading.** With conversation analytics enabled and pgvector
+  available, topic discovery turns on by default for agents with **Collect insights** on. Even if the
+  decision model runs locally, discovery can send question text to other services and incur model charges.
+  Set `ANALYTICS_DISCOVERY_ENABLED=false` before upgrading to keep Insights running without automatic
+  discovery.
+</Callout>
+
+Migration `0077_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
+three tables, so Insights can group an agent's questions into
+[discovered topics](/Using/analytics-and-logs#discovered-topics). `arc53/docsgpt-postgres`, the image the Compose files and the
+Kubernetes manifests run, ships pgvector, and so do most managed services.
+
+- **Embedding.** The hourly job can read previously analyzed questions going back 63 days by default.
+  It uses `ANALYTICS_DISCOVERY_MODEL` independently of `EMBEDDINGS_NAME`. The default local model,
+  Granite, uses about 800 MB more on the `analytics` worker during a run. If you set `EMBEDDINGS_BASE_URL`,
+  that server must serve the discovery model and receives question text before any group meets the
+  conversation minimum.
+- **Naming.** The agent owner's [task model](/Using/web-app#task-model) can receive example questions
+  from groups spanning at least 10 distinct conversations by default. Naming counts against the
+  `direct` allowance of the owner or, for a team agent, its published-access payer. DocsGPT defers
+  naming when nobody is eligible to pay or the allowance runs out. See
+  [Labels and privacy](/Using/analytics-and-logs#labels-and-privacy) for the data sent to each model.
+
+Where the extension can't be enabled (the server has no pgvector, or the role may not create it), the upgrade
+still succeeds without the tables and logs a warning. Insights works as before, without discovered topics. To
+add them later, install pgvector on the server, then run, from the `docsgpt` directory:
+
+```bash
+alembic downgrade 0076_monitor_paused_kind
+alembic upgrade head
+```
+
+#### The weekly digest names new and rising topics and reaches editors
+
+The weekly docs-gap notification is now a weekly Insights summary: new discovered topics, topics rising or
+falling against the eight weeks before, and the topics with the most docs gaps. It goes to the agent's owner and
+to everyone who may edit the agent. An agent whose analytics settings were never saved now gets it; one saved
+with the summary off still doesn't.
+
 #### The model sees each passage's document path
 
 Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the
@@ -613,6 +655,52 @@ folders and dates) and `read_document` (the passages inside one document that ma
   it. See [Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
 
 See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+
+#### PostgreSQL connections require TLS and a public host
+
+The PostgreSQL connector and tool now read a connection the same way when it is added, reconnected, edited
+and queried, and the rules apply to saved connections too:
+
+- **TLS is required.** A connection without it fails. Set `POSTGRES_TOOL_REQUIRE_TLS=false` on the API and
+  the workers to allow unencrypted connections.
+- **A private host must be listed.** Add each private database host to `POSTGRES_TOOL_ALLOWED_HOSTS` on the
+  API and the workers, in the format of the [HTTP host list](/Deploying/Security#allowing-private-hosts).
+- **The connection string names a user and one TCP host.** The database defaults to the user name and the
+  port to `5432`; a value the API or worker took from `PGDATABASE` or `PGPORT` must now be in the string.
+
+Check saved connections before upgrading, and use **Reconnect** to change one. See
+[PostgreSQL connection settings](/Sources/Connectors#postgresql-connection-settings).
+
+#### Connector ingests skip large, media and build files, and remote OCR is billed
+
+- **Listing filter.** Connector ingests and syncs skip files over 50 MB (`INGEST_MAX_FILE_BYTES`), video,
+  audio and archive files, and folders named `node_modules`, `.git`, `__pycache__`, `.venv`, `venv`,
+  `dist`, `build`, `.next`, `vendor`, `Pods` or `.cache` (`INGEST_EXCLUDE_DIRS`), before downloading them.
+  Set `INGEST_MAX_FILE_BYTES=0` and `INGEST_EXCLUDE_DIRS=none` to keep reading them. A source with no
+  manifest whose selection held such files is rebuilt in full once.
+- **Limits apply before the work.** `/api/remote` and connector setup can answer `413` with code
+  `too_many_files` or `too_big_estimated` before anything is queued. A connector source over
+  `INGEST_MAX_TOKENS` indexes the files that fit and records the rest, instead of failing.
+- **Scheduled syncs move.** Each source syncs at a slot of its own within its period, so its first scheduled
+  sync after the upgrade can come one to two periods later. See
+  [When a source syncs](/Deploying/Background-Jobs#when-a-source-syncs).
+- **Remote OCR counts against allowances.** A request to a priced OCR model is recorded as usage of whoever
+  pays for the run and stops when their allowance is used up. Tesseract, docling and unpriced local
+  endpoints stay free. See [How OCR is priced](/Sources/ocr#how-ocr-is-priced).
+
+#### MCP actions follow the server's read-only hints
+
+MCP and connector actions take their **Read** or **Write** default from the server's `readOnlyHint` and
+`destructiveHint` when the tool is saved or refreshed. These were ignored before, since the MCP SDK renamed
+the fields. After a refresh, an action the server marks as a write starts as **Needs approval**. See
+[Read and write actions](/Tools/mcp-tools#read-and-write-actions).
+
+#### The decision model is arc-decide v0.3
+
+The default decision model is now `arc53/arc-decide-0.4b-v0.3`. With a decision feature on, it is downloaded
+the first time it is used; an air-gapped install prefetches it again (`docsgpt decisions prefetch`). Stored
+scores and labels are keyed by the model, so recent conversations are labelled again. `DECISION_MODEL` keeps
+v0.2 or v0.1. See [Decision model](/Models/decision-model).
 
 ### Upgrading to 1.2.0
 
