@@ -1729,15 +1729,7 @@ class StreamProcessor:
                 # a team grant does not.
                 if is_outside:
                     refuse_if_owner_deactivated(conn, agent)
-                # A signed-in caller who came in with the link's token is
-                # recorded as holding it, as opening the link page records them:
-                # their chat's later turns and the conversation API rely on it.
-                record_link = bool(
-                    is_outside and user_id and not is_principal_id(user_id) and self._presents_share_link(agent)
-                )
 
-            if record_link:
-                self._record_link_use(user_id, str(agent["id"]))
             self.public_link_usage = is_outside
             # Authorized. Keep the row so _configure_agent can run a draft
             # agent, which has key = NULL, from it.
@@ -1818,47 +1810,13 @@ class StreamProcessor:
         Returns:
             True when the caller holds the link.
         """
-        if not agent.get("shared") or not agent.get("shared_token"):
-            return False
-        if self._presents_share_link(agent):
-            return True
-        return bool(user_id) and UsersRepository(conn).has_shared(user_id, str(agent["id"]))
-
-    def _presents_share_link(self, agent: Dict[str, Any]) -> bool:
-        """Whether the request carries ``agent``'s live public link token.
-
-        Args:
-            agent: The agent row.
-
-        Returns:
-            True when the link is on and the request's ``shared_token`` is its token.
-        """
         token = agent.get("shared_token")
         if not agent.get("shared") or not token:
             return False
         presented = self.data.get("shared_token")
-        return bool(presented) and hmac.compare_digest(str(presented), str(token))
-
-    def _record_link_use(self, user_id: str, agent_id: str) -> None:
-        """Record that ``user_id`` holds ``agent_id``'s public link, as opening the link page does.
-
-        Best effort: the turn is already authorized by the token it carries, so
-        a failed lookup or write only costs the record. A caller already
-        recorded is not written again.
-
-        Args:
-            user_id: The signed-in caller.
-            agent_id: The agent whose link they presented.
-        """
-        try:
-            with db_session() as conn:
-                users = UsersRepository(conn)
-                if users.has_shared(user_id, agent_id):
-                    return
-                users.upsert(user_id)
-                users.add_shared(user_id, agent_id)
-        except Exception:
-            logger.warning("Failed to record the caller's use of an agent link", exc_info=True)
+        if presented and hmac.compare_digest(str(presented), str(token)):
+            return True
+        return bool(user_id) and UsersRepository(conn).has_shared(user_id, str(agent["id"]))
 
     def _get_data_from_api_key(self, api_key: str, *, outside: bool = False) -> Dict[str, Any]:
         """Resolve agent metadata + the unioned source set for the given key.

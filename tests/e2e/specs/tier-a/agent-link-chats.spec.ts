@@ -149,6 +149,16 @@ async function chat(
   return { conversationId: String(idFrame!.data.id), answer };
 }
 
+/** A `/stream` turn the server refuses: an error status or an error frame. */
+async function expectRefused(who: Person, body: Record<string, unknown>): Promise<void> {
+  const res = await who.api.post('/stream', {
+    data: { save_conversation: true, visibility: 'listed', ...body },
+  });
+  const text = await res.text();
+  const refused = res.status() >= 400 || parseSseFrames(text).some((f) => f.data?.type === 'error');
+  expect(refused, text).toBe(true);
+}
+
 async function conversations(agentId: string): Promise<ConversationRow[]> {
   const { rows } = await pg.query<ConversationRow>(
     `SELECT c.id::text AS id, c.user_id, c.is_shared_usage, c.shared_token,
@@ -377,28 +387,77 @@ test.describe('tier-a · chats on an agent with a public link', () => {
     }
   });
 
-  test('a caller who sends the link token without opening the link page keeps the chat', async () => {
+  test('a caller who sends the link token without opening the link page needs it on every turn, and a new link cuts it off', async () => {
     const owner = await person('owner');
     const client = await person('client');
     const agent = await createAgent(owner, 'Public helper');
     const token = (await setLink(owner, agent.id, true))!;
 
-    // Two new chats, each authorized by the token alone.
+    // Two new chats and a follow-up, each authorized by the token it carries.
     const first = await chat(client, { question: 'zebra first', agent_id: agent.id, shared_token: token });
     const second = await chat(client, { question: 'zebra second', agent_id: agent.id, shared_token: token });
-    // A follow-up as the web app sends it: the agent, no token.
-    await chat(client, { question: 'more', agent_id: agent.id, conversation_id: first.conversationId });
+    await chat(client, {
+      question: 'more',
+      agent_id: agent.id,
+      conversation_id: first.conversationId,
+      shared_token: token,
+    });
+
+    // Sending the token gave the caller nothing lasting: without it they are
+    // refused, and the conversation API does not show them the link.
+    await expectRefused(client, { question: 'no token', agent_id: agent.id, conversation_id: first.conversationId });
+    expect(await linkSeenBy(client, first.conversationId, 'zebra first')).toEqual([null, null, null]);
+
+    // A new link cuts the old token off.
+    await setLink(owner, agent.id, false);
+    const fresh = (await setLink(owner, agent.id, true))!;
+    await expectRefused(client, { question: 'old token', agent_id: agent.id, shared_token: token });
+    await chat(client, { question: 'zebra fresh', agent_id: agent.id, shared_token: fresh });
 
     const rows = await conversations(agent.id);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expectSaved(rows, [second.conversationId]);
     expectSaved(rows, [first.conversationId], 2);
-    expect(await linkSeenBy(client, first.conversationId, 'zebra first')).toEqual([token, token, token]);
     const billed = await billedTurns(agent.id);
-    expect(billed).toHaveLength(3);
+    expect(billed).toHaveLength(4);
     for (const row of billed) {
       expect(row).toMatchObject({ user_id: client.sub, team_id: null, run_kind: 'chat' });
     }
+  });
+
+  test("a link user's chat saved with a copy of the link reopens on it while the link is unchanged", async () => {
+    const owner = await person('owner');
+    const visitor = await person('visitor');
+    const agent = await createAgent(owner, 'Public helper');
+    const token = (await setLink(owner, agent.id, true))!;
+    await openLink(visitor, token);
+    const older = await chat(visitor, { question: 'zebra older', agent_id: agent.id });
+    const newer = await chat(visitor, { question: 'zebra newer', agent_id: agent.id });
+    // A chat saved before this fix kept a copy of the link.
+    await pg.query('UPDATE conversations SET shared_token = $1 WHERE id = CAST($2 AS uuid)', [
+      token,
+      older.conversationId,
+    ]);
+
+    // The visitor drops the agent from their shared agents.
+    const removed = await visitor.api.delete(`/api/remove_shared_agent?id=${agent.id}`);
+    expect(removed.status(), await removed.text()).toBe(200);
+    await expectRefused(visitor, { question: 'no token', agent_id: agent.id, conversation_id: newer.conversationId });
+
+    // The older chat still shows its link, so the app reopens it on the link page.
+    expect(await linkSeenBy(visitor, older.conversationId, 'zebra older')).toEqual([token, token, token]);
+    expect(await linkSeenBy(visitor, newer.conversationId, 'zebra newer')).toEqual([null, null, null]);
+    await chat(visitor, {
+      question: 'more',
+      agent_id: agent.id,
+      conversation_id: older.conversationId,
+      shared_token: token,
+    });
+
+    // A new link ends it.
+    await setLink(owner, agent.id, false);
+    await setLink(owner, agent.id, true);
+    expect(await linkSeenBy(visitor, older.conversationId, 'zebra older')).toEqual([null, null, null]);
   });
 
   test('a personal agent shared with a team and published: members start several chats', async () => {
@@ -547,10 +606,7 @@ test.describe('tier-a · chats on an agent with a public link', () => {
     await setLink(teamAdmin, agent.id, true);
     await chat(teamAdmin, { question: 'member chat', agent_id: agent.id });
 
-    const res = await stranger.api.post('/stream', { data: { question: 'let me in', agent_id: agent.id } });
-    const text = await res.text();
-    const refused = res.status() >= 400 || parseSseFrames(text).some((f) => f.data?.type === 'error');
-    expect(refused, text).toBe(true);
+    await expectRefused(stranger, { question: 'let me in', agent_id: agent.id });
     const rows = await conversations(agent.id);
     expect(rows.filter((r) => r.user_id === stranger.sub)).toEqual([]);
     expect((await billedTurns(agent.id)).filter((b) => b.user_id === stranger.sub)).toEqual([]);

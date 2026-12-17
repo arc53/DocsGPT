@@ -19,6 +19,7 @@ from docsgpt.api.user.conversations.agent_links import agent_link_tokens
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.workspaces.context import WORKSPACE_HEADER
@@ -106,6 +107,43 @@ class TestAgentLinkTokens:
         tid, principal = _team(pg_conn)
         aid = _agent(pg_conn, principal, token="team-token")
         chat = _chat(pg_conn, "vera", aid, team_id=tid, stored="team-token")
+        assert agent_link_tokens(pg_conn, "vera", [chat]) == {}
+
+    def test_a_link_users_older_chat_reopens_on_the_copy_that_is_still_current(self, pg_conn):
+        aid = _agent(pg_conn, "alice")
+        older = _chat(pg_conn, "eve", aid, stored="link-token")
+        newer = _chat(pg_conn, "eve", aid)
+        assert agent_link_tokens(pg_conn, "eve", [older, newer]) == {str(older["id"]): "link-token"}
+
+    def test_a_copy_of_a_replaced_link_is_not_shown(self, pg_conn):
+        aid = _agent(pg_conn, "alice", token="old-token")
+        chat = _chat(pg_conn, "eve", aid, stored="old-token")
+        AgentsRepository(pg_conn).update(aid, "alice", {"shared_token": "new-token"})
+        assert agent_link_tokens(pg_conn, "eve", [chat]) == {}
+
+    def test_a_copy_of_a_link_turned_off_is_not_shown(self, pg_conn):
+        aid = _agent(pg_conn, "alice")
+        chat = _chat(pg_conn, "eve", aid, stored="link-token")
+        AgentsRepository(pg_conn).update(aid, "alice", {"shared": False})
+        assert agent_link_tokens(pg_conn, "eve", [chat]) == {}
+
+    def test_a_copy_on_someone_elses_chat_is_not_shown(self, pg_conn):
+        aid = _agent(pg_conn, "alice")
+        chat = _chat(pg_conn, "eve", aid, stored="link-token")
+        assert agent_link_tokens(pg_conn, "mallory", [chat]) == {}
+
+    def test_a_copy_on_a_team_chat_is_not_shown_to_someone_who_left_the_team(self, pg_conn):
+        tid, principal = _team(pg_conn)
+        aid = _agent(pg_conn, principal, token="team-token")
+        chat = _chat(pg_conn, "vera", aid, team_id=tid, stored="team-token")
+        TeamMembersRepository(pg_conn).remove_member(tid, "vera")
+        assert agent_link_tokens(pg_conn, "vera", [chat]) == {}
+
+    def test_a_copy_is_not_shown_to_someone_the_agent_is_shared_with(self, pg_conn):
+        tid, _ = _team(pg_conn)
+        aid = _agent(pg_conn, "alice", token="alice-token")
+        TeamResourceGrantsRepository(pg_conn).grant(tid, "agent", aid, "alice", "alice", access_level="viewer")
+        chat = _chat(pg_conn, "vera", aid, stored="alice-token")
         assert agent_link_tokens(pg_conn, "vera", [chat]) == {}
 
     def test_every_chat_on_the_agent_gets_the_link_and_agentless_chats_are_skipped(self, pg_conn):
