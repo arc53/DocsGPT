@@ -1753,6 +1753,98 @@ def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
     return Check("store", "warn" if client else "ok", detail)
 
 
+def _check_vector_search(env: Mapping[str, str]) -> Optional[Check]:
+    """pgvector's HNSW search settings, as a search session of the vectors database reads them.
+
+    A source with an HNSW index of its own (built from ``PGVECTOR_SOURCE_INDEX_MIN_ROWS`` chunks) is
+    searched through it. With ``hnsw.ef_search`` below the rows a hybrid search asks for and iterative scan
+    off, the index returns fewer rows than asked, and the search runs again without it, reading the whole
+    source: correct, but slow. With ``relaxed_order`` it may return rows out of distance order. The rule
+    is the sweep's (``source_index.search_settings_problem``), which builds no index while it fails: so
+    ``strict_order``, or iterative scan off with ``hnsw.ef_search`` at least the search's rows. Said as a
+    warning, with the statement that fixes it.
+
+    Args:
+        env: The stack's settings file.
+
+    Returns:
+        The ``vectors`` line; None on a store other than pgvector, with per-source indexes off and none
+        on the table, or when the database can't be read (the ``postgres`` line says why).
+    """
+    try:
+        with _service_environment(env):
+            from docsgpt.core.settings import Settings
+
+            _forget_shell_settings(env)
+            settings = Settings(_env_file=None)
+    except Exception:  # noqa: BLE001 - the model check reports settings that do not load
+        return None
+    try:
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        if not issubclass(VectorCreator.store_class(settings.VECTOR_STORE), PGVectorStore):
+            return None
+    except Exception:  # noqa: BLE001 - the store check reports a store that can't be loaded
+        return None
+    from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+    dsn = settings.PGVECTOR_CONNECTION_STRING or (
+        normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
+    )
+    if not dsn:
+        return None
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn, connect_timeout=5) as connection, connection.cursor() as cursor:
+            cursor.execute("select extversion from pg_extension where extname = 'vector'")
+            row = cursor.fetchone()
+            if not row:
+                return None
+            version = row[0]
+            # Its settings are defined once the extension's library is loaded, as in a search session.
+            cursor.execute("select '[1]'::vector")
+            cursor.execute(
+                "select current_setting('hnsw.ef_search', true), current_setting('hnsw.iterative_scan', true), "
+                "current_database(), exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid "
+                "join pg_am am on am.oid = c.relam where i.indrelid = to_regclass('documents') and am.amname = 'hnsw')"
+            )
+            ef_search, iterative, database, has_hnsw = cursor.fetchone()
+    except Exception:  # noqa: BLE001 - the postgres check reports a database that can't be reached
+        return None
+    if not has_hnsw and not settings.PGVECTOR_SOURCE_INDEX_MIN_ROWS:
+        return None
+    from docsgpt.vectorstore.source_index import search_settings_problem
+
+    try:
+        ef = int(ef_search)
+    except (TypeError, ValueError):
+        ef = 40
+    iterative = (iterative or "").strip() or "off"
+    # The sweep's own rule (it builds no index while there is a problem), so the two never disagree.
+    problem = search_settings_problem(ef_search, iterative)
+    if problem is None:
+        return Check("vectors", "ok", f"pgvector {version}, hnsw.ef_search {ef}, hnsw.iterative_scan {iterative}")
+    if not _iterative_scan_known(version):
+        problem += f" (pgvector {version} has no iterative scan; 0.8 does)"
+        fix = f'ALTER DATABASE "{database}" SET hnsw.ef_search = 200'
+    else:
+        fix = f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order'
+    return Check("vectors", "warn", f"pgvector {version}: {problem}, so a source with its own HNSW index would "
+                                    f"return too few rows (searched again without it, slowly) or rows out of "
+                                    f"order; run {fix}")
+
+
+def _iterative_scan_known(version: str) -> bool:
+    """Whether a pgvector version has ``hnsw.iterative_scan`` (0.8 and later)."""
+    try:
+        major, minor = (int(part) for part in str(version).split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (0, 8)
+
+
 def doctor(args, context: Optional[Context] = None) -> int:
     """Check what DocsGPT needs on this machine, and say what is missing."""
     from docsgpt.core import paths
@@ -1791,6 +1883,9 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _check_analytics(env, redis_urls.get("broker")),
         _check_vector_store(env, docker),
     ]
+    vector_search = _check_vector_search(env)
+    if vector_search is not None:
+        checks.append(vector_search)
 
     # The one command that exists to explain a broken setup must not fall over on one.
     port = _port_number(env["DOCSGPT_PORT"], f"DOCSGPT_PORT in {env_path}") if env.get("DOCSGPT_PORT") \

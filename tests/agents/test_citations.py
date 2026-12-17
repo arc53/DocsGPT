@@ -181,9 +181,9 @@ def _links(show_links):
 
     stack = ExitStack()
     stack.enter_context(patch(
-        "docsgpt.connectors.attribution.connector_labels", return_value={"src-1": {"show_links": show_links}},
+        "docsgpt.connectors.attribution.connector_labels_and_names",
+        return_value=({"src-1": {"show_links": show_links}}, {}),
     ))
-    stack.enter_context(patch("docsgpt.connectors.attribution.source_names", return_value={}))
     return stack
 
 

@@ -1397,12 +1397,43 @@ def index_lexical(self):
     Bounded: ``SOURCES_PER_TICK`` sources and ``CHUNKS_PER_TICK`` chunks a
     tick, nothing at all on a store that keeps no such index. Routed to the
     ingest queue with the other whole-source jobs. First builds the index that
-    reads a document's chunks by key, concurrently, if it is missing.
+    reads a document's chunks by key, concurrently, if it is missing. Then
+    writes the side rows the index rows lack (``backfill_side_tables``) and
+    builds or drops one per-source vector index (``reconcile_vector_indexes``);
+    a phase that fails is logged and the next one runs.
     """
-    from docsgpt.vectorstore.lexical_backfill import ensure_lookup_index, index_pending_sources
+    from docsgpt.vectorstore.lexical_backfill import (
+        backfill_side_tables,
+        chunk_counts_for_sweep,
+        ensure_lookup_index,
+        index_pending_sources,
+        reconcile_vector_indexes,
+    )
 
     ensure_lookup_index()
-    return index_pending_sources()
+    # Read once when the per-source index phase is on (it needs them too), else the keyword phase counts.
+    chunks = vectors = None
+    try:
+        counts = chunk_counts_for_sweep()
+        if counts is not None:
+            chunks = {source_id: total for source_id, (total, _) in counts.items()}
+            vectors = {source_id: with_vector for source_id, (_, with_vector) in counts.items()}
+    except Exception:
+        logger.warning("index-lexical: counting the chunks failed", exc_info=True)
+    report = index_pending_sources(chunk_counts=chunks) if chunks is not None else index_pending_sources()
+    phases = (
+        ("side_tables", backfill_side_tables),
+        ("source_indexes", lambda: reconcile_vector_indexes(chunk_counts=vectors)),
+    )
+    for name, phase in phases:
+        try:
+            outcome = phase()
+        except Exception as exc:
+            logger.warning("index-lexical: the %s phase failed", name, exc_info=True)
+            outcome = {"error": type(exc).__name__}
+        if outcome is not None:
+            report[name] = outcome
+    return report
 
 
 @celery.task(bind=True, acks_late=False)

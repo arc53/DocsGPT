@@ -86,11 +86,18 @@ class LexicalStatus:
         chunks: The source's chunks.
         indexed: Its index rows at :data:`LEXICAL_VERSION`.
         avg_length: The rows' mean length in terms.
+        layout_missing: Index rows without their current layout row (a store's
+            side table of each chunk's document and position); -1 when the
+            store keeps none or did not count.
+        dense_missing: Index rows without their current half-precision vector
+            row; -1 when the store keeps none or did not count.
     """
 
     chunks: int
     indexed: int
     avg_length: float
+    layout_missing: int = -1
+    dense_missing: int = -1
 
     @property
     def ready(self) -> bool:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from docsgpt.core.settings import settings
 
@@ -24,6 +24,9 @@ CHUNKS_PER_TICK = 50_000
 
 #: Chunks indexed per transaction.
 BATCH_SIZE = 1000
+
+#: Most layout and half-precision rows one beat tick writes, across sources.
+SIDE_ROWS_PER_TICK = 100_000
 
 #: The store capability this needs.
 LEXICAL_INDEX = "lexical_index"
@@ -136,6 +139,7 @@ def index_source(source_id: str, max_chunks: Optional[int] = None, batch_size: i
 
 def index_pending_sources(
     limit: Optional[int] = SOURCES_PER_TICK, chunk_budget: Optional[int] = CHUNKS_PER_TICK,
+    chunk_counts: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Index the sources whose chunks are not all in the index, fewest missing first.
 
@@ -145,6 +149,7 @@ def index_pending_sources(
     Args:
         limit: Most sources visited; None visits every one.
         chunk_budget: Most chunks indexed across them; None has no limit.
+        chunk_counts: The vectors table's chunk counts, when the sweep has read them already.
 
     Returns:
         dict: ``sources`` (one :func:`index_source` report each) and
@@ -155,7 +160,8 @@ def index_pending_sources(
         return {"sources": [], "skipped": "store has no lexical index"}
     from docsgpt.vectorstore.pgvector import lexical_pending_sources
 
-    pending = lexical_pending_sources()
+    pending = lexical_pending_sources(chunk_counts=chunk_counts) if chunk_counts is not None \
+        else lexical_pending_sources()
     # A source whose last visit failed goes behind the others for a while, so it can't take every slot.
     failed = _failed_recently(list(pending))
     order = sorted(pending, key=lambda source_id: (source_id in failed, pending[source_id], source_id))
@@ -178,3 +184,109 @@ def index_pending_sources(
             sum(report["indexed"] for report in reports), len(reports), len(pending),
         )
     return {"sources": reports, "pending": len(pending)}
+
+
+def backfill_side_tables(row_budget: int = SIDE_ROWS_PER_TICK) -> Optional[Dict[str, Any]]:
+    """Write the layout and half-precision rows of index rows that lack them, fewest missing first.
+
+    For index rows written before the side tables existed. A source reads
+    through its side tables once every one of its chunks has its rows; until
+    then it reads as before. The tables are vacuumed after a tick that wrote
+    rows, so their rows read by index-only scan, and once nothing is left
+    their indexes are rebuilt, once (``pgvector.compact_side_indexes``).
+
+    Args:
+        row_budget: Most rows written across sources.
+
+    Returns:
+        dict | None: ``sources`` (``{"source_id", "layout", "dense"}``, or
+        ``error``) and ``pending``, with ``skipped: "privileges"`` when this
+        role may not write them; None on a store without the keyword index.
+    """
+    if not store_has_index():
+        return None
+    from docsgpt.vectorstore.pgvector import (
+        compact_side_indexes,
+        repair_side_schema,
+        side_backfill_allowed,
+        side_rows_pending,
+        vacuum_side_tables,
+    )
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    # Whatever a boot could not make (a lock not granted in time, a role that may not): made now.
+    try:
+        repair_side_schema()
+    except Exception:
+        logger.warning("Making the side tables failed; searches read without them", exc_info=True)
+    pending = side_rows_pending()
+    # A role that may not write them (not the tables' owner, no grants) skips it, logged once.
+    if pending and not side_backfill_allowed():
+        return {"sources": [], "pending": len(pending), "skipped": "privileges"}
+    order = sorted(pending, key=lambda source_id: (sum(pending[source_id]), source_id))
+    reports = []
+    left = max(0, int(row_budget))
+    for source_id in order:
+        if left <= 0:
+            break
+        report: Dict[str, Any] = {"source_id": source_id}
+        store = None
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            report.update(store.backfill_side_rows(limit=left))
+        except Exception as exc:
+            logger.warning("Writing the side rows of source %s failed", source_id, exc_info=True)
+            report["error"] = type(exc).__name__
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
+        reports.append(report)
+        left -= report.get("layout", 0) + report.get("dense", 0)
+    if any(report.get("layout") or report.get("dense") for report in reports):
+        vacuum_side_tables()
+        logger.info(
+            "index-lexical: side rows written for %d sources (%d sources were pending)", len(reports), len(pending),
+        )
+    result: Dict[str, Any] = {"sources": reports, "pending": len(pending)}
+    if not pending:
+        # Nothing left to backfill: rebuild the indexes the backfill left half full, once per database.
+        compacted = compact_side_indexes()
+        if compacted:
+            result["compacted"] = compacted
+    return result
+
+
+def source_indexes_on() -> bool:
+    """Whether the sweep keeps per-source vector indexes (pgvector, ``PGVECTOR_SOURCE_INDEX_MIN_ROWS`` above 0)."""
+    threshold = settings.PGVECTOR_SOURCE_INDEX_MIN_ROWS
+    return isinstance(threshold, int) and threshold > 0 and store_has_index()
+
+
+def chunk_counts_for_sweep() -> Optional[Dict[str, Tuple[int, int]]]:
+    """Every source's chunks and chunks with a vector, read once for the sweep's phases; None when not needed.
+
+    The keyword index phase counts on its own otherwise; the per-source index
+    phase needs the vectors too, so with it on both are read in one pass.
+    """
+    if not source_indexes_on():
+        return None
+    from docsgpt.vectorstore.pgvector import chunk_and_vector_counts
+
+    return chunk_and_vector_counts()
+
+
+def reconcile_vector_indexes(chunk_counts: Optional[Dict[str, int]] = None) -> Optional[Dict[str, Any]]:
+    """Build or drop the per-source vector indexes (``source_index.reconcile_source_indexes``), pgvector only.
+
+    Args:
+        chunk_counts: Each source's chunks with a vector, when the sweep has read them already.
+
+    Returns:
+        dict | None: Its report; None on another store or with the threshold at 0 (the default).
+    """
+    if not source_indexes_on():
+        return None
+    from docsgpt.vectorstore.source_index import reconcile_source_indexes
+
+    return reconcile_source_indexes(chunk_counts=chunk_counts)

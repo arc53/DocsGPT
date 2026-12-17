@@ -1,4 +1,6 @@
+import contextvars
 import logging
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.core.settings import settings
@@ -431,6 +433,46 @@ class ClassicRAG(BaseRetriever):
         """
         return []
 
+    def _release_plans(self, plans: List[Dict[str, Any]]) -> None:
+        """Close the stores a ranking kept in its plan (``plan["_store"]``) once the retrieval is done with them.
+
+        Args:
+            plans: The retrieval's plans.
+        """
+        for plan in plans:
+            plan.pop("hydrate", None)
+            store = plan.pop("_store", None)
+            close = getattr(store, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.debug("closing the store of %s failed", plan.get("id"), exc_info=True)
+
+    def _prefetch_labels_beside(self, source_ids: List[str]) -> Optional[threading.Thread]:
+        """Look the sources' labels up on a thread of its own while the caller searches them.
+
+        The lookup reads the app database only, so it runs on a thread of its
+        own rather than one of the vector store's helper threads, which are
+        kept for reads that hold a vector connection. Its errors are logged by
+        ``prefetch``, which never raises.
+
+        Args:
+            source_ids: The sources about to be searched.
+
+        Returns:
+            threading.Thread | None: The running lookup, for the caller to join.
+        """
+        if not source_ids:
+            return None
+        context = contextvars.copy_context()
+        thread = threading.Thread(
+            target=context.run, args=(self._connector_labels.prefetch, list(source_ids)),
+            name="rag-labels", daemon=True,
+        )
+        thread.start()
+        return thread
+
     def _name_hits(self, docsearch, plan: Dict[str, Any], query_vector: Optional[List[float]]) -> List[Any]:
         """The hits of the documents the question names by a code (D48, automatic name lookup).
 
@@ -524,15 +566,19 @@ class ClassicRAG(BaseRetriever):
             share = max(1, self.candidate_k // len(self.vectorstores))
             for plan in plans:
                 plan["candidate_k"] = max(plan["src_k"], share)
+        # The labels need only the source ids, so they are looked up while the sources are searched.
+        labels = self._prefetch_labels_beside([plan["id"] for plan in plans]) if plans else None
         results = self._fetch_all(plans) if plans else []
+        if labels is not None:
+            labels.join()
         # A source whose plan, store, query embedding or search failed (each
         # already logged) contributes nothing, exactly like one that matched
         # nothing; recorded so the answer can tell the two apart.
         planned = {plan["id"] for plan in plans}
         failed = [vs_id for vs_id in self.vectorstores if vs_id and vs_id not in planned]
         failed += [plan["id"] for plan, result in zip(plans, results) if result is None]
-        # Every searched source's labels in one lookup, not one per source.
-        self._connector_labels.prefetch([plan["id"] for plan, result in zip(plans, results) if result is not None])
+        # Sources whose hits failed to read mid-merge: given back whole, as a source whose search failed.
+        dropped = set()
 
         for plan, result in zip(plans, results):
             if result is None:
@@ -543,6 +589,11 @@ class ClassicRAG(BaseRetriever):
             docs_temp, score_kind = result
             # The leading hits of the documents the question names (D48), marked ``name_match`` below.
             name_hits = plan.get("name_hits", 0)
+            # Hits ranked without their text are read in full before they are used (``HybridRetriever``).
+            hydrate = plan.get("hydrate")
+            # A source whose hits fail to read after some are taken gives back what it took: all of a
+            # source's entries or none, as when its search fails.
+            taken = (len(all_docs), cumulative_tokens, pool_tokens, set(seen_parents)) if hydrate else None
             try:
                 # ``_fetch_candidates`` over-fetches (k >= 20) so a prescreen
                 # stage has candidates to filter; trim back to src_k so
@@ -557,6 +608,10 @@ class ClassicRAG(BaseRetriever):
                     in_pool = pooled and pool_kept < pool_k and pool_tokens < pool_budget
                     if not in_selection and not in_pool:
                         break
+                    if hydrate is not None:
+                        doc = hydrate(position)
+                        if doc is None:
+                            continue
 
                     score = None
                     if isinstance(doc, tuple):
@@ -624,6 +679,12 @@ class ClassicRAG(BaseRetriever):
                     f"Error searching vectorstore {vectorstore_id}: {e}",
                     exc_info=True,
                 )
+                if taken is not None:
+                    del all_docs[taken[0]:]
+                    cumulative_tokens, pool_tokens = taken[1], taken[2]
+                    seen_parents.clear()
+                    seen_parents.update(taken[3])
+                    dropped.add(vectorstore_id)
                 failed.append(vectorstore_id)
                 continue
 
@@ -654,8 +715,15 @@ class ClassicRAG(BaseRetriever):
             )
             all_docs = all_docs[:ceiling]
 
-        searched = [plan for plan, result in zip(plans, results) if result is not None]
-        extras = self._extra_entries(searched, all_docs, token_budget - cumulative_tokens) if searched else []
+        # A source given back whole gets no excerpts or file list either, as one whose search failed.
+        searched = [
+            plan for plan, result in zip(plans, results) if result is not None and plan["id"] not in dropped
+        ]
+        try:
+            extras = self._extra_entries(searched, all_docs, token_budget - cumulative_tokens) if searched else []
+        finally:
+            # Hand back the connections the ranking kept now, not whenever the garbage collector gets to them.
+            self._release_plans(plans)
         if extras:
             if pooled:
                 for entry in extras:

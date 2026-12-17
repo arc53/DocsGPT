@@ -97,8 +97,9 @@ class TestCitationManager:
         from docsgpt.agents.tools.graph_search import citation_doc
         from docsgpt.connectors import attribution
 
-        monkeypatch.setattr(attribution, "connector_labels", lambda ids: {i: {"show_links": show} for i in ids})
-        monkeypatch.setattr(attribution, "source_names", lambda ids: {})
+        monkeypatch.setattr(
+            attribution, "connector_labels_and_names", lambda ids: ({i: {"show_links": show} for i in ids}, {}),
+        )
         chunk = {"text": "Graph page text.", "metadata": {"source": "https://ex.com/g", "title": "Graph Page"}}
         cm = CitationManager()
         cm.add(citation_doc("src-1", chunk, attribution.ConnectorLabelCache()))

@@ -136,7 +136,8 @@ class TestWritePaths:
         s._ensure_schema_once()  # so the write below doesn't create the table again
         postgresql.rollback()
         with postgresql.cursor() as cursor:
-            cursor.execute("DROP TABLE documents_lexical")
+            # Its side tables reference it; they lose only that constraint.
+            cursor.execute("DROP TABLE documents_lexical CASCADE")
         postgresql.commit()
         assert s.add_texts(["still written"], [{"source": "a"}])
         assert _rows(postgresql, "SELECT count(*) FROM documents")[0][0] == 1

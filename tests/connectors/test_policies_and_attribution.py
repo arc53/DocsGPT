@@ -569,8 +569,7 @@ class TestAttribution:
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
         found = {"s1": {"connector_key": "google_drive", "connector_name": "Google Drive", "show_links": show_links}}
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value=found), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=(found, {})):
             labels = ConnectorLabelCache().for_source("s1", {"url": url} if url else {})
         assert labels.get("url") == expected
         assert labels["connector_key"] == "google_drive"
@@ -579,8 +578,7 @@ class TestAttribution:
     def test_uploaded_chunk_gets_no_link(self):
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {})):
             assert ConnectorLabelCache().for_source("s1", {"url": "https://example.com/x"}) == {}
 
     @pytest.mark.parametrize("show_links", [True, False])
@@ -689,8 +687,8 @@ class TestAttribution:
         from docsgpt.connectors.attribution import ConnectorLabelCache, linkless_source
 
         assert linkless_source(metadata) == expected
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": False}}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({"s1": {"show_links": False}}, {})):
             labels = ConnectorLabelCache().for_source("s1", metadata)
         assert labels.get("source") == expected
         assert "url" not in labels
@@ -700,8 +698,7 @@ class TestAttribution:
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
         metadata = {"source": "https://docs.example.com/a", "path": "a.md", "url": "https://docs.example.com/a"}
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {})):
             assert ConnectorLabelCache().for_source("s1", metadata) == {"source": "a.md"}
 
     @pytest.mark.parametrize("metadata, expected", [
@@ -714,8 +711,8 @@ class TestAttribution:
     def test_a_chunks_link_comes_from_the_chunk(self, metadata, expected):
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": True}}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({"s1": {"show_links": True}}, {})):
             assert ConnectorLabelCache().for_source("s1", metadata).get("url") == expected
 
     def test_source_names_cover_uploads_and_synced_sources(self, pg_conn):
@@ -733,30 +730,65 @@ class TestAttribution:
             names = source_names([synced, upload, "not-a-uuid"])
         assert names == {synced: "Handbook", upload: "test-1"}
 
+    def test_labels_and_names_come_from_one_query(self, pg_conn):
+        from docsgpt.connectors import attribution
+
+        cid = _connection(pg_conn, provider="google_drive", auth_kind="oauth")
+        synced = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, connection_id) VALUES ('alice', 'Handbook', CAST(:c AS uuid)) "
+            "RETURNING id"
+        ), {"c": cid}).scalar())
+        upload = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name) VALUES ('alice', 'test-1') RETURNING id"
+        )).scalar())
+        statements = []
+        original = pg_conn.execute
+
+        def counting(statement, *args, **kwargs):
+            statements.append(str(statement))
+            return original(statement, *args, **kwargs)
+
+        with _db(pg_conn), patch.object(pg_conn, "execute", side_effect=counting):
+            labels, names = attribution.connector_labels_and_names([synced, upload, "not-a-uuid"])
+        assert len(statements) == 1
+        assert names == {synced: "Handbook", upload: "test-1"}
+        assert labels[synced]["connector_key"] == "google_drive" and labels[upload] == {"show_links": True}
+        with _db(pg_conn):
+            assert attribution.connector_labels([synced, upload]) == labels
+        assert attribution.connector_labels_and_names(["not-a-uuid"]) == ({}, {})
+
+    def test_a_failed_combined_lookup_still_reads_the_names(self):
+        from docsgpt.connectors import attribution
+
+        with patch.object(attribution, "db_readonly", side_effect=RuntimeError("db down")), \
+                patch.object(attribution, "source_names", return_value={"s1": "Handbook"}) as names:
+            ids = ["11111111-1111-1111-1111-111111111111"]
+            assert attribution.connector_labels_and_names(ids) == ({}, {"s1": "Handbook"})
+            assert attribution.connector_labels(ids) == {}
+        names.assert_called_once_with(ids)
+
     def test_retrieved_chunk_carries_its_source_name(self):
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={"s1": "test-1"}) as lookup:
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({}, {"s1": "test-1"})) as lookup:
             cache = ConnectorLabelCache()
             first = cache.for_source("s1")
             again = cache.for_source("s1")
         assert first == again == {"source_name": "test-1"}
         assert lookup.call_count == 1
 
-    def test_prefetch_looks_up_every_source_in_one_query_each(self):
+    def test_prefetch_looks_up_every_source_in_one_query(self):
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
         found = {"s1": {"connector_key": "google_drive", "connector_name": "Google Drive", "show_links": False}}
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value=found) as labels, \
-                patch("docsgpt.connectors.attribution.source_names",
-                      return_value={"s1": "Handbook", "s2": "test-1"}) as names:
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=(found, {"s1": "Handbook", "s2": "test-1"})) as lookup:
             cache = ConnectorLabelCache()
             cache.prefetch(["s1", "s2", "s3", None, "s1"])
             cache.prefetch(["s2"])
             got = {sid: cache.for_source(sid) for sid in ("s1", "s2", "s3")}
-        labels.assert_called_once_with(["s1", "s2", "s3"])
-        names.assert_called_once_with(["s1", "s2", "s3"])
+        lookup.assert_called_once_with(["s1", "s2", "s3"])
         assert got == {
             "s1": {"connector_key": "google_drive", "connector_name": "Google Drive", "source_name": "Handbook"},
             "s2": {"source_name": "test-1"},
@@ -766,12 +798,10 @@ class TestAttribution:
     def test_prefetch_never_raises(self):
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
-        with patch("docsgpt.connectors.attribution.connector_labels", side_effect=RuntimeError("db down")), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", side_effect=RuntimeError("db down")):
             cache = ConnectorLabelCache()
             cache.prefetch(["s1"])
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
-                patch("docsgpt.connectors.attribution.source_names", return_value={"s1": "test-1"}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {"s1": "test-1"})):
             # A failed prefetch caches nothing, so the per-source lookup still runs.
             assert cache.for_source("s1") == {"source_name": "test-1"}
 
@@ -865,10 +895,9 @@ class TestAttribution:
         from docsgpt.retriever.classic_rag import ClassicRAG
 
         retriever = ClassicRAG.__new__(ClassicRAG)
-        with patch("docsgpt.connectors.attribution.connector_labels",
-                   return_value={"s1": {"connector_key": "google_drive", "connector_name": "Google Drive",
-                                        "show_links": True}}) as lookup, \
-                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({"s1": {"connector_key": "google_drive", "connector_name": "Google Drive",
+                                         "show_links": True}}, {})) as lookup:
             first = retriever._connector_labels.for_source("s1")
             again = retriever._connector_labels.for_source("s1")
         assert first == again == {"connector_key": "google_drive", "connector_name": "Google Drive"}

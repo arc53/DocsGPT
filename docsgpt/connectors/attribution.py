@@ -38,16 +38,34 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
     Never raises: attribution is decoration, and a lookup failure must not
     break an answer.
     """
+    return connector_labels_and_names(source_ids, names_on_failure=False)[0]
+
+
+def connector_labels_and_names(
+    source_ids: list[str], names_on_failure: bool = True,
+) -> tuple[dict[str, dict], dict[str, str]]:
+    """:func:`connector_labels` and :func:`source_names` of the same sources, read in one query.
+
+    Never raises; when the lookup fails the labels are empty and the names are
+    read on their own (:func:`source_names`).
+
+    Args:
+        source_ids: The sources.
+        names_on_failure: Read the names on their own when the lookup fails.
+
+    Returns:
+        tuple: ``(labels, names)``, as the two functions return them.
+    """
     from docsgpt.connectors import service
 
     ids = [str(i) for i in source_ids if i and looks_like_uuid(str(i))]
     if not ids:
-        return {}
+        return {}, {}
     try:
         with db_readonly() as conn:
             rows = conn.execute(
                 text(
-                    "SELECT s.id AS source_id, s.config AS source_config, cs.* FROM sources s "
+                    "SELECT s.id AS source_id, s.name AS source_name, s.config AS source_config, cs.* FROM sources s "
                     "LEFT JOIN connector_sessions cs ON cs.id = s.connection_id "
                     "WHERE s.id = ANY(CAST(:ids AS uuid[]))"
                 ),
@@ -55,16 +73,20 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
             ).fetchall()
     except Exception:
         logger.warning("connector attribution lookup failed", exc_info=True)
-        return {}
-    labels = {}
+        # The names still help the model match a source; their own query never raises.
+        return {}, source_names(ids) if names_on_failure else {}
+    labels, names = {}, {}
     for row in rows:
         data = dict(row._mapping)
+        name = data.pop("source_name", None)
+        if name:
+            names[str(data["source_id"])] = name
         found = {"show_links": SourceConfig.parse(data.get("source_config")).retrieval.show_links}
         if data.get("id") is not None:
             public = service.serialize_connection({**data, "id": data["id"]})
             found = {"connector_key": public["connector_key"], "connector_name": public["name"], **found}
         labels[str(data["source_id"])] = found
-    return labels
+    return labels, names
 
 
 def source_names(source_ids: list[str]) -> dict[str, str]:
@@ -215,9 +237,8 @@ class ConnectorLabelCache:
         return self._labels[key]
 
     def _look_up(self, keys: list[str]) -> None:
-        """Fetch the labels and names of ``keys`` with one query each and cache them."""
-        labels = connector_labels(keys)
-        names = source_names(keys)
+        """Fetch the labels and names of ``keys`` in one query and cache them."""
+        labels, names = connector_labels_and_names(keys)
         for key in keys:
             found = dict(labels.get(key, {}))
             if names.get(key):

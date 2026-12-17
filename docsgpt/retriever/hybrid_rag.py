@@ -18,6 +18,11 @@ before: vector hits and keyword hits (``keyword_search``) fused with
 Reciprocal Rank Fusion, led by the documents the question names (D48).
 Stores without keyword support (``keyword_search`` returns ``[]``) reduce to
 exact vector-only behaviour.
+
+On a store that can read chunks by id (``chunks_by_ids``), the ranking's
+lists carry no text (``LeanDocument``): the hits are read in full once ranked
+and capped, the first :data:`HYDRATION_WINDOW` of them in one read
+(:class:`Hydration`), any further one only if the selection reaches it.
 """
 
 import logging
@@ -33,11 +38,16 @@ from docsgpt.retriever.filters import POST_FILTER_MAX, POST_FILTER_WIDEN, Filter
 from docsgpt.retriever.labels import chunk_key, labels_from_metadata
 from docsgpt.retriever.lexical_rank import CANDIDATES, rank_source, soft_cap
 from docsgpt.utils import num_tokens_from_string
+from docsgpt.vectorstore.document_class import LeanDocument
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger(__name__)
 
 RRF_K = 60
+
+#: Ranked hits read in full in one read right after the ranking: more than the
+#: selection that follows reaches unless many hits share one parent window.
+HYDRATION_WINDOW = 40
 
 #: The store capability the word-rarity ranking needs.
 LEXICAL_INDEX = "lexical_index"
@@ -62,6 +72,93 @@ def _log_unindexed(source_id: str) -> None:
         "(the index-lexical sweep or `docsgpt lexical-index --source` writes it)",
         source_id,
     )
+
+
+class Hydration:
+    """Reads a ranked list's lean hits in full, a window of positions at a time, in place.
+
+    Called by the selection with each position before it uses the hit there
+    (``ClassicRAG._get_data``), and once up front for the first window: a hit
+    is never used without its text. Not a list that reads behind its own
+    indexing: every read is a call made here. With ``release``, each read
+    hands the store's connection back to its pool afterwards, so a retrieval
+    of many sources holds none of theirs while it selects.
+
+    Attributes:
+        batches: Reads made so far.
+    """
+
+    def __init__(self, store: Any, hits: List[Any], window: int, scored: bool, release: bool = True) -> None:
+        """Read ``hits`` (the list itself, changed in place) through ``store``, ``window`` positions a read.
+
+        Args:
+            store: The source's store (``chunks_by_ids``, and ``close`` to hand its connection back).
+            hits: The ranked hits, ``(doc, score)`` pairs when ``scored``.
+            window: Positions read in one read.
+            scored: Whether the hits carry their scores.
+            release: Hand the store's connection back after each read.
+        """
+        self._store = store
+        self._release = release
+        self.hits = hits
+        self._window = max(1, int(window))
+        self._scored = scored
+        self._tried: set = set()
+        self.batches = 0
+
+    def _doc(self, item: Any) -> Any:
+        """The document of a hit, scored or not."""
+        return item[0] if self._scored else item
+
+    def read(self, start: int) -> None:
+        """Read in full the lean hits among the ``window`` positions from ``start``, in one read."""
+        lean = [
+            index for index in range(start, min(len(self.hits), start + self._window))
+            if index not in self._tried and isinstance(self._doc(self.hits[index]), LeanDocument)
+        ]
+        if not lean:
+            return
+        self._tried.update(lean)
+        try:
+            found = self._store.chunks_by_ids(self._doc(self.hits[index]).doc_id for index in lean)
+        finally:
+            if self._release:
+                _release_connection(self._store)
+        self.batches += 1
+        for index in lean:
+            doc = found.get(str(self._doc(self.hits[index]).doc_id))
+            if doc is not None:
+                self.hits[index] = (doc, self.hits[index][1]) if self._scored else doc
+
+    def __call__(self, position: int) -> Any:
+        """The hit at ``position``, read in full; None when its chunk is gone (it was deleted since)."""
+        if not isinstance(self._doc(self.hits[position]), LeanDocument):
+            return self.hits[position]
+        self.read(position)
+        item = self.hits[position]
+        return None if isinstance(self._doc(item), LeanDocument) else item
+
+
+def _release_connection(store: Any) -> None:
+    """Hand a store's connection back to its pool (``close``); a later read takes one again."""
+    close = getattr(store, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            logger.debug("handing a store's connection back failed", exc_info=True)
+
+
+def _close_prefetch(report: Any) -> None:
+    """Close the excerpt read a ranking started (``report.excerpt_prefetch``) if nothing took it."""
+    prefetch = getattr(report, "excerpt_prefetch", None)
+    if prefetch is None:
+        return
+    report.excerpt_prefetch = None
+    try:
+        prefetch.close()
+    except Exception:
+        logger.debug("closing an excerpt read failed", exc_info=True)
 
 
 def _doc_key(doc):
@@ -106,7 +203,10 @@ class HybridRetriever(ClassicRAG):
         A document filter the store applies in its search narrows every list
         of the ranking; one applied after the search (a store without
         ``filtered_search``, a source with legacy chunks) ranks as before.
-        What the ranking found is left in ``plan["lexical"]`` for the excerpts.
+        What the ranking found is left in ``plan["lexical"]`` for the excerpts,
+        with the store (``plan["_store"]``), which reads them and the hits the
+        selection reaches past the first window (``plan["hydrate"]``) and is
+        closed with the retrieval (:meth:`_release_plans`).
         """
         scope = pool.get("scope")
         if LEXICAL_INDEX in capabilities and (scope is None or scope.in_store):
@@ -118,16 +218,67 @@ class HybridRetriever(ClassicRAG):
                     query_vector,
                     doc_ids=sorted(scope.doc_ids) if scope is not None else None,
                     k=max(CANDIDATES, plan["src_k"] * 2, plan.get("candidate_k") or 0),
+                    lean=True,
+                    prefetch_excerpts=bool(getattr(self._source_options(plan["id"]), "excerpts", True)),
                 )
             except Exception:
                 logger.warning("Word-rarity ranking of %s failed; ranking as before", plan["id"], exc_info=True)
             if ranked is not None:
                 hits, report = ranked
                 plan["lexical"] = report
+                plan["_store"] = docsearch
                 ordered = soft_cap(hits, plan["src_k"])
-                return ordered if self.include_scores else [doc for doc, _ in ordered]
+                candidates = ordered if self.include_scores else [doc for doc, _ in ordered]
+                # One source alone keeps its connection through its reads: the retrieval takes no other
+                # connection of the pool meanwhile (its labels and file list read the app database), so it
+                # can't wait for one while holding this. Several hand theirs back between reads.
+                release = plan.get("release_early", True)
+                if callable(getattr(docsearch, "chunks_by_ids", None)):
+                    hydration = Hydration(
+                        docsearch, candidates, max(HYDRATION_WINDOW, plan["src_k"], plan.get("candidate_k") or 0),
+                        self.include_scores, release=release,
+                    )
+                    try:
+                        hydration.read(0)
+                    except Exception:
+                        logger.warning("Reading the ranked chunks of %s failed; ranking as before", plan["id"],
+                                       exc_info=True)
+                        _close_prefetch(plan.pop("lexical", None))
+                        plan.pop("_store", None)
+                        return super()._source_candidates(docsearch, plan, query_vector, pool, capabilities)
+                    plan["hydrate"] = hydration
+                # The store stays for the excerpts and the later reads; with several sources its connection
+                # goes back now, so a retrieval never holds one per source while it waits for another (each
+                # read takes one again).
+                if release:
+                    _release_connection(docsearch)
+                return candidates
             _log_unindexed(plan["id"])
         return super()._source_candidates(docsearch, plan, query_vector, pool, capabilities)
+
+    def _plan_sources(self, chunks_per_source: int) -> List[Dict[str, Any]]:
+        """The sources' plans, each marked whether its connection goes back between reads (several sources).
+
+        Args:
+            chunks_per_source: The top k a source gets without an override.
+
+        Returns:
+            list: The plans.
+        """
+        plans = super()._plan_sources(chunks_per_source)
+        for plan in plans:
+            plan["release_early"] = len(plans) > 1
+        return plans
+
+    def _release_plans(self, plans: List[Dict[str, Any]]) -> None:
+        """Close what the ranking left in ``plans``: an excerpt read still running, then the store.
+
+        Args:
+            plans: The retrieval's plans.
+        """
+        for plan in plans:
+            _close_prefetch(plan.get("lexical"))
+        super()._release_plans(plans)
 
     def _source_options(self, source_id: str) -> Any:
         """The source's retrieval config, for its excerpt and file-list options; the defaults when unknown."""
@@ -157,12 +308,19 @@ class HybridRetriever(ClassicRAG):
             # A parent window sent whole (``parent_child``) holds its children, so containment decides. A chunk
             # only a rerank pool holds (``_base`` false) may still be dropped, so it doesn't count as sent.
             is_sent = sent_check(doc.get("text") for doc in [*docs, *extras] if doc.get("_base", True))
+            # The ranking's own store when it kept one; either way its connection goes back once read.
+            store = plan.get("_store")
             try:
-                store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, plan["id"], settings.EMBEDDINGS_KEY)
+                if store is None:
+                    store = VectorCreator.create_vectorstore(
+                        settings.VECTOR_STORE, plan["id"], settings.EMBEDDINGS_KEY,
+                    )
                 found = excerpts_for_source(store, report, plan["question"], is_sent)
             except Exception:
                 logger.warning("Excerpt windows of %s failed; sending the chunks alone", plan["id"], exc_info=True)
                 continue
+            finally:
+                _release_connection(store)
             for excerpt in found:
                 entry = self._entry(plan["id"], excerpt.chunk, excerpt.text, EXCERPT)
                 cost = num_tokens_from_string(budget_text(entry["filename"], entry["text"], entry.get("source_name")))

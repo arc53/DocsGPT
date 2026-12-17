@@ -103,9 +103,59 @@ def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
 
     with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
         "docsgpt.vectorstore.pgvector.ensure_document_key_index", side_effect=ConnectionError("pooler gone")
-    ), patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep:
+    ), patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep, \
+            patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables", return_value=None), \
+            patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes", return_value=None):
         assert tasks.index_lexical.run() == {"sources": []}
     sweep.assert_called_once_with()
+
+
+def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes():
+    from docsgpt.api.user import tasks
+
+    calls = MagicMock()
+    with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present") as lookup, \
+            patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources",
+                  return_value={"sources": []}) as sweep, \
+            patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables",
+                  return_value={"sources": [], "pending": 0}) as side, \
+            patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes",
+                  return_value={"built": ["i"], "dropped": [], "skipped": []}) as indexes:
+        for name, mock in (("lookup", lookup), ("sweep", sweep), ("side", side), ("indexes", indexes)):
+            calls.attach_mock(mock, name)
+        report = tasks.index_lexical.run()
+    assert [name for name, _, _ in calls.mock_calls] == ["lookup", "sweep", "side", "indexes"]
+    assert report == {
+        "sources": [], "side_tables": {"sources": [], "pending": 0},
+        "source_indexes": {"built": ["i"], "dropped": [], "skipped": []},
+    }
+
+
+def test_a_failed_phase_is_reported_and_the_next_one_still_runs():
+    from docsgpt.api.user import tasks
+
+    with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
+            patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}), \
+            patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables", side_effect=ConnectionError("x")), \
+            patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes", return_value=None) as indexes:
+        report = tasks.index_lexical.run()
+    assert report == {"sources": [], "side_tables": {"error": "ConnectionError"}}
+    indexes.assert_called_once_with(chunk_counts=None)
+
+
+def test_with_per_source_indexes_on_the_chunks_are_counted_once_for_both_phases():
+    from docsgpt.api.user import tasks
+
+    with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
+            patch("docsgpt.vectorstore.lexical_backfill.chunk_counts_for_sweep", return_value={"a": (3, 2)}), \
+            patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources",
+                  return_value={"sources": []}) as sweep, \
+            patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables", return_value=None), \
+            patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes", return_value=None) as indexes:
+        tasks.index_lexical.run()
+    # The keyword phase gets the chunks, the index phase the chunks with a vector.
+    sweep.assert_called_once_with(chunk_counts={"a": 3})
+    indexes.assert_called_once_with(chunk_counts={"a": 2})
 
 
 class TestLookupIndex:

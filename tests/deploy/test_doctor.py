@@ -1770,3 +1770,77 @@ class TestVectorStoreCheck:
         check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
         assert check.level == "warn"
         assert "do not load" in check.detail
+
+
+class _VectorCursor:
+    """Answers the vector search check: pgvector's version, then its settings."""
+
+    def __init__(self, version="0.8.0", ef="40", iterative="off", has_hnsw=True):
+        self.answers = [(version,) if version else None, None, (ef, iterative, "vectors", has_hnsw)]
+        self.statements = []
+
+    def execute(self, statement):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.answers.pop(0) if self.statements[-1].startswith("select extversion") else self.answers.pop()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+class TestVectorSearchCheck:
+    """pgvector's HNSW settings: a per-source index needs ef_search at the search's k and iterative scan."""
+
+    PG = {"VECTOR_STORE": "pgvector", "POSTGRES_URI": "postgresql://u:p@localhost/vectors"}
+
+    def _check(self, monkeypatch, env=None, **answers):
+        import psycopg
+
+        cursor = _VectorCursor(**answers)
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
+        return commands._check_vector_search({**self.PG, **(env or {})}), cursor
+
+    def test_a_low_ef_search_and_no_iterative_scan_are_a_warning_with_the_fix(self, monkeypatch):
+        check, _ = self._check(monkeypatch)
+        assert check.name == "vectors" and check.level == "warn"
+        assert "hnsw.ef_search is 40, below the 80 rows" in check.detail
+        assert 'run ALTER DATABASE "vectors" SET hnsw.iterative_scan = strict_order' in check.detail
+
+    def test_it_agrees_with_the_sweep(self, monkeypatch):
+        """Iterative scan off with ef_search at the search's rows: the sweep builds, so no warning."""
+        check, _ = self._check(monkeypatch, ef="80", iterative="off")
+        assert check.level == "ok"
+
+    def test_good_settings_are_ok(self, monkeypatch):
+        check, _ = self._check(monkeypatch, ef="200", iterative="strict_order")
+        assert check.level == "ok" and "hnsw.ef_search 200" in check.detail
+
+    def test_relaxed_order_is_not_taken_as_right(self, monkeypatch):
+        check, _ = self._check(monkeypatch, ef="200", iterative="relaxed_order")
+        assert check.level == "warn" and "relaxed_order, which may return rows out of order" in check.detail
+        assert "hnsw.iterative_scan = strict_order" in check.detail
+
+    def test_an_old_pgvector_says_it_has_no_iterative_scan(self, monkeypatch):
+        check, _ = self._check(monkeypatch, version="0.7.4", ef="40", iterative=None)
+        assert check.level == "warn" and "0.7.4 has no iterative scan" in check.detail
+        assert "iterative_scan = strict_order" not in check.detail
+        assert 'run ALTER DATABASE "vectors" SET hnsw.ef_search = 200' in check.detail
+        check, _ = self._check(monkeypatch, version="0.7.4", ef="200", iterative=None)
+        assert check.level == "ok"
+
+    def test_nothing_to_say_without_indexes_or_the_threshold(self, monkeypatch):
+        check, _ = self._check(monkeypatch, {"PGVECTOR_SOURCE_INDEX_MIN_ROWS": "0"}, has_hnsw=False)
+        assert check is None
+
+    def test_nothing_on_another_store_without_pgvector_or_without_a_database(self, monkeypatch):
+        assert commands._check_vector_search({"VECTOR_STORE": "faiss"}) is None
+        check, _ = self._check(monkeypatch, version=None)
+        assert check is None
+        import psycopg
+
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(OSError("refused")))
+        assert commands._check_vector_search(self.PG) is None

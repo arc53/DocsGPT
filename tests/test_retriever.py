@@ -282,7 +282,9 @@ class TestClassicRAGGetData:
         assert rag._get_data() == []
 
     # A web ``source`` is kept only while its source shows links.
-    @patch("docsgpt.connectors.attribution.connector_labels", return_value={"vs1": {"show_links": True}})
+    @patch(
+        "docsgpt.connectors.attribution.connector_labels_and_names", return_value=({"vs1": {"show_links": True}}, {}),
+    )
     @patch("docsgpt.retriever.classic_rag.VectorCreator")
     @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)
     def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _links, _patch_llm_creator):
@@ -411,8 +413,7 @@ class TestClassicRAGCountsTheKnowledgeName:
         mock_vc.create_vectorstore.return_value = MagicMock(search=MagicMock(return_value=docs_temp))
 
         rag = _make_rag(source={"question": "q", "active_docs": [self.SOURCE]}, chunks=5, doc_token_limit=150)
-        with patch("docsgpt.connectors.attribution.source_names", return_value={self.SOURCE: name}), \
-                patch("docsgpt.connectors.attribution.connector_labels", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {self.SOURCE: name})):
             docs = rag._get_data()
 
         counted = sum(len(f"{quote_source_name(d['source_name'])}\n{d['filename']}\n{d['text']}") for d in docs)
