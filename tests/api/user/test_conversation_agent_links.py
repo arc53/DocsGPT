@@ -164,6 +164,19 @@ class TestAgentLinkTokens:
         on_public = _chat(pg_conn, "vera", public_agent)
         assert agent_link_tokens(pg_conn, "vera", [on_team, on_public]) == {str(on_public["id"]): "public-token"}
 
+    def test_the_readers_opened_links_are_read_once_for_every_agent(self, pg_conn):
+        agents = [_agent(pg_conn, "alice", token=f"token-{n}") for n in range(3)]
+        for aid in agents:
+            _opened(pg_conn, "eve", aid)
+        chats = [_chat(pg_conn, "eve", aid) for aid in agents]
+        with patch.object(UsersRepository, "get", autospec=True, side_effect=UsersRepository.get) as get, patch(
+            "docsgpt.api.user.conversations.agent_links.resolve"
+        ) as access:
+            tokens = agent_link_tokens(pg_conn, "eve", chats)
+        assert tokens == {str(c["id"]): f"token-{n}" for n, c in enumerate(chats)}
+        assert get.call_count == 1
+        access.assert_not_called()
+
     def test_no_reader_sees_nothing(self, pg_conn):
         aid = _agent(pg_conn, "alice")
         assert agent_link_tokens(pg_conn, None, [_chat(pg_conn, "eve", aid)]) == {}

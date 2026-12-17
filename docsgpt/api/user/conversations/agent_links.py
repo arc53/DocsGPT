@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Connection
@@ -59,13 +59,15 @@ def agent_link_tokens(
         ),
         {"ids": list(by_agent)},
     ).fetchall()
-    users = UsersRepository(conn)
+    if not rows:
+        return {}
+    opened = _opened_links(conn, user_id)
     tokens: Dict[str, str] = {}
     for row in rows:
         agent_id = str(row._mapping["id"]).lower()
         token = row._mapping["shared_token"]
         chats = by_agent.get(agent_id, ())
-        sight = _link_sight(conn, users, user_id, agent_id)
+        sight = _SEES_LINK if agent_id in opened else _link_sight(conn, user_id, agent_id)
         if sight == _SEES_LINK:
             shown = chats
         elif sight == _LINK_ONLY:
@@ -83,24 +85,36 @@ _LINK_ONLY = "link_only"
 _NO_LINK = "no_link"
 
 
-def _link_sight(conn: Connection, users: UsersRepository, user_id: str, agent_id: str) -> str:
-    """How ``user_id`` stands towards the agent's link.
+def _opened_links(conn: Connection, user_id: str) -> Set[str]:
+    """The agents whose link ``user_id`` opened (``agent_preferences.shared_with_me``), read once.
 
     Args:
         conn: Open database connection.
-        users: Users repository on ``conn``.
+        user_id: The reader.
+
+    Returns:
+        Lowercased agent ids; empty when the reader has no user row.
+    """
+    user = UsersRepository(conn).get(user_id) or {}
+    preferences = user.get("agent_preferences")
+    shared = preferences.get("shared_with_me") if isinstance(preferences, dict) else None
+    return {str(agent_id).lower() for agent_id in shared or ()}
+
+
+def _link_sight(conn: Connection, user_id: str, agent_id: str) -> str:
+    """How ``user_id``, who has not opened the agent's link, stands towards it.
+
+    Args:
+        conn: Open database connection.
         user_id: The reader.
         agent_id: The agent.
 
     Returns:
-        ``_SEES_LINK`` when the reader opened the link or may manage the
-        agent's access details; ``_LINK_ONLY`` when they have no access to the
-        agent other than its link; ``_NO_LINK`` when they reach it some other
-        way without seeing the link, or the access check fails, so a failure
-        never shows it.
+        ``_SEES_LINK`` when the reader may manage the agent's access details;
+        ``_LINK_ONLY`` when they have no access to the agent other than its
+        link; ``_NO_LINK`` when they reach it some other way without seeing
+        the link, or the access check fails, so a failure never shows it.
     """
-    if users.has_shared(user_id, agent_id):
-        return _SEES_LINK
     try:
         access = resolve(conn, "agent", agent_id, user_id)
     except Exception:
