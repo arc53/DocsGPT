@@ -2,7 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Modal, ModalActions, type ModalExtra } from '../components/ui/modal';
+import {
+  Modal,
+  ModalActions,
+  type ModalExtra,
+  type ModalProps,
+} from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -34,8 +39,10 @@ export default function ConfirmationModal({
   handleSubmit,
   cancelLabel,
   handleCancel,
+  focusFallback,
   variant = 'default',
   error,
+  externalError,
   extra,
   children,
 }: {
@@ -49,12 +56,15 @@ export default function ConfirmationModal({
   handleSubmit: () => void | Promise<unknown>;
   cancelLabel?: string;
   handleCancel?: () => void;
+  focusFallback?: ModalProps['focusFallback'];
   variant?: 'default' | 'destructive';
   /**
    * The Alert text when the submit's promise rejects, or a function of the
    * rejection for a message that says why (e.g. the server's).
    */
   error?: string | ((reason: unknown) => string);
+  /** An error from an operation outside the dialog, even before the first submit. */
+  externalError?: string;
   /**
    * A third choice at the footer's start (ModalActions' `extra`). An
    * action is off while the submit is pending, as Cancel is.
@@ -118,11 +128,13 @@ export default function ConfirmationModal({
     handleCancel?.();
   };
 
-  const failureText = !failure
-    ? null
-    : typeof error === 'function'
-      ? error(failure.reason)
-      : (error ?? t('common.actionFailed'));
+  const failureText =
+    externalError ??
+    (!failure
+      ? null
+      : typeof error === 'function'
+        ? error(failure.reason)
+        : (error ?? t('common.actionFailed')));
 
   const alert = failureText ? (
     <Alert variant="destructive">
@@ -133,6 +145,7 @@ export default function ConfirmationModal({
   return (
     <Modal
       mobileVariant="dialog"
+      focusFallback={focusFallback}
       open={modalState === 'ACTIVE'}
       onOpenChange={(open) => {
         if (!open && !pending) close();

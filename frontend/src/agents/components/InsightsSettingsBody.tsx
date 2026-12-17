@@ -1,4 +1,5 @@
-import { EyeOff, Folder, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { EyeOff, Folder, Plus } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -13,7 +14,6 @@ import { SettingRow } from '@/components/ui/setting-row';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 
-import userService from '../../api/services/userService';
 import { ActiveState } from '../../models/misc';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { joinList } from '../../settings/insights/format';
@@ -25,6 +25,7 @@ import {
   topicsOfKind,
   visibleFolders,
 } from '../analyticsConfig';
+import { useTopicFolders } from '../hooks/useTopicFolders';
 import type { AnalyticsConfig, AnalyticsTopic, TopicFolder } from '../types';
 import TopicModal, { type TopicDraft } from './TopicModal';
 import { useTopicSuggestions } from './TopicSuggestions';
@@ -39,9 +40,6 @@ type Editing = {
   /** The folder being edited: saving hides it and adds an own topic. */
   folder?: TopicFolder;
 };
-
-/** One agent's source folders, largest first; `null` when they failed to load. */
-type Folders = { agentId: string; folders: TopicFolder[] | null };
 
 /** A row of the list: one of the owner's topics, or a source folder. */
 type Row =
@@ -63,10 +61,7 @@ export type InsightsSettingsBodyProps = {
    * suggestions' status is read for the saved agent.
    */
   savedEnabled?: boolean;
-  /**
-   * Whether the agent has source folders. `none` (a workflow, which has no
-   * agent-level sources) offers only the owner's own topics.
-   */
+  /** With `none`, a workflow without agent-level sources offers only its own topics. */
   topicSource?: 'sources' | 'none';
   /** The Topics heading level: `h4` inside a card that has its own `h3`. */
   headingLevel?: 'h3' | 'h4';
@@ -85,20 +80,6 @@ function useKept<T>(value: T | null): T | null {
   const [kept, setKept] = React.useState(value);
   if (value !== null && value !== kept) setKept(value);
   return value ?? kept;
-}
-
-async function loadFolders(
-  agentId: string,
-  token: string | null,
-): Promise<TopicFolder[]> {
-  const response = await userService.getTopicFolders(agentId, token);
-  if (!response.ok) throw new Error('topic folders');
-  const body = (await response.json()) as {
-    success?: boolean;
-    folders?: TopicFolder[];
-  };
-  if (!body?.success) throw new Error('topic folders');
-  return body.folders ?? [];
 }
 
 const nextHeading = (level: 'h3' | 'h4') => (level === 'h3' ? 'h4' : 'h5');
@@ -141,27 +122,16 @@ export default function InsightsSettingsBody({
   const shownEditing = useKept(editing);
   const shownRemoving = useKept(removing);
 
-  const [folders, setFolders] = React.useState<Folders | null>(null);
-  const [attempt, setAttempt] = React.useState(0);
-  const loaded = agentId && folders?.agentId === agentId ? folders : null;
-  // A read-only caller can't list them (the endpoint needs edit access), and
-  // a save in flight keeps what was loaded.
-  const wantsFolders =
-    active && fromSources && !disabled && !!agentId && config.enabled;
-  React.useEffect(() => {
-    if (!wantsFolders || !agentId || loaded) return;
-    let cancelled = false;
-    loadFolders(agentId, token)
-      .then((list) => {
-        if (!cancelled) setFolders({ agentId, folders: list });
-      })
-      .catch(() => {
-        if (!cancelled) setFolders({ agentId, folders: null });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [wantsFolders, agentId, token, loaded, attempt]);
+  const {
+    folders,
+    loading: foldersLoading,
+    failed: foldersFailed,
+    retry,
+  } = useTopicFolders(
+    agentId,
+    token,
+    active && fromSources && !disabled && config.enabled,
+  );
 
   const enabledId = React.useId();
   const digestId = React.useId();
@@ -169,14 +139,11 @@ export default function InsightsSettingsBody({
   const patch = (next: Partial<AnalyticsConfig>) =>
     onChange({ ...config, ...next });
 
-  const folderList = loaded?.folders ?? [];
-  const view = visibleFolders(folderList, config, maxTopics);
-  const foldersFailed = loaded !== null && loaded.folders === null;
-  const foldersLoading =
-    fromSources && !!agentId && wantsFolders && loaded === null;
+  const view = visibleFolders(folders ?? [], config, maxTopics);
   // Folders come once the agent is saved; a read-only caller can't list them.
   const unsaved = fromSources && !agentId;
-  const unlisted = fromSources && !!agentId && disabled && !loaded;
+  const unlisted =
+    fromSources && !!agentId && disabled && !folders && !foldersFailed;
 
   const onePickRows: Row[] = byName([
     ...view.shown.map((folder) => ({ name: folder.name, folder })),
@@ -214,7 +181,7 @@ export default function InsightsSettingsBody({
     savedEnabled,
     token,
     config,
-    folders: fromSources ? (loaded?.folders ?? null) : [],
+    folders: fromSources ? folders : [],
     maxTopics,
     maxOverlapping,
     onAdd: (drafts) =>
@@ -293,7 +260,7 @@ export default function InsightsSettingsBody({
         trailing={menu(row.folder.name, [
           {
             label: k('edit'),
-            icon: Pencil,
+            icon: ACTIONS.edit.icon,
             onClick: () => setEditing({ index: null, folder: row.folder }),
           },
           { label: k('hide'), icon: EyeOff, onClick: () => hide(row.folder) },
@@ -307,12 +274,12 @@ export default function InsightsSettingsBody({
         trailing={menu(row.topic.name, [
           {
             label: k('edit'),
-            icon: Pencil,
+            icon: ACTIONS.edit.icon,
             onClick: () => setEditing({ index: row.index, item: row.topic }),
           },
           {
             label: k('remove'),
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             // An overlapping topic has results of its own, which go with it;
             // one that doesn't is keyed by name, so adding it back restores it.
             onClick: () =>
@@ -363,14 +330,7 @@ export default function InsightsSettingsBody({
   const names = (list: TopicFolder[]) =>
     joinList(list.map((folder) => folder.name));
   if (foldersFailed)
-    note(
-      'failed',
-      k('notes.foldersFailed'),
-      link(t('retry'), () => {
-        setFolders(null);
-        setAttempt((n) => n + 1);
-      }),
-    );
+    note('failed', k('notes.foldersFailed'), link(t('retry'), retry));
   if (unsaved && total > 0) note('unsaved', k('notes.unsaved'));
   if (unlisted) note('unlisted', k('notes.unlisted'));
   if (view.hidden.length > 0)
@@ -454,11 +414,12 @@ export default function InsightsSettingsBody({
         action={
           !disabled && view.hidden.length > 0 ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
               onClick={showHidden}
             >
+              <ACTIONS.preview.icon aria-hidden />
               {k('empty.showFolders')}
             </Button>
           ) : undefined
@@ -524,9 +485,9 @@ export default function InsightsSettingsBody({
                   <>
                     {canAdd && (
                       <Button
+                        place="row"
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => setEditing({ index: null })}
                       >
                         <Plus />

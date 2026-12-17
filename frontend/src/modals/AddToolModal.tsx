@@ -5,17 +5,25 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 
 import userService from '../api/services/userService';
+import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
 import ToolIcon from '../components/ToolIcon';
+import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import { EmptyState } from '../components/ui/empty-state';
 import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
-import { useLoaderState } from '../hooks';
 import type { LeaveTo } from '../hooks/useLeaveGuard';
+import { useRequestScope } from '../hooks/useRequestScope';
 import {
+  loadConnectors,
+  loadTeamConnectors,
   reloadConnectors,
+  selectConnectorsEnabled,
+  selectConnectorsFailed,
   selectConnectorCatalog,
   selectCurrentTeamConnectors,
+  selectWorkspaceConnections,
 } from '../connectors/connectorsSlice';
 import ConnectionDrawer from '../connectors/ConnectionDrawer';
 import ConnectorCard from '../connectors/ConnectorCard';
@@ -27,16 +35,18 @@ import type { ConnectorDefinition } from '../connectors/types';
 import useConnectorLauncher from '../connectors/useConnectorLauncher';
 import PairDeviceModal from '../settings/PairDeviceModal';
 import { selectCanCreateHere, selectInTeam } from '../settings/workspaceAccess';
-import type { AppDispatch } from '../store';
+import type { AppDispatch, RootState } from '../store';
+import { readerIdFromToken } from '../utils/personLabel';
 import { ActiveState } from '../models/misc';
-import { selectToken } from '../preferences/preferenceSlice';
 import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
 } from '../workspace/workspaceSlice';
-import ConfigToolModal from './ConfigToolModal';
+import ConfigToolModal, { ToolCreationAlert } from './ConfigToolModal';
 import TeamServiceToolDialog from './TeamServiceToolDialog';
-import { AvailableToolType } from './types';
+import type { AvailableToolType } from './types';
+import useAvailableTools from './useAvailableTools';
+import useCreateTool from './useCreateTool';
 
 // A connector whose tools can be added: not a custom kind, turned on, and
 // one that reads or acts (a sync-only one adds knowledge, not tools).
@@ -52,40 +62,83 @@ const isToolService = (connector: ConnectorDefinition) =>
  * Args:
  *   getUserTools: Reloads the opener's tool list (a drawer closed, a run
  *     ended with nothing new).
- *   onToolsCreated: The one way new tools come back to the opener: the ids
+ *   onToolsCreated: Returns the ids
  *     of the tools any path created (a built-in, a configured one, a
  *     connected service or MCP server, a paired device), possibly none. It
  *     stands in for `getUserTools` after those: the opener reloads its list
  *     (and puts them on an agent, or opens the one it made).
+ *   folderId: Destination folder on the Tools page.
+ *   onBuiltInCreated: Tools uses this instead for a built-in that was
+ *     filed at creation. Dismissed runs refresh without opening its editor.
  *   onNavigate: Leaves for a page (Browse all, the API tool editor, Try it in
  *     chat, a source in Knowledge); a builder asks first while it has unsaved
  *     work. The router's navigate otherwise.
  */
-export default function AddToolModal({
-  message,
-  modalState,
-  setModalState,
-  getUserTools,
-  onToolsCreated,
-  onNavigate,
-}: {
+export default function AddToolModal(props: AddToolModalProps) {
+  // An account or workspace switch ends the picker and every form it opened.
+  const workspace = useSelector((state: RootState) => state.workspace?.current);
+  const scope = useRequestScope(workspace);
+  return (
+    <WorkspacePicker
+      key={scope.version}
+      scope={scope}
+      workspace={workspace}
+      {...props}
+    />
+  );
+}
+
+type AddToolModalProps = {
   message: string;
   modalState: ActiveState;
   setModalState: (state: ActiveState) => void;
   getUserTools: () => void;
   onToolsCreated: (toolIds: string[]) => void;
+  folderId?: string | null;
+  onBuiltInCreated?: (id: string, dismissed: boolean) => void;
   onNavigate?: LeaveTo;
+};
+
+function WorkspacePicker({
+  scope,
+  workspace,
+  modalState,
+  setModalState,
+  getUserTools,
+  onToolsCreated,
+  folderId,
+  onBuiltInCreated,
+  onNavigate,
+}: AddToolModalProps & {
+  workspace?: string;
+  scope: ReturnType<typeof useRequestScope>;
 }) {
   const { t } = useTranslation();
-  const token = useSelector(selectToken);
+  const { token } = scope;
   const dispatch = useDispatch<AppDispatch>();
-  const catalog = useSelector(selectConnectorCatalog);
+  const enabled = useSelector(selectConnectorsEnabled);
+  const personalCatalog = useSelector(selectConnectorCatalog);
+  const catalog = enabled ? personalCatalog : [];
+  const connections = useSelector(selectWorkspaceConnections);
+  const me = readerIdFromToken(token);
   const inTeam = useSelector(selectInTeam);
   const canCreate = useSelector(selectCanCreateHere);
   const role = useSelector(selectWorkspaceRoleOrNull);
   const isTeamAdmin = inTeam && roleAtLeast(role, 'admin');
   // The team's catalog says which services the team holds an account for.
-  const teamCatalog = useSelector(selectCurrentTeamConnectors)?.catalog;
+  const currentTeam = useSelector(selectCurrentTeamConnectors);
+  const team = enabled ? currentTeam : undefined;
+  const personalFailed = useSelector(selectConnectorsFailed) && enabled;
+  const personalLoading = useSelector(
+    (state: RootState) => enabled && Boolean(state.connectors.latestRequestId),
+  );
+  const teamLoading = canCreate && Boolean(team?.latestRequestId);
+  const teamFailed = canCreate && team?.failed;
+  const retryConnectors = () => {
+    if (personalFailed) dispatch(loadConnectors({ token }));
+    if (teamFailed && workspace)
+      dispatch(loadTeamConnectors({ token, teamId: workspace }));
+  };
   // A service a team adds a tool for: each person's own account, or the
   // team's (see TeamServiceToolDialog).
   const [teamService, setTeamService] =
@@ -94,47 +147,41 @@ export default function AddToolModal({
     onConnected: onToolsCreated,
     onNavigate,
   });
-  const [availableTools, setAvailableTools] = React.useState<
-    AvailableToolType[]
-  >([]);
+  const {
+    tools: availableTools,
+    loading,
+    failed: loadFailed,
+    retry: retryTools,
+  } = useAvailableTools(modalState === 'ACTIVE');
   const [selectedTool, setSelectedTool] =
     React.useState<AvailableToolType | null>(null);
   const [configModalState, setConfigModalState] =
     React.useState<ActiveState>('INACTIVE');
   const [pairModalState, setPairModalState] =
     React.useState<ActiveState>('INACTIVE');
-  const [loading, setLoading] = useLoaderState(false);
   // A connected service's drawer, opened over the Tools page.
   const [drawerKey, setDrawerKey] = React.useState<string | null>(null);
   // Tools an account's Add tools made in the open drawer.
   const drawerCreated = React.useRef<string[]>([]);
 
-  const getAvailableTools = () => {
-    setLoading(true);
-    userService
-      .getAvailableTools(token)
-      .then((res) => {
-        return res.json();
-      })
-      .then((data) => {
-        setAvailableTools(
-          (data.data as AvailableToolType[]).filter(
-            (tool) => tool.group !== 'custom',
-          ),
-        );
-        setLoading(false);
-      });
-  };
+  const [query, setQuery] = React.useState('');
+  const search = query.trim().toLowerCase();
+  const matches = (name: string) => name.toLowerCase().includes(search);
+  const matchesConnector = (connector: ConnectorDefinition) =>
+    matches(connectorName(t, connector));
 
   // Services come from the connector catalog (tool connectors and MCP
   // presets), first in the list. In Personal they are added by connecting
   // the service; in a team (Editors and up) by choosing whose account the
   // tool runs on, from the team's catalog.
-  const services = inTeam
+  const serviceCatalog = inTeam
     ? canCreate
-      ? (teamCatalog ?? []).filter(isToolService)
+      ? (team?.catalog ?? [])
       : []
-    : catalog.filter(isToolService);
+    : catalog;
+  const services = serviceCatalog
+    .filter(isToolService)
+    .filter(matchesConnector);
   // The team holds an account for a service: the server's `member_only`
   // on its tool says so; an MCP preset (no tool there) by its card.
   const teamHasAccount = (connector: ConnectorDefinition) => {
@@ -147,13 +194,23 @@ export default function AddToolModal({
       : connector.connection_count > 0;
   };
   const builtIn = availableTools.filter(
-    (tool) => (tool.group ?? 'built_in') === 'built_in',
+    (tool) =>
+      (tool.group ?? 'built_in') === 'built_in' && matches(tool.displayName),
   );
   // An MCP server or an OpenAPI spec: each click makes a new tool, in place
   // (the MCP form over Tools, the API tool editor on Tools).
   const custom = catalog.filter(
-    (connector) => connector.publisher === 'custom',
+    (connector) =>
+      connector.publisher === 'custom' && matchesConnector(connector),
   );
+  const complete =
+    !loading &&
+    !personalLoading &&
+    !teamLoading &&
+    !loadFailed &&
+    !personalFailed &&
+    !teamFailed;
+  const empty = !services.length && !builtIn.length && !custom.length;
 
   // A part (Jira & Confluence's actions) is managed on its parent's drawer.
   const drawerTarget = catalog.find((c) => c.key === drawerKey);
@@ -181,6 +238,21 @@ export default function AddToolModal({
 
   const close = () => setModalState('INACTIVE');
 
+  // The picker and its form share a request guard, even after Escape.
+  const creation = useCreateTool({
+    dialog:
+      configModalState === 'ACTIVE'
+        ? 'configuration'
+        : modalState === 'ACTIVE'
+          ? 'picker'
+          : null,
+    getToken: scope.getToken,
+    folderId,
+    onCreated: onBuiltInCreated ?? ((id) => onToolsCreated([id])),
+    onRecovered: getUserTools,
+  });
+  const { create, pending } = creation;
+
   const handleAddTool = (tool: AvailableToolType) => {
     // ``remote_device`` is created server-side via the pairing redeem
     // endpoint, not the standard create_tool path.
@@ -199,34 +271,7 @@ export default function AddToolModal({
       return;
     }
     if (Object.keys(tool.configRequirements).length === 0) {
-      userService
-        .createTool(
-          {
-            name: tool.name,
-            displayName: tool.displayName,
-            description: tool.description,
-            config: {},
-            actions: tool.actions,
-            status: true,
-          },
-          token,
-        )
-        .then((res) => {
-          if (res.status === 200) {
-            return res.json();
-          } else {
-            throw new Error(
-              `Failed to create tool, status code: ${res.status}`,
-            );
-          }
-        })
-        .then((data) => {
-          setModalState('INACTIVE');
-          onToolsCreated([data.id]);
-        })
-        .catch((error) => {
-          console.error('Failed to create tool:', error);
-        });
+      void create(tool, close);
     } else {
       setModalState('INACTIVE');
       setConfigModalState('ACTIVE');
@@ -260,12 +305,14 @@ export default function AddToolModal({
   };
 
   React.useEffect(() => {
-    if (modalState === 'ACTIVE') {
-      getAvailableTools();
+    if (modalState !== 'ACTIVE') {
+      // Pairing, configuration and navigation can all close the picker.
+      setQuery('');
+    } else if (enabled) {
       // The caller's own connections and, in a team, the team's.
       dispatch(reloadConnectors({ token }));
     }
-  }, [modalState]);
+  }, [dispatch, enabled, modalState, token]);
 
   return (
     <>
@@ -273,103 +320,143 @@ export default function AddToolModal({
         open={modalState === 'ACTIVE'}
         onOpenChange={(o) => !o && close()}
         title={t('settings.tools.selectToolSetup')}
+        description={
+          pending.length > 0 && (
+            <span role="status">{t('settings.tools.adding')}</span>
+          )
+        }
         size="xl"
         // A picker: its tiles do the work, so no footer; the X closes it.
       >
         <div className="flex flex-col gap-6">
-          {loading ? (
+          <SearchInput
+            type="search"
+            placeholder={t('settings.tools.searchPlaceholder')}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {(personalFailed || teamFailed) && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t('settings.connectors.loadFailed')}{' '}
+                <AlertAction onClick={retryConnectors}>
+                  {t('retry')}
+                </AlertAction>
+              </AlertDescription>
+            </Alert>
+          )}
+          {services.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <SectionHeader
+                as="h3"
+                size="sm"
+                title={t('settings.tools.groupService')}
+              />
+              <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {services.map((connector) => (
+                  <ConnectorCard
+                    key={connector.key}
+                    connector={connector}
+                    accounts={connections.filter(
+                      (account) => account.connector_key === connector.key,
+                    )}
+                    me={me}
+                    variant="outline"
+                    onOpen={openService}
+                    testId={`add-tool-service-${connector.key}`}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+          {loading && (
             <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <SkeletonLoader component="addToolCards" count={6} />
             </div>
-          ) : (
-            <>
-              {services.length > 0 && (
-                <section className="flex flex-col gap-3">
-                  <SectionHeader
-                    as="h3"
-                    size="sm"
-                    title={t('settings.tools.groupService')}
-                  />
-                  <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {services.map((connector) => (
-                      <ConnectorCard
-                        key={connector.key}
-                        connector={connector}
-                        variant="outline"
-                        onOpen={openService}
-                        testId={`add-tool-service-${connector.key}`}
+          )}
+          {loadFailed && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t('settings.tools.availableLoadFailed')}{' '}
+                <AlertAction onClick={retryTools}>{t('retry')}</AlertAction>
+              </AlertDescription>
+            </Alert>
+          )}
+          <ToolCreationAlert creation={creation} />
+          {builtIn.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <SectionHeader
+                as="h3"
+                size="sm"
+                title={t('settings.tools.groupBuiltIn')}
+              />
+              <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {builtIn.map((tool) => (
+                  <ConnectorTile
+                    key={tool.name}
+                    disabled={pending.includes(tool.name)}
+                    variant="outline"
+                    icon={
+                      <ToolIcon
+                        name={tool.name}
+                        className="size-6 shrink-0"
+                        title={t('settings.tools.toolIconTitle', {
+                          name: tool.displayName,
+                        })}
                       />
-                    ))}
-                  </div>
-                </section>
-              )}
-              {builtIn.length > 0 && (
-                <section className="flex flex-col gap-3">
-                  <SectionHeader
-                    as="h3"
-                    size="sm"
-                    title={t('settings.tools.groupBuiltIn')}
+                    }
+                    title={tool.displayName}
+                    description={tool.description}
+                    onClick={() => {
+                      setSelectedTool(tool);
+                      handleAddTool(tool);
+                    }}
                   />
-                  <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {builtIn.map((tool) => (
-                      <ConnectorTile
-                        key={tool.name}
-                        variant="outline"
-                        icon={
-                          <ToolIcon
-                            name={tool.name}
-                            className="size-6 shrink-0"
-                            title={t('settings.tools.toolIconTitle', {
-                              name: tool.displayName,
-                            })}
-                          />
-                        }
-                        title={tool.displayName}
-                        description={tool.description}
-                        onClick={() => {
-                          setSelectedTool(tool);
-                          handleAddTool(tool);
-                        }}
+                ))}
+              </div>
+            </section>
+          )}
+          {custom.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <SectionHeader
+                as="h3"
+                size="sm"
+                title={t('agents.form.toolsPopup.groupCustom')}
+              />
+              <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {custom.map((connector) => (
+                  <ConnectorTile
+                    key={connector.key}
+                    variant="outline"
+                    icon={
+                      <ConnectorIcon
+                        icon={connector.icon}
+                        className="size-6 shrink-0"
                       />
-                    ))}
-                  </div>
-                </section>
-              )}
-              {custom.length > 0 && (
-                <section className="flex flex-col gap-3">
-                  <SectionHeader
-                    as="h3"
-                    size="sm"
-                    title={t('agents.form.toolsPopup.groupCustom')}
+                    }
+                    title={connectorName(t, connector)}
+                    description={connectorDescription(t, connector)}
+                    onClick={() => {
+                      close();
+                      launch(connector);
+                    }}
+                    testId={`add-tool-custom-${connector.key}`}
                   />
-                  <div className="grid auto-rows-fr grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {custom.map((connector) => (
-                      <ConnectorTile
-                        key={connector.key}
-                        variant="outline"
-                        icon={
-                          <ConnectorIcon
-                            icon={connector.icon}
-                            className="size-6 shrink-0"
-                          />
-                        }
-                        title={connectorName(t, connector)}
-                        description={connectorDescription(t, connector)}
-                        onClick={() => {
-                          close();
-                          launch(connector);
-                        }}
-                        testId={`add-tool-custom-${connector.key}`}
-                      />
-                    ))}
-                  </div>
-                </section>
-              )}
-            </>
+                ))}
+              </div>
+            </section>
+          )}
+          {complete && empty && (
+            <EmptyState
+              size="xs"
+              role="status"
+              illustration="none"
+              title={t('settings.tools.noToolsFound')}
+            />
           )}
           {/* In a team the Connectors page holds the team's accounts,
               which only Admins connect. */}
-          {inTeam && !isTeamAdmin ? null : (
+          {!enabled || (inTeam && !isTeamAdmin) ? null : (
             <Button variant="link" size="inline" className="self-start" asChild>
               <Link
                 to="/settings/connectors"
@@ -427,8 +514,7 @@ export default function AddToolModal({
         modalState={configModalState}
         setModalState={setConfigModalState}
         tool={selectedTool}
-        getUserTools={getUserTools}
-        onCreated={(toolId) => onToolsCreated([toolId])}
+        creation={creation}
       />
       {connectModals}
       <TeamServiceToolDialog

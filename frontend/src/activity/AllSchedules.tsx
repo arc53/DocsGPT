@@ -1,4 +1,4 @@
-import { ArrowRight, MessageSquare, Plus, Users } from 'lucide-react';
+import { ArrowRight, MessageSquare, Users } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -250,8 +250,7 @@ export default function AllSchedules() {
   };
 
   const newButton = (
-    <Button type="button" size="field" shape="pill" onClick={openCreate}>
-      <Plus />
+    <Button place="chrome" type="button" onClick={openCreate}>
       {t('agents.schedules.newRecurring')}
     </Button>
   );
@@ -309,12 +308,7 @@ export default function AllSchedules() {
                           {t('teamAccess.editor')}
                         </Badge>
                       )}
-                      <Button
-                        variant="link"
-                        size="sm"
-                        className="-mr-3"
-                        asChild
-                      >
+                      <Button variant="link" size="inline" asChild>
                         <Link to={agentSchedulesPath(group.agentId)}>
                           {t('activity.schedules.agentSchedules')}
                           <ArrowRight aria-hidden className="size-3" />

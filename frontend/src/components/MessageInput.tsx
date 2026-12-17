@@ -1,3 +1,6 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { ActionBar, type BarItem } from './ui/action-bar';
+import { InlineMessage } from '@/components/ui/inline-message';
 import { envVar } from '@/env';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
@@ -43,6 +46,7 @@ import {
 } from './message-input/composerDraft';
 
 import AddToolModal from '../modals/AddToolModal';
+import { toolListInvalidated } from '../modals/useCreateTool';
 import { ActiveState, Doc } from '../models/misc';
 import {
   selectAttachmentBudgetShare,
@@ -61,6 +65,8 @@ import { chatUsageScope } from '../payer/usageSlice';
 import type { AppDispatch, RootState } from '../store';
 import Upload from '../upload/Upload';
 import { isTouchDevice } from '../utils/browserUtils';
+import { requestWorkspace } from '../workspace/requestWorkspace';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import { Button } from './ui/button';
 import { IconButton } from './ui/icon-button';
 import { type MultiSelectPopoverItem } from './MultiSelectPopover';
@@ -1102,7 +1108,12 @@ export default function MessageInput({
 
   const promptVoiceFileFallback = (message: string) => {
     setRecordingState('idle');
-    setVoiceError(`${message} Choose or record an audio file instead.`);
+    setVoiceError(
+      t('conversation.voice.fileFallback', {
+        message,
+        interpolation: { escapeValue: false },
+      }),
+    );
     setTimeout(() => {
       voiceFileInputRef.current?.click();
     }, 0);
@@ -1600,8 +1611,11 @@ export default function MessageInput({
   // newest request's answer, from this composer or one a chat switch
   // unmounted, so a slow older one can't undo a toggle.
   const fetchUserTools = useCallback(() => {
-    (dispatch as AppDispatch)(loadChatTools({ token }));
-  }, [token, dispatch]);
+    // A create can outlive the access token it started with.
+    (dispatch as AppDispatch)(
+      loadChatTools({ token: selectToken(store.getState()) }),
+    );
+  }, [dispatch, store]);
 
   // Launched from the Tools picker; the modals live here because the picker
   // closes when a sign-in opens.
@@ -1610,15 +1624,23 @@ export default function MessageInput({
   // Loaded up front so the Tools pill shows its count before the picker is
   // opened; opening it refetches.
   useEffect(() => {
-    if (showToolButton) fetchUserTools();
-  }, [showToolButton, fetchUserTools]);
+    if (!showToolButton) return;
+    fetchUserTools();
+    // A previous chat's Add tool dialog may finish after this load.
+    return workspaceListenerMiddleware.startListening({
+      actionCreator: toolListInvalidated,
+      effect: ({ payload }) => {
+        if (payload === requestWorkspace()) fetchUserTools();
+      },
+    });
+  }, [showToolButton, fetchUserTools, token]);
 
   useEffect(() => {
     if (isToolsPopupOpen) {
       fetchUserTools();
       (dispatch as AppDispatch)(loadConnectors({ token }));
     }
-  }, [isToolsPopupOpen, fetchUserTools]);
+  }, [isToolsPopupOpen, fetchUserTools, token]);
 
   // Remote devices' online state, asked for when the picker opens.
   const deviceOnline = useDeviceOnline(isToolsPopupOpen, userTools);
@@ -1847,7 +1869,7 @@ export default function MessageInput({
       <div
         ref={composerRef}
         translate="no"
-        className="border-border bg-card relative flex w-full flex-col rounded-3xl border"
+        className="group/composer border-border bg-card relative flex w-full flex-col rounded-3xl border"
       >
         <AttachmentChipList
           attachments={attachments}
@@ -1891,9 +1913,19 @@ export default function MessageInput({
             </Button>
           </div>
         )}
+        {/* Keep the spinner's text visible when the action bar reduces Voice
+            to an icon. Only the live trigger carries this attribute. */}
+        {recordingState === 'transcribing' && (
+          <span
+            aria-hidden="true"
+            className="text-muted-foreground hidden px-3 py-1 text-xs group-has-[[data-compact-voice]]/composer:block"
+          >
+            {t('conversation.voice.transcribing')}
+          </span>
+        )}
         {voiceError && (
-          <div className="text-destructive px-2 pb-1 text-xs sm:px-3">
-            {voiceError}
+          <div className="basis-full px-2 pb-1 sm:px-3">
+            <InlineMessage level="danger">{voiceError}</InlineMessage>
           </div>
         )}
 
@@ -1920,80 +1952,119 @@ export default function MessageInput({
         </div>
 
         <div className="flex items-center px-2 pb-1.5 sm:px-3 sm:pb-2">
-          <div className="flex grow flex-wrap gap-1 sm:gap-2">
-            {showSourceButton && (
-              <SourcesTrigger
-                open={isSourcesPopupOpen}
-                onOpenChange={setIsSourcesPopupOpen}
-                {...knowledgePopover}
-                selectedDocs={selectedDocs}
-                selectedFolders={selectedFolders}
-                onUploadClick={handleUploadClick}
-              />
-            )}
-
-            {showToolButton && (
-              <ToolsTrigger
-                open={isToolsPopupOpen}
-                onOpenChange={setIsToolsPopupOpen}
-                items={toolItems}
-                selectedIds={selectedToolIds}
-                onToggle={handleToggleTool}
-                loading={toolsLoading}
-                filters={toolKinds.filters}
-                onAddTool={() => setAddToolModalState('ACTIVE')}
-                notice={
-                  <SignInAgainNotice
-                    connections={brokenConnections.map(
-                      ({ connection }) => connection,
-                    )}
-                    onReconnect={(connection) => {
-                      setIsToolsPopupOpen(false);
-                      signInAgain.reconnect(
-                        connection,
-                        brokenConnections.find(
-                          (entry) => entry.connection.id === connection.id,
-                        )?.mcpToolId,
-                      );
-                    }}
-                  />
-                }
-              />
-            )}
-            {ENABLE_VOICE_INPUT && sttAvailable && (
-              <MicButton
-                recordingState={recordingState}
-                loading={loading}
-                onClick={() => {
-                  void handleVoiceInput();
-                }}
-              />
-            )}
-            <AttachFileButton onChange={handleFileAttachment} />
-            {/* Additional badges can be added here in the future */}
+          <div className="mr-2 min-w-0 flex-1">
+            <ActionBar
+              place="row"
+              composer
+              menuLabel={t('settings.tools.label')}
+              items={[
+                ...(showSourceButton
+                  ? [
+                      {
+                        priority: 2,
+                        render: (form, { measuring }) => (
+                          <SourcesTrigger
+                            compact={form === 'icon'}
+                            measuring={measuring}
+                            open={isSourcesPopupOpen}
+                            onOpenChange={setIsSourcesPopupOpen}
+                            {...knowledgePopover}
+                            selectedDocs={selectedDocs}
+                            selectedFolders={selectedFolders}
+                            onUploadClick={handleUploadClick}
+                          />
+                        ),
+                      } satisfies BarItem,
+                    ]
+                  : []),
+                ...(showToolButton
+                  ? [
+                      {
+                        priority: 3,
+                        render: (form, { measuring }) => (
+                          <ToolsTrigger
+                            compact={form === 'icon'}
+                            measuring={measuring}
+                            open={isToolsPopupOpen}
+                            onOpenChange={setIsToolsPopupOpen}
+                            items={toolItems}
+                            selectedIds={selectedToolIds}
+                            onToggle={handleToggleTool}
+                            loading={toolsLoading}
+                            filters={toolKinds.filters}
+                            onAddTool={() => setAddToolModalState('ACTIVE')}
+                            notice={
+                              <SignInAgainNotice
+                                connections={brokenConnections.map(
+                                  ({ connection }) => connection,
+                                )}
+                                onReconnect={(connection) => {
+                                  setIsToolsPopupOpen(false);
+                                  signInAgain.reconnect(
+                                    connection,
+                                    brokenConnections.find(
+                                      (entry) =>
+                                        entry.connection.id === connection.id,
+                                    )?.mcpToolId,
+                                  );
+                                }}
+                              />
+                            }
+                          />
+                        ),
+                      } satisfies BarItem,
+                    ]
+                  : []),
+                ...(ENABLE_VOICE_INPUT && sttAvailable
+                  ? [
+                      {
+                        priority: 1,
+                        render: (form, { measuring }) => (
+                          <MicButton
+                            compact={form === 'icon'}
+                            measuring={measuring}
+                            recordingState={recordingState}
+                            loading={loading}
+                            onClick={() => {
+                              void handleVoiceInput();
+                            }}
+                          />
+                        ),
+                      } satisfies BarItem,
+                    ]
+                  : []),
+                {
+                  priority: 0,
+                  render: (form, { measuring }) => (
+                    <AttachFileButton
+                      compact={form === 'icon'}
+                      measuring={measuring}
+                      onChange={handleFileAttachment}
+                    />
+                  ),
+                },
+              ]}
+            />
           </div>
-
           {loading ? (
             <IconButton
+              place="row"
               label={t('cancel')}
               variant="default"
-              size="icon"
-              shape="pill"
               onClick={handleCancel}
-              className="ml-auto size-7 shrink-0 sm:size-9"
+              className="ml-auto shrink-0"
               disabled={!loading}
             >
-              <div className="flex size-3 items-center justify-center rounded-sm bg-white sm:size-3.5" />
+              <ACTIONS.stop.icon fill="currentColor" aria-hidden />
             </IconButton>
           ) : (
             <IconButton
+              place="row"
               label={t('conversation.send')}
               variant="default"
-              size="icon"
-              shape="pill"
               onClick={handleSubmit}
               className={cn(
-                'ml-auto size-7 shrink-0 sm:size-9',
+                'ml-auto shrink-0',
                 !canSubmit &&
                   /* eslint-disable-next-line shadcn/no-restyle --
                      The empty composer's send button is a grey circle, not a
@@ -2033,7 +2104,7 @@ export default function MessageInput({
           modalState={addToolModalState}
           setModalState={setAddToolModalState}
           getUserTools={fetchUserTools}
-          onToolsCreated={() => fetchUserTools()}
+          onToolsCreated={fetchUserTools}
         />
       )}
 

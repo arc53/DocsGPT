@@ -1,5 +1,6 @@
+import { SourceHeaderStatus } from '@/components/tree/folderTrail';
 import type { ReactNode } from 'react';
-import { Fragment, useEffect, useRef } from 'react';
+import { useContext, Fragment, useEffect, useRef } from 'react';
 
 import {
   Breadcrumb,
@@ -50,6 +51,7 @@ export default function PathHeader({
   /** The source's ⋯ (an ActionMenu, size `toolbar`), after the actions. */
   menu?: ReactNode;
 }) {
+  const status = useContext(SourceHeaderStatus);
   const folderTrail = useSourceFolderTrail();
   const crumbs = [root, ...(parents ?? folderTrail), ...segments];
 
@@ -72,7 +74,7 @@ export default function PathHeader({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex min-h-9.5 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-3 sm:w-auto">
           <Breadcrumb className="min-w-0">
             <BreadcrumbList>
               {crumbs.map((crumb, index) => {
@@ -112,7 +114,12 @@ export default function PathHeader({
               })}
             </BreadcrumbList>
           </Breadcrumb>
-          {badge ? <span className="flex shrink-0">{badge}</span> : null}
+          {badge || status ? (
+            <span className="flex min-w-0 flex-wrap gap-1">
+              {badge}
+              {status}
+            </span>
+          ) : null}
         </div>
         {actions || menu ? (
           <div className="flex w-full flex-row flex-nowrap items-center justify-end gap-2 sm:w-auto">

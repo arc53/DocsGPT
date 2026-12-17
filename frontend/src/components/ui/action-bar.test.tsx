@@ -548,6 +548,22 @@ describe('fitActionBar: the /design frame past step 5', () => {
     ]);
   });
 
+  it('keeps the picker and translated Publish together below 320px', () => {
+    for (const lang of ['de', 'ru'] as const) {
+      for (const width of [320, 288]) {
+        expect(fitActionBar(row(width), builder(lang, 'long'))).toMatchObject({
+          step: 7,
+          rows: 2,
+          viewsRow: 2,
+          views: 'compact',
+          items: ['menu', 'menu'],
+        });
+      }
+    }
+    // The English picker and the Main still fit with their normal frames.
+    expect(fitActionBar(row(288), builder('en')).views).toBe('icon');
+  });
+
   it('390: two rows in every language, with either name', () => {
     for (const lang of langs)
       for (const name of ['std', 'long'] as const)
@@ -1236,6 +1252,26 @@ describe('ActionBar', () => {
       '[data-slot="action-bar-start"]',
     )!;
     expect(start.style.getPropertyValue('--start-min')).toBe('272px');
+  });
+
+  it('keeps both picker glyphs and its accessible name at the last step', async () => {
+    widths = {
+      ...builderWidths(),
+      'start-back': 290,
+      'views-icon': 74,
+      main: 143,
+    };
+    available = 238;
+    await render(bar({ crumbs }));
+    const picker = button('Overview')!;
+    expect(picker.getAttribute('data-size')).toBe('icon-field');
+    expect(picker.querySelectorAll('svg')).toHaveLength(2);
+    expect(cluster().contains(picker)).toBe(true);
+    expect(lead().contains(picker)).toBe(false);
+    expect(button('Publish')).toBeTruthy();
+    available = 300;
+    await act(async () => resize?.());
+    expect(cluster().contains(button('Overview')!)).toBe(false);
   });
 
   it('drops the floor rather than clip when even step 7 does not fit', async () => {

@@ -380,6 +380,8 @@ class TestManage:
 
         paused = service.end(polled["monitor_id"], "u1", "paused", reason="by the user")
         assert paused["status"] == "paused" and paused["next_run_at"] is None
+        assert service.view(paused)["paused_kind"] is None
+        assert events[-1]["payload"]["paused_kind"] is None
         resumed = service.resume(polled["monitor_id"], "u1")
         assert resumed["status"] == "active" and resumed["next_run_at"] is not None
 

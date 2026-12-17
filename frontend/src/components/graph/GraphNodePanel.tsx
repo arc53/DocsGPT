@@ -348,8 +348,8 @@ function RelationshipItem({
           hasEvidence ? (
             <div className="relative z-10 -my-0.5 shrink-0">
               <IconButton
+                place="row"
                 variant="ghost"
-                size="icon-xs"
                 icon={open ? ChevronUp : ChevronDown}
                 label={
                   open
@@ -471,7 +471,7 @@ function NodeDetailBody({
             <Button
               type="button"
               variant="link"
-              size="sm"
+              size="inline"
               className="-ml-3 w-fit justify-start"
               aria-expanded={descriptionOpen}
               onClick={() => setDescriptionOpen((open) => !open)}
@@ -521,7 +521,7 @@ function NodeDetailBody({
           <Button
             type="button"
             variant="link"
-            size="sm"
+            size="inline"
             className="-ml-3 w-fit justify-start"
             aria-expanded={allRelationships}
             onClick={() => setAllRelationships((open) => !open)}

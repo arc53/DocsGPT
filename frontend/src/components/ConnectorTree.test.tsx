@@ -345,6 +345,22 @@ describe('ConnectorTree and FileTree headers', () => {
     expect(container.textContent).not.toContain('settings.sources.syncNow');
   });
 
+  it.each([true, false])(
+    'makes Add chunk secondary only beside a primary Sync action (canSync: %s)',
+    async (canSync) => {
+      await renderConnector({
+        headerAction: retrieval,
+        initialPath: 'b.docx',
+        canSync,
+      });
+      const add = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'settings.sources.addChunk',
+      );
+      expect(add?.dataset.variant).toBe(canSync ? 'outline' : 'default');
+      expect(!!add?.querySelector('svg')).toBe(canSync);
+    },
+  );
+
   it('read-only FileTree hides Add file and the row Delete', async () => {
     await render(
       <FileTree

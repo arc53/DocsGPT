@@ -193,3 +193,10 @@ export function useCanChangeSyncSchedule(doc: Doc | null | undefined): boolean {
     ? connectionCan(connection, 'manage')
     : roleAtLeast(role, 'admin');
 }
+
+/** A failed sync paused itself. A payer or account pause needs attention. */
+export function syncPauseLevel(doc: Doc) {
+  const paused = (doc as Doc & { sync_paused?: SourceSyncPaused | null })
+    .sync_paused;
+  return paused?.reason === 'repeated_failures' ? 'danger' : 'warning';
+}

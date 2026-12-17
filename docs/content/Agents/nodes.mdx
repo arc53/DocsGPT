@@ -2,7 +2,7 @@
 title: Workflow Nodes
 sidebarTitle: 🧩 Workflow Nodes
 description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, Ask a Person, Code and Loop - and the shared state they read and write.
-lastUpdated: 2026-12-04
+lastUpdated: 2026-12-15
 ---
 
 # Workflow Nodes
@@ -391,12 +391,30 @@ probability for each branch and writes no text, so routing costs no LLM tokens.
 - **Branches**: each has a **Branch name** and a **Description** of what belongs
   on it; a branch without a description is described by its name. A node takes
   up to 15 branches, and no branch may be named `other`.
-- **Else** runs when the model answers that no branch fits, or when the most
-  likely branch's probability is under **Minimum confidence** (0 to 1). The
-  default, 0, turns the threshold off; Else still runs when no branch fits.
+- **Else** runs when the chosen branch's probability is under **Minimum
+  confidence** (0 to 1). The default, 0, turns the threshold off.
+- **Go to Else when no branch fits** (off by default): Else also runs when the
+  chosen branch's `fits` is under **Fit threshold** (0 to 1, 0.5 when empty).
 - **Output Variable**: the decision, also stored as `node_<id>_output`:
-  `branch` (the branch taken, or null for Else), `confidence` (the top
-  probability) and `probabilities` (one per branch, plus `other`).
+  `branch` (the branch taken, or null for Else), `confidence` (the chosen
+  branch's probability, the number **Minimum confidence** is compared with),
+  `probabilities` (one per branch, adding up to 1) and `fits`.
+
+The default model, `arc-decide-0.4b-v0.3`, reads each branch on its own and
+gives it its own chance of fitting the input, `fits`, from 0 to 1, so the node
+asks about your branches alone and takes the most likely one. Describe each
+branch by what belongs on it: a branch meant for "anything else" is judged
+without seeing the others, so it fits almost any input. `fits` is strict: on a
+set of everyday routing examples the right branch was often under 0.5, so
+**Go to Else when no branch fits** is off by default. Turn it on, and tune
+**Fit threshold** on your own inputs, when sending off-topic input to Else
+matters more than routing borderline input.
+
+A node with a single branch, or one using `arc-decide-0.4b-v0.2` or
+`arc-decide-0.6b-v0.1` (`DECISION_MODEL`), also asks about a built-in `other`
+option, "None of the above.", which takes Else when the model picks it, and
+`probabilities` then includes `other`. Those two models give no `fits`, so
+**Go to Else when no branch fits** has no effect with them.
 
 The node waits up to 30 seconds for the model, its first load included. If the
 model does not answer in that time, the node fails; turn on

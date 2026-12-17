@@ -70,7 +70,7 @@ export default function DesignSystem() {
           </div>
           <nav className="hidden flex-wrap gap-1 lg:flex">
             {SECTIONS.map(([id, label]) => (
-              <Button key={id} asChild variant="ghost-muted" size="xs">
+              <Button key={id} asChild variant="ghost-muted" size="sm">
                 <a href={`#${id}`} onClick={jumpTo(id)}>
                   {label}
                 </a>

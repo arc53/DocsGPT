@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import store from '@/store';
 
+import BadgeSection from './BadgeSection';
 import ButtonSection from './ButtonSection';
+import CardSection from './CardSection';
 import OverlaySection from './OverlaySection';
+import TableSection from './TableSection';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -151,5 +154,218 @@ describe('the Overlays gallery shows every ModalActions extra', () => {
     expect(button?.disabled).toBe(true);
     // The reason's tooltip hangs on a focusable wrapper.
     expect(start.querySelector('span[tabindex="0"]')).not.toBeNull();
+  });
+});
+
+describe('the status demos say a status once', () => {
+  const STATUS_VARIANTS = ['success', 'warning', 'destructive', 'info'];
+
+  it.each([
+    ['TableSection', TableSection],
+    ['CardSection', CardSection],
+    ['ButtonSection', ButtonSection],
+  ] as const)(
+    '%s draws a state as a StatusTag, never a coloured Badge',
+    async (_name, Component) => {
+      await render(<Component />);
+      const coloured = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-slot="badge"]'),
+      ).filter((badge) => STATUS_VARIANTS.includes(badge.dataset.variant!));
+      expect(coloured.length).toBeGreaterThan(0);
+      for (const badge of coloured)
+        expect(badge.dataset.statusLevel, badge.textContent!).toBeDefined();
+    },
+  );
+
+  it('names the states of the old demos with their decided levels', async () => {
+    await render(<TableSection />);
+    const levels = Array.from(
+      example('Table with a status column').querySelectorAll<HTMLElement>(
+        '[data-status-level]',
+      ),
+    ).map((tag) => [tag.dataset.statusLevel, tag.textContent]);
+    expect(levels).toEqual([
+      ['success', 'Success'],
+      ['progress', 'Running'],
+      ['neutral', 'Skipped'],
+      ['danger', 'Timed out'],
+    ]);
+
+    await render(<ButtonSection />);
+    const guardrails = example('Section panel toggle');
+    expect(
+      guardrails.querySelector('[data-status-level="danger"]')?.textContent,
+    ).toBe('1 needs setup');
+
+    await render(<CardSection />);
+    expect(
+      container.querySelector('[data-status-level="warning"]')?.textContent,
+    ).toBe('Needs reconnecting');
+  });
+
+  it('shows one example per form', async () => {
+    await render(<BadgeSection />);
+    const forms = example('Status forms');
+    expect(
+      Array.from(forms.querySelectorAll(':scope > div > div > span')).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual([
+      'nothing',
+      'icon only',
+      'tag',
+      'tag + reason',
+      'hint',
+      'hint in a row',
+      'long word',
+      'Alert',
+      'InlineMessage',
+    ]);
+    // The hint opens on a tap, except inside a row that is the control.
+    const hinted = Array.from(
+      forms.querySelectorAll<HTMLElement>('[data-status-level="warning"]'),
+    ).filter((tag) => tag.textContent === 'Needs reconnecting');
+    expect(hinted.map((tag) => tag.getAttribute('tabindex'))).toEqual([
+      '0',
+      null,
+    ]);
+    expect(hinted[1].closest('button')).not.toBeNull();
+    // A reason beside a tag is plain: muted, no level of its own.
+    const reason = Array.from(forms.querySelectorAll('span')).find((span) =>
+      span.textContent?.startsWith('Lena Fischer left the team'),
+    );
+    expect(reason?.closest('.text-muted-foreground')).not.toBeNull();
+    expect(reason?.closest('[data-status-level]')).toBeNull();
+    expect(
+      Array.from(
+        forms.querySelectorAll<HTMLElement>('[data-slot="inline-message"]'),
+      ).map((message) => message.dataset.level),
+    ).toEqual(['danger', 'warning', 'info']);
+  });
+
+  it('draws the named things as ListRows, as row 8a does', async () => {
+    await render(<BadgeSection />);
+    const forms = example('Status forms');
+    const rows = Array.from(
+      forms.querySelectorAll<HTMLElement>('[data-slot="list-row"]'),
+    );
+    expect(
+      rows.map((row) => row.querySelector('p')?.textContent?.trim()),
+    ).toEqual([
+      'Port congestion feed',
+      'Meridian docs bucket',
+      'Rate cards bucket',
+      'Ops archive',
+      'Tester',
+    ]);
+    for (const row of rows)
+      expect(row.closest('[data-slot="list-rows"]')).not.toBeNull();
+  });
+
+  it('keeps a long word recoverable through its hint', async () => {
+    await render(<BadgeSection />);
+    const tag = Array.from(
+      example('Status forms').querySelectorAll<HTMLElement>(
+        '[data-status-level="danger"]',
+      ),
+    ).find((badge) => badge.textContent === 'Paused after 3 failures');
+    expect(tag?.getAttribute('tabindex')).toBe('0');
+    await act(async () => tag!.focus());
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Paused after 3 failures',
+    );
+  });
+
+  it('puts the page Alert above the opened object header (row 6c)', async () => {
+    await render(<BadgeSection />);
+    const forms = example('Status forms');
+    const alert = forms.querySelector('[data-slot="alert"]')!;
+    const header = forms.querySelector('[data-slot="section-header"]')!;
+    expect(header.textContent).toBe('Customs rules 2026');
+    expect(
+      alert.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const tag = header.nextElementSibling as HTMLElement;
+    expect(tag.dataset.statusLevel).toBe('danger');
+  });
+
+  it('captions each InlineMessage with its level (row 19c)', async () => {
+    await render(<BadgeSection />);
+    const messages = Array.from(
+      example('Status forms').querySelectorAll<HTMLElement>(
+        '[data-slot="inline-message"]',
+      ),
+    );
+    expect(
+      messages.map((message) => message.previousElementSibling?.textContent),
+    ).toEqual(['danger', 'warning', 'info']);
+  });
+
+  it('labels the Status marks columns', async () => {
+    await render(<BadgeSection />);
+    const body = example('Status marks');
+    const labels = Array.from(body.querySelectorAll('[data-column]')).map(
+      (label) => label.textContent,
+    );
+    expect(labels).toEqual(['Glyph', 'Mark', 'Tag']);
+  });
+
+  it('fills every slot of the step timeline, the ring for neutral', async () => {
+    await render(<BadgeSection />);
+    const steps = Array.from(
+      example('Status column: a step timeline').querySelectorAll('li'),
+    );
+    const slots = steps.map((step) =>
+      step.querySelector<HTMLElement>(
+        '[data-slot="status-glyph"], [data-slot="status-mark"]',
+      )!,
+    );
+    expect(slots.map((slot) => slot.dataset.level)).toEqual([
+      'success',
+      'danger',
+      'progress',
+      'warning',
+      'neutral',
+    ]);
+    // The failed step has a hint, so it is a mark, and not a tab stop.
+    expect(slots[1].dataset.slot).toBe('status-mark');
+    expect(slots[1].hasAttribute('tabindex')).toBe(false);
+    expect(slots[4].getAttribute('aria-label')).toBe('Not started');
+  });
+
+  it('names no step status in words: the glyph carries it (row 2a)', async () => {
+    await render(<BadgeSection />);
+    const steps = Array.from(
+      example('Status column: a step timeline').querySelectorAll('li'),
+    );
+    for (const step of steps)
+      expect(step.textContent).not.toMatch(/not run|failed ·/i);
+    expect(steps[1].textContent).toContain('31s · 2 attempts');
+    // The waiting line goes under the title, so the title keeps its room.
+    expect(steps[3].querySelector('p')?.textContent).toBe(
+      'Waiting for an answer until 18:00',
+    );
+  });
+
+  it('puts a tag under an OptionCard title', async () => {
+    await render(<BadgeSection />);
+    const cards = example('A tag in a picker').querySelectorAll(
+      '[data-slot="option-card"]',
+    );
+    expect(
+      Array.from(cards).map(
+        (card) =>
+          card.querySelector<HTMLElement>('[data-status-level]')?.dataset
+            .statusLevel,
+      ),
+    ).toEqual(['success', 'warning']);
+  });
+
+  it('gives the info Alert an info-level message, not progress', async () => {
+    await render(<BadgeSection />);
+    const info = container.querySelector(
+      '[data-slot="alert"][data-variant="info"]',
+    );
+    expect(info?.textContent).not.toMatch(/in progress/i);
   });
 });

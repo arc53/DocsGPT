@@ -45,7 +45,7 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `border`, `input`, `ring`               | dividers, field borders (fields use `border-input`, `fieldFrame`), focus rings                                                                               | `border-gray-200/300`, `dark:border-gray-600/700`                   |
 | `primary`, `primary-foreground`         | brand purple: primary actions, selected states                                                                                                               | `bg-purple-*`, `text-purple-*`, `#7D54D1`, `#A076F6`                |
 | `link`                                  | text links: the Button `link` variant, `text-link`                                                                                                           | `text-primary` on a link                                            |
-| `secondary`, `secondary-foreground`     | pressed and active toggles (a brand tint), secondary buttons, the question bubble                                                                            | `bg-accent` on an active icon button                                |
+| `secondary`, `secondary-foreground`     | pressed and active toggles (a brand tint), the question bubble                                                                            | `bg-accent` on an active icon button                                |
 | `destructive`, `destructive-foreground` | errors, failed states, dangerous actions                                                                                                                     | `text-red-*`, `bg-red-50/100`, `#B42318`, `#E60000`                 |
 | `destructive-text`                      | red as text, a label at 14px: a labelled `ghost-destructive`, a destructive menu item. `destructive` is the fill                                             | `text-destructive` on a red label                                   |
 | `success`, `success-foreground`         | completed, active, healthy                                                                                                                                   | `text-green-*`, `text-emerald-*`, `bg-green-50/100`                 |
@@ -147,43 +147,33 @@ Patterns:
 - Status pill: `<Badge variant="success">`. Status box: `<Alert variant="warning">`.
   Reach for `bg-success/10 text-success` directly only on dots and borders.
 - Solid status fill: `bg-warning text-warning-foreground`.
-- Guardrail outcomes: block `destructive`, flag `warning`, redact `info`,
-  not evaluated `neutral`.
+- Block, Flag and Redact name kinds. Give Not evaluated a danger tag.
 - De-emphasised text: `text-muted-foreground`; go lighter with an opacity
   modifier (`text-muted-foreground/70`) rather than a lighter grey.
 - Text on the brand colour is `text-primary-foreground`, not `text-white`.
 - `secondary` is a brand tint, not a grey: primary at 10% (light) or the
   lighter #976af3 at 15% (dark) over whatever sits behind it, with `primary` text in light and a
-  lighter purple (#b89cf8) in dark. So a pressed toggle (CopyButton's copied
-  state, text-to-speech while speaking) shows on card, background and muted
-  alike, and never reads as the neutral ghost hover. On a Button, use it as
-  `variant={active ? 'secondary' : 'ghost-muted'}` with `aria-pressed={active}`;
-  a chip in a wrapping "any of N" row is `ToggleChip`, which draws the same
-  pair (see ToggleChip). That is for one thing
+  lighter purple (#b89cf8) in dark. A pressed `IconButton` uses the same tint through
+  `pressed`. Use `ToggleChip` for a choice in a wrapping row. That is for one thing
   switched on or off. Picking one value of several (a 7d / 30d / 90d range,
   a schedule's frequency, a filter row) is a `ToggleGroup`, whose on item has
   the `outline` look with no hue (see ToggleGroup).
 - Row states: an open or selected list row is `bg-secondary` (ListRow and
   TableRow `selected`, CommandItem `checked`, Logs' open row); hover is
-  `bg-accent`. Framed rows (Logs, ToolConfig's actions) have no fill at rest,
+  `bg-accent`. Framed rows (Logs, ToolActions) have no fill at rest,
   `hover:bg-accent` while closed and `bg-secondary` while open, with no hover
   fill under an open row; a trash on the header is
   `ghost-destructive-on-accent`. A chosen checkbox row (ImportSpec's endpoints) is
   `has-[[data-state=checked]]:border-primary
 has-[[data-state=checked]]:bg-primary/5`; its wash beats the hover by
   design, so a chosen row never turns grey under the pointer.
-- A brand chip, a small action that opens something an answer produced (a
-  citation pill in its text), is also `variant="secondary" shape="pill"
-size="xs"`. It is the same tint as a pressed toggle; the difference is that
-  a chip never toggles and always opens or scrolls to something. The citation
-  pill keeps `h-5 min-w-5` (20px) so it sits in a line of text. An artifact an
-  answer produced is a card, not a chip (`components/ArtifactCard`, see
-  PATTERNS.md › Chat answer column).
-- The user's question bubble is `bg-secondary text-foreground`: the brand
-  tint as the fill, with body text in `foreground` (15.7:1 light, 12.4:1
-  dark) rather than `secondary-foreground`, which is only 4.5:1 in light.
-  Controls on it (the collapse chevron) are plain `ghost` with a lucide icon
-  in `currentColor`.
+- A citation opens the source from the line that cites it. Use a button
+  with `badgeVariants()` and `focusRing` for the brand tint, 12px text and
+  8px side padding. Keep it `h-5 min-w-5 border-0` so it fits inline.
+  Artifacts use `components/ArtifactCard` (PATTERNS.md › Chat answer column).
+- The user's question bubble uses `bg-secondary text-foreground` for body
+  text contrast of 15.7:1 in light mode and 12.4:1 in dark mode. Copy, Edit
+  and the collapse chevron use `IconButton place="row" variant="ghost-muted"`.
 - `white`, `black`, `transparent`, `current` and `inherit` are allowed; use
   them only for overlays and imagery, not for text or surfaces.
 - Swapping a state's colour for its same-hue token (amber to `warning`, red
@@ -245,10 +235,9 @@ Otherwise Secondary. Does it lose work or access? Add the red tint.
   (delete: `ghost-destructive-on-accent`). They hover with a
   `foreground/15` (`destructive/15`) tint, which shows on accent where
   ghost's accent square would not.
-- Retired for app code: `outline-primary`, `secondary`, `link` at the `xs`,
-  `sm` and `default` sizes, and the 28px sizes `xs` and `icon-xs` (a 28px
-  button takes its place's size). That leaves the four looks, their red
-  tints and the `-on-accent` twins.
+- Use `inline` or `text` for a link. The smallest button has a 32px target.
+  Use `SidebarButton` for 36px navigation rows and `PickerButton` for a
+  custom field that opens a picker. Both keep their own treatment.
 
 **One look per role.** Each role is drawn one way, sized by its place:
 
@@ -462,22 +451,22 @@ none. Menu items always have an icon, and an icon-only button is always an
 
 One glyph per verb:
 
-| Verb             | Glyph        | Verb                       | Glyph                             |
-| ---------------- | ------------ | -------------------------- | --------------------------------- |
-| Add, Generate    | `Plus`       | Save as prompt             | `BookmarkPlus`                    |
-| New folder       | `FolderPlus` | Discard, Don't save, Reset | `Undo2`                           |
-| Add member       | `UserPlus`   | Test retrieval             | `SearchCheck`                     |
-| Import           | `Upload`     | Review                     | `MessageSquareReply`              |
-| Export, Download | `Download`   | View trace                 | `Activity`                        |
-| Sync now         | `RefreshCw`  | Take over                  | `Wallet`                          |
-| Reconnect, Test  | `PlugZap`    | Transfer                   | `ArrowRightLeft`                  |
-| Retry            | `RotateCcw`  | Version picker             | `History`                         |
-| Edit             | `Pencil`     | Filter picker              | `ListFilter`                      |
-| Preview          | `Eye`        | Settings                   | `Settings2`                       |
-| Run              | `Play`       | Improve (the drafter)      | `WandSparkles`, in `text-primary` |
-| Stop a chat      | `Square`     | Delete something stored    | `Trash2`                          |
-| Save draft       | `Save`       | Remove from a row          | `X`                               |
-| Cancel a job     | `CircleX`    | Cancel a monitor           | `CircleStop`                      |
+| Verb             | Glyph        | Verb                             | Glyph                             |
+| ---------------- | ------------ | -------------------------------- | --------------------------------- |
+| Add, Generate    | `Plus`       | Save as prompt                   | `BookmarkPlus`                    |
+| New folder       | `FolderPlus` | Discard, Don't save, Reset, Undo | `Undo2`                           |
+| Add member       | `UserPlus`   | Search, Test retrieval           | `Search`, `SearchCheck`           |
+| Import           | `Upload`     | Review                           | `MessageSquareReply`              |
+| Export, Download | `Download`   | View trace                       | `Activity`                        |
+| Sync now         | `RefreshCw`  | Take over                        | `Wallet`                          |
+| Reconnect, Test  | `PlugZap`    | Transfer                         | `ArrowRightLeft`                  |
+| Retry            | `RotateCcw`  | Version picker                   | `History`                         |
+| Edit             | `Pencil`     | Filter picker                    | `ListFilter`                      |
+| Preview, Show    | `Eye`        | Settings, Configure              | `Settings2`                       |
+| Run              | `Play`       | Improve (the drafter)            | `WandSparkles`, in `text-primary` |
+| Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
+| Save draft       | `Save`       | Remove from a row                | `X`                               |
+| Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of
@@ -516,7 +505,7 @@ Create only as a form's submit.
   parent (`gap-*`, not `mr-2` on the icon). Use current lucide names
   (`TriangleAlert`, `CircleAlert`, `CircleCheck`, `CircleX`, `Trash2`,
   `CodeXml`, `Search`), no `as` aliases. Inside a Button the size comes from
-  the Button: 16px, 14px at `xs`, 20px at `size="icon"`; write a `size-N`
+  the Button: 16px, 20px at `size="icon"`; write a `size-N`
   only to differ from it, since any `size-` class switches the default off.
 
 #### Props and recipes
@@ -524,13 +513,10 @@ Create only as a form's submit.
 | Prop      | Values                                                                                                                                                                                                                                          |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `place`   | `chrome`, `footer`, `row`, `form`: sets `size` and `shape` (see Which place)                                                                                                                                                                    |
-| `variant` | `default`, `secondary`, `outline`, `outline-primary`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
-| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `icon-field`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                           |
+| `variant` | `default`, `outline`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
+| `size`    | `default`, `sm`, `lg`, `field`, `icon`, `icon-sm`, `icon-field`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                           |
 | `shape`   | `default` (rounded-md), `pill` (rounded-full, wider padding at `default`, `lg` and `field`)                                                                                                                                                     |
 | `tone`    | unset (the variant's colour) or `current` (the text colour of what it sits in, hover included)                                                                                                                                                  |
-
-The variants and sizes marked retired above are still in the file for the
-sites that use them; new code doesn't add to them.
 
 - **Links.** A link inside running text (an artifact link in an answer, a
   link in markdown, a hint's "Learn more", a Cancel in a status line) is
@@ -701,15 +687,15 @@ Recipes by role:
   tools) is a `SectionHeader size="xs"` over `Card padding="none"
 overflow-hidden` holding `ListRows`.
 - A schedule row: see PATTERNS.md › Agent pages.
-- **Danger zone** (Settings → General's Delete all; an object you can
-  open, such as an agent, a source, a tool or a device, is deleted or revoked
-  from its ⋯ instead): `Card tone="destructive" padding="lg"` laid out as a wrapping row
-  (`flex-row flex-wrap items-center justify-between`), a `SectionHeader
-tone="destructive"` (the title, and the consequence as its `description`)
-  and one `destructive-outline field pill` Button whose label is the action
-  ("Delete all"), text-only, which opens the confirm (see Confirm dialogs).
-  Its actions follow Button › On a tinted surface.
-  A failing stat is `tone="destructive"` too. Muted text fails AA on the red fill, so the tone turns
+- **Settings → General › Danger zone** uses the same neutral `GeneralSection`
+  as Appearance and Models. A `SettingRow as="h3" stack` names Conversations
+  and explains which workspace loses its chats. The `destructive-outline`
+  Button opens the confirmation dialog. Below `sm` it spans the row under
+  the warning. Objects with their own page, such as an agent, a source, a
+  tool or a device, keep Delete or Revoke in their ⋯ menu.
+- **Tinted cards** use `tone="destructive"` for a failing stat or a dedicated
+  warning panel. Their actions follow Button › On a tinted surface.
+  Muted text fails AA on the red fill, so the tone turns
   every `text-muted-foreground` inside it to `foreground`, except a hovered
   Button, which keeps its hover colour (a `ghost-destructive` Remove still
   turns red); don't pass a lighter colour back. Icon buttons inside a destructive-tone row are
@@ -793,9 +779,8 @@ by the component; never `showText` there.
 
 `<SectionHeader as title count description actions size tone>`. `size`:
 `title` (20px `text-xl leading-tight font-semibold`, the Title role for a
-detail page or panel whose header isn't a Modal or PanelHeader: a remote
-device's config), `default` (18px `text-lg font-semibold`, a section title
-on a page or panel), `sm` (the eyebrow, `text-muted-foreground text-xs
+detail page or panel with a standalone heading), `default` (18px
+`text-lg font-semibold`, a section title on a page or panel), `sm` (the eyebrow, `text-muted-foreground text-xs
 font-semibold uppercase tracking-wider`, a label set in caps above a group or
 a table head), `xs` (14px `text-sm font-semibold`, a sub-heading inside a
 panel, drawer or modal). A title that truncates with its full value in a
@@ -837,8 +822,9 @@ modal) leave it out and stay plain buttons. Only layout classes on it.
 Icons take the square's colour, lucide glyphs and service logos alike: a
 service tile (Add knowledge's "From a service", three to a row from `md`)
 draws its logo in `text-current` so it matches the source-type tiles above
-it, and its description is only its status ("Connected", "Reconnect"), never
-an account name. "From a service" shows at most six tiles: every service with
+it, and it has no description: its state is a `StatusTag` in the card's
+`status` slot, under the title (Connected, Needs reconnecting), never an
+account name. "From a service" shows at most six tiles: every service with
 an account, then the rest up to the cap, and always a "Browse all
 connectors" link under them.
 
@@ -847,9 +833,11 @@ connectors" link under them.
 `variant`: `default` (brand), `neutral`, `success`, `warning`, `destructive`,
 `info`, `outline`. Replaces every hand-rolled
 `rounded-full bg-<colour>-100 px-2 py-0.5 text-xs text-<colour>-700 dark:...`
-pill, including schedule and run status pills (`agents/schedules/StatusBadge.tsx`
-maps schedule and run statuses to Badge variants), trace chips and statuses,
-token scope chips, "Disabled" and tool chips. A grey chip is `neutral`, never
+pill: trace chips, token scope chips, tool chips and kinds. A state is not a
+Badge: it is a `StatusTag` (see Status marks), and its level comes from its
+family's one map (schedule and run statuses in
+`agents/schedules/scheduleStatusLevel.ts`, read by `ScheduleStatusBadge`), never
+from a variant picked at the site. A grey chip is `neutral`, never
 a `bg-muted` pill: `neutral` is `bg-muted-foreground/15 text-foreground`
 (muted text fails on its own tint; the same pair as Avatar `muted`). The admin role is `default` wherever it shows (Teams, Admin
 → Users); every other role is `neutral`. A shared asset's tile (agent,
@@ -857,16 +845,18 @@ source, tool, prompt) shows the caller's role as a fact in its meta line,
 `components/RoleMeta` (`Users` and Editor or Viewer, from `roleOf()`), never a
 Badge; your own assets show none.
 
-**On a tile, a Badge is a state.** A pill says something that may need the
-reader: Reconnect, Indexing…, Indexing failed, Building graph, Disabled by
+**On a tile, a state is a `StatusTag`.** A tag says something that may need the
+reader: Needs reconnecting, Indexing…, Indexing failed, Building graph, Disabled by
 admin, and Connected where a list mixes states (a section already titled
-Connected doesn't repeat it on every tile). Facts about the item (its role,
+Connected doesn't repeat it on every tile). Its sentence, when it has one, is the
+tag's `hint`. Kinds keep Badge: a source's provider, Graph, Wiki, Preset and
+Custom, HTTP methods, guardrail Block, Redact and Flag. Facts about the item (its role,
 what a connector can do, the account, tokens, the agents that use it, Graph)
 are `MetaItem`s in the tile's `MetaLine` (see Card › Tile text). The pills
 sit in one `flex flex-wrap gap-1` row after the description, state first,
 the card's `gap-3` above and below; never a column of pills inside the meta
 lines. The agent tile is the exception: its height is fixed (`h-44`), so its
-one state, a `neutral` Draft, sits in the avatar row instead of taking a
+one state, a `neutral` Draft tag, sits in the avatar row instead of taking a
 description line. Badge's contract allows `font-mono` (chips that show
 identifiers: token scopes, workflow state keys) and `tabular-nums` (stat
 chips: durations, counts); no disable needed. HTTP method pills take their variant from
@@ -912,7 +902,7 @@ bleed, over an unframed `CommandList`, and caps itself at the height Radix
 says is free (`--radix-popover-content-available-height`, at most 600px).
 A picker's footer (`MultiSelectPopover footer`, `Combobox footer`) links to the
 page that manages the list, as a `link inline` Button with a 12px `ArrowRight`
-(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action (Upload new, Add tool, Add prompt; an `outline-primary pill`)
+(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action such as Add tool uses its leading icon on a 40px outline pill. It
 sits at the right end of the same row: `flex flex-wrap items-center
 justify-between gap-3`, so on a narrow sheet or in a long locale it wraps under
 the link rather than taking a row of its own everywhere. A picker whose host can't use the shortcut shows only the Go to …
@@ -945,9 +935,11 @@ uses the same split (`groupTools`, `settings/toolGroups.ts`; headings from
 badge), Added (catalog tools the user added), one group per connected service
 (its icon and name), then Custom (API and MCP tools the user made). A picker
 row (`components/toolPickerItems`) has one line that tells it apart: who
-shared it, else the account it uses, else the catalog text, with its status
-badges (Reconnect, a device's Online or Offline) above that line; the account
-is never in the heading.
+shared it, else the account it uses, else the catalog text. Its state is one
+tag leading that line (`MultiSelectPopoverItem.status`, the worst first: Needs
+reconnecting, a device's Offline), and the line truncates beside it; an online
+device draws nothing. The row keeps its own icon, and the account is never in
+the heading.
 
 ### Input (`ui/input.tsx`)
 
@@ -1159,9 +1151,11 @@ the title, on its line. A row whose control the drafter set is a
 `DraftedSettingRow` (`drafter/DraftedBadge`): `drafted` + `onUndo` (+
 `fieldLabel` when the title isn't plain text) put the `DraftedBadge` there,
 since `DraftedField` frames only inputs, textareas and pickers; a field in
-its `after` keeps its own `DraftedField`. Settings → General is the page-level example:
-`PageToolbar` intro and rule, then `SectionHeader`ed groups of SettingRows in a
-`max-w-3xl` column. Inline "switch + label" pairs (a filter
+its `after` keeps its own `DraftedField`. Settings → General uses the full
+`SectionShell` column below the `PageToolbar` intro and rule. Each
+`GeneralSection` places a `SectionHeader size="sm"` 12px above a
+`Card variant="subtle"` with default padding. Groups are 32px apart.
+Inline "switch + label" pairs (a filter
 toggle) are not SettingRows.
 
 ### Checkbox (`ui/checkbox.tsx`)
@@ -1264,7 +1258,8 @@ docked panel's X doesn't (Escape doesn't close a docked panel).
 
 Tooltip text is 12px in a box at most 320px wide (`max-w-xs`) that wraps
 with `text-pretty`, so a two-line tooltip fills its box; `text-balance` would
-even the lines out and leave half the box empty. Tooltips open after 400ms. One `TooltipProvider` is mounted in `main.tsx`,
+even the lines out and leave half the box empty. A tooltip keeps 8px from the
+screen edge (`collisionPadding`, default 8). Tooltips open after 400ms. One `TooltipProvider` is mounted in `main.tsx`,
 so moving along a row of icon buttons opens each at once after the first
 (Radix's skip-delay); a `Tooltip` outside it (tests, a portal root) adds its
 own provider. For a hint on something that is not an icon button, compose
@@ -1272,6 +1267,15 @@ own provider. For a hint on something that is not an icon button, compose
 (the collapsed rail's) is `TooltipTrigger asChild` around it, never `title`.
 `title=` is not a tooltip: it only carries a cut-off value in full (see
 Typography roles › Truncation).
+
+A tooltip opens on hover and on keyboard focus, never on a tap: focus handed
+back after a tap does not open it. A status hint must also open on a phone, so
+`Tooltip openOnTap` adds a tap: a tap with a touch or pen pointer opens it, and
+a second tap, a tap outside, Escape or a scroll closes it; mouse and keyboard
+behave as before. Only the status parts set it: `StatusMark` when it is
+focusable, and `StatusTag` when it has a `hint` and is not `focusable={false}`
+(see Status marks). A status hint is never a `title`, which never opens on a
+tap.
 
 ### ToggleGroup (`ui/toggle-group.tsx`)
 
@@ -1341,9 +1345,9 @@ filter, counts)` hides an item whose count is 0 unless it is the selected
   whose default reads "Any use" or "Any status" without a count (so it never
   echoes the track's All), each option with its count, and with the same
   `shownFilters` rules. Never a second ToggleGroup. Each filter counts with
-  the other applied, both live in the address (`?kind=`, `?usage=`), and the
-  page's sections (`SectionHeader size="sm"`) carry their whole count, not the
-  part on the current page.
+  the other applied. Both live in the address (`?kind=` and `?usage=`, or
+  `?capability=` and `?status=` on Connectors). The
+  page's sections (`SectionHeader size="sm"`) carry their whole count across pages.
 - **Shared with you is a section.** In Personal, every Workspace list page
   (Agents, Knowledge, Tools, Prompts) ends with a "Shared with you" section
   (`workspace.page.sharedWithYou`): the rows whose `origin` is `shared`
@@ -1430,9 +1434,9 @@ Where a message lives › Load errors) is
 `EmptyState tone="destructive" illustration="none" onRetry`: a red
 `CircleAlert`, a red title, `role="alert"`, and `onRetry` draws the Retry
 (`t('retry')`, an `outline sm pill` Button at every size, after `action` when
-both are set). Hand-set that Button only for a Retry outside an EmptyState
-(DeviceAuditList's inline one). Admin's `LoadError` is the same EmptyState, so
-its Retry follows the locale too. Never a bare `text-destructive` paragraph.
+both are set). A failed first load inside a device's activity disclosure
+uses a destructive `Alert` with a Try again `AlertAction`. Admin's `LoadError`
+is the same EmptyState, so its Retry follows the locale too. Never a bare `text-destructive` paragraph.
 
 ### Progress (`ui/progress.tsx`)
 
@@ -1459,8 +1463,11 @@ The icon tile leading a row is `<Avatar size="sm" shape="square"
 variant="icon"><Icon className="size-4" /></Avatar>` (32px; `xs`, 28px, in
 the team switcher), with `variant="warning"` or `"destructive"` for a
 status-tinted one (`personRequests/RequestTile` for a request or an
-approval). Never a hand-built `bg-muted … size-8 rounded-md` span, nor a
-tinted one.
+approval). A warning tile keeps the kind's glyph, so it can sit beside a
+warning tag; a danger tile shows `CircleAlert` (`TONE_ICONS.destructive`) in
+place of the kind's glyph, so its object takes no danger tag (one glyph per
+object, see Status marks). Never a hand-built `bg-muted … size-8 rounded-md`
+span, nor a tinted one.
 
 ### Dropzone (`ui/dropzone.tsx`)
 
@@ -1601,7 +1608,10 @@ Never put a link inside a `role="button"` or a `<button>`.
   is only informative and should not be announced (a view-only form, an
   explainer) is `Alert variant="info" role="note"`, never a `bg-muted` box.
 - Status text of a sentence or more is an `Alert` (its variant draws the
-  icon), never a coloured paragraph. A long notice about an old run inside a collapsed panel
+  icon), never a coloured paragraph, with two exceptions. A reason beside a tag is plain muted text
+  (`text-muted-foreground text-xs`, no glyph, no `role`), right after the tag or on the line under the name. A
+  message in a place too small for an Alert (under the button that failed, in a narrow row or a popover) is
+  `InlineMessage` (see Status marks). A long notice about an old run inside a collapsed panel
   is `Alert role="status"`, not `alert`.
 - An action's error on a full-page form (saving an agent) is an `Alert
 variant="destructive"` above the form, not text in or beside the button.
@@ -1692,7 +1702,7 @@ gap-2` row with its own variant.
 
 Every variant is `role="alert"` except `success`, which is `role="status"` so a confirmation
 is announced politely; pass `role` only to override that. `onClose` adds a
-ghost `icon-xs` X in the top-right corner (named `close`) and pads the text
+ghost `icon-sm` X in the top-right corner (named `close`) and pads the text
 `pr-10` clear of it: the floating canvas notices (publish errors, stopped
 resources); never hand-place a close button in an Alert. Replaces the hand-rolled
 `rounded-lg border bg-amber-50 text-amber-800` boxes.
@@ -1700,52 +1710,181 @@ resources); never hand-place a close button in an Alert. Replaces the hand-rolle
 A failed chat answer and the rows in an answer's step column are chat recipes:
 see PATTERNS.md › Chat answer column.
 
-### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`)
+### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`, `ui/inline-message.tsx`)
 
-One level picks the colour and the icon; the surface picks the form. The
-levels and their glyphs live in `ui/status-level.ts` (`STATUS_LEVELS`,
-`TONE_ICONS`), and Alert reads the same icons, so a row's icon, its tag and
-its page Alert always match.
+**A status is said once per object.** It has three parts, and each sits in one place:
 
-| Level      | Row, tree item, navigator item | Opened object, tile     | Sentence                                              | For                                                                                                                |
-| ---------- | ------------------------------ | ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `danger`   | `CircleAlert`, destructive     | `destructive` tag       | `Alert variant="destructive"`                         | failed, timed out, lost, couldn't index, blocked, paused itself after failures                                     |
-| `warning`  | `TriangleAlert`, warning       | `warning` tag           | `Alert variant="warning"`                             | needs you (approval, question, reconnect), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed |
-| `progress` | `Spinner size="xs"`, muted     | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`) | running, indexing, building graph, pending, waiting on someone else                                                |
-| `info`     | `Info`, info                   | `info` tag              | `Alert variant="info"` (`role="note"` when static)    | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                    |
-| `success`  | `CircleCheck`, success         | `success` tag           | `Alert variant="success"`                             | done, healthy: only where a list mixes states (run steps, a test result)                                           |
-| `neutral`  | no mark                        | `neutral` tag, no icon  | `Alert variant="info" role="note"`                    | a person's choice, no problem: paused by you, cancelled, skipped, draft                                            |
+- **Signal:** the level's colour and glyph. It sits in one place: the leading icon or tile, or the tag.
+- **Word:** the state's name, one to three words (Paused, Indexing failed).
+- **Reason:** the sentence: why, since when, what to do. Next to a signal it is plain muted text
+  (`text-muted-foreground text-xs`): no colour, no glyph of its own, no `role`.
 
-- **Rows** (a table row, a tree or navigator item, a step row):
-  `<StatusMark level label hint? />`, a 16px icon right after the name
-  (`shrink-0`, so a cut-off name never hides it) in a focusable Tooltip
-  trigger. Its accessible name is the tag's word (`label`); the tooltip is
-  `hint`, the word plus the detail (since when, the last error). Inside a
-  list that is one tab stop itself (a cmdk navigator) pass
-  `focusable={false}`. The leading slot stays the kind (file, folder, hand),
-  so kind icons line up and the status reads as a property of the name.
-- **One mark per row, worst first**: danger › warning › in progress › info
-  (`worstStatus`). The tooltip names every state the row is in.
-- **A container** (a folder, a group, a section row) carries its worst
-  child's mark, and its tooltip counts them ("1 file couldn't be fetched").
-- **Opened objects and tiles** (an item bar, a panel header, a reader's
-  meta, a tile's pill row): `<StatusTag level label />`, a Badge with the same
-  icon and the word; the icon in the tag teaches the glyph seen in the rows.
-  On a tile a Badge is a state (see Badge).
-- **A sentence** (why, since when, what to do) is an Alert of the same level
-  in the opened view or page, never coloured text. A tile's status sentence
-  becomes a tag on the tile, and the sentence moves to the page's Alert.
-- **Kinds are not statuses.** Added by hand, Graph, a source's provider: a
-  leading icon or a `MetaItem`, never a pill or a colour.
-- **Nav dots stay.** A dot means "something in here needs you" and points
-  elsewhere: sidebar chats (`ConversationMark`), the Activity row, the
-  Connectors nav, the team switcher. Their colours follow the levels. Unread
-  (primary) and watching (a ring) are not statuses and keep their own marks.
+A site names a level and a word; the parts draw the colour and the glyph. `StatusTag`, `StatusMark` and
+`StatusGlyph` (`ui/status-mark.tsx`), `InlineMessage`, Alert and Avatar's `warning` and `destructive` tiles all
+read `ui/status-level.ts` (`STATUS_LEVELS`, `TONE_ICONS`, `TONE_TEXT`), so a row's icon, its tag and its page
+Alert always match. No site writes `text-warning` or imports `TriangleAlert` for a status.
 
-The file tree is the first user (`components/tree/FetchMarks.tsx`: couldn't
-fetch is `warning`, retrying is `info`). Older status sites (schedule and job
-pills, step rows, source tiles) still mix forms; move one to this convention
-when you change it, not by a sweep.
+#### Which form: three questions
+
+1. **Is there a thing on screen that this is the state of?** No (an action failed, a call returned an error,
+   something is true of the whole surface): it is a message, so an Alert (see Where a message lives). Yes: the
+   thing carries it; go on.
+2. **Is the word already on screen** (the group heading, the column header, the row's own title)? Yes: the icon
+   alone (a tinted tile, a status glyph, a mark). No: a tag. No room for a tag (a tree item, a chip): the icon,
+   with the word in the hint.
+3. **Would the reader do something different after reading the reason** (reconnect, switch model, ask an
+   admin, expect a different answer)? Yes: it is visible, as plain muted text right after the tag or on the line
+   under the name. No (a raw error, an id, since when, a count, or nothing can be done): it goes in the hint.
+
+Never:
+
+- A tag and a coloured sentence for the same fact in one row, tile or card.
+- The level's glyph twice in one row, tile or card.
+- A boxed Alert inside a row or card that already carries a tag.
+- A hint as the only place for a reason that passes question 3.
+- A stack of messages. Several on one surface are one Alert with a list.
+
+On an object's own page or drawer, its status tag and an Alert of the same level both carry the glyph. The tag
+names the state; the Alert explains why or what to do next.
+
+| Form            | Says                              | When                                                                                                                                                      |
+| --------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Nothing         |                                   | the normal state of a list that exists for something else (a tool call that worked, a fetched file, a device online in a tool picker)                     |
+| Icon only       | signal                            | the word is on screen already, or there is no room for a tag (a tree item, a chip)                                                                        |
+| Tag             | signal + word                     | the default for a named thing: a table's Status column, a tile's pill row, after an opened object's title, the line under a row's name                    |
+| Tag + reason    | + a plain sentence                | the reason passes question 3                                                                                                                              |
+| Hint            | detail                            | the reason fails question 3. Opens on hover, focus and tap                                                                                                |
+| Alert           | signal + sentence + fix link      | a message (question 1 is no), and the top of a thing's own opened page or drawer                                                                          |
+| `InlineMessage` | glyph + coloured sentence, no box | a message in a place too small for an Alert: under the button that failed, in a row or a popover. Only where no tag or tinted icon sits on the same thing |
+
+#### Levels
+
+One level gives one colour and one glyph.
+
+| Level      | Icon (glyph, mark, tile)                                                                                         | Tag                     | Sentence                                                               | For                                                                                                                                                                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `danger`   | `CircleAlert`, destructive; a tile is `Avatar variant="destructive"` with `CircleAlert`                          | `destructive` tag       | `Alert variant="destructive"`, or `InlineMessage`                      | failed, timed out, couldn't index, paused itself after failures, blocked from use (a deactivated user, a control that is on but can't run), not evaluated                                                                                                                           |
+| `warning`  | `TriangleAlert`, warning; a tile is `Avatar variant="warning"` and keeps the kind's glyph                        | `warning` tag           | `Alert variant="warning"`, or `InlineMessage`                          | needs you (an approval, a question, reconnect, waiting for sign-in), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed (a skipped run, an expired request, overdue), paused for an account or payer reason, an unknown outcome (`lost`, shown as Interrupted) |
+| `progress` | `Spinner size="xs"`, muted                                                                                       | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`)                  | running, indexing, building graph, pending, waiting on someone else                                                                                                                                                                                                                 |
+| `info`     | `Info`, info                                                                                                     | `info` tag              | `Alert variant="info"` (`role="note"` when static), or `InlineMessage` | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                                                                                                                                                                                     |
+| `success`  | `CircleCheck`, success                                                                                           | `success` tag           | `Alert variant="success"`                                              | done, healthy: only where a list mixes states and success is not the default (run steps, a test result, connections)                                                                                                                                                                |
+| `neutral`  | a grey tag, a muted tile or a muted word; the muted `Circle` ring in a status column. `StatusMark` draws nothing | `neutral` tag, no icon  | `Alert variant="info" role="note"`                                     | a person's choice, no problem: paused by you, cancelled, skipped by choice, draft, disconnected, offline                                                                                                                                                                            |
+
+Level calls:
+
+- **Who acts decides.** Waiting for you is warning; waiting on someone else is progress. "Waiting for sign-in" on
+  a connection waits for you, so it is warning.
+- **A known failure is danger; an unknown outcome is warning.** A background job's `lost` status, shown as
+  Interrupted, may or may not have finished, so it is warning.
+- **Blocked from use is danger:** a deactivated user, a guardrail control that is on but can't run.
+- **The system working is not a status.** Guardrail Block, Redact and Flag, and the audit's Triggered and
+  Dispatched, are kinds: plain coloured Badges with no glyph. Only Not evaluated is a status, and it is danger.
+- **Paused:** by a person is neutral; paused itself after failures is danger ("Paused after 3 failures"); paused
+  for an account or payer reason is warning. A monitor paused by its own budget is warning, and any other pause the
+  monitor made itself is danger.
+- **Skipped:** neutral when chosen (an overlap, paused by you); warning when missed or when the payer can't pay.
+- **An expired request is warning**, in every place it shows: its tag, its Alert and its History row.
+- **Indexing, Building graph, Pending and Running are progress.**
+- **Success is drawn only where a list mixes states** and success is not the default: run steps yes, chat tool
+  calls no.
+
+#### The parts
+
+- **`<StatusTag level label hint? focusable? />`**: the tag. A Badge of the level's variant with the level's glyph
+  and the word; progress is an info tag with a pulsing dot, neutral a grey tag with no glyph. It carries
+  `data-status-level`, which tests select on. With a `hint` it is a Tooltip trigger holding the detail (a raw
+  provider error, a tile's pause sentence): a tab stop with the focus ring that opens on hover, focus and tap.
+  Without a `hint` it is not a trigger and has no tab stop. Inside a picker item or a row that is itself a button,
+  pass `focusable={false}`: the hint then opens on hover only and a tap belongs to the row. That is fine only
+  because such a hint fails question 3 and the opened object says the same; never add a second tap target. The
+  word truncates inside the tag instead of pushing the row; the site may cap it with a `max-w-*` (Now keeps
+  `max-w-56`).
+- **`<StatusMark level label hint? focusable? />`**: the icon form. A 16px glyph in a Tooltip trigger, named by its
+  word (`label`); the tooltip is `hint`, the word plus the detail (since when, the last error). Use it where there
+  is no room for a tag (a tree item, a chip, a navigator item: after the name, `shrink-0`, so a cut-off name never
+  hides it) and in a status column for a step that has a hint. Focusable by default, and its click stays on it, so
+  it never opens the row it sits in. Inside a list that is one tab stop itself (a cmdk navigator) or a row that is
+  a button, pass `focusable={false}`. It draws nothing for neutral. One mark per row: a row in several states shows
+  the worst (`worstStatus`: danger, warning, progress, info), and its hint names the others.
+- **`<StatusGlyph level label />`**: the glyph alone, with no tooltip and no tab stop: a 16px box, `role="img"`,
+  named by `label`. Danger, warning, info and success draw their `TONE_ICONS` glyph in its colour, progress the
+  muted xs `Spinner`, neutral a muted lucide `Circle` ring (a status column can't have a hole).
+- **`<InlineMessage level>`** (`danger`, `warning` or `info`; `ui/inline-message.tsx`): a message in a place too
+  small for an Alert, such as under the button that failed, in a narrow row or in a popover. The level's glyph,
+  then the sentence in the level's colour, `text-xs`, no box, `role="alert"` (each one appears after a click).
+  `className` is for layout only (`basis-full`). Only where no tag and no tinted icon sits on the same thing: it is
+  the one coloured sentence in the app. A field's own error stays `FormField error`; a field error is not a status.
+- **A tile** takes the level through `Avatar variant="warning"` or `"destructive"` (see Avatar).
+- **One map per family of states.** Schedule and run statuses (`agents/schedules/scheduleStatusLevel.ts`),
+  connection states, ingest states (`IngestBadge`) and monitor statuses each have one function from state to level
+  and word, and its component is the only place that turns the state into a tag, so a state can't be grey on one
+  screen and amber on the next. A new site reads its family's map. A state with no family takes its level as a
+  literal at the site.
+
+#### Where it goes: position and tint
+
+- **Colour at the leading edge, the word in text, each said once.** The word can be read without hovering: in a
+  tag, a column, the detail line or the group heading. A hint only adds detail; it holds the only word just where
+  there is no room for a tag (a tree item, a chip).
+- **The leading icon takes the level, by kind of item.** A tile takes the tint: warning keeps the kind's glyph,
+  danger shows `CircleAlert` (`TONE_ICONS.destructive`, never imported at the site), progress the xs `Spinner`. So
+  a warning tile can sit beside a warning tag, but an object whose tile or leading glyph is danger takes no danger
+  tag. An event row (a tool call, a run step, a log line) swaps its icon for the level glyph. A named thing in a list or a
+  picker keeps its own icon, which is how you find it, and takes a tag. A kind icon in a card header stays the
+  kind; the card's tag carries the level.
+- **Where the tag goes.** A table: in its Status column. A tile: in its pill row, which wraps, so the tag never
+  spills out or cuts the name. An opened object (a header, a drawer, a chat card): after the title, and it always
+  names its state, both sides of a pair (Published and Draft; Active and Inactive). A narrow row or a row with no
+  icon: leading the line under the name (`MultiSelectPopoverItem.status` in a picker, `OptionCard.status` on a
+  picker tile). A tag never hides on a phone: where it doesn't fit beside the title, it drops under the meta line.
+- **The opened object says the rest.** A tile or a row says the state as a tag, with its sentence as the tag's
+  hint; the object's own page or drawer puts the same tag in its header and the sentence in an Alert of the same
+  level at the top.
+- **Groups say the count; grouped lists don't repeat it.** A group (a run's header, a turn's Tools header) shows
+  its worst child's glyph (`worstStatus`) and the count in words, muted ("2 failed"); where there is no room (a
+  folder in the file tree) the count is the mark's hint. In a list grouped by state (Needs you, Running, Paused) a
+  row takes its state from the heading; only a row that differs gets a tag.
+- **Tint the whole object only for danger.** A bounded object that is itself broken (an attachment chip, a step
+  card, a guardrail control card) takes Alert's destructive classes, and the text inside is plain. Success,
+  progress, neutral and warning never tint a whole object.
+- **Neutral is drawn:** a grey tag, a muted tile or a muted word. A list may leave out its normal state only when
+  it exists for something else (a tool call that worked, a fetched file, a device that is online in a tool
+  picker). Where the state is why the list exists (connections, devices, schedules, monitors), every state is
+  drawn, the good one included.
+- **Keep what already passes.** A site that meets these rules keeps its form, and a wrong level is fixed in the
+  form the site already has. A site that fails a rule moves to it.
+
+#### Status columns: step timelines and logs
+
+A list where every step has a state (a workflow run's steps, the research plan, the workflow Preview, an
+imported agent's plan) gets an aligned leading status column: a `size-4` slot before the kind icon, holding
+`StatusMark focusable={false}` when the step has a hint (its error, the retry line) and `StatusGlyph` otherwise. A
+neutral step always takes `StatusGlyph`, hint or not, since `StatusMark` draws nothing for neutral: its reason
+("Stopped by you") goes in the step's detail line. A step timeline fills every slot, with the muted ring for neutral
+(not started, stopped, cancelled). The column carries the colour, so any word in the line is muted. Every slot's
+glyph is named by its state word, so the line needs no status word, and a failed step's error is a plain line. Only
+the failed step's card or row is tinted.
+
+Logs are scanned the same way, top to bottom for what went wrong, so a log line gets the same column right after
+its chevron. A log is not a timeline: a normal line leaves its slot empty. The row is a button, so its mark is
+`focusable={false}`, and it is named by the status word in its line.
+
+Chat tool calls are events, not a timeline: a failed call's kind icon becomes the danger glyph and a running one
+the muted xs `Spinner`; a call that worked keeps its kind icon. A tool step keeps its lower-case word ("failed",
+"not run") muted after the label: a call that was not run keeps its kind icon, so the word is its only signal.
+
+#### Not statuses
+
+- **Kinds.** Added by hand, Graph, a source's provider: a leading icon, a `MetaItem` or a Badge (see Badge), never
+  a status glyph. Request, Approval and Question pills are `neutral`: the tile beside them is the signal.
+- **Nav dots stay.** A dot means "something in here needs you" and points elsewhere: sidebar chats
+  (`ConversationMark`), the Activity row, the Connectors nav, the team switcher. Their colours follow the levels.
+  Unread (primary) and watching (a ring) are not statuses and keep their own marks.
+- **Metrics.** Stat tiles (`StatCard valueTone`, the Activity "Failed" tile, Next run) colour a figure; they are
+  not status sites. Calendar events take their look from `activity/calendar/layout.ts`.
+
+The file tree (`components/tree/FetchMarks.tsx`) is the reference for the icon form: couldn't fetch is a
+`warning` mark, retrying an `info` one.
 
 ### Breadcrumb (`ui/breadcrumb.tsx`)
 
@@ -1798,7 +1937,7 @@ show the whole tree. A page never hand-draws a folder.
   `My agents › Customer-facing` (`Knowledge › Carriers`, `Prompts › Intake`;
   `Agents` in a team) on one line (parents truncate, the root stays whole),
   the count line under it as the byline, "Also in this folder" with an
-  `outline xs pill` link per other kind it holds (the same folder on that
+  `outline sm pill` link per other kind it holds (the same folder on that
   page), the page's buttons on the right and the folder's ⋯
   (`ActionMenu size="toolbar"`) last on the row. On a phone the ⋯ stays at the
   end of the crumb line and the buttons take their own row under the count
@@ -1832,8 +1971,9 @@ show the whole tree. A page never hand-draws a folder.
 - **Create and rename**: `FolderNameModal` (`Modal sm`, one labelled field,
   pending submit, closes only once the server saved it; `folder_name_taken`,
   `folder_too_deep` and a failed request stay under the field). New folder is
-  `NewFolderButton`: a text-only `outline field pill` on a page, and at the
-  third level it is disabled with a "Folders go 3 levels deep" tooltip.
+  `NewFolderButton`, an outline button with `FolderPlus`. It keeps its
+  accessible name and tooltip when only the icon fits. At the third level
+  it is disabled and the tooltip explains the depth limit.
 - **Move**: `MoveToFolderModal` (`kind`, `subject` items or a folder) is the
   one Move to folder dialog: `Move "<name>"`, a `CommandInput variant="field"`
   search over every level of the whole tree (a match shows its trail), the
@@ -1970,7 +2110,7 @@ gets its own cap: an inner `scrollbar-overlay max-h-[45svh] overflow-y-auto`
 div inside the frame (the run log's schedule card, the guardrail table's
 frame, a device's audit list), never on the Card. Under it, outside the
 scroller, `LoadMoreStatus` (`divider` under a flush table) says "Loading
-older…", "Nothing older" or offers Retry (an `outline xs` pill; `loadingLabel` / `doneLabel` for a
+older…", "Nothing older" or offers Retry (an `outline sm` pill; `loadingLabel` / `doneLabel` for a
 list that isn't newest-first: "Loading more…"); it keeps one row's height and so
 keeps the scrollbar clear of the rounded corner. A feed shorter than one page
 draws no strip. The end is a page shorter than requested, so no count is
@@ -2063,7 +2203,7 @@ open; pass layout only. Never hand-roll the Button.
   would leave space under a closed toggle. Wrap the trigger and the
   Collapsible in a plain `<div>` and give the body the gap as top padding
   (`pt-3`, `pt-5` in a `gap-5` panel).
-- Framed rows (ToolConfig's actions, Logs' rows) keep their own header: a
+- Framed rows (ToolActions, Logs' rows) keep their own header: a
   real `<button type="button" aria-expanded aria-controls>` holding the
   chevron and the title, with any control (a `PermissionSelect`) as its
   sibling, never inside it, and never a `div role="button"` with hand-written
@@ -2226,54 +2366,59 @@ dark:bg-black/50`).
 
 #### Side panels
 
-Every right-side panel is `ui/side-panel`: a `SidePanel` holding one
-`PanelHeader`, one `PanelBody` and an optional `PanelFooter`. Pick the
-variant with one question: do you need to keep working with what's behind
-it?
+**Bottom for a step, right for a place.** Below `lg` (1024px), use the
+bottom edge for a task the user completes and returns from. A `Modal`,
+`MultiSelectPopover` or `Combobox mobileSheet` opens there. Use a
+`SidePanel` for something the user opens to read, inspect or work on.
+Both panel variants slide in from the right and fill the screen. Both
+bottom sheets and right drawers use the full width in landscape and on
+tablets, with fluid content inside the safe insets. The left edge is for
+navigation. Confirmations keep their centred dialog.
 
-- **`variant="modal"`** (no): a form, one record, editing or a preview (a
-  connection, a team resource, a schedule run, a trace, the workflow details,
-  the source edit drawer, an agent preview). A right `Sheet` over the blurred
-  `overlayScrim`, the full viewport high, focus kept inside.
-- **`variant="docked"`** (yes): what you read or tweak beside a live page
-  (the chat's artifact or an answer's sources, a workflow node's settings, a
-  graph entity). An `<aside>` in the page: no scrim, `border-l` on
-  `bg-background`, the full height of its host. It opens by growing its
-  width from the host's right edge and closes by shrinking back
-  (`duration-300 ease-in-out`, like the sidebar), so the page narrows and
-  widens with it; while it moves the content keeps the compact width, pinned
-  right, and slides with the edge (at rest it fills the panel, so a host
-  narrower than 480px never clips it), and while closing the panel is inert
-  and keeps what it last showed. A page that lays itself out differently
-  beside the panel (the chat's columns) switches back in `onClosed`, once
-  the panel has shrunk out, not when it starts to. Full width fades instead. Never a transform: a panel translated
-  off the edge overflows the host, which jumps sideways when the panel
-  focuses a field. The host is a `relative flex overflow-hidden` row with the page
-  as a `min-w-0 flex-1` sibling. While open it covers the app's floating Share
-  and account menu in the top-right corner (`ActionButtons`, `z-10` under the
-  panel's `z-20`); they come back when it closes. One docked slot per page:
-  opening another thing replaces what is there, never stacks.
-  The chat's slot (`conversation/chatCompanion`) holds an artifact, an
-  answer's artifact list or its sources; where there is no slot (a shared
-  chat, an agent preview) the sources open modal. In the agent preview an
-  artifact (or an answer's list) takes the drawer over instead, with Back to
-  the run (`PreviewArtifactsContext` in `AgentPreviewSheet`): there is no room
-  for a docked panel beside it.
+Every right-side panel is a `SidePanel` from `ui/side-panel` with one
+`PanelHeader`, one `PanelBody` and an optional `PanelFooter`. The right
+sheet takes focus on the panel itself, keeping the first control's tooltip
+closed. Use the X to close or Back for a nested view. A right sheet has no
+resize edge or swipe gesture.
 
-Two widths, by `size`, never a `w-*` or `max-w-*` class (enforced):
-`default` 480px for every panel, and `wide` (600 / 700 / 800px) only for a
-working surface: a trace, an agent preview, the source editor. `size` is
-modal-only (the types refuse it on a docked panel, which is always 480px
-compact). A docked panel can be
-`expandable="<surface>"` (the types refuse it on a modal one): Expand in its header steps compact,
-half of the host (never narrower than compact) and full (covering the host,
-the page keeping its scroll underneath), then back, and the last width is
-remembered per surface (the artifact, a workflow node, a graph entity).
-`atLeast="half"` widens it for a second level that needs room (an AI Agent
-step's prompt view, its crumb back to the step) without changing the width
-it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
-right sheet. Every sheet (a modal panel, a docked one below `lg`) opens on
-the panel itself, without a ring on its first control.
+At `lg` and above, choose the variant by whether the page stays interactive.
+
+- **`variant="modal"`** opens a full-height right sheet over `overlayScrim`
+  and keeps focus inside. Use it for a form, a single record, editing or
+  a preview. The default width is 480px. Reserve `size="wide"` (800px) for
+  a trace, agent preview or source editor. Only modal panels take `size`.
+- **`variant="docked"`** places an `<aside>` beside the live page. A
+  `relative flex overflow-hidden` host contains the `min-w-0 flex-1` page
+  followed by the panel. Keep fixed columns such as the workflow palette
+  outside that host. The panel fills the host's height and uses
+  `bg-background`, `border-l` and `z-20` above the app's floating buttons.
+  Each docked panel needs a stable `surface` key to remember its width.
+
+One docked slot per page holds the current panel. In chat, an artifact, the
+artifact list and sources share `surface="artifact"` and the same saved width.
+In a shared chat or an agent preview, sources open modal. In an agent
+preview, an artifact or its list takes over the drawer with Back to the run
+(`PreviewArtifactsContext` in `AgentPreviewSheet`).
+
+**Docked resizing.** Drag the left edge from 360px up to the host width
+minus 400px for the page. Double-click to reset to 480px. The 1px border
+becomes a 2px accent on hover and drag. The focused separator accepts
+Left and Right in 16px steps (64px with Shift), Home and End for the limits,
+and Enter to expand. The header's Expand button covers the host. Collapse
+restores the last free width. The covered page keeps its scroll and is inert.
+
+- Pull 96px beyond the upper limit to snap to full. Pull back 32px before
+  release to reverse the snap. Under 760px of host space the panel fills the
+  host automatically, with no separator or Expand button. A smaller host
+  clamps the displayed width and preserves the saved preference.
+- A subview can use `atLeast="half"` to raise its minimum temporarily
+  while preserving 400px for the page. The graph and workflow canvases defer
+  measuring or panning until the host's `panelresizeend` event during a drag.
+- Opening and closing take 300ms. The content keeps its width, pinned right,
+  while the panel grows or shrinks. The closing panel keeps its last content
+  and becomes inert. Use `onClosed` to restore the page layout once the
+  panel has shrunk out. A snap takes 200ms. A free drag follows the pointer
+  directly. Reduced motion skips these transitions.
 
 The panel is itself a place: it paints no card of its own, panels in it are
 `subtle` and tiles `filled` (see Card surfaces). The anatomy never changes:
@@ -2284,19 +2429,22 @@ The panel is itself a place: it paints no card of its own, panels in it are
   typography: `font-mono text-xs` for a path). `leading` takes a node tile or
   a connector icon; `actions` (a badge, a ⋯ menu), Expand and the X share the
   title row, so nothing is placed absolutely and no `pr-12` is needed.
+  Use `metadata` for labels such as the citation number and relevance.
+  They move together below the title and controls in a narrow panel.
   `onBack` adds a Back arrow for a second level inside the panel (a graph
   entity's chunk); `children` sit under the title row, still fixed (a team
   resource's Open and Manage sharing).
 - **`PanelBody`**: the one scroller (`scrollbar-overlay`), its sections
   `gap-6` apart at `px-6 py-6`; `scroll={false}` when the content owns its
   scroller (an artifact's iframe or code view).
-- **`PanelFooter`**: a `Separator`, then the actions at the right, `gap-3
-px-6 py-4` (Cancel `ghost lg pill`, Save `default lg pill`).
+- **`PanelFooter`** keeps actions right-aligned under a `Separator`, with
+  `gap-3 px-6 py-4` (Cancel `ghost lg pill`, Save `default lg pill`). Actions
+  wrap onto another line when their labels need more room.
 
 The row whose panel is open is `selected` (ListRow or TableRow). An agent is
 previewed in one shared panel, `agents/components/AgentPreviewSheet`, for
 workflow and classic agents alike: `size="wide"`, the agent's name as the
-one-line description, an `info` Running badge in `actions` while it answers,
+one-line description, a progress Running tag in `actions` while it answers,
 then the preview, which owns its scroller. The workflow preview's Execution
 details row is the answer's step-row recipe (see PATTERNS.md › Chat answer column), each
 step a `subtle sm` panel with its output in a `filled sm` well; a run's
@@ -2304,20 +2452,32 @@ artifacts are the answer's artifact cards, as in chat. Never
 hand-build a right panel (an `<aside border-l>` column or a `SheetContent
 side="right"`); compose SidePanel.
 
-Every phone bottom sheet has one shape: `bg-card`, 18px top corners (`rounded-t-2xl`), no top
-border, `shadow-lg` (both `SheetContent side="bottom"` and Modal's phone
-sheet), `max-h-sheet` (the visible viewport less the top safe-area inset and a
-3rem strip, so the scrim above it can always be tapped to close), and bottom
-padding that clears the iPhone home indicator. Never cap a sheet with `vh` (see
-Viewport heights): a `90vh` sheet slides under Safari's URL bar and covers its
-scrim. `SheetContent side="bottom"` gives the
-shape with `pb-safe-0` (the bare inset) and draws no X (the scrim dismisses
-it); pass `handle` for the grab bar, which is only a cue and doesn't drag.
-Modal's phone sheet shares the shape and the `SheetHandle` (and has no X
-either), with `pb-safe` (the inset, at least 1rem)
-under its footer. `pb-safe`, `pb-safe-0`
-and `max-h-sheet` are the `index.css` utilities for the safe-area insets; never
-spell `env()` in a class.
+#### Bottom sheets
+
+`SheetContent side="bottom" handle` and the mobile branch of `Modal` share
+`useBottomSheet`, `SheetHandle`, `bg-card`, 18px top corners
+(`rounded-t-2xl`), `shadow-lg` and no top border or X. `max-h-sheet`
+leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
+a picker with its own spacing and `pb-safe` for a modal with a footer. Keep
+the safe-area calculations in `index.css`.
+
+- Short content fits. Tall content opens at 66% of the visible height and
+  expands to its content height up to the cap. If the stops are less than
+  96px apart, use only the higher one. Filtering a picker keeps its height.
+- Set `longForm` on a Modal to open at the cap from the start. This applies
+  to MCP servers, custom models, schedules, uploads, access token creation
+  and the mapping step of agent import.
+- Drag the header or handle. When two stops exist the 44px handle is a
+  button that toggles them. The list scrolls normally. A downward pull
+  starting at its top moves the sheet. A flick moves one stop. A slow
+  release settles at the nearer stop or dismisses past 40% of the lowest
+  stop. A scrim tap or Escape also closes the sheet. `isPerformingTask`
+  blocks the scrim and resists a downward drag.
+- Focusing a text field expands the sheet. While the on-screen keyboard is
+  visible, the bottom edge follows the visual viewport and the footer
+  scrolls with the fields. Otherwise it stays pinned at the visible bottom.
+- Entry, exit and settling take 360ms with
+  `cubic-bezier(0.32, 0.72, 0, 1)`. Reduced motion skips the slide.
 
 Closing a bottom sheet resets iOS Safari's bottom bar. Safari 26 takes the bar's
 colour from a fixed element that appears on the bottom edge, so an open sheet
@@ -2587,7 +2747,7 @@ shows.
   carries `outline-none`: Safari draws its own blue `outline: auto` there and
   ignores our `outline-color`. Any new focusable container needs the same.
 - **Close buttons**: every Modal and DialogContent uses its built-in close
-  (a phone sheet has none; the scrim closes it), a `ghost-muted`
+  (a phone sheet closes by a downward drag or scrim tap), a `ghost-muted`
   `size="icon-sm"` IconButton (a 32 pill with a "Close" tooltip, like the
   Back beside it) at `top-2 right-2`, labelled `t('close')`; a side panel's
   is the same IconButton in `PanelHeader`'s title row, labelled
@@ -2644,12 +2804,12 @@ list stays reviewable.
 
 | Where                                                 | Rule                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (`ghost icon-xs`) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
+| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (a 32px ghost IconButton) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
 | `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `markdownCode`, which every markdown fence goes through.                                                                                                                                                                                                                                     |
-| `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The Preview minimap's node rows are status tiles: the fill, border and ring follow the step (success, primary running + pulse, destructive, muted pending; a ring on the active row) and stay pinned on hover, pending and running rows stay unfaded while disabled, and clickable rows dim to 80% on hover. No Button variant is status-tinted. The rule reports each string inside `cn(...)`, so it's a `/* eslint-disable */` … `/* eslint-enable */` pair around the `className` attribute. |
+| `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The selected row has a ring. Only a failed step has a danger tint. Keep disabled nodes legible and use a named status glyph before the kind icon. |
 | `agents/schedules/ScheduleFormModal.tsx`              | `shadcn/no-restyle`                      | The schedule's name is the dialog's editable title: a `bare` Input with title type (`text-xl font-semibold`), so the dialog passes `hideTitle` (see Modal › Steps). One disable.                                                                                                                                                                                                                                                                                                                |
 | `components/MermaidRenderer.tsx`                      | `shadcn/no-restyle`                      | The zoom − / + buttons sit on the diagram's `bg-black/70` overlay, where ghost's accent hover paints a light square with dark text; they hover to `white/20` with white text instead, in both themes. Two disables.                                                                                                                                                                                                                                                                             |
 | `Navigation.tsx`, `conversation/ConversationTile.tsx` | `shadcn/no-restyle`                      | A sidebar row whose link has sibling buttons (an agent's pin, a conversation's menu and rename Save / Cancel) keeps its fill while the pointer is on a sibling or the menu is open (`group-hover:bg-sidebar-accent`, `bg-sidebar-accent`), and `pr-10` keeps the label clear of the buttons. ConversationTile's `cn(...)` needs a `/* eslint-disable */` … `/* eslint-enable */` pair.                                                                                                          |
@@ -2740,3 +2900,28 @@ messages) are tested against the real config in
 a selector there, with a test and a line here. Add a variant or token only when a treatment
 is used in more than one place and none of the existing ones fits; a single
 special case gets a disable comment with a reason.
+
+The button and status checks apply together across application code.
+The components in `components/ui/`, design gallery and tests keep their own
+boundaries in `eslint.config.js`. Application examples and lint regression
+tests cover the shared contracts.
+
+- **L1–L3** keep shape and size on the placement. Set `place` on buttons and icon
+  buttons. Only links take an explicit `inline` or `text` size.
+- **L4–L5** restrict variants to public application looks and match link
+  sizes to links.
+- **L6** checks actions on alerts and destructive cards. Use the action
+  provided by the alert or a link in the surface colour. Frame a destructive
+  action on a tinted destructive card.
+- **L7** routes verb-only icons through `ACTIONS`. Calendar sync kinds, a connector
+  capability and Wiki edit history use their own narrowly scoped imports.
+  Keep an action on those screens in the dictionary too.
+
+- **S1, a coloured sentence:** a `<p>`, `<span>` or `<div>` with `text-warning`, `text-destructive`,
+  `text-success` or `text-info` anywhere in its `className` (`cn()` and templates too). A message is an Alert,
+  or `InlineMessage` where there is no room; a state is a `StatusTag`, `StatusMark` or `StatusGlyph`; a reason
+  beside it is `text-muted-foreground`. Icons and class maps are not checked: stat tiles, trend arrows and
+  thumbs are not statuses.
+- **S2, a coloured Badge as a state:** a `<Badge>` whose `variant` holds a literal `success`, `warning`,
+  `destructive` or `info` (a ternary's branch too). A state is `<StatusTag level>`; a kind takes its variant
+  from its own table (`getMethodBadgeVariant`, `actionTone`).

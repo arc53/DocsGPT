@@ -1,4 +1,4 @@
-import { TriangleAlert, CircleCheck } from 'lucide-react';
+import { StatusGlyph } from '@/components/ui/status-mark';
 import { useMemo, useRef, useState } from 'react';
 import { type FileRejection } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
@@ -297,13 +297,16 @@ export default function ImportAgentModal({
         key={`folder:${ref ?? index}`}
         className="flex items-center gap-2 text-sm"
       >
-        <CircleCheck className="text-success size-4" aria-hidden="true" />
+        <StatusGlyph level="success" label={t('modals.importAgent.matched')} />
         {t('modals.importAgent.folderMatched', { name, ...noEscape })}
       </p>
     ) : (
       <div key={`folder:${ref ?? index}`} className="flex flex-col gap-1">
         <p className="flex items-center gap-2 text-sm">
-          <TriangleAlert className="text-warning size-4" aria-hidden="true" />
+          <StatusGlyph
+            level="warning"
+            label={t('modals.importAgent.missing')}
+          />
           {t('modals.importAgent.folderMissing', { name, ...noEscape })}
         </p>
         {ref && folderOptions.length > 0 && (
@@ -439,14 +442,13 @@ export default function ImportAgentModal({
     if (warnings) {
       return (
         <Button
+          place="footer"
           type="button"
           onClick={() => {
             const path = goToEditPath;
             handleClose();
             if (path) navigate(path);
           }}
-          size="lg"
-          shape="pill"
         >
           {t('modals.importAgent.continueToAgent')}
         </Button>
@@ -474,6 +476,7 @@ export default function ImportAgentModal({
 
   return (
     <Modal
+      longForm={Boolean(plan && !warnings)}
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => !o && handleClose()}
       title={t('modals.importAgent.title')}
@@ -535,9 +538,9 @@ export default function ImportAgentModal({
                 </Alert>
               ) : (
                 <p className="flex items-center gap-2 text-sm">
-                  <CircleCheck
-                    className="text-success size-4"
-                    aria-hidden="true"
+                  <StatusGlyph
+                    level="success"
+                    label={t('modals.importAgent.matched')}
                   />
                   {plan.workflow.action === 'update'
                     ? t('modals.importAgent.workflowUpdate', {
@@ -571,9 +574,9 @@ export default function ImportAgentModal({
                     renderFolderEntry(s, index)
                   ) : s.status === 'matched' ? (
                     <p key={s.name} className="flex items-center gap-2 text-sm">
-                      <CircleCheck
-                        className="text-success size-4"
-                        aria-hidden="true"
+                      <StatusGlyph
+                        level="success"
+                        label={t('modals.importAgent.matched')}
                       />
                       {t('modals.importAgent.sourceMatched', {
                         name: s.name,
@@ -583,9 +586,9 @@ export default function ImportAgentModal({
                   ) : (
                     <div key={s.name} className="flex flex-col gap-1">
                       <p className="flex items-center gap-2 text-sm">
-                        <TriangleAlert
-                          className="text-warning size-4"
-                          aria-hidden="true"
+                        <StatusGlyph
+                          level="warning"
+                          label={t('modals.importAgent.missing')}
                         />
                         {t('modals.importAgent.sourceMissing', {
                           name: s.name,
@@ -642,9 +645,9 @@ export default function ImportAgentModal({
                   <div key={tool.key} className="flex flex-col gap-1">
                     {tool.status === 'builtin' && (
                       <p className="flex items-center gap-2 text-sm">
-                        <CircleCheck
-                          className="text-success size-4"
-                          aria-hidden="true"
+                        <StatusGlyph
+                          level="success"
+                          label={t('modals.importAgent.matched')}
                         />
                         {t('modals.importAgent.toolBuiltin', {
                           type: tool.type,
@@ -654,9 +657,9 @@ export default function ImportAgentModal({
                     )}
                     {tool.status === 'reuse' && (
                       <p className="flex items-center gap-2 text-sm">
-                        <CircleCheck
-                          className="text-success size-4"
-                          aria-hidden="true"
+                        <StatusGlyph
+                          level="success"
+                          label={t('modals.importAgent.matched')}
                         />
                         {t('modals.importAgent.toolReuse', {
                           name: tool.name || tool.type,

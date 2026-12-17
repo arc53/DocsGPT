@@ -1,3 +1,4 @@
+import { StatusGlyph, StatusTag } from '@/components/ui/status-mark';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -73,19 +74,11 @@ export function parseItemRef(ref?: string | null): ItemRef | null {
   return attachment ? { kind: 'attachment', id: attachment[1] } : null;
 }
 
-/**
- * Colour by meaning, matching the status tokens used across the app: a block
- * is a refusal, a flag needs review, a redaction is informational.
- */
-function actionTone(
-  action: string,
-  outcome: string,
-): 'neutral' | 'destructive' | 'warning' | 'info' {
-  if (outcome === 'not_evaluated') return 'neutral';
-  if (action === 'block') return 'destructive';
-  if (action === 'redact') return 'info';
-  return 'warning';
-}
+const ACTION_TONE = {
+  block: 'destructive',
+  redact: 'info',
+  flag: 'warning',
+} as const;
 
 type Props = { agentId?: string };
 
@@ -212,28 +205,38 @@ export default function GuardrailEvents({ agentId }: Props) {
           value={totals?.blocked ?? 0}
           loading={loading}
           data-testid="guardrail-stat-blocked"
-          valueTone="destructive"
+          valueTone={ACTION_TONE.block}
         />
         <StatCard
           label={t('agents.guardrailEvents.redacted')}
           value={totals?.redacted ?? 0}
           loading={loading}
           data-testid="guardrail-stat-redacted"
-          valueTone="info"
+          valueTone={ACTION_TONE.redact}
         />
         <StatCard
           label={t('agents.guardrailEvents.flagged')}
           value={totals?.flagged ?? 0}
           loading={loading}
           data-testid="guardrail-stat-flagged"
-          valueTone="warning"
+          valueTone={ACTION_TONE.flag}
         />
         <StatCard
-          label={t('agents.guardrailEvents.notEvaluated')}
+          label={
+            <span className="inline-flex items-center gap-1">
+              {!!totals?.not_evaluated && (
+                <StatusGlyph
+                  level="danger"
+                  label={t('agents.guardrailEvents.notEvaluated')}
+                />
+              )}
+              {t('agents.guardrailEvents.notEvaluated')}
+            </span>
+          }
           value={totals?.not_evaluated ?? 0}
           loading={loading}
           data-testid="guardrail-stat-not-evaluated"
-          valueTone="muted"
+          valueTone={totals?.not_evaluated ? 'destructive' : 'muted'}
           hint={t('agents.guardrailEvents.notEvaluatedHint')}
         />
       </div>
@@ -362,11 +365,16 @@ export default function GuardrailEvents({ agentId }: Props) {
                       {t(STAGE_KEYS[event.stage] ?? event.stage)}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={actionTone(event.action, event.outcome)}>
-                        {event.outcome === 'not_evaluated'
-                          ? t('agents.guardrailEvents.notEvaluated')
-                          : t(ACTION_KEYS[event.action] ?? event.action)}
-                      </Badge>
+                      {event.outcome === 'not_evaluated' ? (
+                        <StatusTag
+                          level="danger"
+                          label={t('agents.guardrailEvents.notEvaluated')}
+                        />
+                      ) : (
+                        <Badge variant={ACTION_TONE[event.action]}>
+                          {t(ACTION_KEYS[event.action] ?? event.action)}
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-muted-foreground tabular-nums">
                       {typeof event.score === 'number'

@@ -829,7 +829,7 @@ class ConversationLabelsRepository:
     # ---- the weekly digest --------------------------------------------------------------------------------------
 
     def digest_agents(self) -> List[dict]:
-        """Agents whose owner asked for the weekly docs-gap digest and whose analytics is on.
+        """Agents whose weekly Insights summary is on (unless saved off) and whose analytics is on.
 
         Returns:
             ``id``, ``user_id`` (the owner) and ``name``.
@@ -838,7 +838,7 @@ class ConversationLabelsRepository:
             text(
                 """
                 SELECT CAST(a.id AS text) AS id, a.user_id, a.name FROM agents a
-                WHERE a.config->'analytics'->>'digest' = 'true'
+                WHERE COALESCE(a.config->'analytics'->>'digest', 'true') <> 'false'
                   AND COALESCE(a.config->'analytics'->>'enabled', 'true') <> 'false'
                 ORDER BY a.created_at
                 """
@@ -889,6 +889,68 @@ class ConversationLabelsRepository:
         ).fetchall()
         return {"expected": float(total.expected), "turns": int(total.turns),
                 "topics": {row.topic: float(row.expected) for row in topics}}
+
+    def topic_weeks(self, agent_id: str, schema_hash: str, now: datetime.datetime, weeks: int) -> Dict[str, Any]:
+        """One agent's expected questions per effective topic per week, week 0 being the 7 days up to ``now``.
+
+        A topic was offered in a week when one of that week's ``topic_effective`` rows has it among its options
+        (every option is a key of ``probabilities``, at 0 too), so a renamed or removed topic has no weeks it was
+        not in the list.
+
+        Returns:
+            ``{"topics": {name: [week 0, week 1, ...]}, "offered": {name: [bool per week]}, "first": {name:
+            datetime}, "current": set of names}``: each list ``weeks + 1`` long; ``first`` is when each topic was
+            first offered (over every row, not only these weeks), so a trend knows how much history it has;
+            ``current`` is the options of the agent's latest row up to ``now`` (empty without one).
+        """
+        week = 7 * 24 * 3600
+        params = {"agent_id": agent_id, "schema_hash": schema_hash, "now": now, "week": week,
+                  "span": (weeks + 1) * week}
+        where = ("l.agent_id = CAST(:agent_id AS uuid) AND l.label = 'topic_effective' "
+                 "AND l.schema_hash = :schema_hash AND l.occurred_at <= :now")
+        result = self._conn.execute(
+            text(
+                f"""
+                SELECT t.key AS topic, FLOOR(EXTRACT(EPOCH FROM (:now - l.occurred_at)) / :week)::int AS week,
+                       SUM(t.value::float8) AS expected
+                FROM conversation_labels l
+                CROSS JOIN LATERAL jsonb_each_text(l.probabilities) AS t(key, value)
+                WHERE {where} AND l.occurred_at > :now - make_interval(secs => :span)
+                GROUP BY 1, 2
+                """
+            ),
+            params,
+        )
+        size = weeks + 1
+        topics: Dict[str, List[float]] = {}
+        offered: Dict[str, List[bool]] = {}
+        for row in result.fetchall():
+            if 0 <= row.week < size:
+                topics.setdefault(row.topic, [0.0] * size)[row.week] += float(row.expected or 0)
+                offered.setdefault(row.topic, [False] * size)[row.week] = True
+        first = {
+            row.topic: row.first
+            for row in self._conn.execute(
+                text(
+                    f"""
+                    SELECT t.key AS topic, MIN(l.occurred_at) AS first
+                    FROM conversation_labels l
+                    CROSS JOIN LATERAL jsonb_object_keys(l.probabilities) AS t(key)
+                    WHERE {where} AND jsonb_typeof(l.probabilities) = 'object'
+                    GROUP BY 1
+                    """
+                ),
+                params,
+            ).fetchall()
+            if row.topic in topics
+        }
+        latest = self._conn.execute(
+            text(f"SELECT l.probabilities FROM conversation_labels l WHERE {where} "
+                 "ORDER BY l.occurred_at DESC LIMIT 1"),
+            params,
+        ).scalar()
+        current = set(latest) if isinstance(latest, dict) else set()
+        return {"topics": topics, "offered": offered, "first": first, "current": current}
 
     # ---- dashboard reads ----------------------------------------------------------------------------------------
 

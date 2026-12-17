@@ -74,6 +74,13 @@ export interface ConditionNodeConfig {
   instructions?: string;
   /** Below this probability (0 to 1) the top branch is not trusted and Else runs. */
   min_confidence?: number;
+  /**
+   * Take Else when the chosen branch's `fits` is under `fit_threshold`. Only a
+   * model that gives `fits` (arc-decide v0.3) has them; off by default.
+   */
+  else_when_no_fit?: boolean;
+  /** The `fits` (0 to 1) a branch needs with `else_when_no_fit` on; 0.5 when unset. */
+  fit_threshold?: number;
   output_variable?: string;
   retry?: RetryConfig;
 }

@@ -37,6 +37,7 @@ import usageReducer, {
   connectUsage,
   usageListenerMiddleware,
 } from './payer/usageSlice';
+import deviceSavesReducer from './settings/deviceSavesSlice';
 import graphBuildReducer from './settings/graphBuildSlice';
 import teamsReducer from './teams/teamsSlice';
 import uploadReducer from './upload/uploadSlice';
@@ -94,6 +95,7 @@ const store = configureStore({
     actionToast: actionToastReducer,
     schedules: schedulesReducer,
     teams: teamsReducer,
+    deviceSaves: deviceSavesReducer,
     graphBuild: graphBuildReducer,
     connectors: connectorsReducer,
     folders: foldersReducer,

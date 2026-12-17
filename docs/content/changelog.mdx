@@ -11,6 +11,119 @@ The notable changes in each release. Every release on GitHub also carries
 request, and [Upgrading](/upgrading) covers the steps an existing deployment has to take.
 Entries start at 0.17.0; see GitHub for earlier releases.
 
+## 1.3.0
+
+<Callout type="warning">
+  **Upgrade actions.** Read [Upgrading to 1.3.0](/upgrading#upgrading-to-130) before you upgrade:
+
+  - Kubernetes and pip installs stop the API and the worker before migrating: the migrations drop two
+    `sources` columns that a 1.2.0 process reads. See
+    [Kubernetes: stop the API and the worker first](/upgrading#kubernetes-stop-the-api-and-the-worker-first).
+  - The bundled Postgres now runs `arc53/docsgpt-postgres` (Postgres 16 with pgvector, rebuilt weekly). On
+    Kubernetes its first migration rebuilds the database's text indexes once.
+  - Migrations `0069` to `0077` run on start. `0074` enables `pg_trgm` and `0077` enables pgvector; without
+    them the upgrade still succeeds, with slower name search and no discovered topics.
+  - With conversation analytics on, Insights topic discovery turns on where pgvector is available and can
+    send question text to the discovery and task models. Set `ANALYTICS_DISCOVERY_ENABLED=false` first to
+    keep it off.
+  - The PostgreSQL connector requires TLS and lists private hosts in `POSTGRES_TOOL_ALLOWED_HOSTS`.
+  - Connector ingests skip files over 50 MB, media and archives, and build folders; remote OCR counts
+    against usage allowances.
+  - Retrieval guardrails now also screen search-tool results, `POST /api/search` and the MCP server's
+    `search_docs`.
+</Callout>
+
+### Retrieval
+
+- **Documents have an identity.** Every document of a source keeps its title, path, link and parse record,
+  each chunk its place in the document (page, heading, sheet and row, time), and citations point at the
+  document. Existing sources gain this from a background task without embedding again on pgvector, FAISS
+  and Qdrant.
+- **Find a document by its name.** The search tool takes a name filter and a folder prefix, a code such as
+  `KD-4410-B` in a question leads with the documents that carry it, and the model sees each passage's
+  document path. See [Finding a document by its name](/Sources/Per-source-configuration#finding-a-document-by-its-name).
+- **Hybrid ranks by word rarity.** On pgvector the `hybrid` retriever ranks with a keyword index over each
+  chunk's text and its document's title, file name and path, and adds excerpt windows and, for a list
+  question, the list of matching files. See [How hybrid ranks](/Sources/Per-source-configuration#how-hybrid-ranks).
+- The search tool returns the matching excerpt of a passage and gains `list_documents` and `read_document`.
+  A new exposure, `prefetch_and_tool`, prefetches a source and offers the tool over it.
+- Vector stores are sorted into full, standard and basic tiers by what they support. Qdrant joins FAISS in
+  the standard tier, and FAISS applies a similarity threshold to normalised vectors. See
+  [Vector Stores](/Deploying/Vector-Stores).
+- New installs store vectors in pgvector.
+
+### Sources
+
+- Source and document details show each chunk's provenance, a wiki page's revisions and a graph's evidence.
+- Ingest limits act before the work: connector selections are sized from their listing, a connector source
+  over its token limit indexes what fits, and a source that keeps failing pauses itself and retries later.
+- Scheduled syncs are spread over their period instead of all starting at once.
+- OCR can be turned off per source, and remote OCR is priced and billed like a model call. See
+  [How OCR is priced](/Sources/ocr#how-ocr-is-priced).
+- A full sync rebuild keeps the live index until the new one is ready, and retrieval-only setting changes no
+  longer force a rebuild.
+- Parsing: JSON rows are indexed as JSON, Markdown keeps its line breaks, a `#` inside a heading and the text
+  before the first heading, RST files lose a stray "None" label, and UTF-8 JSON with a byte order mark is read.
+
+### Agents and tools
+
+- **Large toolsets.** A tool result too big for context is stored and queried with `query_tool_result`,
+  agents with many tools find them with `search_tools`, and `run_tool_script` lets the model call read-only
+  actions from a short sandboxed script. See [Large toolsets](/Tools/large-toolsets).
+- An oversized JSON tool result is trimmed to valid JSON.
+- Tool-call loops are detected; an agent's searches, tool rounds and turn time can be limited. See
+  [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+- MCP actions follow the server's read-only and destructive hints again.
+- A Composio Connect MCP preset.
+- The chat keeps an unsent message and its attachments when you leave it.
+
+### Workflows
+
+- **Ask a Person** pauses a run until someone answers, with the requests gathered in **Activity → Needs
+  you**, and tool approvals reach runs nobody is watching. See [Ask a Person](/Agents/nodes#ask-a-person-node).
+- **If / Else** gains an **AI** mode that branches on what the input means, routed by the decision model
+  instead of a chat model. See [AI decision](/Agents/nodes#ai-decision).
+- An AI Agent step can run a saved prompt and uses the agent form's layout.
+
+### Insights
+
+- **Discovered topics** group an agent's questions without anyone naming them, marked new, rising or
+  falling, and can be added to the agent's own topics. See
+  [Discovered topics](/Using/analytics-and-logs#discovered-topics).
+- The weekly docs-gap notice is now a weekly Insights summary, sent to everyone who can edit the agent.
+- The decision model defaults to `arc53/arc-decide-0.4b-v0.3`. See [Decision model](/Models/decision-model).
+
+### Web app
+
+- Buttons, menus and status marks are shared across the app, and failed tool calls, requests waiting on
+  you and paused schedules and monitors say so consistently.
+- Drawers become draggable sheets on phones and resizable panels on desktops.
+- Tools and Connectors follow the design system and explain their permissions.
+- DocsGPT installs from the browser on Android.
+
+### Security
+
+- Tool, MCP and custom-model secrets move to the owner-bound v2 envelope as they are saved; old rows still
+  read.
+- Retrieval guardrails screen search-tool hits, the search API and `search_docs`, and a redaction also
+  masks a document's title, author and file name in the sources.
+- Wiki page authors are shown only to the wiki's owners.
+- The PostgreSQL connector reads its connection the same way everywhere and requires TLS.
+
+### Fixes
+
+- On macOS, the beat embedded in `docsgpt worker` and `docsgpt dev` now schedules tasks.
+- The API and the worker booting together on an empty database no longer race their migrations.
+- A chained Responses turn stays valid after a compression, and a dropped chat stream resumes.
+- Connector sources link to their files in the widget and search, and saved turns keep their sources.
+- `GET /api/task_status` no longer reports a finished task without its result.
+- Gemini reports its own token usage, Anthropic's context-window stop maps to `length`, and a stream chunk
+  that carries text keeps its finish reason.
+- An API tool treats redirects and transport failures as errors.
+- Uploads and remote ingests are held to the owner's token limit.
+- Split multibyte characters in chat streams decode correctly.
+- The ElevenLabs default voice moves off the retiring Brian voice.
+
 ## 1.2.0
 
 <Callout type="warning">

@@ -54,6 +54,7 @@ import WaitingToast from './notifications/WaitingToast';
 import TeamNotificationToast from './notifications/TeamNotificationToast';
 import ActionToast from './notifications/ActionToast';
 import ConnectionHealthToast from './notifications/ConnectionHealthToast';
+import DeviceSaveToast from './notifications/DeviceSaveToast';
 import BackgroundNotifications from './backgroundJobs/BackgroundNotifications';
 
 function AuthWrapper({ children }: { children: React.ReactNode }) {
@@ -87,9 +88,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           {message}
         </p>
         <Button
+          place="row"
           type="button"
           onClick={retryOidcLogin}
-          shape="pill"
           data-testid="oidc-signin"
         >
           {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}
@@ -156,6 +157,7 @@ function MainLayout() {
             <ConnectionHealthToast />
             <WaitingToast />
             <UploadToast />
+            <DeviceSaveToast />
             <ActionToast />
           </ToastViewport>
         </div>

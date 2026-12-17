@@ -158,9 +158,9 @@ export default function TraceWaterfall({ trace }: { trace: Trace }) {
               <div className="col-span-5 flex min-w-0 items-center pl-(--trace-indent)">
                 {hasChildren ? (
                   <IconButton
+                    place="row"
                     label={t('settings.logs.trace.toggleChildren')}
                     variant="ghost"
-                    size="icon-sm"
                     aria-expanded={!isCollapsed}
                     onClick={() => toggleCollapsed(span.id)}
                   >

@@ -40,8 +40,9 @@ class TestAdminDecisions:
             "DECISION_INJECTION_ENABLED": False,
             "DECISION_ANALYTICS_ENABLED": False,
             "DECISION_RELEVANCE_ENABLED": False,
-            "DECISION_BACKGROUND_TIMEOUT": 120.0,
+            "DECISION_ANALYTICS_TIMEOUT": 300.0,
             "DECISION_RELEVANCE_TIMEOUT": 2.0,
+            "DECISION_RELEVANCE_CPU_TIMEOUT": 30.0,
         }.items():
             monkeypatch.setattr(settings, name, value)
         with patch("docsgpt.app.handle_auth", return_value={"sub": "admin1"}), patch(
@@ -55,8 +56,8 @@ class TestAdminDecisions:
             "mode": "local",
             "status": "idle",
             "reason": None,
-            "model": "arc53/arc-decide-0.4b-v0.2",
-            "version": "arc53/arc-decide-0.4b-v0.2/p78cfb276f93a/cc3bc72ff6907",
+            "model": "arc53/arc-decide-0.4b-v0.3",
+            "version": "arc53/arc-decide-0.4b-v0.3/p78cfb276f93a/cc7216a906f52",
             "runtime": "onnx-int8",
             "speed": None,
             "features": {
@@ -64,10 +65,10 @@ class TestAdminDecisions:
                     "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 2.0, "reason": "configured",
                 },
                 "analytics_turn": {
-                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 120.0, "reason": "configured",
+                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 300.0, "reason": "configured",
                 },
                 "rag_rerank": {
-                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 2.0, "reason": "configured",
+                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 30.0, "reason": "configured",
                 },
             },
         }

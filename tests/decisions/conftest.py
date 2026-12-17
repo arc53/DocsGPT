@@ -12,7 +12,7 @@ import docsgpt.decisions as decisions
 from docsgpt.core.settings import settings
 from docsgpt.decisions.backends.http import RemoteBackend
 from docsgpt.decisions.backends.onnx import OnnxBackend
-from docsgpt.decisions.models import V02
+from docsgpt.decisions.models import V03
 from docsgpt.decisions.vendor.arc_decide import Decider as Release
 
 from .fakes import FakeEngine, fake_torch, stand_in
@@ -30,6 +30,11 @@ def release():
 
 
 @pytest.fixture
+def serving_v03():
+    return load_fixture("arcd_serving-0.4b-v0.3.json")
+
+
+@pytest.fixture
 def serving_v02():
     return load_fixture("arcd_serving-0.4b-v0.2.json")
 
@@ -42,6 +47,11 @@ def serving_v01():
 @pytest.fixture
 def questions_json():
     return load_fixture("questions.json")
+
+
+@pytest.fixture
+def questions_v03():
+    return load_fixture("questions-0.4b-v0.3.json")
 
 
 #: The real ``OnnxBackend._schedule_tick``, for the one test that checks it.
@@ -120,9 +130,9 @@ def local(monkeypatch):
     monkeypatch.setattr(settings, "DECISION_MODE", None)
     monkeypatch.setattr(settings, "DECISION_MODEL", None)
     monkeypatch.setattr("docsgpt.celery_init.in_worker", lambda: False)
-    engine = FakeEngine(load_fixture("arcd_serving-0.4b-v0.2.json"))
+    engine = FakeEngine(load_fixture("arcd_serving-0.4b-v0.3.json"))
     client = decisions.get_decider()
-    client._backend = OnnxBackend(V02, open_engine=lambda backend: engine)
+    client._backend = OnnxBackend(V03, open_engine=lambda backend: engine)
     client._backend.warm()
     end = time.monotonic() + 5
     while client._backend.status == "loading" and time.monotonic() < end:

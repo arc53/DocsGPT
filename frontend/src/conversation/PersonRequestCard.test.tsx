@@ -199,7 +199,7 @@ const type = async (
   });
 
 describe('the request card: the person chatting is asked', () => {
-  it('shows the message, one button per answer (the first primary) and who else is asked', async () => {
+  it('shows the message, one button per answer (all outlined) and who else is asked', async () => {
     service.get.mockResolvedValue(OPEN);
     await render();
     expect(service.get).toHaveBeenCalledWith('r1', tokenFor('dana'));
@@ -210,9 +210,9 @@ describe('the request card: the person chatting is asked', () => {
     expect(text()).toContain('Also asked: lena@meridian.test · answer by');
     const approve = button('Approve');
     const reject = button('Reject');
-    expect(approve.dataset.variant).toBe('default');
+    expect(approve.dataset.variant).toBe('outline');
     expect(reject.dataset.variant).toBe('outline');
-    expect(approve.dataset.size).toBe('xs');
+    expect(approve.dataset.size).toBe('sm');
     // Details holds the fields; closed at first.
     expect(card()!.querySelector('input')).toBeNull();
     expect(button('Details').getAttribute('aria-expanded')).toBe('false');
@@ -230,23 +230,18 @@ describe('the request card: the person chatting is asked', () => {
     );
   });
 
-  it('shows the state as a Badge from sm up and as a dot with its words for screen readers on a phone', async () => {
+  it('shows the state as a Badge from sm up and as a named warning mark on a phone', async () => {
     service.get.mockResolvedValue(OPEN);
     await render();
     const badge = card()!.querySelector('[data-slot="badge"]')!;
     expect(badge.textContent).toBe('Needs your answer');
     expect(badge.className).toMatch(/(^| )hidden( |$)/);
     expect(badge.className).toContain('sm:inline-flex');
-    const dot = card()!.querySelector(
-      '[data-testid="person-request-state-dot"]',
+    const mark = card()!.querySelector(
+      '[data-slot=status-mark][data-level=warning]',
     )!;
-    expect(dot.className).toContain('sm:hidden');
-    expect(dot.querySelector('[aria-hidden]')!.className).toContain(
-      'bg-warning',
-    );
-    expect(dot.querySelector('.sr-only')!.textContent).toBe(
-      'Needs your answer',
-    );
+    expect(mark.className).toContain('sm:hidden');
+    expect(mark.getAttribute('aria-label')).toBe('Needs your answer');
   });
 
   it('the record takes focus and says what happened once answered here', async () => {
@@ -702,7 +697,7 @@ describe('the run’s steps end at the request', () => {
     const steps = container.querySelector('[data-slot="collapsible"]')!;
     expect(steps.textContent).toContain('Approve refund over €500');
     expect(steps.textContent).toContain('Needs your answer · answer by');
-    expect(steps.querySelector('svg.lucide-hourglass')).not.toBeNull();
+    expect(steps.querySelector('[data-level=warning]')).not.toBeNull();
     expect(steps.querySelector('svg.lucide-circle-x')).toBeNull();
     expect(text()).not.toContain('failed');
   });
@@ -720,7 +715,7 @@ describe('the run’s steps end at the request', () => {
     });
     await open();
     const steps = container.querySelector('[data-slot="collapsible"]')!;
-    expect(steps.querySelector('svg.lucide-hourglass')).toBeNull();
+    expect(steps.querySelector('[data-level=warning]')).toBeNull();
     expect(steps.querySelectorAll('svg.lucide-circle-check')).toHaveLength(2);
     expect(steps.textContent).toContain(
       'lena@meridian.test answered “Approve” at',
@@ -751,12 +746,12 @@ describe('the run’s steps end at the request', () => {
     });
     await open();
     let steps = container.querySelector('[data-slot="collapsible"]')!;
-    expect(steps.querySelector('svg.lucide-circle-slash')).not.toBeNull();
+    expect(steps.querySelector('[data-level=neutral]')).not.toBeNull();
     await render({
       workflow,
       personRequest: { ...CARD, status: 'expired', closed_at: NOW },
     });
     steps = container.querySelector('[data-slot="collapsible"]')!;
-    expect(steps.querySelector('svg.lucide-timer-off')).not.toBeNull();
+    expect(steps.querySelector('[data-level=warning]')).not.toBeNull();
   });
 });

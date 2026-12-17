@@ -14,7 +14,7 @@ from docsgpt.decisions.backends import Outcome, http
 from docsgpt.decisions.backends.http import DecideBackend, RemoteProfile
 from docsgpt.decisions.breaker import Breaker
 from docsgpt.decisions.latency import GUARD, SpeedProfile
-from docsgpt.decisions.models import V01, V02, version
+from docsgpt.decisions.models import V01, V02, V03, version
 from docsgpt.decisions.types import Shape
 
 from .fakes import CharTokenizer, FakeClock, FakeDecideServer
@@ -73,6 +73,30 @@ class TestWire:
         assert list(out.answers["route"]["probabilities"]) == ["zeta", "alpha", "mid"]
         assert out.answers["route"]["choice"] == "mid"
 
+    def test_a_choice_keeps_its_fits_and_takes_its_top_probability_as_confidence(self, remote):
+        server = FakeDecideServer()
+        server.script.append(httpx2.Response(200, json={"model": "x", "answers": {"route": {
+            "type": "choice", "choice": "mid", "confidence": 0.25,  # arcd serve's rescaled confidence
+            "probabilities": {"mid": 0.5, "alpha": 0.3, "zeta": 0.2},
+            "fits": {"alpha": 0.4, "zeta": 0.1, "mid": 0.45}}}}))
+        (out,) = run(remote(DecideBackend, server), [Request("s", {"route": CHOICE})])
+        route = out.answers["route"]
+        assert route["confidence"] == 0.5
+        assert list(route["fits"].items()) == [("zeta", 0.1), ("alpha", 0.4), ("mid", 0.45)]
+
+    def test_a_choice_without_fits_has_none(self, remote):
+        (out,) = run(remote(DecideBackend, FakeDecideServer()), [Request("s", {"route": CHOICE})])
+        assert "fits" not in out.answers["route"]
+        assert out.answers["route"]["confidence"] == max(out.answers["route"]["probabilities"].values())
+
+    def test_v03s_options_and_fitted_passages_are_counted_on_this_side(self, remote, char_tokenizer):
+        backend = remote(DecideBackend, FakeDecideServer())
+        backend._load_tokenizer()
+        state = {"query": "where?", "passage": "p " * 3000}
+        prefix, (groups,), truncated = backend.encode(Request(state, {"route": CHOICE}))
+        assert truncated and len(groups) == len(CHOICE["criteria"])
+        assert '"query": "where?"' in tokens.decode(prefix) and "...[truncated]" not in tokens.decode(prefix)
+
     def test_answers_are_rebuilt_in_the_local_shapes(self, remote):
         out, = run(remote(DecideBackend, FakeDecideServer()), [Request("s", {"grade": Q.GRADE})])
         grade = out.answers["grade"]
@@ -86,6 +110,10 @@ class TestWire:
         {"type": "choice", "choice": "other", "probabilities": {"zeta": 0.2, "alpha": 0.3, "mid": 0.5}},
         {"type": "choice", "choice": "mid", "probabilities": {"zeta": 0.9, "alpha": 0.3, "mid": 0.5}},
         {"type": "choice", "choice": "mid", "probabilities": {"zeta": 0.5, "mid": 0.5}},
+        {"type": "choice", "choice": "mid", "probabilities": {"zeta": 0.2, "alpha": 0.3, "mid": 0.5},
+         "fits": {"zeta": 0.2, "mid": 0.5}},
+        {"type": "choice", "choice": "mid", "probabilities": {"zeta": 0.2, "alpha": 0.3, "mid": 0.5},
+         "fits": {"zeta": 0.2, "alpha": 1.3, "mid": 0.5}},
     ])
     def test_an_answer_to_another_question_is_a_backend_error(self, remote, answer):
         server = FakeDecideServer()
@@ -195,7 +223,7 @@ class TestFailures:
         backend = remote(DecideBackend, server)
         assert [run(backend, [Request("s", {"q": NOUL})]) for _ in range(4)] == [["transport"]] * 3 + [["circuit_open"]]
         assert server.paths(models=True) == ["/v1/models"] * 6  # three probes, each retried once
-        assert backend.model_info("api").id == V01.id  # still the assumed model
+        assert backend.model_info("api").id == V03.id  # still the assumed model
 
     def test_an_unexpected_error_fails_its_items_not_the_caller(self, remote):
         server = FakeDecideServer()
@@ -396,7 +424,7 @@ class TestIdentity:
             backend._probe()
             backend._probe()
         info = backend.model_info("api")
-        assert (info.id, info.runtime, info.mode, info.version) == (V01.id, "remote", "api", version(V01))
+        assert (info.id, info.runtime, info.mode, info.version) == (V03.id, "remote", "api", version(V03))
         assert sum("does not report its model" in r.message for r in caplog.records) == 1
 
     def test_docsgpt_server_reports_its_model(self, remote):
@@ -609,7 +637,7 @@ class TestFirstUse:
         assert (before.truncated, before.input_tokens) == (False, 7)  # the server's count until the tokenizer loads
         backend._load_tokenizer()
         (after,) = run(backend, [Request("x" * 3000, {"q": NOUL})])
-        prefix, (suffix,), _ = backend.encode(Request("x" * 3000, {"q": NOUL}))
+        prefix, ((suffix,),), _ = backend.encode(Request("x" * 3000, {"q": NOUL}))
         assert "x" * 2048 + " ...[truncated]" in tokens.decode(prefix) and "x" * 2049 not in tokens.decode(prefix)
         assert after.truncated and after.input_tokens == len(prefix) + len(suffix)
 
@@ -643,12 +671,12 @@ class TestClient:
     def test_status_needs_no_network(self, api):
         status = decisions.status()
         assert status["mode"] == "api" and status["status"] == "idle" and status["runtime"] == "remote"
-        assert status["model"] == V01.id and decisions.get_decider()._backend is None
+        assert status["model"] == V03.id and decisions.get_decider()._backend is None
 
     def test_vllm_identity_without_a_backend(self, api):
         api(DECISION_PROTOCOL="vllm")
         info = decisions.model_info()
-        assert (info.id, info.runtime, info.mode) == (V01.id, "vllm", "api")
+        assert (info.id, info.runtime, info.mode) == (V03.id, "vllm", "api")
 
     def test_api_mode_without_a_url_has_no_decider(self, api):
         api(DECISION_MODE="api", DECISION_BASE_URL=None)
@@ -670,7 +698,7 @@ class TestClient:
         server = FakeDecideServer(DOCSGPT_ENTRY)
         client = decisions.get_decider()
         client._backend = remote(DecideBackend, server)
-        assert decisions.model_info().id == V01.id  # assumed until the first probe, which the call makes
+        assert decisions.model_info().id == V03.id  # assumed until the first probe, which the call makes
         first = decisions.decide("s", {"q": NOUL}, feature="test", budget=Budget.hot(2.0))
         again = decisions.decide("s", {"q": NOUL}, feature="test", budget=Budget.hot(2.0))
         assert first.model.id == V02.id and not first.cached

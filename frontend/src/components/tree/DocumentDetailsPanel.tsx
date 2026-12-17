@@ -169,8 +169,8 @@ export default function DocumentDetailsPanel({
 
   const openLink = url ? (
     <IconButton
+      place="row"
       variant="ghost-muted"
-      size="icon-sm"
       side="bottom"
       label={
         providerName

@@ -44,8 +44,8 @@ describe('useConversationInsights refresh while labelling', () => {
   const statuses: string[] = [];
   let hidden = false;
 
-  function Probe() {
-    seen = useConversationInsights('agent-1', 'last_30_days');
+  function Probe({ agentId = 'agent-1' }: { agentId?: string }) {
+    seen = useConversationInsights(agentId, 'last_30_days');
     statuses.push(seen.status);
     return null;
   }
@@ -115,6 +115,31 @@ describe('useConversationInsights refresh while labelling', () => {
     await mount();
     await tick();
     expect(getConversationInsights).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a promotion callback from a previous agent', async () => {
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(30, 0)))
+      .mockReturnValueOnce(respond(body(42, 0)))
+      .mockReturnValueOnce(respond(body(31, 0)));
+    await mount();
+    const staleRefresh = seen.refresh;
+    await act(async () =>
+      root.render(createElement(Probe, { agentId: 'agent-2' })),
+    );
+    await act(async () => staleRefresh());
+    expect(seen.data?.coverage.labelled_turns).toBe(42);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the figures if a refresh says access has been revoked', async () => {
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(30, 0)))
+      .mockResolvedValueOnce({ ok: false, status: 403 });
+    await mount();
+    await act(async () => seen.refresh());
+    expect(seen.status).toBe('error');
+    expect(seen.data).toBeNull();
   });
 
   it('keeps the figures when a background refresh fails', async () => {

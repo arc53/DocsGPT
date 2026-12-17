@@ -39,6 +39,9 @@ export type RelevanceModel = {
   // the model has been measured.
   predicted_s: number | null;
   timeout_s: number;
+  // The setting holding `timeout_s`: DECISION_RELEVANCE_CPU_TIMEOUT where the
+  // model runs on a CPU, DECISION_RELEVANCE_TIMEOUT elsewhere.
+  timeout_setting?: string;
   candidate_k: number;
   runtime: string | null;
 };
@@ -139,8 +142,10 @@ export function RelevanceModelNotice({ model }: { model: RelevanceModel }) {
           <AlertDescription>
             A call takes longer than its {fmtSeconds(model.timeout_s)} timeout,
             so answers fall back to the retriever&apos;s order. Raise{' '}
-            <code className="font-mono">DECISION_RELEVANCE_TIMEOUT</code>, or
-            run the model on a GPU or a decision server.
+            <code className="font-mono">
+              {model.timeout_setting ?? 'DECISION_RELEVANCE_TIMEOUT'}
+            </code>
+            , or run the model on a GPU or a decision server.
           </AlertDescription>
         </Alert>
       )}
@@ -322,8 +327,7 @@ export default function Defaults() {
         intro="The settings new sources and new agents start with, and the model DocsGPT's own tasks run on."
         action={
           <Button
-            size="field"
-            shape="pill"
+            place="chrome"
             onClick={save}
             loading={saving}
             disabled={

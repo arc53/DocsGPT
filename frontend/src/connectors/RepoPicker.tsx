@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { BookMarked, Check, ExternalLink, Lock } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -149,12 +150,8 @@ export default function RepoPicker({
         }
         action={
           error === 'reconnect' && onReconnect ? (
-            <Button
-              variant="outline"
-              size="sm"
-              shape="pill"
-              onClick={onReconnect}
-            >
+            <Button place="row" variant="outline" onClick={onReconnect}>
+              <ACTIONS.reconnect.icon aria-hidden />
               {t('settings.connectors.status.reconnect')}
             </Button>
           ) : undefined
@@ -189,7 +186,7 @@ export default function RepoPicker({
         <EmptyState
           size="xs"
           illustration="none"
-          title={t('settings.connectors.noMatches')}
+          title={t('settings.connectors.github.noMatches')}
         />
       ) : (
         <Card variant="outline" padding="none" className="overflow-hidden">

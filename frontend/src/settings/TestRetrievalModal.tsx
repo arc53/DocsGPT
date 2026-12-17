@@ -1,3 +1,5 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -228,18 +230,20 @@ export function CandidateComparison({
   const outcome = (c: RetrievalCandidate) => {
     if (c.kept && !c.baseline)
       return (
-        <Badge variant="success">
-          {tr('compareStatus.promoted', { rank: c.rank })}
-        </Badge>
+        <StatusTag
+          level="success"
+          label={tr('compareStatus.promoted', { rank: c.rank })}
+        />
       );
     if (c.kept)
       return (
-        <Badge variant="neutral">
-          {tr('compareStatus.kept', { rank: c.rank })}
-        </Badge>
+        <StatusTag
+          level="neutral"
+          label={tr('compareStatus.kept', { rank: c.rank })}
+        />
       );
     if (c.baseline)
-      return <Badge variant="warning">{tr('compareStatus.dropped')}</Badge>;
+      return <StatusTag level="warning" label={tr('compareStatus.dropped')} />;
     return (
       <span className="text-muted-foreground">
         {tr('compareStatus.notKept')}
@@ -340,7 +344,7 @@ function ChunkPreview({ text }: { text: string }) {
         <Button
           type="button"
           variant="link"
-          size="xs"
+          size="inline"
           onClick={() => setOpen((o) => !o)}
           className="-ml-2 self-start"
         >
@@ -377,9 +381,10 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
             {name}
           </span>
           {chunk.name_match ? (
-            <Badge variant="info">
-              {t('settings.sources.testRetrieval.matchedByName')}
-            </Badge>
+            <StatusTag
+              level="info"
+              label={t('settings.sources.testRetrieval.matchedByName')}
+            />
           ) : null}
         </div>
         <div className="flex shrink-0 flex-row items-center gap-3 pt-0.5">
@@ -664,16 +669,20 @@ export default function TestRetrievalModal({
   const footer =
     canSave && changed ? (
       <ModalActions
-        cancelLabel={tr('reset')}
-        onCancel={reset}
+        cancelLabel={t('actions.cancel')}
+        onCancel={closeModal}
         cancelProps={{ disabled: saving }}
-        submitLabel={tr('saveToSource')}
+        submitLabel={t('actions.save')}
         onSubmit={handleSave}
         pending={saving}
         disabled={!testedShown}
         extra={{
-          kind: 'note',
-          text: testedShown ? tr('unsavedChanges') : tr('runToSave'),
+          kind: 'action',
+          label: tr('reset'),
+          icon: ACTIONS.reset.icon,
+          onClick: reset,
+          destructive: true,
+          disabled: saving,
         }}
       />
     ) : undefined;
@@ -694,7 +703,20 @@ export default function TestRetrievalModal({
       }
       // xl: room for the retrieved passages.
       size="xl"
-      footer={footer}
+      footer={
+        footer ? (
+          <div className="w-full">
+            <p role="status" className="text-muted-foreground mb-2 text-sm">
+              {testedShown ? tr('unsavedChanges') : tr('runToSave')}
+            </p>
+            {/* The status wraps ModalActions, so its buttons need their own
+                flex row and the same phone stack as a direct modal footer. */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+              {footer}
+            </div>
+          </div>
+        ) : undefined
+      }
     >
       <div className="flex flex-col gap-6">
         <div className="flex flex-row items-center gap-2">
@@ -710,13 +732,15 @@ export default function TestRetrievalModal({
             }}
           />
           <Button
+            variant="outline"
+            place="form"
             type="button"
             disabled={!canRun}
             onClick={() => handleRun()}
-            size="field"
             loading={running}
             className="shrink-0"
           >
+            <ACTIONS.run.icon aria-hidden />
             {tr('run')}
           </Button>
         </div>

@@ -145,7 +145,7 @@ export default function RunLog({ scheduleId, onSelect }: RunLogProps) {
                 <TableCell>{formatTimestamp(run.scheduled_for)}</TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
-                    <ScheduleStatusBadge status={run.status} />
+                    <ScheduleStatusBadge status={run.status} context={run} />
                     {runReason(run) && (
                       <span className="text-muted-foreground text-xs">
                         (

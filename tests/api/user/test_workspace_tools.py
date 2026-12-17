@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import uuid
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
-from flask import Flask
-from sqlalchemy import text
+from flask import Flask, Response
+from sqlalchemy import Connection, text
 
 from docsgpt.security.encryption import decrypt_tool_credentials, encrypt_credentials
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
@@ -55,8 +55,22 @@ def _patch_db(conn):
         yield
 
 
-def _call(app, conn, resource_cls, user, *, team=None, method="post", json=None, path="/api/x"):
+def _call(
+    app: Flask,
+    conn: Connection,
+    resource_cls: type,
+    user: str,
+    *,
+    team: str | None = None,
+    method: str = "post",
+    json: dict | None = None,
+    path: str = "/api/x",
+    key: str | None = None,
+) -> Response:
+    """Run a route as a workspace member with an optional idempotency key."""
     headers = {WORKSPACE_HEADER: team} if team else {}
+    if key:
+        headers["Idempotency-Key"] = key
     with _patch_db(conn), app.test_request_context(path, method=method.upper(), json=json, headers=headers):
         from flask import request
 
@@ -195,6 +209,112 @@ def _body(name="read_webpage", config=None, status=True):
 
 
 class TestTeamCreate:
+    def test_builtin_retry_and_list_reconcile_one_filed_tool(self, app: Flask, pg_conn: Connection) -> None:
+        """A lost create response is recoverable even with identically named tools."""
+        from docsgpt.api.user.tools.routes import CreateTool, GetTools, _created_tool
+        from docsgpt.storage.db.repositories.folders import FoldersRepository
+
+        team, principal = _team(pg_conn)
+        folder = str(FoldersRepository(pg_conn).create(principal, "Tools")["id"])
+        _tool(pg_conn, principal, created_by="eddie")
+        body = {**_body(), "folder_id": folder}
+
+        def create(payload: dict) -> Response:
+            """Submit one attempt under the original key."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, json=payload, key="attempt")
+
+        first = create(body)
+        assert first.status_code == 200
+        assert create(body).json == first.json
+        # A concurrent winner may commit after the initial read but before the claim.
+        with patch("docsgpt.api.user.tools.routes._created_tool", wraps=_created_tool, side_effect=[{}, DEFAULT]):
+            assert create(body).json == first.json
+        assert create({**body, "customName": "Another"}).status_code == 409
+        result = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
+        assert result.json["created_tool_id"] == first.json["id"]
+        rows = _rows(result)
+        assert len(rows) == 2
+        assert rows[first.json["id"]]["folder_id"] == folder
+        assert "created_tool_id" not in _list(app, pg_conn, "eddie", team).json
+        with patch("docsgpt.api.user.tools.routes.filter_listing", return_value=[]):
+            filtered = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
+        assert filtered.json["created_tool_id"] is None
+
+    def test_builtin_retry_after_deleting_original_folder(self, app: Flask, pg_conn: Connection) -> None:
+        """A receipt survives folder deletion but never bypasses current workspace permissions."""
+        from docsgpt.api.user.folders.service import delete_folder
+        from docsgpt.api.user.tools.routes import CreateTool
+        from docsgpt.storage.db.repositories.folders import FoldersRepository
+
+        team, principal = _team(pg_conn)
+        folder = FoldersRepository(pg_conn).create(principal, "Tools")
+        body = {**_body(), "folder_id": str(folder["id"])}
+
+        def create(key: str, **changes: str) -> Response:
+            """Submit a built-in tool to the original folder."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, json={**body, **changes}, key=key)
+
+        first = create("attempt")
+        assert first.status_code == 200
+        delete_folder(pg_conn, folder)
+        assert create("attempt").json == first.json
+        assert create("attempt", customName="Changed").status_code == 409
+        assert create("new").status_code == 404
+        assert len(UserToolsRepository(pg_conn).list_for_user(principal)) == 1
+        TeamMembersRepository(pg_conn).set_manual_role(team, "eddie", "team_viewer")
+        assert create("attempt").status_code == 403
+
+    def test_builtin_key_rejects_invalid_tool_name(self, app: Flask, pg_conn: Connection) -> None:
+        """Check the name before looking up its template or receipt."""
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        invalid = {**_body(), "name": ["read_webpage"]}
+        assert _call(app, pg_conn, CreateTool, "eddie", json=invalid, key="attempt").status_code == 400
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_builtin_receipt_survives_encryption_key_rotation(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, legacy: bool
+    ) -> None:
+        """Replay signed receipts after rotation and older receipts while their key is configured."""
+        from docsgpt.api.user.tools.routes import CreateTool, settings
+
+        team, principal = _team(pg_conn)
+
+        def create(**changes: str) -> Response:
+            """Retry the same create with optional changes to its body."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, key="attempt", json={**_body(), **changes})
+
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "" if legacy else "signing-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "old-key")
+        first = create()
+        assert first.status_code == 200
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "signing-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "new-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", "old-key")
+        assert create().json == first.json
+        assert create(customName="Another").status_code == 409
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", None)
+        if legacy:
+            assert create().status_code == 409
+        else:
+            assert create().json == first.json
+        assert len(UserToolsRepository(pg_conn).list_for_user(principal)) == 1
+
+    def test_builtin_key_scoped_to_creator_and_workspace(self, app: Flask, pg_conn: Connection) -> None:
+        """An identical key cannot read another creator's result or bypass a role check."""
+        from docsgpt.api.user.tools.routes import CreateTool, GetTools
+
+        team, _ = _team(pg_conn)
+        ids = set()
+        for user, scope in [("eddie", team), ("adam", team), ("eddie", None)]:
+            before = _call(app, pg_conn, GetTools, user, team=scope, method="get", key="same")
+            assert before.json["created_tool_id"] is None
+            result = _call(app, pg_conn, CreateTool, user, team=scope, json=_body(), key="same")
+            assert result.status_code == 200
+            ids.add(result.json["id"])
+        assert len(ids) == 3
+        assert _call(app, pg_conn, CreateTool, "vera", team=team, json=_body(), key="same").status_code == 403
+
     def test_editor_creates_a_principal_owned_tool_and_is_its_creator(self, app, pg_conn):
         tid, principal = _team(pg_conn)
         resp = _create(app, pg_conn, "eddie", _body(status=True), team=tid)
@@ -311,6 +431,32 @@ class TestOwnerSites:
         assert resp.status_code == 200, resp.json
         row = _row(pg_conn, tool["id"], principal)
         assert api_tool_action_with_secrets(row, "get_users")["headers"]["properties"]["X-Key"]["value"] == "new"
+
+    def test_team_editor_renames_a_masked_header_under_the_team_key(
+        self, app: Flask, pg_conn: Connection,
+    ) -> None:
+        """A team Editor may rename the key without seeing or replacing the value."""
+        from docsgpt.agents.tool_executor import api_tool_action_with_secrets
+        from docsgpt.api.user.tools.routes import UpdateTool, _seal_api_tool_secrets
+
+        team, principal = _team(pg_conn)
+        sealed = _seal_api_tool_secrets(_api_config("team-secret"), {}, principal)
+        tool = _tool(pg_conn, principal, name="api_tool", config=sealed, created_by="adam")
+        tool_id = str(tool["id"])
+        config = _rows(_list(app, pg_conn, "eddie", team=team))[tool_id]["config"]
+        headers = config["actions"]["get_users"]["headers"]["properties"]
+        headers["X-Token"] = {**headers.pop("X-Key"), "renamed_from": "X-Key"}
+        body = {"id": tool_id, "config": config}
+        assert _call(app, pg_conn, UpdateTool, "vera", json=body).status_code == 403
+        assert _call(app, pg_conn, UpdateTool, "eddie", json=body).status_code == 200
+        row = _row(pg_conn, tool_id, principal)
+        action = api_tool_action_with_secrets(row, "get_users")
+        assert action["headers"]["properties"]["X-Token"]["value"] == "team-secret"
+        listing = _list(app, pg_conn, "eddie", team=team)
+        assert "team-secret" not in listing.get_data(as_text=True)
+        updated = _rows(listing)[tool_id]["config"]["actions"]["get_users"]["headers"]["properties"]
+        assert list(updated) == ["X-Token"]
+        assert updated["X-Token"]["value"] == "" and updated["X-Token"]["has_value"]
 
     def test_oauth_server_config_is_refused_even_for_the_teams_admin(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateToolConfig

@@ -48,16 +48,20 @@ def relevance_model() -> dict:
     default ``candidate_k`` chunks on this machine, in the shape the stage
     sends (best-window passages on a CPU runtime, whole chunks elsewhere), or
     ``None`` before the model has been measured. ``timeout_s`` is the deadline
-    past which the call falls back to retriever order.
+    past which the call falls back to retriever order (``features.relevance_timeout``:
+    longer where the model runs on a CPU), and ``timeout_setting`` the setting
+    that holds it.
     """
     info = decisions.model_info()
-    predicted = decisions.predict_s(features.shape_of(features.RAG_RERANK))
+    runtime = info.runtime if info else None  # one observation for the shape, the deadline and its setting
+    predicted = decisions.predict_s(features.shape_of(features.RAG_RERANK, settings, runtime))
     return {
         "enabled": bool(settings.DECISION_RELEVANCE_ENABLED and decisions.available()),
         "predicted_s": None if predicted is None else round(predicted, 3),
-        "timeout_s": float(settings.DECISION_RELEVANCE_TIMEOUT),
+        "timeout_s": features.budget(features.RAG_RERANK, settings, runtime),
+        "timeout_setting": features.relevance_timeout_setting(runtime),
         "candidate_k": DEFAULT_CANDIDATE_K,
-        "runtime": info.runtime if info else None,
+        "runtime": runtime,
     }
 
 
