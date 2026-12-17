@@ -269,3 +269,64 @@ class TestTheStreamRouteSavesEveryChat:
         rows = _rows(use_conn, aid)
         assert len(rows) == 3
         assert all(r["shared_token"] is None for r in rows)
+
+
+class TestPresentingTheLinkRecordsIt:
+    """A caller who came in with the link's token keeps it, as opening the link page records them."""
+
+    def test_a_signed_in_caller_presenting_the_token_is_recorded_and_carries_on_without_it(self, use_conn):
+        from docsgpt.api.user.conversations.agent_links import agent_link_tokens
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+        aid = _published(use_conn, "alice", token="tok-present")
+        cid = _turn("eve", aid, extra={"shared_token": "tok-present"})
+        assert UsersRepository(use_conn).has_shared("eve", aid)
+        # The chat's next turn carries only the agent, as the web app sends it.
+        follow_up = _turn("eve", aid)
+        assert follow_up
+        chat = ConversationsRepository(use_conn).get_any(cid, "eve")
+        assert agent_link_tokens(use_conn, "eve", [chat]) == {cid: "tok-present"}
+
+    def test_a_team_member_presenting_the_token_is_not_recorded(self, use_conn):
+        _, principal = _team(use_conn)
+        aid = _published(use_conn, principal, token="tok-team")
+        _turn("vera", aid, extra={"shared_token": "tok-team"})
+        assert not UsersRepository(use_conn).has_shared("vera", aid)
+
+    def test_the_owner_presenting_the_token_is_not_recorded(self, use_conn):
+        aid = _published(use_conn, "alice", token="tok-own")
+        _turn("alice", aid, extra={"shared_token": "tok-own"})
+        assert not UsersRepository(use_conn).has_shared("alice", aid)
+
+    def test_a_wrong_token_records_nothing_and_is_refused(self, use_conn):
+        aid = _published(use_conn, "alice", token="tok-real")
+        with pytest.raises(Exception, match="Unauthorized"):
+            _turn("eve", aid, extra={"shared_token": "tok-guess"})
+        assert not UsersRepository(use_conn).has_shared("eve", aid)
+
+    def test_a_failed_record_does_not_refuse_the_turn(self, use_conn, monkeypatch):
+        from docsgpt.api.answer.services import stream_processor
+
+        aid = _published(use_conn, "alice", token="tok-present")
+
+        @contextmanager
+        def _broken():
+            raise RuntimeError("database unavailable")
+            yield  # pragma: no cover
+
+        real_session = stream_processor.db_session
+        calls = {"n": 0}
+
+        @contextmanager
+        def _first_write_fails():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with _broken() as conn:
+                    yield conn
+            else:
+                with real_session() as conn:
+                    yield conn
+
+        monkeypatch.setattr(stream_processor, "db_session", _first_write_fails)
+        assert _turn("eve", aid, extra={"shared_token": "tok-present"})
+        assert not UsersRepository(use_conn).has_shared("eve", aid)

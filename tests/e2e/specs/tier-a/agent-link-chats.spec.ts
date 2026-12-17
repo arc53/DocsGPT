@@ -164,15 +164,21 @@ async function conversations(agentId: string): Promise<ConversationRow[]> {
   return rows;
 }
 
-/** The answering call of each turn: one `agent_stream` request per turn. */
+/**
+ * Every answering-call usage row for the agent. The mock model answers a turn
+ * in one call, so each turn writes exactly one row under its own request id:
+ * the count is the number of turns and a duplicate charge shows as an extra row.
+ */
 async function billedTurns(agentId: string): Promise<UsageRow[]> {
   const { rows } = await pg.query<UsageRow>(
-    `SELECT DISTINCT ON (request_id) user_id, team_id::text AS team_id, run_kind, request_id
+    `SELECT user_id, team_id::text AS team_id, run_kind, request_id
        FROM token_usage
       WHERE agent_id = CAST($1 AS uuid) AND source = 'agent_stream'
-      ORDER BY request_id`,
+      ORDER BY id`,
     [agentId],
   );
+  const requests = new Set(rows.map((r) => r.request_id));
+  expect(requests.size, 'each usage row is its own turn').toBe(rows.length);
   return rows;
 }
 
@@ -368,6 +374,30 @@ test.describe('tier-a · chats on an agent with a public link', () => {
       const own = billed.filter((b) => b.user_id === who.sub);
       expect(own).toHaveLength(2);
       for (const row of own) expect(row).toMatchObject({ team_id: null, run_kind: 'chat' });
+    }
+  });
+
+  test('a caller who sends the link token without opening the link page keeps the chat', async () => {
+    const owner = await person('owner');
+    const client = await person('client');
+    const agent = await createAgent(owner, 'Public helper');
+    const token = (await setLink(owner, agent.id, true))!;
+
+    // Two new chats, each authorized by the token alone.
+    const first = await chat(client, { question: 'zebra first', agent_id: agent.id, shared_token: token });
+    const second = await chat(client, { question: 'zebra second', agent_id: agent.id, shared_token: token });
+    // A follow-up as the web app sends it: the agent, no token.
+    await chat(client, { question: 'more', agent_id: agent.id, conversation_id: first.conversationId });
+
+    const rows = await conversations(agent.id);
+    expect(rows).toHaveLength(2);
+    expectSaved(rows, [second.conversationId]);
+    expectSaved(rows, [first.conversationId], 2);
+    expect(await linkSeenBy(client, first.conversationId, 'zebra first')).toEqual([token, token, token]);
+    const billed = await billedTurns(agent.id);
+    expect(billed).toHaveLength(3);
+    for (const row of billed) {
+      expect(row).toMatchObject({ user_id: client.sub, team_id: null, run_kind: 'chat' });
     }
   });
 
@@ -577,7 +607,7 @@ test.describe('tier-a · chats on an agent with a public link', () => {
     }
   });
 
-  test('in the app, a team viewer reopens a chat on a published team agent without seeing its link and carries on', async ({
+  test('in the app, a team viewer reopens a chat on the agent page of a published team agent without seeing its link and carries on', async ({
     browser,
   }) => {
     const admin = await person('admin');
@@ -609,7 +639,8 @@ test.describe('tier-a · chats on an agent with a public link', () => {
       const page = await context.newPage();
       await page.goto('/c/new');
       await conversationLink(page, own.conversationId).click();
-      await expect(page).toHaveURL(new RegExp(`/c/${own.conversationId}$`));
+      // The agent's chat page, with the agent, never its link.
+      await expect(page).toHaveURL(new RegExp(`/agents/${agent.id}/c/${own.conversationId}$`));
       expect(page.url()).not.toContain(token);
 
       const textarea = page.locator('#message-input');
