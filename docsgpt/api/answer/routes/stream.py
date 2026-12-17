@@ -302,7 +302,6 @@ class StreamResource(Resource, BaseAnswerResource):
                         attachment_ids=data.get("attachments", []),
                         agent_id=processor.agent_id,
                         is_shared_usage=processor.is_shared_usage,
-                        shared_token=processor.shared_token,
                         model_id=processor.model_id,
                         model_user_id=processor.model_user_id,
                         request_id=processor.request_id,

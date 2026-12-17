@@ -196,7 +196,6 @@ class AnswerResource(Resource, BaseAnswerResource):
                     visibility=visibility,
                     agent_id=processor.agent_id,
                     is_shared_usage=processor.is_shared_usage,
-                    shared_token=processor.shared_token,
                     model_id=processor.model_id,
                     request_id=processor.request_id,
                     trace=processor.trace,

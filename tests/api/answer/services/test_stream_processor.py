@@ -63,7 +63,6 @@ class TestStreamProcessorInitialization:
         assert processor.agent_config == {}
         assert processor.retriever_config == {}
         assert processor.is_shared_usage is False
-        assert processor.shared_token is None
 
     def test_extracts_conversation_id_from_request(self):
         from docsgpt.api.answer.services.stream_processor import StreamProcessor

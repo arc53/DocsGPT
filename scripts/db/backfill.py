@@ -1872,7 +1872,10 @@ def _backfill_conversations(
                 "agent_id": pg_agent_id,
                 "api_key": doc.get("api_key"),
                 "is_shared_usage": bool(doc.get("is_shared_usage", False)),
-                "shared_token": doc.get("shared_token"),
+                # A legacy chat held a copy of its agent's link token, the same
+                # one on every chat with that agent; the column is unique, and
+                # the conversation API reads the link from the agent instead.
+                "shared_token": None,
                 "shared_with": list(shared_with),
                 "compression_metadata": json.dumps(comp_meta, default=str) if comp_meta else None,
                 "date": _coerce_document_timestamp(doc, "date", "created_at", "updated_at"),
