@@ -1,3 +1,4 @@
+import ScheduleStatusBadge from '../agents/schedules/StatusBadge';
 import {
   CalendarClock,
   Radar,
@@ -14,7 +15,6 @@ import { useNavigate } from 'react-router-dom';
 
 import PageToolbar from '@/components/PageToolbar';
 import SearchInput from '@/components/SearchInput';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadMoreStatus } from '@/components/ui/load-more-status';
@@ -59,7 +59,7 @@ import {
 import { selectActivityRevision } from './activitySlice';
 import { addDays, dayKey, startOfDay } from './calendar/dates';
 import { formatWait } from './format';
-import type { HistoryKind, HistoryRun, HistoryStatus } from './historyTypes';
+import type { HistoryKind, HistoryRun } from './historyTypes';
 
 const PAGE_SIZE = 50;
 /** Typing settles this long before the list reloads. */
@@ -72,22 +72,6 @@ const KIND_ICON: Record<HistoryKind, LucideIcon> = {
   job: SquareTerminal,
   monitor: Radar,
   request: UserCheck,
-};
-
-const STATUS_BADGE: Record<
-  HistoryStatus,
-  'success' | 'destructive' | 'warning' | 'neutral'
-> = {
-  success: 'success',
-  failed: 'destructive',
-  timeout: 'destructive',
-  skipped: 'warning',
-  cancelled: 'neutral',
-  answered: 'neutral',
-  expired: 'neutral',
-  denied: 'neutral',
-  // Paused until someone answers: not over yet.
-  waiting: 'warning',
 };
 
 const KIND_FILTERS = [
@@ -110,27 +94,6 @@ const STATUS_FILTERS = [
   'denied',
 ] as const;
 
-/**
- * A row's status badge. A request's answer is a free label: the request's
- * first answer reads as the positive one (success), any other neutral. A run
- * that ended because its request expired is `expired` (Expired, neutral, and
- * under the Expired filter): nobody answering is not a failure. Likewise a
- * scheduled run that could not finish after a person denied one of its tool
- * calls is `denied` (Denied, neutral, under the Denied filter).
- */
-function statusBadge(run: HistoryRun): {
-  variant: (typeof STATUS_BADGE)[HistoryStatus];
-  label?: string;
-} {
-  if (run.kind === 'request' && run.status === 'answered') {
-    const answer = run.request?.answer;
-    return {
-      variant: isFirstAnswer(answer) ? 'success' : 'neutral',
-      label: answer?.label ?? answer?.id ?? undefined,
-    };
-  }
-  return { variant: STATUS_BADGE[run.status] };
-}
 /** Look-back choices, in days (scheduled runs are kept 90 days by default). */
 const PERIODS = ['7', '30', '90'] as const;
 
@@ -460,7 +423,10 @@ export default function History() {
     }
     const Icon = KIND_ICON[run.kind] ?? Workflow;
     const clickable = canOpen(run);
-    const badge = statusBadge(run);
+    const answer =
+      run.kind === 'request' && run.status === 'answered'
+        ? run.request?.answer
+        : null;
     const below = subline(run);
     const names = [run.agent_name, run.conversation_name]
       .filter(Boolean)
@@ -507,15 +473,18 @@ export default function History() {
           {trigger(run)}
         </TableCell>
         <TableCell>
-          <Badge
-            variant={badge.variant}
-            className="max-w-40"
-            title={badge.label}
-          >
-            <span className="truncate">
-              {badge.label ?? t(`activity.history.status.${run.status}`)}
-            </span>
-          </Badge>
+          <span title={answer?.label ?? answer?.id ?? undefined}>
+            <ScheduleStatusBadge
+              className="max-w-40"
+              status={run.status}
+              context={{
+                ...run,
+                history: true,
+                firstAnswer: isFirstAnswer(answer),
+              }}
+              label={answer?.label ?? answer?.id ?? undefined}
+            />
+          </span>
         </TableCell>
         <TableCell align="right" className="whitespace-nowrap tabular-nums">
           {formatDuration(run.duration_ms, intlLocale(i18n.language)) ||
@@ -674,7 +643,7 @@ export default function History() {
               <Button
                 type="button"
                 variant="link"
-                size="sm"
+                size="inline"
                 onClick={() => void load(runs.length)}
               >
                 {t('activity.history.loadMore')}

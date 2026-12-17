@@ -1,6 +1,10 @@
+import { configureStore } from '@reduxjs/toolkit';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+
+import { ACTIONS } from '../components/ui/actions';
+import type { MenuOption } from '../components/ui/dropdown-menu';
 
 // The store's slices the page reads; each test sets the connections it needs.
 const reduxState = {
@@ -67,40 +71,34 @@ const toolConfigMounts = vi.hoisted(() => ({ count: 0 }));
 vi.mock('./ToolConfig', async () => {
   const { useEffect } = await import('react');
   return {
-    default: (props: { menu?: React.ReactNode }) => {
+    default: (props: { menuOptions: MenuOption[] }) => {
       toolConfigProps(props);
       useEffect(() => {
         toolConfigMounts.count += 1;
       }, []);
-      return <div data-testid="tool-config">{props.menu}</div>;
+      return <div data-testid="tool-config" />;
     },
   };
 });
 vi.mock('./RemoteDeviceConfig', () => ({ default: () => null }));
+type PickerProps = React.ComponentProps<
+  typeof import('../modals/AddToolModal').default
+>;
 const addTool = vi.hoisted(() => ({
-  props: null as null | { onToolsCreated: (ids: string[]) => void },
+  props: null as null | PickerProps,
 }));
 vi.mock('../modals/AddToolModal', () => ({
-  default: (props: { onToolsCreated: (ids: string[]) => void }) => {
+  default: (props: PickerProps) => {
     addTool.props = props;
     return null;
   },
 }));
-const confirm = vi.hoisted(() => ({
-  props: null as null | {
-    modalState: string;
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-    description?: string;
-  },
-}));
+type ConfirmationProps = React.ComponentProps<
+  typeof import('../modals/ConfirmationModal').default
+>;
+const confirm = vi.hoisted(() => ({ props: null as ConfirmationProps | null }));
 vi.mock('../modals/ConfirmationModal', () => ({
-  default: (props: {
-    modalState: string;
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-    description?: string;
-  }) => {
+  default: (props: ConfirmationProps) => {
     confirm.props = props;
     return null;
   },
@@ -119,7 +117,10 @@ vi.mock('../teams/ShareToTeamModal', () => ({
     return null;
   },
 }));
-vi.mock('../api/services/devicesService', () => ({ default: {} }));
+const revokeDevice = vi.fn();
+vi.mock('../api/services/devicesService', () => ({
+  default: { revoke: (...args: unknown[]) => revokeDevice(...args) },
+}));
 
 const reconnect = vi.fn();
 vi.mock('../connectors/SignInAgainNotice', () => ({
@@ -127,12 +128,14 @@ vi.mock('../connectors/SignInAgainNotice', () => ({
 }));
 
 const getUserTools = vi.fn();
+const getAvailableTools = vi.fn();
 const updateToolStatus = vi.fn();
 const deleteTool = vi.fn();
 const mcpStatuses = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('../api/services/userService', () => ({
   default: {
     getUserTools: (...args: unknown[]) => getUserTools(...args),
+    getAvailableTools: (...args: unknown[]) => getAvailableTools(...args),
     getMCPAuthStatus: () =>
       Promise.resolve({
         json: () =>
@@ -143,6 +146,9 @@ vi.mock('../api/services/userService', () => ({
   },
 }));
 
+import * as connectors from '../connectors/connectorsSlice';
+import { toolListInvalidated } from '../modals/useCreateTool';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import Tools from './Tools';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -205,10 +211,10 @@ function Where() {
   return <div data-testid="where">{location.pathname + location.search}</div>;
 }
 
-const renderTools = (root: Root) =>
+const renderTools = (root: Root, state?: { newApiTool: boolean }) =>
   act(async () => {
     root.render(
-      <MemoryRouter initialEntries={['/settings/tools']}>
+      <MemoryRouter initialEntries={[{ pathname: '/settings/tools', state }]}>
         <Routes>
           <Route path="/settings/tools" element={<Tools />} />
           <Route path="/settings/connectors" element={<Where />} />
@@ -222,6 +228,8 @@ describe('Tools', () => {
   let root: Root;
 
   beforeEach(() => {
+    reduxState.connectors.enabled = true;
+    getAvailableTools.mockReset();
     reduxState.connectors.catalog = [];
     reduxState.connectors.connections = [];
     mcpStatuses.value = {};
@@ -245,22 +253,208 @@ describe('Tools', () => {
     await renderTools(root);
   };
 
-  describe('a tool made from Add tool', () => {
-    it('reloads the list and opens a lone new tool', async () => {
-      await render([ownTool]);
-      const fresh = { ...ownTool, id: 'fresh', displayName: 'Fresh' };
-      getUserTools.mockImplementation(() =>
-        jsonResponse({ tools: [ownTool, fresh] }),
-      );
-      const calls = getUserTools.mock.calls.length;
-      await act(async () => addTool.props!.onToolsCreated(['fresh']));
-      expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
-      expect(toolConfigProps).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          tool: expect.objectContaining({ id: 'fresh' }),
-        }),
-      );
+  it('does not request or offer connections when the backend disables them', async () => {
+    reduxState.connectors.enabled = false;
+    const reload = vi.spyOn(connectors, 'reloadConnectors');
+    await render([]);
+    expect(container.textContent).toContain('settings.tools.addTool');
+    expect(container.textContent).not.toContain(
+      'settings.tools.connectService',
+    );
+    expect(reload).not.toHaveBeenCalled();
+    reload.mockRestore();
+  });
+
+  it('cancels a loading OpenAPI launch and ignores its late template', async () => {
+    getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+    let finish!: (body: unknown) => void;
+    getAvailableTools.mockResolvedValueOnce({
+      ok: true,
+      json: () => new Promise((resolve) => (finish = resolve)),
     });
+    await renderTools(root, { newApiTool: true });
+    const cancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.tools.cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(getAvailableTools.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => finish({ data: [template] }));
+    expect(container.textContent).toContain('settings.tools.noToolsYet');
+    expect(toolConfigProps).not.toHaveBeenCalled();
+  });
+
+  const template = {
+    name: 'api_tool',
+    displayName: 'API',
+    description: 'Custom API',
+    configRequirements: {},
+    actions: [],
+    group: 'custom',
+  };
+
+  it.each(['fetch', 'body'])(
+    'retries a stalled OpenAPI %s and opens one draft',
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+        const stall = () => new Promise(() => {});
+        getAvailableTools.mockImplementationOnce(() =>
+          stage === 'fetch'
+            ? stall()
+            : Promise.resolve({ ok: true, json: stall }),
+        );
+        getAvailableTools.mockImplementation(() =>
+          jsonResponse({ data: [template] }),
+        );
+        toolConfigMounts.count = 0;
+        await renderTools(root, { newApiTool: true });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(getAvailableTools.mock.calls[0][1].aborted).toBe(true);
+        const retry = Array.from(container.querySelectorAll('button')).find(
+          (button) => button.textContent === 'retry',
+        )!;
+        await act(async () => retry.click());
+        expect(getAvailableTools).toHaveBeenCalledTimes(2);
+        expect(toolConfigMounts.count).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('lets the user cancel a failed OpenAPI launch and return to Tools', async () => {
+    getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+    getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+    await renderTools(root, { newApiTool: true });
+    const cancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.tools.cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(container.textContent).toContain('settings.tools.noToolsYet');
+    expect(getAvailableTools).toHaveBeenCalledOnce();
+    expect(toolConfigProps).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'missing', 'malformed', 'http'])(
+    'keeps the OpenAPI launch available for retry on %s and opens one draft',
+    async (failure) => {
+      getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+      if (failure === 'offline')
+        getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+      else
+        getAvailableTools.mockImplementationOnce(() =>
+          jsonResponse(
+            {
+              data:
+                failure === 'missing'
+                  ? []
+                  : [
+                      {
+                        ...template,
+                        actions: failure === 'malformed' ? null : [],
+                      },
+                    ],
+            },
+            failure !== 'http',
+            503,
+          ),
+        );
+      getAvailableTools.mockImplementation(() =>
+        jsonResponse({ data: [null, template] }),
+      );
+      toolConfigMounts.count = 0;
+      await renderTools(root, { newApiTool: true });
+      expect(toolConfigMounts.count).toBe(0);
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('settings.tools.openApiLoadFailed');
+      const retry = Array.from(alert!.querySelectorAll('button')).find(
+        (b) => b.textContent === 'retry',
+      )!;
+      await act(async () => retry.click());
+      expect(getAvailableTools).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(toolConfigMounts.count).toBe(1);
+      expect(toolConfigProps.mock.lastCall![0].tool).toMatchObject({
+        name: 'api_tool',
+        id: '',
+      });
+    },
+  );
+
+  describe('a tool made from Add tool', () => {
+    it('refreshes a remounted list only for a late create in this workspace', async () => {
+      const store = configureStore({
+        reducer: () => ({}),
+        middleware: (defaults) =>
+          defaults().prepend(workspaceListenerMiddleware.middleware),
+      });
+      await render([]);
+      await act(async () => root.render(null));
+      await render([]);
+      const calls = getUserTools.mock.calls.length;
+      getUserTools.mockImplementation(() => jsonResponse({ tools: [ownTool] }));
+      await act(async () => {
+        store.dispatch(toolListInvalidated('other'));
+      });
+      expect(getUserTools).toHaveBeenCalledTimes(calls);
+      await act(async () => {
+        store.dispatch(toolListInvalidated('personal'));
+      });
+      expect(getUserTools).toHaveBeenCalledTimes(calls + 1);
+      expect(card('own')).toBeDefined();
+      expect(toolConfigProps).not.toHaveBeenCalled();
+    });
+
+    it.each(['stale list', 'failure'])(
+      'ignores an older reload after two dismissed creates (%s)',
+      async (outcome) => {
+        const first = { ...ownTool, id: 'a', displayName: 'First' };
+        const second = { ...ownTool, id: 'b', displayName: 'Second' };
+        await render([]);
+        let finish!: (response: unknown) => void;
+        getUserTools.mockImplementationOnce(
+          () => new Promise((resolve) => (finish = resolve)),
+        );
+        getUserTools.mockImplementationOnce(() =>
+          jsonResponse({ tools: [first, second] }),
+        );
+        await act(async () => addTool.props!.onBuiltInCreated!('a', true));
+        await act(async () => addTool.props!.onBuiltInCreated!('b', true));
+        expect(card('Second')).toBeDefined();
+        await act(async () =>
+          finish(await jsonResponse({ tools: [first] }, outcome !== 'failure')),
+        );
+        expect(card('First')).toBeDefined();
+        expect(card('Second')).toBeDefined();
+        expect(toolConfigProps).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['built-in', 'connection'])(
+      'reloads the list and opens a lone new %s tool',
+      async (kind) => {
+        await render([ownTool]);
+        const fresh = { ...ownTool, id: 'fresh', displayName: 'Fresh' };
+        getUserTools.mockImplementation(() =>
+          jsonResponse({ tools: [ownTool, fresh] }),
+        );
+        const calls = getUserTools.mock.calls.length;
+        await act(async () =>
+          kind === 'built-in'
+            ? addTool.props!.onBuiltInCreated!('fresh', false)
+            : addTool.props!.onToolsCreated(['fresh']),
+        );
+        expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
+        expect(toolConfigProps).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            tool: expect.objectContaining({ id: 'fresh' }),
+          }),
+        );
+      },
+    );
 
     it('only reloads after a run that made several, or none', async () => {
       await render([ownTool]);
@@ -348,6 +542,62 @@ describe('Tools', () => {
     ]);
   });
 
+  it('names the device and affected agents, allows cancel and retries a refused revoke', async () => {
+    deleteTool.mockReset();
+    revokeDevice
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
+    await render([
+      {
+        ...ownTool,
+        name: 'remote_device',
+        displayName: 'Laptop',
+        config: { device_id: 'dev-1' },
+        used_by: { agents: [], others: 2 },
+      },
+    ]);
+    expect(menuLabels('Laptop')).not.toContain('settings.tools.delete');
+    const open = async () => {
+      const item = Array.from(
+        card('Laptop').querySelectorAll<HTMLButtonElement>(
+          '[data-testid="menu"] button',
+        ),
+      ).find((button) => button.textContent === 'settings.devices.revoke');
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+    };
+    await open();
+    expect(confirm.props).toMatchObject({
+      modalState: 'ACTIVE',
+      message: 'settings.devices.revokeWarning:{"name":"Laptop"}',
+      description: 'settings.devices.revokeConsequence',
+      submitLabel: 'settings.devices.revoke',
+      variant: 'destructive',
+    });
+    expect(confirm.props!.children).toContain(
+      'settings.usage.agents:{"count":2,"formatted":"2"}',
+    );
+    await act(async () => confirm.props!.setModalState('INACTIVE'));
+    expect(revokeDevice).not.toHaveBeenCalled();
+    await open();
+    const calls = getUserTools.mock.calls.length;
+    await expect(confirm.props!.handleSubmit()).rejects.toThrow();
+    expect(getUserTools.mock.calls.length).toBe(calls);
+    expect(confirm.props!.modalState).toBe('ACTIVE');
+    await act(async () => {
+      await confirm.props!.handleSubmit();
+    });
+    expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
+    expect(revokeDevice).toHaveBeenCalledTimes(2);
+    expect(revokeDevice).toHaveBeenCalledWith('dev-1', 'token');
+    expect(deleteTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps Delete on a tool without a paired device id', async () => {
+    await render([{ ...ownTool, name: 'remote_device', config: {} }]);
+    expect(menuLabels('own')).toContain('settings.tools.delete');
+  });
+
   // ConfirmationModal stays pending on the returned promise and keeps a
   // failure in the dialog.
   const confirmDelete = async () => {
@@ -427,8 +677,8 @@ describe('Tools', () => {
       ).click();
     });
   };
-  const detailMenu = () =>
-    container.querySelector('[data-testid="tool-config"] [data-testid="menu"]');
+  const detailMenu = (): MenuOption[] =>
+    toolConfigProps.mock.calls.at(-1)![0].menuOptions;
 
   // A viewer has nothing to do from the open tool's ⋯: no empty menu.
   it("draws no ⋯ on an open tool the caller can't act on", async () => {
@@ -437,7 +687,7 @@ describe('Tools', () => {
     expect(container.querySelector('[data-testid="tool-config"]')).not.toBe(
       null,
     );
-    expect(detailMenu()).toBe(null);
+    expect(detailMenu()).toEqual([]);
   });
 
   // The editor seeds its form from the tool once: after a reconnect it
@@ -446,10 +696,14 @@ describe('Tools', () => {
     await render([ownTool]);
     await openTool('own');
     const mounts = toolConfigMounts.count;
+    expect(detailMenu()[0].icon).toBe(ACTIONS.reconnect.icon);
+    expect(detailMenu().map(({ label }) => label)).toEqual([
+      'settings.tools.reconnect',
+      'settings.tools.shareWithTeam',
+      'settings.tools.delete',
+    ]);
     await act(async () => {
-      Array.from(detailMenu()!.querySelectorAll<HTMLButtonElement>('button'))
-        .find((b) => b.textContent === 'settings.tools.reconnect')!
-        .click();
+      detailMenu()[0].onClick(new Event('select'));
     });
     const moved = {
       ...ownTool,
@@ -466,6 +720,80 @@ describe('Tools', () => {
     expect(last.tool.config.server_url).toBe('https://new.example.com/sse');
     expect(toolConfigMounts.count).toBeGreaterThan(mounts);
   });
+
+  it('refreshes the reconnected editor once when a dismissed create overtakes the reload', async () => {
+    await render([ownTool]);
+    await openTool('own');
+    const mounts = toolConfigMounts.count;
+    await act(async () => {
+      detailMenu()[0].onClick(new Event('select'));
+    });
+    let finishReconnect!: (response: unknown) => void;
+    getUserTools.mockImplementationOnce(
+      () => new Promise((resolve) => (finishReconnect = resolve)),
+    );
+    await act(async () => mcpModalProps.mock.calls.at(-1)![0].onServerSaved());
+
+    const moved = {
+      ...ownTool,
+      config: { ...ownTool.config, server_url: 'https://new.example.com/sse' },
+    };
+    const added = { ...ownTool, id: 'added' };
+    getUserTools.mockImplementation(() =>
+      jsonResponse({ tools: [moved, added] }),
+    );
+    await act(async () => addTool.props!.onBuiltInCreated!('added', true));
+    expect(toolConfigProps.mock.calls.at(-1)![0].tool).toEqual(moved);
+    expect(toolConfigMounts.count).toBe(mounts + 1);
+
+    // Neither the late response nor a later list refresh can reset new edits.
+    await act(async () =>
+      finishReconnect(await jsonResponse({ tools: [ownTool] })),
+    );
+    await act(async () => addTool.props!.getUserTools());
+    expect(toolConfigProps.mock.calls.at(-1)![0].tool).toEqual(moved);
+    expect(toolConfigMounts.count).toBe(mounts + 1);
+  });
+
+  it.each(['before', 'after'])(
+    'handles a dismissed create that starts a reload %s the reconnect reload fails',
+    async (when) => {
+      await render([ownTool]);
+      await openTool('own');
+      const mounts = toolConfigMounts.count;
+      await act(async () => {
+        detailMenu()[0].onClick(new Event('select'));
+      });
+      let failReconnect!: (error: Error) => void;
+      getUserTools.mockImplementationOnce(
+        () => new Promise((_, reject) => (failReconnect = reject)),
+      );
+      await act(async () => mcpModalProps.mock.lastCall![0].onServerSaved());
+
+      let finishReload!: (response: unknown) => void;
+      getUserTools.mockImplementationOnce(
+        () => new Promise((resolve) => (finishReload = resolve)),
+      );
+      const reload = () =>
+        act(async () => addTool.props!.onBuiltInCreated!('added', true));
+      if (when === 'before') await reload();
+      await act(async () => failReconnect(new Error('offline')));
+      if (when === 'after') await reload();
+
+      const moved = { ...ownTool, displayName: 'Reconnected' };
+      await act(async () =>
+        finishReload(
+          await jsonResponse({ tools: [moved, { ...ownTool, id: 'added' }] }),
+        ),
+      );
+      // Only a reload already in flight takes over the remount. After a
+      // failure the editor can have new edits that a remount would lose.
+      expect(toolConfigMounts.count).toBe(mounts + (when === 'before' ? 1 : 0));
+      expect(toolConfigProps.mock.lastCall![0].tool).toEqual(
+        when === 'before' ? moved : ownTool,
+      );
+    },
+  );
 
   // Another tool opened while the reload ran keeps its editor (and edits).
   it('leaves another open tool mounted when a reconnect reloads', async () => {
@@ -576,16 +904,16 @@ describe('Tools', () => {
     };
     await render([ownTool, editorTool, viewerTool]);
     const state = (id: string) =>
-      card(id).querySelector<HTMLElement>('[data-slot="badge"]');
+      card(id).querySelector<HTMLElement>('[data-status-level]');
     expect(state('own')).toBeNull();
     expect(state('ed')?.textContent).toBe(
-      'settings.connectors.status.reconnect',
+      'settings.connectors.status.needsReconnecting',
     );
-    expect(state('ed')?.dataset.variant).toBe('warning');
+    expect(state('ed')?.dataset.statusLevel).toBe('warning');
     expect(state('vw')?.textContent).toBe(
       'settings.connectors.status.connected',
     );
-    expect(state('vw')?.dataset.variant).toBe('success');
+    expect(state('vw')?.dataset.statusLevel).toBe('success');
   });
 
   it('keeps names as typed and drops the fixed tile height', async () => {
@@ -957,8 +1285,10 @@ describe('Tools page connections', () => {
     const badge = card('Linear').querySelector<HTMLElement>(
       '[data-slot="badge"]',
     )!;
-    expect(badge.textContent).toBe('settings.connectors.status.reconnect');
-    expect(badge.dataset.variant).toBe('warning');
+    expect(badge.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
+    expect(badge.dataset.statusLevel).toBe('warning');
     expect(card('Linear').textContent).not.toContain(
       'settings.connectors.health.signInAgain',
     );

@@ -89,7 +89,7 @@ describe('WorkflowRunProgress', () => {
     expect(container.textContent).toContain('result 6');
     expect(
       container
-        .querySelector('[data-slot="spinner"]')
+        .querySelector('[data-level=progress]')
         ?.getAttribute('aria-label'),
     ).toBe('Running…');
   });
@@ -116,6 +116,9 @@ describe('WorkflowRunProgress', () => {
     )!;
     expect(body.textContent).toContain('Step title 1');
     expect(body.textContent).toContain('result 3');
+    expect(
+      body.querySelectorAll('[data-level=success][aria-label="Done"]'),
+    ).toHaveLength(3);
   });
 
   it('marks a failed run and shows the step’s error', () => {
@@ -124,6 +127,30 @@ describe('WorkflowRunProgress', () => {
     });
     expect(header().textContent).toContain('failed');
     expect(container.textContent).toContain('model timed out');
+    const body = document.getElementById(
+      header().getAttribute('aria-controls')!,
+    )!;
+    expect(
+      body.querySelector('[data-level="danger"]')?.hasAttribute('tabindex'),
+    ).toBe(false);
+  });
+
+  it('names the failed step for keyboard users when the header is compact', () => {
+    render({
+      steps: [
+        step(1, 'completed'),
+        { ...step(2, 'failed'), title: 'Read Q1/Q2' },
+      ],
+    });
+    const description = header().getAttribute('aria-describedby');
+    expect(document.getElementById(description!)?.textContent).toBe(
+      'Failed at Read Q1/Q2',
+    );
+    const mark = header().querySelector('[data-level="danger"]');
+    expect(mark?.getAttribute('aria-label')).toBe('failed');
+    expect(mark?.hasAttribute('tabindex')).toBe(false);
+    render(finished);
+    expect(header().hasAttribute('aria-describedby')).toBe(false);
   });
 
   // Stop ends the stream with a step still marked running.

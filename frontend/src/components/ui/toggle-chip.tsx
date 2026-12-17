@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Lock } from 'lucide-react';
 import { Toggle as TogglePrimitive } from 'radix-ui';
 
-import { buttonVariants } from '@/components/ui/button';
+import { toggleStyles } from './toggle-styles';
 import { cn } from '@/lib/utils';
 
 type ToggleChipSize = 'xs' | 'sm';
@@ -65,7 +65,7 @@ function ToggleChip({
       onPressedChange={locked ? undefined : onPressedChange}
       aria-disabled={locked || undefined}
       className={cn(
-        buttonVariants({ variant, size, shape: 'pill' }),
+        toggleStyles(size, on),
         pillPadding[size],
         locked && 'hover:bg-secondary cursor-default',
         className,

@@ -137,6 +137,8 @@ const MODELS = [
 let container: HTMLDivElement;
 let root: Root;
 
+const panel = () =>
+  container.querySelector('[data-slot="card"][data-variant="subtle"]');
 const select = () =>
   container.querySelector<HTMLElement>('[data-testid="select"]');
 const item = (value: string) =>
@@ -529,8 +531,9 @@ describe('Task model row', () => {
     expect(container.querySelector('h2')?.textContent).toBe(
       'settings.general.sections.models',
     );
-    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(
+      panel()?.querySelector('[aria-busy="true"] [data-slot="skeleton"]'),
+    ).toBeTruthy();
     expect(select()).toBeNull();
   });
 
@@ -538,7 +541,9 @@ describe('Task model row', () => {
     getPreferences.mockResolvedValue(json({}, false));
     getModels.mockResolvedValue(json({ models: MODELS }));
     await act(async () => root.render(<TaskModelSection />));
-    const error = container.querySelector(
+    const card = panel();
+    expect(card).not.toBeNull();
+    const error = card?.querySelector(
       '[data-slot="empty-state"][data-tone="destructive"]',
     );
     expect(error?.textContent).toContain('settings.general.taskModelLoadError');
@@ -552,6 +557,7 @@ describe('Task model row', () => {
     )!;
     await act(async () => retry.click());
     expect(select()?.dataset.value).toBe('mine');
+    expect(card?.contains(select())).toBe(true);
   });
 
   it('shows the load error when a request throws', async () => {

@@ -3,6 +3,21 @@
     "openNewChat": "開啟新聊天",
     "share": "分享"
   },
+  "actions": {
+    "cancel": "取消",
+    "close": "關閉",
+    "copy": "複製",
+    "discard": "捨棄",
+    "done": "完成",
+    "download": "下載",
+    "edit": "編輯",
+    "reconnect": "重新連線",
+    "remove": "移除",
+    "retry": "重試",
+    "save": "儲存",
+    "syncNow": "立即同步",
+    "takeOver": "接手"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "代理",
@@ -261,7 +276,6 @@
       "reconnect": "{{name}} 需要重新連線",
       "reconnectAction": "重新連線",
       "review": "查看",
-      "running": "執行中",
       "runningTitle": "執行中",
       "since": "自 {{time}} 起",
       "stats": {
@@ -424,8 +438,8 @@
       "analytics": {
         "addTopic": "新增主題",
         "countOf": "{{count}}/{{max}}",
-        "digest": "每週文件缺口摘要",
-        "digestDescription": "每週一次，代理的擁有者會收到一則通知，列出主要的文件缺口。",
+        "digest": "每週 Insights 摘要",
+        "digestDescription": "每週一次，所有可以編輯該代理程式的人都會收到一則通知，列出其新出現與變化中的主題以及主要文件缺口。",
         "edit": "編輯",
         "empty": {
           "allHidden": "此代理來源中的資料夾已全部隱藏，因此問題不會被分類。",
@@ -589,11 +603,6 @@
         "description": "描述",
         "name": "名稱",
         "sources": "知識庫"
-      },
-      "leave": {
-        "description": "您在此處所做的變更將會遺失。",
-        "submit": "離開",
-        "title": "要不儲存就離開嗎？"
       },
       "modelsPopup": {
         "noOptionsMessage": "沒有可用的模型",
@@ -867,7 +876,7 @@
           "warning": "每次執行此排程時，已勾選工具中需要核准的操作都會直接執行，不再詢問。"
         },
         "at": "時間",
-        "create": "建立任務",
+        "create": "建立",
         "customTiming": "此排程使用自訂時間：{{pattern}}。變更下方的時間即可取代它。",
         "dayOfWeek": "星期",
         "days": {
@@ -965,6 +974,7 @@
       },
       "status": {
         "active": "啟用中",
+        "autoPaused_other": "失敗 {{count}} 次後已暫停",
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失敗",
@@ -982,8 +992,7 @@
         "pendingCount_other": "{{count}} 個待執行的排程工作",
         "scheduled": "排程工作",
         "scheduling": "正在排程…",
-        "schedulingFailed": "排程失敗",
-        "taskCancelled": "已取消排程工作。"
+        "schedulingFailed": "排程失敗"
       },
       "trigger": {
         "cron": "排程",
@@ -1118,15 +1127,25 @@
       },
       "builder": {
         "addAssignment": "新增指定",
+        "addBranch": "新增分支",
         "addCondition": "新增條件",
         "advancedSettings": "進階設定",
         "agentTypePlaceholder": "選擇代理類型",
         "aiAgent": "AI 代理",
+        "aiInput": "輸入",
+        "aiInputPlaceholder": "留空則使用使用者的訊息。使用 {{example}} 插入其他內容",
+        "aiInstructions": "問題",
+        "aiInstructionsPlaceholder": "選填，例如：這張工單應該由哪個團隊處理？",
+        "aiIntro": "決策模型 (arc-decide) 讀取輸入並選擇最相符的分支。為每個分支命名並加以描述；模型把握不足（最低信賴度）時執行 Else，開啟下方選項後，沒有分支相符時也執行 Else。",
+        "aiOutputHint": "儲存所選分支、其信賴度以及每個分支的機率。",
         "approvalToolWarning": "{{tools}} 的部分操作設為「先詢問」，而工作流程步驟目前還無法等待核准：如果此步驟用到這些操作，執行會停止。請在工具設定中將這些操作改為「允許」。",
         "askPersonHint": "暫停以等待核准或回覆",
         "assignValue": "指定值",
         "assignment": "指定 {{index}}",
+        "branchDescription": "描述",
+        "branchDescriptionPlaceholder": "哪些內容屬於這個分支",
         "branchName": "分支名稱",
+        "branchNamePlaceholder": "例如：帳單",
         "cannotDeleteStart": "無法刪除開始節點",
         "caseNamePlaceholder": "分支名稱（選填）",
         "celHint": "使用 Common Expression Language 撰寫自訂運算式。直接以名稱參照狀態（<code>query</code>），而非 <code>{{braced}}</code>。",
@@ -1149,10 +1168,15 @@
         "documentsHint": "從上傳或上游節點傳給此代理的文件。",
         "duplicateNode": "複製",
         "editDetailsMenu": "編輯詳細資料",
+        "elseWhenNoFit": "沒有分支相符時轉到 Else",
+        "elseWhenNoFitDescription": "依據所選分支與輸入的相符程度，arc-decide v0.3 會為每個分支提供該值。不提供該值的模型會忽略此設定。",
         "endNode": "結束節點",
         "examplePlaceholder": "例如 {{example}}",
         "filePassing": "檔案傳遞",
         "filePassingHint": "自動：模型支援時以原生方式傳送，否則擷取文字。帶編號的行：傳送全文，每行標註 [D#:L#] 以便引用。",
+        "fitThreshold": "相符門檻",
+        "fitThresholdHint": "0 到 1。低於此值時執行 Else。留空為 0.5。",
+        "fitThresholdPlaceholder": "0.5",
         "fromAgent": {
           "confirmDescription": "它的提示詞、知識、工具、代理類型、模型和 JSON Schema 將取代此步驟的設定。",
           "confirmSubmit": "複製",
@@ -1196,7 +1220,10 @@
         "loopResultVariableHint": "其值作為每個項目結果的變數。留空則使用最後執行之節點的輸出。",
         "message": "訊息",
         "messageHint": "此步驟傳送給代理的內容。留空則傳送使用者的訊息。",
+        "minConfidence": "最低信賴度",
+        "minConfidenceHint": "0 到 1。低於此值時執行 Else。為 0 時不設門檻。",
         "modeAdvanced": "進階",
+        "modeAi": "AI",
         "modeSimple": "簡易",
         "modelNoStructuredOutput": "所選模型不支援結構化輸出。",
         "modelPlaceholder": "選擇模型",
@@ -1277,7 +1304,9 @@
       },
       "nodes": {
         "agent": "代理",
+        "aiDecision": "AI 判斷",
         "askPerson": "詢問他人",
+        "branch": "分支 {{index}}",
         "code": "程式碼",
         "condition": "If / Else",
         "else": "Else",
@@ -1331,6 +1360,7 @@
       "redo": "重做",
       "redoHint": "重做 (Ctrl+Shift+Z)",
       "removeAssignment": "移除指定 {{index}}",
+      "removeBranch": "移除分支 {{index}}",
       "removeCondition": "移除條件 {{index}}",
       "retry": {
         "attempts": "最多嘗試次數",
@@ -1370,6 +1400,14 @@
         "agentPrompt": "代理「{{name}}」需要提示詞：請撰寫一個或選擇已儲存的提示詞",
         "agentSchema": "代理「{{name}}」的 JSON Schema：{{error}}",
         "agentStructuredOutput": "代理「{{name}}」所選模型不支援結構化輸出",
+        "aiBranchNoConnection": "AI 判斷「{{name}}」的分支「{{handle}}」有名稱但沒有分支連線",
+        "aiBranchNoName": "AI 判斷「{{name}}」的分支「{{handle}}」有分支連線但沒有名稱",
+        "aiDuplicateName": "AI 判斷「{{name}}」有多個名為「{{branch}}」的分支",
+        "aiFitThreshold": "AI 判斷「{{name}}」的相符門檻必須是 0 到 1 之間的數字",
+        "aiMinConfidence": "AI 判斷「{{name}}」的最低信賴度必須是 0 到 1 之間的數字",
+        "aiNeedsBranch": "AI 判斷「{{name}}」至少需要一個有名稱的分支",
+        "aiReservedName": "AI 判斷「{{name}}」不能將分支命名為「{{branch}}」：不符合任何分支的內容由 Else 接收",
+        "aiTooManyBranches": "AI 判斷「{{name}}」最多只能有 {{max}} 個分支",
         "askPerson": {
           "answerConnections": "「{{name}}」的回覆「{{answer}}」有多個連接：只保留一個",
           "answerHandle": "「{{name}}」有一個無法連接的回覆：請刪除後重新新增",
@@ -1495,6 +1533,7 @@
         "continuation": "對話已繼續",
         "default": "新回覆",
         "docs_gaps": "每週文件缺口摘要",
+        "insights_digest": "每週 Insights 摘要",
         "job": "背景工作已完成",
         "lost": "背景工作已中斷",
         "monitor": "監控條件已觸發",
@@ -1567,6 +1606,7 @@
       },
       "preview": "Artifact 預覽",
       "restore": "還原",
+      "restoreConfirm": "還原此版本？",
       "restoreFailed": "還原失敗",
       "todo": {
         "done": "已完成 {{count}}",
@@ -1597,6 +1637,16 @@
     },
     "profile": {
       "avatarAlt": "使用者頭像"
+    },
+    "unsavedChanges": {
+      "dontSave": "不儲存",
+      "leave": "離開",
+      "leaveDescription": "您在此處所做的變更將會遺失。",
+      "leaveTitle": "要不儲存就離開嗎？",
+      "save": "儲存",
+      "saveDescription": "如果不儲存，您的變更將會遺失。",
+      "saveDescriptionNamed": "如果不儲存，您對「{{name}}」的變更將會遺失。",
+      "saveTitle": "要在離開前儲存變更嗎？"
     }
   },
   "convTile": {
@@ -1947,6 +1997,7 @@
       "wikiRead": "已閱讀 Wiki 頁面 {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} 請改為選取或錄製音訊檔案。",
       "finalizeFailed": "無法完成即時轉錄。",
       "insecure": "語音輸入需要安全連線（HTTPS 或 localhost）。",
       "micBlocked": "麥克風存取遭到封鎖。請允許麥克風權限後再試一次。",
@@ -1985,13 +2036,16 @@
     },
     "workflow": {
       "attempts_other": "嘗試 {{count}} 次",
+      "failedAt": "在「{{step}}」步驟失敗",
       "loopItems": "{{done}}/{{total}} 個項目",
       "loopItemsFailed": "{{count}} 個失敗",
+      "notStarted": "未開始",
       "retrying": "正在重試 · 第 {{attempt}} 次嘗試",
       "retryingOf": "正在重試 · 第 {{attempt}} 次嘗試，共 {{total}} 次",
       "step": "第 {{step}} 步",
       "stepCount_other": "{{count}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",
+      "stopped": "已停止",
       "title": "工作流程"
     }
   },
@@ -2002,7 +2056,7 @@
         "allFilled": "所有步驟已填寫",
         "changePlaceholder": "或告訴我要改什麼…",
         "check": "檢查{{step}}",
-        "checkForm": "先檢查表單",
+        "checkForm": "檢查表單",
         "continue": "繼續：{{step}}。",
         "continueStep": "繼續：{{step}}",
         "describePlaceholder": "描述這個代理…",
@@ -2263,12 +2317,12 @@
         "worthALook": "值得一看"
       },
       "reviewLabel": "建議的修改",
-      "reviewOneByOne": "逐項檢視",
+      "reviewOneByOne": "檢查",
       "savePrompt": "儲存提示詞",
       "skipMessage": "就用你已知的資訊起草吧。",
       "suggestions": {
         "clearer": "寫得更清楚、更簡短",
-        "review": "審閱一下",
+        "review": "檢查",
         "reviewDescription": "服務對象、範圍、轉真人和語氣，以及與 DocsGPT 自身指令衝突的地方",
         "unsure": "補充不知道答案時該怎麼做"
       },
@@ -2389,7 +2443,7 @@
       "share": "佔問題的 {{share}}",
       "similar": "與「{{name}}」相似。",
       "statusFailed": "無法檢查是否能根據對話建議主題。",
-      "suggest": "根據對話建議",
+      "suggest": "建議",
       "taken": "已是主題",
       "tooManyOnePick_other": "只能再加入 {{formatted}} 個用於歸類問題的主題。加入前請取消勾選一些。",
       "tooManyOverlap_other": "只能再加入 {{formatted}} 個可重疊的主題。加入前請取消勾選一些。",
@@ -2564,9 +2618,7 @@
     "addAction": {
       "actionNamePlaceholder": "操作名稱",
       "addButton": "新增",
-      "formatHelp": "只能使用字母、數字、底線和連字號（例如 `get_data`、`send_report` 等）",
-      "invalidFormat": "函式名稱格式無效。只能使用字母、數字、底線和連字號。",
-      "title": "新增操作"
+      "formatHelp": "請使用英文字母、數字、底線或連字號。"
     },
     "agentDetails": {
       "actionFailed": "操作未成功，請再試一次。",
@@ -2585,6 +2637,7 @@
       },
       "generate": "產生",
       "learnMore": "了解更多",
+      "notGenerated": "尚未產生",
       "publicLink": "公開連結",
       "reset": "重設",
       "resetKey": "重設金鑰",
@@ -2639,6 +2692,8 @@
       "importError": "匯入失敗",
       "invalidFileType": "僅支援 .yaml 或 .yml 檔案",
       "leaveUnattached": "暫不附加",
+      "matched": "已符合",
+      "missing": "缺少",
       "modelCustom": "{{name}}：自訂模型",
       "modelLeftOff": "{{name}}：還不是團隊的模型，將被略過",
       "models": "模型",
@@ -2898,9 +2953,11 @@
       "copyUrl": "複製連結",
       "expires": "{{date}} 到期",
       "exposeConfirm": "向助理顯示",
+      "exposeDescription": "它的工具呼叫仍使用參照，並仍會請求你的核准。只有在助理必須自己讀取該值時才開啟。",
       "exposeFailed": "無法變更。請再試一次。",
       "exposeSecret": "向助理顯示",
-      "exposeWarning": "助理在列出其監控器時會看到原始密鑰，因此密鑰會傳送給模型供應商。它的工具呼叫仍使用參照，並仍會請求你的核准。只有在助理必須自己讀取該值時才開啟。",
+      "exposeTitle": "要向助理顯示這個密鑰嗎？",
+      "exposeWarning": "助理在列出其監控器時會看到原始密鑰，因此密鑰會傳送給模型供應商。",
       "exposedNote": "助理可以看到此密鑰。",
       "hideSecret": "隱藏密鑰",
       "revealFailed": "無法載入密鑰，請再試一次。",
@@ -2916,6 +2973,7 @@
       "setSecret": "設定簽章密鑰",
       "setSecretFailed": "無法儲存簽章密鑰。請再試一次。",
       "setSecretInvalid": "這看起來不像此連結的簽章密鑰。{{reason}}",
+      "signingSecretSet": "已設定簽章密鑰",
       "state": {
         "active": "有效",
         "decided": "已決定",
@@ -2930,6 +2988,14 @@
     "onEvent": "發生時",
     "openConversation": "開啟對話",
     "pause": "暫停",
+    "paused": {
+      "breaker": "因過於頻繁地喚醒助理而暫停",
+      "budget": "因評估預算已用完而暫停",
+      "errors": "因多次發生錯誤而暫停",
+      "revoked": "因來源存取權限被撤銷而暫停",
+      "unreachable": "因無法存取來源而暫停",
+      "user": "你已暫停此監控"
+    },
     "pausedBecause": "已暫停：{{reason}}",
     "resume": "繼續",
     "source": {
@@ -3012,7 +3078,6 @@
       "notice": "外部存取已暫停。{{reason}}",
       "noticeUnknown": "外部存取已暫停。",
       "paused": "已暫停",
-      "pausedBecause": "已暫停 · {{reason}}",
       "takenOver": "現在由您為此代理的外部使用付費。"
     },
     "common": {
@@ -3135,8 +3200,6 @@
       },
       "empty": "此期間這裡沒有任何用量。",
       "export": {
-        "action": "匯出",
-        "description": "將此工作區的所有聊天匯出為一個檔案：誰、何時、哪個代理。個人聊天永遠不會包含在內。每次匯出都會寫入稽核記錄。",
         "failed": "無法匯出聊天。請再試一次。",
         "title": "匯出聊天"
       },
@@ -3279,6 +3342,11 @@
     },
     "textAriaLabel": "提示文字"
   },
+  "pwa": {
+    "chatScreenshot": "DocsGPT 引用兩份文件產生的回答",
+    "description": "開放原始碼的私人 AI 助理和自行託管的 RAG 平台，根據你自己的文件回答問題並註明出處。",
+    "sourceScreenshot": "深色模式下顯示的引用原文"
+  },
   "questions": {
     "answeredInMessage": "已在你的訊息中回答",
     "justAnswer": "直接回答",
@@ -3294,6 +3362,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "權杖 {{name}} 的操作",
       "allResources": "所有資源",
       "create": {
         "allSelected": "全部（不限制）",
@@ -3317,11 +3386,11 @@
         "scopes": "權限範圍",
         "scopesHint": "選擇此權杖可以執行的操作。寫入權限包含讀取權限。",
         "searchResources": "搜尋...",
-        "submit": "建立權杖",
+        "submit": "建立",
         "subtitle": "權杖將以您的身分操作，但僅限於您在此選擇的權限範圍和資源。",
         "title": "建立存取權杖"
       },
-      "createToken": "建立權杖",
+      "createToken": "新增權杖",
       "created": {
         "createTool": "為智慧體建立工具",
         "done": "完成",
@@ -3367,7 +3436,6 @@
       "never": "從不",
       "regenerate": {
         "action": "重新產生",
-        "aria": "重新產生權杖 {{name}}",
         "done": {
           "subtitle": "「{{name}}」的新密鑰已就緒，舊密鑰已失效。",
           "title": "權杖已重新產生"
@@ -3392,7 +3460,6 @@
         "workflows_other": "{{count}} 個工作流程"
       },
       "revoke": "撤銷",
-      "revokeAria": "撤銷權杖 {{name}}",
       "revokeConsequence": "仍在使用它的任何項目都會立即停止運作。此操作無法復原。",
       "revokeError": "撤銷權杖失敗，請再試一次。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
@@ -3402,6 +3469,52 @@
     },
     "analytics": {
       "completed": "已完成",
+      "discovered": {
+        "columns": {
+          "change": "對比前幾週",
+          "notAnswered": "未回答",
+          "open": "範例",
+          "questions": "本週",
+          "status": "狀態",
+          "topic": "主題"
+        },
+        "description": "代理程式的使用者提出的相似問題分組，無需任何人事先命名即可找到。問題每週分組一次；計數涵蓋最近 7 天。",
+        "empty": {
+          "description": "當至少 10 個對話中的問題詢問同一件事時，就會出現一個主題。問題每週分組一次。",
+          "title": "尚未發現主題"
+        },
+        "examples": "範例問題",
+        "firstSeen": "首次出現",
+        "heading": "發現的主題",
+        "loadError": "無法載入發現的主題。",
+        "noPgvector": {
+          "description": "它們需要 DocsGPT 資料庫中的 pgvector 擴充功能。管理員可以依照升級說明新增它。",
+          "title": "此伺服器上已關閉發現的主題"
+        },
+        "openRow": "顯示 {{name}} 的範例",
+        "promote": {
+          "button": "加入主題",
+          "description": "洞察將統計與此主題相關的新問題，並指出文件中的不足之處。",
+          "displaces": "加入此主題後，系統將不再使用「{{name}}」資料夾作為新問題的分類主題。",
+          "done": "已加入代理程式的主題。",
+          "errors": {
+            "failed": "無法加入主題。請再試一次。",
+            "name_taken": "已有同名的主題或來源資料夾。",
+            "stale_write": "代理程式或其資料夾已變更。請先查看預覽，再試一次。",
+            "topic_limit": "代理程式的主題已達上限。請先在 Insights 設定中刪除一個。"
+          }
+        },
+        "promoted": "已在你的主題中",
+        "questionsThisWeek_one": "本週 {{formatted}} 個問題",
+        "questionsThisWeek_other": "本週 {{formatted}} 個問題",
+        "status": {
+          "falling": "下降",
+          "new": "新",
+          "rising": "上升",
+          "steady": "平穩"
+        },
+        "unnamed": "未命名主題"
+      },
       "failed": "失敗",
       "filterOptions": {
         "hour": "小時",
@@ -3750,7 +3863,6 @@
         "expired": "登入已過期。重新連線以繼續使用此連線。",
         "failed": "無法載入此連線。",
         "firstSyncStarted": "首次同步已開始（{{time}}）",
-        "indexing": "正在索引",
         "keyEnding": "金鑰 {{hint}}",
         "lastSync": "{{when}}已同步",
         "noAccounts": "尚未連線帳號。",
@@ -3830,6 +3942,7 @@
         "chooseRepositories": "在 GitHub 上選擇儲存庫",
         "loadFailed": "無法載入你的儲存庫。",
         "noAppRepositories": "DocsGPT 還看不到任何儲存庫。請在 GitHub 上選擇允許它讀取的儲存庫。",
+        "noMatches": "沒有符合搜尋的儲存庫。",
         "noTokenRepositories": "此權杖無法讀取任何儲存庫。請在 GitHub 上授予存取權，然後重新連線。",
         "rateLimited": "GitHub 在 {{time}} 之前限制此帳戶的請求。請在此之後再試一次。",
         "repositories": "儲存庫",
@@ -3852,7 +3965,9 @@
       "injection": {
         "flagged": "疑似提示詞注入",
         "notice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
-        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。"
+        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
+        "readOnlyNotice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。",
+        "readOnlyNotice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。"
       },
       "label": "連接器",
       "linear": {
@@ -3892,7 +4007,14 @@
         "groupLabel": "{{group}} 的全部權限",
         "label": "{{action}} 的權限",
         "off": "關閉",
-        "saveFailed": "無法儲存權限。請再試一次。"
+        "saveFailed": "無法儲存權限。請再試一次。",
+        "summary": {
+          "always": "全部允許",
+          "ask": "全部先詢問",
+          "off": "全部關閉"
+        },
+        "viewActions": "查看動作",
+        "viewActionsFor": "查看 {{tool}} 的動作（{{group}}）"
       },
       "publisher": {
         "built_in": "內建",
@@ -3945,12 +4067,15 @@
         "ownerShortShared": "擁有者的帳號"
       },
       "status": {
+        "accountCount_other": "{{formatted}} 個帳號",
         "connect": "連線",
         "connected": "已連線",
         "connectedCount": "已連線 {{formatted}} 個",
+        "connectedOfTotal": "{{formatted}} 個中有 {{connected}} 個已連線",
         "custom": "自訂",
         "disabledByAdmin": "已被管理員停用",
         "needsAdminSetup": "需要管理員設定",
+        "needsReconnecting": "需要重新連線",
         "paused": "已暫停",
         "reconnect": "重新連線"
       },
@@ -4029,6 +4154,7 @@
         "methodOauth": "使用 {{name}} 登入",
         "methodToken": "使用存取權杖",
         "openSignIn": "開啟 {{name}} 登入",
+        "permissionChanges": "權限變更會立即儲存。",
         "rateLimited": "{{name}} 在 {{time}} 之前限制此帳戶的請求。請在此之後再試一次。",
         "reconnectTitle": "重新連線 {{name}}",
         "retrievalSettings": "進階檢索設定",
@@ -4176,7 +4302,7 @@
         "pickerGroup": "團隊模型",
         "teamModel": "團隊模型"
       },
-      "testConnection": "測試連線",
+      "test": "測試",
       "testHintNew": "請填寫 Base URL、模型 ID 與 API 金鑰以啟用連線測試。",
       "testSuccess": "連線成功。"
     },
@@ -4185,25 +4311,28 @@
       "approvalAsk": "詢問",
       "approvalAskDescription": "每個指令執行前都需核准。",
       "approvalFull": "完整存取",
-      "approvalFullDescription": "執行所有指令而不詢問，安全拒絕清單除外。",
       "approvalMode": "核准模式",
-      "auditDecision": "決策",
+      "auditCommands": "最近的指令",
       "auditDuration": "持續時間",
       "auditDurationValue": "{{value}} 毫秒",
       "auditEmpty": "尚無活動。",
-      "auditExit": "結束代碼",
+      "auditError": "無法載入最近的指令。",
+      "auditExit": "結束代碼 {{value}}",
       "auditHide": "隱藏最近的指令",
       "auditLoading": "載入中…",
       "auditShow": "顯示最近的指令",
       "auditTitle": "近期活動",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "此裝置目前為「完整存取」模式。請再次儲存以切換到「詢問」模式。",
       "connection": "連線",
-      "descriptionLabel": "描述（代理可見）",
+      "descriptionHint": "代理可見",
+      "descriptionLabel": "描述",
       "descriptionPlaceholder": "這台機器的用途是什麼？",
       "deviceIdLabel": "裝置 ID",
       "edit": "編輯",
       "empty": "沒有已配對的裝置。",
       "fallbackName": "裝置",
-      "fullAccessWarning": "完整存取：代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
+      "fullAccessWarning": "代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
       "hostLabel": "主機",
       "identity": "識別資訊",
       "label": "裝置",
@@ -4212,7 +4341,7 @@
       "loadError": "無法載入此裝置。",
       "nameLabel": "裝置名稱",
       "offline": "離線",
-      "offlineHint": "未連線。請在該機器上執行 `docsgpt-cli host` 使其上線。",
+      "offlineHint": "未連線。請在該機器上執行 <code>{{command}}</code> 使其上線。",
       "online": "線上",
       "pair": "配對裝置",
       "pairing": {
@@ -4221,7 +4350,6 @@
         "descriptionPlaceholder": "代理可見，以便選擇正確的裝置。",
         "expired": "此配對碼已過期。請產生新的配對碼以配對裝置。",
         "formSubtitle": "為新裝置設定名稱、描述與核准模式。",
-        "fullAccessWarning": "完整存取：代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
         "installLink": "還沒有 docsgpt-cli？安裝它",
         "nameLabel": "裝置名稱（選填）",
         "namePlaceholder": "例如 edge-server",
@@ -4232,13 +4360,17 @@
         "title": "配對遠端機器",
         "waitingForCli": "等待 CLI 兌換配對碼…"
       },
+      "refreshConflict": "設定已變更。請重試以載入最新設定，再進行儲存。",
       "revoke": "撤銷",
       "revokeConsequence": "此裝置上的 CLI 會中斷連線，配對也會被移除。重新配對即可再次連線。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
-      "seen": "{{time}}上線",
-      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。"
+      "saveError": "無法儲存對「{{name}}」的變更。",
+      "seen": "{{status}} · {{time}}上線",
+      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。",
+      "switchToAsk": "切換到「詢問」"
     },
     "general": {
+      "conversations": "對話",
       "dark": "深色",
       "deleteAllInWorkspace": "永久刪除您在 {{name}} 中開始的所有聊天。此操作無法復原。",
       "deleteAllLabel": "刪除所有對話",
@@ -4487,7 +4619,6 @@
         "shared": "共享"
       },
       "label": "提示詞",
-      "leaveWithoutSaving": "不儲存離開",
       "loadError": "無法載入你的提示詞。",
       "loadPromptError": "無法載入這個提示詞。",
       "manage": "前往提示詞",
@@ -4497,14 +4628,12 @@
         "default": "根據你的文件回答並註明出處。文件無法回答時會說明，再以一般知識作答。",
         "strict": "只根據你的文件、工具和聊天內容回答。缺少資訊時會說明，而不是猜測。"
       },
-      "saveAndLeave": "儲存並離開",
       "saveAsCopy": "另存為副本",
       "saveBlocked": {
         "content": "請填寫提示詞文字後再儲存。",
         "name": "請為提示詞命名後再儲存。",
         "review": "請先完成審閱：在側邊面板中選擇「全部接受」或「捨棄」。"
       },
-      "saveCopyAndLeave": "另存為副本並離開",
       "saveFailed": "無法儲存此提示詞。",
       "searchPlaceholder": "搜尋提示詞…",
       "sections": {
@@ -4517,7 +4646,6 @@
       "select": "選擇提示詞",
       "shareWithTeam": "分享",
       "subtitle": "系統提示詞決定模型如何回答。你選擇的提示詞用於不使用代理的聊天；代理會使用各自的提示詞。",
-      "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "檢視",
       "viewNamed": "檢視 {{name}}"
@@ -4608,7 +4736,7 @@
       "deleteUsedBy_other": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
       "deleteWarning": "要刪除「{{name}}」嗎？",
       "deleting": "正在刪除…",
-      "deletingTitle": "正在刪除...",
+      "deletingTitle": "正在刪除…",
       "details": {
         "action": "詳情",
         "addDescription": "新增",
@@ -4700,8 +4828,6 @@
       "editConfig": "設定",
       "editor": {
         "cancel": "取消",
-        "discard": "捨棄",
-        "discardMessage": "要捨棄未儲存的變更嗎？",
         "preview": "預覽",
         "previewEmpty": "目前沒有可預覽的內容。",
         "write": "編輯"
@@ -4815,6 +4941,7 @@
           "otherTypesMore_other": "另外 {{formatted}} 個",
           "quote": "「{{quote}}」",
           "rebuildForEvidence": "重新建構以取得每個事實的依據",
+          "rebuildMissing": "請重建圖譜以擷取缺失的片段並還原舊事實的依據。",
           "relatedTo": "相關",
           "relationshipCount_one": "{{formatted}} 個關係",
           "relationshipCount_other": "{{formatted}} 個關係",
@@ -4845,7 +4972,8 @@
         }
       },
       "ingestFailed": "索引失敗",
-      "ingestProcessing": "索引中...",
+      "ingestFailedNotice": "無法為此來源建立索引。請重新加入其檔案或移除此來源。",
+      "ingestProcessing": "索引中…",
       "injection": {
         "flaggedNotice": "此文本塊看起來像提示詞注入（分數 {{percent}}%）。檢查檢索來源的代理會標記它，或在回答中略去它。",
         "flaggedOnly": "僅顯示已標記",
@@ -5017,6 +5145,7 @@
       "size": "大小",
       "staleHint": "自 {{when}} 起無法擷取。最後的錯誤：{{error}}",
       "status": {
+        "ocrSkipped": "已略過 OCR",
         "ocrSkippedBudgetHint": "其餘部分已索引。配額重設或提高後會重新讀取這些檔案。",
         "ocrSkippedBudget_one": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
         "ocrSkippedBudget_other": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
@@ -5027,7 +5156,8 @@
         "ocrSkippedOff_one": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "ocrSkippedOff_other": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "partial": "部分索引：已索引 {{total}} 個檔案中的 {{indexed}} 個，上限 {{limit}} 個令牌。",
-        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。"
+        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。",
+        "partlyIndexed": "部分已索引"
       },
       "subtitle": "DocsGPT 可以搜尋和引用的內容：上傳的檔案、網站、Wiki，以及從連線同步的內容。",
       "syncConfirmation": "要同步「{{sourceName}}」嗎？",
@@ -5060,6 +5190,7 @@
         "tooManyTokens": "同步已暫停：此來源的文字超過 {{limit}} 個令牌的上限。請將其拆分為較小的來源。"
       },
       "syncStarted": "正在同步 {{name}}…",
+      "syncedIngestFailedNotice": "同步時無法為此來源建立索引。",
       "syncing": "同步中...",
       "testRetrieval": {
         "action": "測試檢索",
@@ -5110,7 +5241,6 @@
         "resultSummary": "檢索到 {{count}} 個區塊 · {{retriever}}",
         "run": "執行",
         "runToSave": "執行測試以儲存這些設定。",
-        "saveToSource": "儲存到來源",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
@@ -5133,7 +5263,7 @@
       "type": "類型",
       "uploadNew": "上傳新文件",
       "uploading": "正在上傳…",
-      "uploadingFilesTitle": "正在上傳檔案...",
+      "uploadingFilesTitle": "正在上傳檔案…",
       "viaConnection": "透過 {{name}}",
       "viaConnectionFiles_one": "透過 {{name}} · {{files}} 個檔案",
       "viaConnectionFiles_other": "透過 {{name}} · {{files}} 個檔案",
@@ -5409,6 +5539,7 @@
           }
         }
       },
+      "actionsFor": "團隊 {{name}} 的操作",
       "add": "新增",
       "addMember": "新增成員",
       "addMemberDescription": "透過電子郵件邀請成員。對方必須至少登入過一次。",
@@ -5709,7 +5840,6 @@
       "selectTeamHint": "選擇團隊以管理其成員與共享資源。",
       "selectTeamTitle": "未選擇團隊",
       "settingsTab": {
-        "deleteHint": "只能刪除空的團隊。請先移動或刪除它的代理、知識、工具、提示和資料夾。",
         "details": "詳細資料"
       },
       "share": {
@@ -5857,10 +5987,16 @@
       "actions": "操作",
       "add": "新增",
       "addAction": "新增操作",
+      "addChecked": "我已查看工具清單",
+      "addEarlier": "工具已依先前的設定新增。如要建立另一個工具，請再次送出。",
       "addNew": "新增",
+      "addParameter": "在{{section}}新增參數",
       "addProperty": "新增屬性",
       "addTool": "新增工具",
+      "addUnconfirmed": "無法確認是否已新增工具。請先查看工具清單，再重試。",
+      "adding": "正在新增工具…",
       "authentication": "認證",
+      "availableLoadFailed": "無法載入內建工具。",
       "body": "主體",
       "bodyContentType": "主體內容類型",
       "bodyTypeHint": {
@@ -5880,8 +6016,10 @@
       "configureToolAria": "設定 {{toolName}}",
       "connectService": "連接服務",
       "customName": "自訂名稱",
+      "customNameHint": "留空以使用「{{name}}」。",
       "customNamePlaceholder": "輸入自訂名稱（選填）",
       "delete": "刪除",
+      "deleteAction": "刪除動作「{{name}}」",
       "deleteActionConsequence": "儲存工具後即會移除。",
       "deleteActionWarning": "要刪除「{{name}}」嗎？",
       "deleteConsequence": "其設定與動作也會一併刪除。此操作無法復原。",
@@ -5897,6 +6035,7 @@
       "fieldType": "欄位類型",
       "fileFailed": "工具已新增，但無法放入此資料夾。",
       "filledBy": "填寫方式",
+      "filteredGroup": "顯示 {{shown}} 項，共 {{total}} 項。群組變更會套用至全部 {{total}} 項。",
       "filters": {
         "all": "全部"
       },
@@ -5914,10 +6053,11 @@
       "inMyChats": "在我的聊天中",
       "kindFilterLabel": "依類型篩選",
       "label": "工具",
-      "leaveWithoutSaving": "不儲存離開",
       "loadError": "無法載入你的工具。",
       "manageInConnectors": "在連接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大結果權杖數",
+      "maxResultTokensDefault": "使用全域上限",
       "mcp": {
         "aTeammate": "一位隊友",
         "addServer": "新增 MCP 伺服器",
@@ -5983,8 +6123,8 @@
           "teamOnceHint": "團隊中的每個人都使用你登入的帳號。它會成為團隊的連線，由你連線。",
           "whoSignsIn": "由誰登入"
         },
+        "test": "測試",
         "testBeforeSave": "儲存前先測試連線。",
-        "testConnection": "測試連線",
         "timeout": "逾時（秒）",
         "username": "使用者名稱"
       },
@@ -5995,13 +6135,22 @@
       "noToolsFound": "找不到工具",
       "noToolsYet": "還沒有工具",
       "off": "已關閉",
+      "openApiLoadFailed": "無法載入 OpenAPI 工具編輯器。",
       "pageRange_one": "第 {{from}}–{{to}} 個，共 {{formatted}} 個工具",
       "pageRange_other": "第 {{from}}–{{to}} 個，共 {{formatted}} 個工具",
+      "parameterAlreadyExists": "此區段已有同名參數。",
+      "parameterField": "{{section}}，{{name}} 的{{field}}",
+      "parameterTypes": {
+        "integer": "整數",
+        "string": "字串"
+      },
+      "parameters": "參數",
       "propertyName": "新屬性鍵",
       "queryParameters": "查詢參數",
       "reconnect": "重新連線",
+      "removeParameter": "從{{section}}移除 {{name}}",
+      "renameParameter": "重新命名{{section}}中的 {{name}}",
       "save": "儲存",
-      "saveAndLeave": "儲存並離開",
       "saveFailed": "儲存工具設定失敗",
       "savedSecretPlaceholder": "已儲存 · 輸入新值以取代",
       "searchActions": "搜尋操作...",
@@ -6033,7 +6182,7 @@
       "triggerLabel_one": "工具，已選 {{formatted}} 個",
       "triggerLabel_other": "工具，已選 {{formatted}} 個",
       "type": "類型",
-      "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
+      "unsavedChanges": "未儲存的變更",
       "url": "URL",
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
@@ -6073,7 +6222,8 @@
     "back": "返回",
     "close": "關閉",
     "collapse": "收合",
-    "expand": "展開"
+    "expand": "展開",
+    "resize": "調整面板大小"
   },
   "sourceDocs": "原始文件",
   "tagline": "DocsGPT 使用生成式 AI，請使用原始資料來源審閱重要資訊。",

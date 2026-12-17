@@ -146,4 +146,12 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         schedule["analytics-gap-digest"] = _entry(
             _ANALYTICS_TASKS + "analytics_gap_digest", timedelta(weeks=1), expires=6 * 3600
         )
+    # Topic discovery: embeds what the sweep labelled and regroups the agents due. It needs pgvector in the
+    # DocsGPT database, which the run checks itself (no tables, nothing to do).
+    if analytics_on and settings.ANALYTICS_DISCOVERY_ENABLED:
+        discover_every = max(300, settings.ANALYTICS_DISCOVERY_SECONDS)
+        schedule["analytics-discover-topics"] = _entry(
+            _ANALYTICS_TASKS + "analytics_discover_topics", timedelta(seconds=discover_every),
+            expires=discover_every,
+        )
     return schedule

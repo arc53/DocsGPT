@@ -8,7 +8,8 @@
     assert fake.calls[0].feature == "injection_input"
 
 It validates exactly as the real client does, so a malformed question fails a test the way it would fail in
-production.
+production. It answers as ``arc53/arc-decide-0.4b-v0.2`` unless given another ``model``; with one that reads a
+choice one option per pass (``model=V03``), a choice answer also carries ``fits``.
 """
 
 from __future__ import annotations
@@ -17,16 +18,15 @@ import contextlib
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional, Union
 
-from docsgpt.decisions import tokens
+from docsgpt.decisions import readout, tokens
 from docsgpt.decisions.client import validate
-from docsgpt.decisions.models import V02, version
+from docsgpt.decisions.models import V02, ModelSpec, version
 from docsgpt.decisions.questions import family
 from docsgpt.decisions.types import BatchResult, Budget, Decision, ModelInfo, Request
-from docsgpt.decisions.vendor.arc_decide import Decider as _Release
 
 #: A scripted answer: P(yes) for ``noul``; an option name, ``{option: p}`` or a list of probabilities for
-#: ``choice`` and ``score``; a complete wire answer (a dict with ``type``); or a callable of ``(state, question)``
-#: returning one of those.
+#: ``choice`` and ``score``; a complete wire answer (a dict with ``type``, its own ``fits`` included); or a callable of
+#: ``(state, question)`` returning one of those.
 Script = Union[float, str, dict, list, Callable[[Any, dict], Any]]
 
 
@@ -39,14 +39,20 @@ class Call:
     requests: list[Request]
 
 
-def answer_for(question: dict, value: Any) -> dict:
-    """The wire-shaped answer a scripted value stands for; an unscripted question gets even odds."""
+def answer_for(question: dict, value: Any, fits: bool = False) -> dict:
+    """The wire-shaped answer a scripted value stands for; an unscripted question gets even odds.
+
+    Args:
+        question: The question asked.
+        value: Its ``Script``, already called.
+        fits: Give a choice ``fits``, each option's probability unless the script is a wire answer with its own.
+    """
     if isinstance(value, dict) and "type" in value:
         return value
     kind = question.get("type", "noul")
     if kind == "noul":
         p = 0.5 if value is None else float(value)
-        return _Release._answer(question, "noul", [p, 1.0 - p])
+        return readout.answer(question, "noul", [p, 1.0 - p])
     names = list(question["criteria"]) if kind == "choice" else [str(i) for i in range(len(question["criteria"]))]
     if value is None:
         probs = [1.0 / len(names)] * len(names)
@@ -57,7 +63,8 @@ def answer_for(question: dict, value: Any) -> dict:
     else:
         probs = [float(v) for v in value]
     total = sum(probs) or 1.0
-    return _Release._answer(question, kind, [p / total for p in probs])
+    probs = [p / total for p in probs]
+    return readout.answer(question, kind, probs, dict(zip(names, probs)) if fits and kind == "choice" else None)
 
 
 class FakeDecider:
@@ -69,10 +76,12 @@ class FakeDecider:
         calls: Every call, in order.
         profile: What ``speed()`` returns; set a ``SpeedProfile`` to test ``auto``.
         warmed: How many times ``warm()`` was called.
+        model: The model it answers as.
     """
 
     def __init__(self, answers: Optional[dict[str, Script]] = None, *, reasons: Optional[dict[str, str]] = None,
-                 profile: Any = None, model_version: str = version(V02), tokenizer: Any = None):
+                 profile: Any = None, model_version: Optional[str] = None, tokenizer: Any = None,
+                 model: ModelSpec = V02):
         self.answers = dict(answers or {})
         self.reasons = dict(reasons or {})
         self.calls: list[Call] = []
@@ -81,14 +90,16 @@ class FakeDecider:
         self.warmed = 0
         self.enabled = True
         self.mode = "local"
-        self.info = ModelInfo(id=V02.id, revision=V02.revision, runtime="fake", mode="local",
-                              prompt_hash=V02.prompt_hash, calibration=V02.calibration, version=model_version)
+        self.model = model
+        self.info = ModelInfo(id=model.id, revision=model.revision, runtime="fake", mode="local",
+                              prompt_hash=model.prompt_hash, calibration=model.calibration,
+                              version=model_version or version(model))
 
     def _answer(self, key: str, question: dict, state: Any) -> dict:
         value = self.answers.get(key, self.answers.get(family(key)))
         if callable(value):
             value = value(state, question)
-        return answer_for(question, value)
+        return answer_for(question, value, fits=self.model.branched)
 
     def decide(self, state: Any, questions: dict[str, dict], *, feature: str,
                budget: Budget = Budget.HOT) -> Optional[Decision]:
@@ -117,6 +128,9 @@ class FakeDecider:
 
     def model_info(self) -> ModelInfo:
         return self.info
+
+    def model_known(self) -> bool:
+        return True
 
     def model_version(self) -> str:
         return self.info.version

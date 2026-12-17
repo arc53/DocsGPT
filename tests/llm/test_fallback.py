@@ -1376,6 +1376,84 @@ class TestNoRestreamAfterFinish:
                 finished=lambda: primary._stream_reached_finish,
             )
 
+    @pytest.mark.parametrize("failure_mode", ["stall", "context_limit"])
+    def test_previous_fallback_finish_does_not_hide_primary_failure(
+        self, monkeypatch, patch_model_utils, failure_mode
+    ):
+        """A previous fallback finish must not hide a current stream failure."""
+        from docsgpt.llm.deadlines import StreamStalledError
+        from docsgpt.llm.handlers.base import collect_stream
+
+        class CompletingFallback(FakeLLM):
+            def _raw_gen_stream(
+                self, baseself, model, messages, stream, tools=None, **kwargs
+            ):
+                self.gen_stream_called = True
+                self.stream_calls += 1
+                yield "fallback answer"
+                self._stream_reached_finish = True
+                self._last_finish_reason = "stop"
+
+        backup = CompletingFallback(model_id="backup-model")
+
+        patch_model_utils(
+            get_provider=lambda mid, **_kw: "openai",
+            get_api_key=lambda p: "k",
+            create_llm=lambda type, **kw: backup,
+        )
+
+        monkeypatch.setattr(
+            "docsgpt.core.model_utils.get_token_limit",
+            lambda mid, user_id=None: 100000,
+        )
+
+        error_class = (
+            StreamStalledError
+            if failure_mode == "stall"
+            else RuntimeError
+        )
+
+        primary = FakeLLM(
+            model_id="test-model",
+            backup_models=["backup-model"],
+            stream_chunks=["partial answer", "remaining answer"],
+            fail_schedule=[0, 1],
+            error_schedule=[RuntimeError, error_class],
+        )
+
+        # First invocation: fallback successfully completes.
+        assert list(primary.gen_stream(**CALL_ARGS)) == [
+            "fallback answer"
+        ]
+        assert primary._fallback_llm is backup
+        assert backup._stream_reached_finish is True
+        assert backup.stream_calls == 1
+
+        second_args = CALL_ARGS
+
+        if failure_mode == "context_limit":
+            monkeypatch.setattr(
+                "docsgpt.core.model_utils.get_token_limit",
+                lambda mid, user_id=None: 10,
+            )
+            second_args = TestFallbackPayloadSizeGate.BIG_ARGS
+
+        # Second invocation: primary fails and fallback cannot run.
+        try:
+            with pytest.raises(error_class, match="mid-stream failure"):
+                collect_stream(
+                    primary.gen_stream(**second_args),
+                    lambda chunk: chunk,
+                    finished=lambda: (
+                        primary._stream_reached_finish
+                        or backup._stream_reached_finish
+                    ),
+                )
+        finally:
+            assert primary.stream_calls == 2
+            assert backup.stream_calls == 1
+            assert primary._stream_reached_finish is False
+
 
 # Tests — fallback message reshaping (parts arrays prepared for the primary)
 #

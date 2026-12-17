@@ -1,5 +1,5 @@
+import { ACTIONS } from '@/components/ui/actions';
 import type { TFunction } from 'i18next';
-import { Pencil } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -203,11 +203,11 @@ export default function SourceDetailsPanel({
         actions={
           onEdit ? (
             <IconButton
+              place="row"
               variant="ghost-muted"
-              size="icon-sm"
               side="bottom"
               label={t('settings.sources.editConfig')}
-              icon={Pencil}
+              icon={ACTIONS.edit.icon}
               onClick={onEdit}
             />
           ) : undefined

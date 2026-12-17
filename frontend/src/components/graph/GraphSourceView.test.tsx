@@ -342,6 +342,7 @@ describe('GraphSourceView', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    localStorage.removeItem('docsgpt-side-panel:graph-node');
   });
 
   const render = async (
@@ -413,8 +414,9 @@ describe('GraphSourceView', () => {
       ok({ ...OVERVIEW, stats: { nodes: 1, edges: 1, not_extracted: 40 } }),
     );
     await render();
-    expect(container.textContent).toContain(
-      '1 entity · 1 relationship · 40 not extracted',
+    expect(container.textContent).toContain('1 entity · 1 relationship');
+    expect(container.querySelector('[role=note]')?.textContent).toContain(
+      '40 not extracted',
     );
   });
 
@@ -426,8 +428,9 @@ describe('GraphSourceView', () => {
       }),
     );
     await render();
-    expect(container.textContent).toContain(
-      '1 entity · 1 relationship · settings.sources.graphrag.view.rebuildForEvidence',
+    expect(container.textContent).toContain('1 entity · 1 relationship');
+    expect(container.querySelector('[role=note]')?.textContent).toContain(
+      'settings.sources.graphrag.view.rebuildForEvidence',
     );
   });
 
@@ -558,7 +561,7 @@ describe('GraphSourceView', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('opens an entity from the table and shows it in the graph', async () => {
+  it('opens an entity from the table and keeps the panel width in the graph', async () => {
     await render();
     await openTab('settings.sources.graphrag.view.tabs.entities');
     expect(service.getSourceGraphNodes).toHaveBeenCalledWith(
@@ -594,6 +597,14 @@ describe('GraphSourceView', () => {
     const close = dock.querySelector('button[aria-label="sidePanel.close"]')!;
     expect(close.getAttribute('data-size')).toBe('icon-sm');
 
+    const edge = dock.querySelector('[aria-label="sidePanel.resize"]')!;
+    await act(async () => {
+      edge.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(dock.getAttribute('data-width')).toBe('464');
+
     await act(async () =>
       buttonByText('settings.sources.graphrag.view.showInGraph')!.click(),
     );
@@ -604,8 +615,12 @@ describe('GraphSourceView', () => {
       (b) => b.textContent === 'settings.sources.graphrag.view.tabs.graph',
     )!;
     expect(graphTab.getAttribute('aria-selected')).toBe('true');
-    // The graph tab's docked panel has the node open.
-    expect(container.querySelector('aside h2')?.textContent).toBe('Nordhaven');
+    // The Graph tab stays mounted while Entities changes their shared width.
+    const graphDock = container.querySelector(
+      '[role="tabpanel"][data-state="active"] aside',
+    )!;
+    expect(graphDock.querySelector('h2')?.textContent).toBe('Nordhaven');
+    expect(graphDock.getAttribute('data-width')).toBe('464');
   });
 
   it('renders the embedded file view on the Files tab', async () => {
@@ -891,14 +906,20 @@ describe('GraphSourceView', () => {
       other: { status: 'building', current: 1, total: 2, nodes: 0, edges: 0 },
     };
     await render();
-    expect(badge()).toBe('settings.sources.graphrag.buildingPct:40');
+    expect(badge()).toBe('settings.sources.graphrag.view.title');
+    expect(
+      container.querySelector('[data-status-level=progress]')?.textContent,
+    ).toBe('settings.sources.graphrag.buildingPct:40');
     expect(service.getSourceGraph).toHaveBeenCalledTimes(1);
 
     redux.builds = {
       doc: { status: 'building', current: 0, total: 0, nodes: 0, edges: 0 },
     };
     await render();
-    expect(badge()).toBe('settings.sources.graphrag.building');
+    expect(badge()).toBe('settings.sources.graphrag.view.title');
+    expect(
+      container.querySelector('[data-status-level=progress]')?.textContent,
+    ).toBe('settings.sources.graphrag.building');
 
     service.getSourceGraph.mockResolvedValue(
       ok({ ...OVERVIEW, stats: { nodes: 380, edges: 1200 } }),

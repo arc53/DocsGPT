@@ -50,7 +50,7 @@ from docsgpt.activity.labels import tool_labels
 from docsgpt.person_requests.notices import person_labels, person_ref, request_source
 from docsgpt.person_requests.state import answer_ref
 from docsgpt.storage.db.base_repository import like_escape, row_to_dict
-from docsgpt.storage.db.repositories.person_requests import team_member_sql
+from docsgpt.storage.db.repositories.person_requests import answerable_sql, team_member_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 
 KINDS = ("schedule", "webhook", "workflow", "job", "monitor", "request")
@@ -366,6 +366,43 @@ def _request_details(conn: Connection, user_id: str, ids: List[str]) -> Dict[str
     return out
 
 
+def _answerable_webhooks(conn: Connection, user_id: str, page: List[Dict[str, Any]]) -> set[str]:
+    """Find the waiting webhook rows whose open request the reader can answer.
+
+    Args:
+        conn: A read-only connection.
+        user_id: The reader, subject to the same grants and deadline as Needs you.
+        page: Only the rows already visible to this reader.
+
+    Returns:
+        Workflow run IDs for step requests and trace IDs for paused tool calls.
+    """
+    waiting = [r for r in page if r["kind"] == "webhook" and r["status"] == "waiting"]
+    if not waiting:
+        return set()
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT pr.workflow_run_id::text
+            FROM person_requests pr
+            WHERE pr.workflow_run_id = ANY(CAST(:runs AS uuid[])) AND {answerable_sql("pr", ":user_id")}
+            UNION ALL
+            SELECT t.id::text
+            FROM request_traces t
+            JOIN agent_run_pauses p ON p.state ->> 'webhook_task_id' = COALESCE(t.request_id, t.id::text)
+            JOIN person_requests pr ON pr.details ->> 'pause_id' = p.id::text
+            WHERE t.id = ANY(CAST(:traces AS uuid[])) AND pr.kind = 'tool' AND {answerable_sql("pr", ":user_id")}
+            """
+        ),
+        {
+            "user_id": user_id,
+            "runs": [r["workflow_run_id"] for r in waiting if r["workflow_run_id"]],
+            "traces": [r["trace_id"] for r in waiting if not r["workflow_run_id"]],
+        },
+    )
+    return {str(row[0]) for row in rows}
+
+
 def _waited(conn: Connection, run_ids: List[str]) -> Dict[str, int]:
     """How long each run waited for answers in all, in ms: its step requests' open time, summed.
 
@@ -496,7 +533,10 @@ def list_history(
     waited = _waited(
         conn, [r["workflow_run_id"] for r in page if r.get("kind") in _WAITING_KINDS and r.get("workflow_run_id")]
     )
+    answerable = _answerable_webhooks(conn, user_id, page)
     for row in page:
+        if row["status"] == "waiting":
+            row["you_can_answer"] = (row.get("workflow_run_id") or row.get("trace_id")) in answerable
         row.pop("_id", None)
         row.pop("ws_team", None)
         if row.get("kind") == "job" and row.get("title") in labels:

@@ -1,13 +1,40 @@
 import * as React from 'react';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 import { cva } from 'class-variance-authority';
+import { useTranslation } from 'react-i18next';
 
 import { BottomTintReset } from '@/components/ui/bar-tint-reset';
-import { cn, overlayScrim } from '@/lib/utils';
+import { cn, focusRing, overlayScrim } from '@/lib/utils';
+import { useBottomSheet } from '@/components/ui/use-bottom-sheet';
 import { useFocusReturn } from '@/components/ui/use-focus-return';
 
-function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />;
+// A swipe uses the same open state as Radix's trigger, Escape and scrim.
+const SheetOpenChange = React.createContext<(open: boolean) => void>(() => {});
+
+function Sheet({
+  open,
+  defaultOpen = false,
+  onOpenChange,
+  ...props
+}: React.ComponentProps<typeof SheetPrimitive.Root>) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const changeOpen = React.useCallback(
+    (next: boolean) => {
+      if (open === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [open, onOpenChange],
+  );
+  return (
+    <SheetOpenChange value={changeOpen}>
+      <SheetPrimitive.Root
+        data-slot="sheet"
+        open={open ?? uncontrolledOpen}
+        onOpenChange={changeOpen}
+        {...props}
+      />
+    </SheetOpenChange>
+  );
 }
 
 function SheetTrigger({
@@ -45,49 +72,64 @@ function SheetOverlay({
  * `pb-safe-0`).
  */
 const sheetBottomShape =
-  'data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom inset-x-0 bottom-0 h-auto max-h-sheet rounded-t-2xl bg-card';
+  'bottom-sheet inset-x-0 bottom-0 h-auto max-h-sheet rounded-t-2xl bg-card';
 
-/** The grab bar at the top of a bottom sheet, 8px below its edge. */
-function SheetHandle({ className, ...props }: React.ComponentProps<'div'>) {
-  return (
+/** Keep the 44px target draggable even when there's no second stop to tap. */
+function SheetHandle({ sheet }: { sheet: ReturnType<typeof useBottomSheet> }) {
+  const { t } = useTranslation();
+  const className =
+    'relative z-10 mx-auto -mb-5 flex h-11 w-28 shrink-0 touch-none cursor-grab justify-center rounded-lg pt-2 active:cursor-grabbing';
+  const bar = <span className="bg-border h-1.5 w-12 rounded-full" />;
+  return sheet.canExpand ? (
+    <button
+      type="button"
+      data-slot="sheet-handle"
+      data-sheet-drag=""
+      aria-label={t(sheet.expanded ? 'sidePanel.collapse' : 'sidePanel.expand')}
+      aria-expanded={sheet.expanded}
+      className={cn(className, focusRing)}
+      onClick={sheet.toggle}
+    >
+      {bar}
+    </button>
+  ) : (
     <div
       data-slot="sheet-handle"
+      data-sheet-drag=""
       aria-hidden="true"
-      className={cn(
-        'bg-border mx-auto mt-2 h-1.5 w-12 shrink-0 rounded-full',
-        className,
-      )}
-      {...props}
-    />
+      className={className}
+    >
+      {bar}
+    </div>
   );
 }
 
 const sheetContentVariants = cva(
-  'bg-background data-[state=open]:animate-in data-[state=closed]:animate-out fixed z-50 flex flex-col gap-4 shadow-lg outline-none transition ease-in-out data-[state=closed]:duration-300 data-[state=open]:duration-500',
+  'bg-background fixed z-50 flex flex-col gap-4 shadow-lg outline-none',
   {
     variants: {
       side: {
         right:
-          'data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right inset-y-0 right-0 h-full border-l',
+          'data-[state=open]:animate-in data-[state=closed]:animate-out transition ease-in-out data-[state=closed]:duration-300 data-[state=open]:duration-500 data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right inset-y-0 right-0 h-full border-l',
         // A bottom sheet stacks its handle and parts flush; its content
         // brings its own padding.
         bottom: `${sheetBottomShape} pb-safe-0 gap-0`,
       },
       // A right drawer's width by role (DESIGN.md "Side panels"): default
-      // (480px) for every panel; wide (600 / 700 / 800px) only for a working
-      // surface: a trace, an agent preview, the source editor. Both are full
-      // width on a phone.
+      // (480px) for every panel; wide (800px) only for a working surface:
+      // a trace, an agent preview, the source editor. Both fill the screen
+      // below lg, including tablets and landscape phones.
       size: {
         default: '',
         wide: '',
       },
     },
     compoundVariants: [
-      { side: 'right', size: 'default', class: 'w-full sm:max-w-120' },
+      { side: 'right', size: 'default', class: 'w-full lg:max-w-120' },
       {
         side: 'right',
         size: 'wide',
-        class: 'w-full sm:max-w-[600px] md:max-w-[700px] lg:max-w-[800px]',
+        class: 'w-full lg:max-w-[800px]',
       },
     ],
     defaultVariants: { side: 'right', size: 'default' },
@@ -95,6 +137,7 @@ const sheetContentVariants = cva(
 );
 
 function SheetContent({
+  ref,
   className,
   children,
   side = 'right',
@@ -109,7 +152,7 @@ function SheetContent({
   /**
    * `right`: SidePanel's drawer. `bottom`: a phone sheet. It draws no X: a
    * SidePanel's PanelHeader brings the close, and a bottom sheet closes by
-   * its scrim (the handle is only a cue; it doesn't drag).
+   * dragging down, pressing Escape or tapping the scrim.
    */
   side?: 'right' | 'bottom';
   /** Width of a right drawer: default (480px) or wide (800px). */
@@ -126,6 +169,14 @@ function SheetContent({
    */
   focusFallback?: () => HTMLElement | null | undefined;
 }) {
+  const bottom = side === 'bottom';
+  const changeOpen = React.useContext(SheetOpenChange);
+  const sheet = useBottomSheet({
+    enabled: bottom,
+    picker: true,
+    onDismiss: () => changeOpen(false),
+    forwardedRef: ref,
+  });
   const focusReturn = useFocusReturn(
     onOpenAutoFocus,
     onCloseAutoFocus,
@@ -133,8 +184,9 @@ function SheetContent({
   );
   return (
     <SheetPortal>
-      <SheetOverlay />
+      <SheetOverlay className={bottom ? 'bottom-sheet-overlay' : undefined} />
       <SheetPrimitive.Content
+        ref={bottom ? sheet.ref : ref}
         data-slot="sheet-content"
         data-side={side}
         className={cn(sheetContentVariants({ side, size }), className)}
@@ -142,9 +194,22 @@ function SheetContent({
         {...focusReturn}
       >
         {title ? <SheetTitle className="sr-only">{title}</SheetTitle> : null}
-        {side === 'bottom' && <BottomTintReset />}
-        {handle && <SheetHandle />}
-        {children}
+        {bottom && <BottomTintReset />}
+        {bottom && handle && <SheetHandle sheet={sheet} />}
+        {bottom ? (
+          // With the keyboard up, scroll the picker and its footer together.
+          // The footer stays outside cmdk's keyboard handlers in both layouts.
+          <div
+            data-sheet-scroll={sheet.keyboardOpen ? '' : undefined}
+            className={
+              sheet.keyboardOpen ? 'min-h-0 overflow-y-auto' : 'contents'
+            }
+          >
+            {children}
+          </div>
+        ) : (
+          children
+        )}
       </SheetPrimitive.Content>
     </SheetPortal>
   );

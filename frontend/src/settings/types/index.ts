@@ -201,6 +201,8 @@ export type ParameterGroupType = {
       // A saved secret header / query value: the server sends `value: ""`
       // and this flag; an empty value on save keeps the stored one.
       has_value?: boolean;
+      // Input only. The original key of a masked secret renamed in this draft.
+      renamed_from?: string;
     };
   };
 };
@@ -313,6 +315,7 @@ export type UserToolType = {
 };
 
 export type APIActionType = {
+  max_result_tokens?: number;
   name: string;
   url: string;
   description: string;
@@ -459,6 +462,56 @@ export type DocsGapRow = {
   high: number;
   previous_expected: number;
   examples: DocsGapExample[];
+};
+
+/** Where a topic's questions went this week against the weeks before. */
+export type TopicTrendKind = 'rising' | 'falling' | 'steady';
+
+/** A discovered topic's state: first seen this week, or its trend. */
+export type DiscoveredTopicStatus = 'new' | TopicTrendKind;
+
+/** One topic of GET /api/analytics/discovered_topics. */
+export type DiscoveredTopic = {
+  id: string;
+  /** Null until the drafting model named it; the examples stand in. */
+  name: string | null;
+  description: string;
+  /** The questions closest to its centre, distinct. */
+  examples: string[];
+  status: DiscoveredTopicStatus;
+  /** Questions in the last 7 days. */
+  questions: number;
+  /** The weeks before, newest first. */
+  history: number[];
+  /** Against the mean of `history`, as a fraction; null without one. */
+  change: number | null;
+  /** Share of its answers not fully given; null under 10 analyzed answers. */
+  not_answered: number | null;
+  first_seen: string | null;
+  /** The owner's topic it became, once promoted. */
+  promoted_topic_id: string | null;
+};
+
+/** One of the agent's own topics in GET /api/analytics/discovered_topics. */
+export type OwnerTopicTrend = {
+  questions: number;
+  history: number[];
+  change: number | null;
+  trend: TopicTrendKind;
+};
+
+/** Why an agent has no discovered topics to show. */
+export type DiscoveredTopicsReason = 'disabled' | 'no_pgvector' | 'agent_off';
+
+/** GET /api/analytics/discovered_topics. */
+export type DiscoveredTopics = {
+  reason: DiscoveredTopicsReason | null;
+  grouped_at: string | null;
+  weeks: number;
+  week: { questions: number; unassigned: number };
+  topics: DiscoveredTopic[];
+  /** The agent's own topics (and folders) by name. */
+  owner_topics: Record<string, OwnerTopicTrend>;
 };
 
 /** GET /api/analytics/topics: one of an agent's topics and the Logs `label` that filters by it. */

@@ -2,7 +2,7 @@
 title: Team Workspaces
 sidebarTitle: 🏢 Team Workspaces
 description: How team workspaces work in DocsGPT, including the workspace switcher, Personal and team items, the four team roles, shared folders, accounts connected for the team, the team's custom models, moving work into a team and back, what stays personal, who pays for runs, the team Usage tab and chat export.
-lastUpdated: 2026-12-01
+lastUpdated: 2026-12-16
 ---
 
 # Team Workspaces
@@ -12,6 +12,18 @@ Every team has a workspace: a place for the team's agents, knowledge, tools and 
 Each item lives in exactly one workspace. Where it lives decides who owns it and who can reach it.
 
 To create a team and add members, see [Teams and sharing](/Using/teams-and-sharing). For the team API and the audit events, see [Access Control & Teams](/Deploying/Access-Control#teams).
+
+## User types and roles
+
+DocsGPT has three kinds of user role and permission level. Each one covers something different, and a person can have all three:
+
+| Kind | Roles | What it covers |
+| --- | --- | --- |
+| **Team role** | **Viewer**, **Editor**, **Admin**, **Owner** | Everything in one team's workspace. Viewers use the team's items, Editors also create and change them, Admins also publish agents and manage members, and the Owner can also transfer or delete the team. See [Team roles](#team-roles). |
+| **Access to a shared item** | **Viewer**, **Editor** | One personal item that someone shared with you. See [Share with a team or a teammate](/Using/teams-and-sharing#share-with-a-team-or-a-teammate). |
+| **Instance role** | **user**, **admin** | The whole DocsGPT instance. Everyone is a user; an instance admin also manages users, roles and usage in the admin dashboard. See [Global roles](/Deploying/Access-Control#global-roles-rbac). |
+
+A team Admin is not an instance admin. An instance admin can manage any team's members and settings, but sees a team's items and chats only as a member of that team.
 
 ## Personal and team workspaces
 

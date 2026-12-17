@@ -1,3 +1,5 @@
+import { connectionStatus } from '@/connectors/connectionStatus';
+import { StatusTag } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
 
 import ConnectorIcon from '../connectors/ConnectorIcon';
@@ -16,7 +18,6 @@ import {
   type HolderFolder,
 } from './pickerScope';
 import ToolIcon from './ToolIcon';
-import { Badge } from './ui/badge';
 
 /** A tool as the pickers list it: a `/api/get_tools` row or an agent's tool summary. */
 export type PickerTool = AccessFields &
@@ -151,14 +152,6 @@ export function toolPickerItems<T extends PickerTool>(
           .filter(Boolean)
           .join(' · ') || undefined;
 
-      const badges = [];
-      if (connectionNeedsSignIn(connection)) {
-        badges.push(
-          <Badge key="reconnect" variant="warning">
-            {t('settings.connectors.status.reconnect')}
-          </Badge>,
-        );
-      }
       const deviceId = (tool.config as { device_id?: string } | undefined)
         ?.device_id;
       // A device missing from the reader's device list (a teammate's) has
@@ -167,23 +160,27 @@ export function toolPickerItems<T extends PickerTool>(
         tool.name === 'remote_device'
           ? deviceOnline?.get(deviceId ?? '')
           : undefined;
-      if (online !== undefined) {
-        badges.push(
-          <Badge key="device" variant={online ? 'success' : 'neutral'}>
-            {online
-              ? t('settings.devices.online')
-              : t('settings.devices.offline')}
-          </Badge>,
-        );
-      }
-
+      const state =
+        connectionNeedsSignIn(connection) || connection?.status === 'paused'
+          ? connectionStatus(t, connection!.status)
+          : online === false
+            ? {
+                level: 'neutral' as const,
+                label: t('settings.devices.offline'),
+              }
+            : undefined;
       const item: MultiSelectPopoverItem = {
         id: tool.id,
         label,
         icon: service?.icon ? (
           <ConnectorIcon icon={service.icon} className="size-5" />
         ) : (
-          <ToolIcon name={tool.name} className="size-5" />
+          <ToolIcon
+            name={tool.name}
+            className={
+              online === false ? 'text-muted-foreground size-5' : 'size-5'
+            }
+          />
         ),
         ...(placement === 'holder'
           ? { group: HOLDER_GROUP, groupHeading: holderFolder?.heading }
@@ -192,23 +189,10 @@ export function toolPickerItems<T extends PickerTool>(
             : { group: group.key, groupHeading }),
         folderTrail,
       };
-      if (badges.length === 0) return { ...item, description: line };
       return {
         ...item,
-        keywords: line ? [line] : undefined,
-        descriptionNode: (
-          <div className="flex flex-col items-start gap-0.5">
-            <span className="mt-0.5 flex flex-wrap gap-1">{badges}</span>
-            {line ? (
-              <p
-                className="text-muted-foreground w-full truncate text-xs"
-                title={line}
-              >
-                {line}
-              </p>
-            ) : null}
-          </div>
-        ),
+        description: line,
+        status: state ? <StatusTag {...state} focusable={false} /> : undefined,
       };
     });
   });

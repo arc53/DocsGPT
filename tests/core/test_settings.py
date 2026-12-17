@@ -363,6 +363,24 @@ class TestCrossFieldRules:
             Settings.model_validate({**values, "ANALYTICS_BACKFILL_DAYS": 31})
         assert len(caplog.records) == 2, "a different mismatch is news"
 
+    def test_trend_weeks_fit_in_retention(self, caplog, monkeypatch):
+        """The week and its baseline must be kept to compare: a set value is cut with a warning, the default quietly."""
+        monkeypatch.setattr("docsgpt.core.settings.analytics._WARNED_BACKFILL_CUTS", set())
+        with caplog.at_level(logging.WARNING, logger="docsgpt.core.settings.analytics"):
+            quiet = Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 42})
+        assert quiet.ANALYTICS_TREND_WEEKS == 5 and caplog.text == ""
+        with caplog.at_level(logging.WARNING, logger="docsgpt.core.settings.analytics"):
+            cut = Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 42, "ANALYTICS_TREND_WEEKS": 8})
+        assert cut.ANALYTICS_TREND_WEEKS == 5
+        assert "ANALYTICS_TREND_WEEKS (8) does not fit in ANALYTICS_RETENTION_DAYS (42)" in caplog.text
+        assert Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 7}).ANALYTICS_TREND_WEEKS == 2
+        assert Settings.model_validate({}).ANALYTICS_TREND_WEEKS == 8
+
+    def test_discovery_defaults_to_the_registrys_granite(self):
+        from docsgpt.vectorstore.model_registry import GRANITE_311M
+
+        assert Settings.model_validate({}).ANALYTICS_DISCOVERY_MODEL == GRANITE_311M.name
+
     def test_validation_errors_do_not_echo_the_value(self):
         """A secret in the environment must not land in a startup traceback or a log."""
         with pytest.raises(ValidationError) as exc:

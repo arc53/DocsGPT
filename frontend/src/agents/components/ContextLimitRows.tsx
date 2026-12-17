@@ -1,3 +1,4 @@
+import { InlineMessage } from '@/components/ui/inline-message';
 import { TriangleAlert } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -85,13 +86,9 @@ function LimitInput({
         placeholder={placeholder}
       />
       {invalid ? (
-        <p
-          id={errorId}
-          role="alert"
-          className="text-destructive mt-1.5 text-xs"
-        >
+        <InlineMessage id={errorId} level="danger" className="mt-1.5">
           {error}
-        </p>
+        </InlineMessage>
       ) : shownNote ? (
         <p
           id={noteId}

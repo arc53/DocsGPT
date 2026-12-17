@@ -23,6 +23,7 @@ from docsgpt.api import api
 from docsgpt.api.user.authz import ROLE_ADMIN, has_role
 from docsgpt.api.user.sources.access import SYNC_FREQUENCIES
 from docsgpt.connectors import catalog, service
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.connectors.team import (
     ACCOUNT_ALREADY_CONNECTED,
     CONNECTION_ACTIONS,
@@ -220,6 +221,12 @@ class ConnectionsList(Resource):
             except service.TransientConnectionError as err:
                 return _error(str(err), 502)
         try:
+            if definition.key == "postgres":
+                # Check access before resolving, then recheck in the write transaction.
+                with db_readonly() as conn:
+                    creation_owner(conn, user_id, body.get("owner"))
+                    service.ensure_connector_allowed(conn, definition.key)
+                connection_params(credentials.get("token"))
             with db_session() as conn:
                 owner_id, connected_by = creation_owner(conn, user_id, body.get("owner"))
                 row, created = service.create_api_key_connection(
@@ -279,7 +286,10 @@ class ConnectionsList(Resource):
 
 @connections_ns.route("/connections/<string:connection_id>")
 class ConnectionDetail(Resource):
-    @api.doc(description="One connection with the sources it syncs and the tools it provides")
+    @api.doc(description=(
+        "One connection with its sources, tools, actions and permissions. Only callers with manage access "
+        "receive tool parameters and account-set values. Other callers receive an empty parameters list."
+    ))
     def get(self, connection_id: str):
         user_id = _user_id()
         if not user_id:
@@ -834,6 +844,13 @@ class ConnectionReconnect(Resource):
             credentials = body.get("credentials")
             if not isinstance(credentials, dict) or not credentials:
                 return _error("credentials are required", 400)
+            if key == "postgres":
+                # The connection string is the only credential. Resolve it before taking the row lock.
+                try:
+                    connection_params(credentials.get("token"))
+                except InvalidPostgresConnection as err:
+                    return _error(str(err), 400)
+                credentials = {"token": credentials["token"]}
             if not replace and access.is_team:
                 from docsgpt.quotas.pause import connection_pause
 

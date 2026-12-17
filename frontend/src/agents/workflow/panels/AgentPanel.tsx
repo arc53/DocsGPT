@@ -1,4 +1,4 @@
-import { BookmarkPlus } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import {
   type MouseEvent,
   type MutableRefObject,
@@ -460,9 +460,11 @@ export default function AgentPanel({
     setSavingAs(false);
     promptView.openPrompt(prompt);
   };
-  // The step's own text opens in the prompt view too, without a name.
+  // The step's own text opens in the prompt view too; its leave dialog
+  // names the step.
   const ownPrompt = useStepPromptView({
     text: stepText,
+    name: stepTitle,
     onSave: (text) => {
       const { node: current, onUpdate: update } = latest.current;
       update({
@@ -551,10 +553,9 @@ export default function AgentPanel({
             <>
               {canAddPrompt && draft.trim() && (
                 <Button
+                  place="chrome"
                   type="button"
-                  variant="outline-primary"
-                  size="field"
-                  shape="pill"
+                  variant="outline"
                   // Held on a broken template, as Save is.
                   disabled={templateBroken(draft)}
                   onClick={() => {
@@ -565,14 +566,13 @@ export default function AgentPanel({
                     promptView.addPrompt({ name: stepTitle, content: draft });
                   }}
                 >
-                  <BookmarkPlus />
+                  <ACTIONS.saveAsPrompt.icon />
                   {t('agents.workflow.builder.saveAsPrompt')}
                 </Button>
               )}
               <Button
+                place="chrome"
                 type="button"
-                size="field"
-                shape="pill"
                 disabled={!ownPrompt.canSave}
                 onClick={ownPrompt.save}
               >

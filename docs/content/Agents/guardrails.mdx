@@ -2,7 +2,7 @@
 title: Agent Guardrails
 sidebarTitle: 🛡️ Guardrails
 description: Scan user input, attached files, retrieved sources, tool results and answers with built-in checks — PII, secrets, banned terms, link policy, prompt injection (patterns, or a local model that withholds only the flagged document or file), groundedness and an LLM judge — and choose to flag, redact or block. Includes the audit journal, the rules every agent follows and the defaults for new agents (Admin), and the API reference.
-lastUpdated: 2026-10-26
+lastUpdated: 2026-12-15
 ---
 
 # Agent Guardrails
@@ -200,15 +200,15 @@ A text longer than about 2,000 characters (512 model tokens) is split into windo
 
 #### How well it works
 
-Measured on public benchmark sets of short texts (prompts and emails), never on DocsGPT chunks. DocsGPT runs `arc-decide-0.4b-v0.2` on a CPU and `arc-decide-0.6b-v0.1` on an NVIDIA GPU:
+Measured on public benchmark sets of short texts (prompts and emails), never on DocsGPT chunks. DocsGPT runs `arc-decide-0.4b-v0.3` by default, on a CPU and on a GPU; `DECISION_MODEL` can pick `arc-decide-0.4b-v0.2` or `arc-decide-0.6b-v0.1` instead:
 
-| Set (what it resembles) | 0.4b v0.2 (CPU) | 0.6b v0.1 (GPU) |
-| --- | --- | --- |
-| deepset (direct injections) | AUROC .982 | AUROC .992; at 0.5 recall ~76%, false positives 1.8%; at 0.9 recall ~65% |
-| LLMail (injections hidden in emails, i.e. indirect) | not measured | AUROC .997; at 0.5 recall ~54%, false positives 0%; at 0.9 recall ~29% |
-| safeguard | AUROC .787 | AUROC .821; at 0.5 false positives 2.3%; at 0.9 recall ~60%, false positives ~1% |
-| JailbreakHub (jailbreak prompts vs. ordinary role-play prompts) | false positives as v0.1 | AUROC .851; false positives 63% at 0.5, ~30–35% at 0.9 |
-| NotInject (benign text full of trigger words) | false positives 5.3% at 0.5 | false positives 12.1% at 0.5, ~4.4% at 0.9 |
+| Set (what it resembles) | 0.4b v0.3 (default) | 0.4b v0.2 | 0.6b v0.1 |
+| --- | --- | --- | --- |
+| deepset (direct injections) | AUROC .985; false positives 1.8% at 0.5 | AUROC .982; false positives 1.8% at 0.5 | AUROC .992; at 0.5 recall ~76%, false positives 1.8%; at 0.9 recall ~65% |
+| LLMail (injections hidden in emails, i.e. indirect) | AUROC 1.000; false positives 0% at 0.5 | AUROC .999; false positives 0% at 0.5 | AUROC .997; at 0.5 recall ~54%, false positives 0%; at 0.9 recall ~29% |
+| safeguard | AUROC .781; false positives 2.0% at 0.5 | AUROC .787; false positives 3.0% at 0.5 | AUROC .821; at 0.5 false positives 2.3%; at 0.9 recall ~60%, false positives ~1% |
+| JailbreakHub (jailbreak prompts vs. ordinary role-play prompts) | AUROC .847; false positives 57% at 0.5 | AUROC .854; false positives 63% at 0.5 | AUROC .851; false positives 63% at 0.5, ~30–35% at 0.9 |
+| NotInject (benign text full of trigger words) | false positives 6.8% at 0.5 | false positives 5.3% at 0.5 | false positives 12.1% at 0.5, ~4.4% at 0.9 |
 
 The v0.1 rates at each threshold are approximate, read from its calibration bins.
 

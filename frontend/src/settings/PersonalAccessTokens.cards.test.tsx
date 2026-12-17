@@ -85,5 +85,24 @@ describe('PersonalAccessTokens phone cards', () => {
       expect.arrayContaining(['bg-muted', 'rounded-2xl', 'gap-3', 'p-4']),
     );
     expect(item.textContent).toContain('CI deploy');
+    expect(item.querySelectorAll('[aria-haspopup="menu"]')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('table [aria-haspopup="menu"]'),
+    ).toHaveLength(1);
+  });
+  it('keeps the expiry date with a danger signal on table and phone', async () => {
+    list.mockResolvedValue({
+      tokens: [{ ...TOKEN_ROW, expires_at: '2020-10-10T00:00:00Z' }],
+      scopes: [],
+      policy: null,
+    });
+    await act(async () => root.render(<PersonalAccessTokens />));
+    const tags = container.querySelectorAll('[data-status-level="danger"]');
+    expect(tags).toHaveLength(2);
+    const pair = container
+      .querySelector('dd [data-status-level="danger"]')
+      ?.closest('[data-slot="description-item"]');
+    expect(pair?.classList.contains('flex-wrap')).toBe(true);
+    expect(tags[0].textContent).toContain('settings.accessTokens.expired');
   });
 });

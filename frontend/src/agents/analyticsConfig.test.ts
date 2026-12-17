@@ -10,6 +10,7 @@ import {
   sameAgent,
   nameTaken,
   newTopicId,
+  topicCapacity,
   units,
   visibleFolders,
   withAnalytics,
@@ -54,7 +55,8 @@ describe('defaults', () => {
     expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, enabled: false })).toBe(
       false,
     );
-    expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, digest: true })).toBe(
+    // The weekly summary is on by default: turning it off is a setting.
+    expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, digest: false })).toBe(
       false,
     );
     expect(
@@ -128,6 +130,38 @@ describe('visibleFolders', () => {
     const view = visibleFolders(folders, config([topic('BIG')], ['Mid']), 15);
     expect(names(view.shown)).toEqual(['small', 'tiny']);
     expect(names(view.hidden)).toEqual(['mid']);
+  });
+
+  it('reserves both kinds and all unhidden folders, including those past the limit', () => {
+    const room = topicCapacity(
+      folders,
+      config([topic('Pricing'), topic('Bugs', true)], ['Mid']),
+      3,
+    );
+    expect(room.takenNames).toEqual([
+      'Pricing',
+      'Bugs',
+      'big',
+      'small',
+      'tiny',
+    ]);
+    expect(room.onePickRoom).toBe(2);
+    expect(room.onePickCount).toBe(3);
+    expect(room.pushesOut(1)).toEqual(['small']);
+    expect(room.pushesOut(2)).toEqual(['big', 'small']);
+  });
+
+  it('fills empty slots before pushing folders out and respects lowered limits', () => {
+    const room = topicCapacity(folders, config(), 5);
+    expect(room.pushesOut(1)).toEqual([]);
+    expect(room.pushesOut(2)).toEqual(['tiny']);
+    const full = topicCapacity(
+      folders,
+      config([topic('A'), topic('B'), topic('C')]),
+      2,
+    );
+    expect(full.onePickRoom).toBe(0);
+    expect(full.pushesOut(1)).toEqual([]);
   });
 });
 

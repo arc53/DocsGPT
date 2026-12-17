@@ -1,4 +1,4 @@
-import { act, useState } from 'react';
+import { act, useContext, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -24,7 +24,17 @@ vi.mock('react-redux', () => ({
     selector({
       preference: { token: null, sourceDocs: [] },
       upload: { tasks: [] },
-      graphBuild: { builds: {} },
+      graphBuild: {
+        builds: {
+          'team-1': {
+            status: 'building',
+            current: 1,
+            total: 2,
+            nodes: 0,
+            edges: 0,
+          },
+        },
+      },
       connectors: {
         connections: [],
         loaded: true,
@@ -34,6 +44,16 @@ vi.mock('react-redux', () => ({
           t1: {
             catalog: [],
             connections: [
+              ...['editor', 'admin'].map((role) => ({
+                id: role,
+                connector_key: 'google_drive',
+                name: 'Team Drive',
+                status: 'reconnect_needed',
+                owner: 'team',
+                team_id: 't1',
+                allowed_actions:
+                  role === 'admin' ? ['view', 'manage'] : ['view'],
+              })),
               {
                 id: 'team-conn',
                 connector_key: 'google_drive',
@@ -101,20 +121,25 @@ vi.mock('./components/useRetrievalAvailability', () => ({
   }),
 }));
 vi.mock('../teams/ShareToTeamModal', () => ({ default: () => null }));
-vi.mock('../connectors/SignInAgainNotice', () => ({
-  useSignInAgain: () => ({ reconnect: vi.fn(), modals: null }),
+const reconnect = vi.hoisted(() => vi.fn());
+vi.mock('../connectors/SignInAgainNotice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/SignInAgainNotice')>()),
+  useSignInAgain: () => ({ reconnect, modals: null }),
 }));
 vi.mock('../upload/Upload', () => ({ default: () => null }));
 vi.mock('../workspace/move/useMoveToWorkspace', () => {
   const hook = () => ({ menuOption: () => null, dialog: null });
   return { default: hook, useMoveToWorkspace: hook };
 });
-// The source's own view is tested on its own; here it only has to open.
+// Show the header tag the opened source receives.
 vi.mock('../components/Chunks', () => ({
-  default: () => <div data-testid="chunks" />,
+  default: function Chunks() {
+    return <div data-testid="chunks">{useContext(SourceHeaderStatus)}</div>;
+  },
 }));
 
 import { getDocsWithPagination } from '../preferences/preferenceApi';
+import { SourceHeaderStatus } from '../components/tree/folderTrail';
 import Sources from './Sources';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -142,6 +167,7 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  reconnect.mockClear();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -172,17 +198,48 @@ const mount = async (doc: Doc) => {
   await act(async () => undefined);
 };
 
+async function hint(selector = '[data-sync-paused]') {
+  const tag = card()?.querySelector<HTMLElement>(
+    selector ? selector + ' [data-status-level]' : '[data-status-level]',
+  );
+  expect(tag?.tabIndex).toBe(0);
+  await act(async () => tag?.focus());
+  return document.querySelector('[role="tooltip"]')?.textContent;
+}
 const card = () =>
   container
     .querySelector<HTMLElement>('button[aria-label="Carrier onboarding pack"]')
     ?.closest<HTMLElement>('[data-slot="card"]');
 
+const openSource = () =>
+  act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Carrier onboarding pack"]',
+      )!
+      .click(),
+  );
+
+it('keeps the GraphRAG meta item beside the build progress tag', async () => {
+  await mount({
+    ...teamDoc(null),
+    config: { kind: 'graphrag' } as Doc['config'],
+  });
+  expect(
+    card()?.querySelector('[data-status-level=progress]')?.textContent,
+  ).toBe('settings.sources.graphrag.buildingPct(pct=50)');
+  expect(card()?.querySelector('[data-slot=meta-item]')?.textContent).toBe(
+    'settings.sources.graphrag.badge',
+  );
+});
+
 describe('a team source whose scheduled sync nobody can pay for', () => {
   it('says so on its card, in the warning tone', async () => {
     await mount(teamDoc({ reason: 'sync_no_payer', since: null }));
     const line = card()?.querySelector('[data-sync-paused]');
-    expect(line?.textContent).toBe('settings.sources.syncPaused.noPayer');
-    expect(line?.className).toContain('text-warning');
+    expect(line?.textContent).toBe('settings.connectors.detail.paused');
+    expect(await hint()).toBe('settings.sources.syncPaused.noPayer');
+    expect(line?.querySelector('[data-status-level=warning]')).toBeTruthy();
   });
 
   it('adds since when', async () => {
@@ -192,16 +249,14 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
         since: `${THIS_YEAR}-11-12T08:00:00Z`,
       }),
     );
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toMatch(
+    expect(await hint()).toMatch(
       /^settings\.sources\.syncPaused\.noPayerSince\(date=.+\)$/,
     );
   });
 
   it('words a reason it does not know plainly', async () => {
     await mount(teamDoc({ reason: 'sync_something_else', since: null }));
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
-      'settings.sources.syncPaused.other',
-    );
+    expect(await hint()).toBe('settings.sources.syncPaused.other');
   });
 
   it('says nothing when the sync runs', async () => {
@@ -212,13 +267,7 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
 
   it('says so above the opened source', async () => {
     await mount(teamDoc({ reason: 'sync_no_payer', since: null }));
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Carrier onboarding pack"]',
-        )!
-        .click(),
-    );
+    await openSource();
     expect(container.querySelector('[data-testid="chunks"]')).not.toBeNull();
     const alert = container.querySelector('[data-variant="warning"]');
     expect(alert?.textContent).toContain('settings.sources.syncPaused.noPayer');
@@ -228,8 +277,6 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
 // A team source that syncs through an account connected for the team: why
 // it doesn't sync, naming whoever connected it.
 describe('a team source whose team account is paused', () => {
-  const line = () => card()?.querySelector('[data-sync-paused]')?.textContent;
-
   it('says no sync runs while whoever connected it is gone', async () => {
     await mount(
       teamDoc({
@@ -239,7 +286,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'team-conn',
       }),
     );
-    expect(line()).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.account(reason=payer.common.pause.payerLeftTeam(name=Lena,team=Operations))',
     );
   });
@@ -253,7 +300,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'team-conn',
       }),
     );
-    expect(line()).toMatch(
+    expect(await hint()).toMatch(
       /^settings\.sources\.syncPaused\.scheduled\(reason=payer\.common\.pause\.outOfAllowance\(name=Lena,date=.+\)\)$/,
     );
   });
@@ -267,7 +314,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'gone',
       }),
     );
-    expect(line()).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.account(reason=payer.common.pause.ownerInactive)',
     );
   });
@@ -287,6 +334,74 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
   const SKIPPED = { reason: 'budget', files: 214, since: null };
   const status = () => card()?.querySelector('[data-source-status]');
 
+  it('keeps the pause, sign-in and partial index in a failed ingest hint and explains the pause on open', async () => {
+    await mount({
+      ...teamDoc({ reason: 'sync_no_payer', since: null }),
+      ingestStatus: 'failed',
+      connectionId: 'admin',
+      ingest_limit: PARTIAL,
+    });
+    const tags = card()?.querySelectorAll('[data-status-level]');
+    expect(tags).toHaveLength(1);
+    expect(tags?.[0].textContent).toBe('settings.sources.ingestFailed');
+    const detail = await hint('');
+    expect(detail).toContain('settings.sources.syncPaused.noPayer');
+    expect(detail).toContain('settings.connectors.status.needsReconnecting');
+    expect(detail).toContain('settings.sources.status.partial(');
+    await openSource();
+    expect(
+      container.querySelector(
+        '[data-testid="chunks"] [data-status-level=danger]',
+      )?.textContent,
+    ).toBe('settings.sources.ingestFailed');
+    expect(
+      container.querySelector('[data-slot=alert][data-variant=destructive]')
+        ?.textContent,
+    ).toContain('settings.sources.syncedIngestFailedNotice');
+    expect(
+      container.querySelector('[data-slot=alert][data-variant=warning]')
+        ?.textContent,
+    ).toContain('settings.sources.syncPaused.noPayer');
+    expect(container.textContent).not.toContain(
+      'settings.sources.ingestFailedNotice',
+    );
+  });
+
+  it.each(['admin', 'editor'])(
+    'explains the reconnect tag on a partial source and respects %s access',
+    async (connectionId) => {
+      await mount({ ...teamDoc(null), connectionId, ingest_limit: PARTIAL });
+      expect(card()?.querySelector('[data-status-level]')?.textContent).toBe(
+        'settings.connectors.status.needsReconnecting',
+      );
+      expect(await hint('')).toContain('settings.sources.status.partial(');
+      await openSource();
+      expect(
+        container.querySelector(
+          '[data-testid="chunks"] [data-status-level=warning]',
+        )?.textContent,
+      ).toBe('settings.connectors.status.needsReconnecting');
+      const alert = container.querySelector(
+        '[data-slot=alert][data-variant=warning]',
+      );
+      const button = alert?.querySelector('button');
+      if (connectionId === 'admin') {
+        expect(button?.textContent).toBe(
+          'settings.connectors.status.reconnect',
+        );
+        await act(async () => button!.click());
+        expect(reconnect).toHaveBeenCalledWith(
+          expect.objectContaining({ id: connectionId, owner: 'team' }),
+        );
+      } else {
+        expect(button).toBeNull();
+        expect(alert?.textContent).toContain(
+          'settings.connectors.detail.syncRefusedReconnect',
+        );
+      }
+    },
+  );
+
   it('says why its sync paused, with the numbers', async () => {
     await mount(
       teamDoc({
@@ -295,7 +410,7 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
         detail: { tokens: 84_100_000, limit: 20_000_000 },
       }),
     );
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.tooBigEstimated(tokens=84M,limit=20M)',
     );
   });
@@ -303,11 +418,11 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
   it('says how much of a partly indexed source is in', async () => {
     await mount({ ...teamDoc(null), ingest_limit: PARTIAL });
     expect(status()?.getAttribute('data-source-status')).toBe('partial');
-    expect(status()?.textContent).toBe(
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partial(indexed=3,120,total=4,048,limit=20M)',
     );
-    expect(status()?.className).toContain('text-warning');
-    expect(status()?.getAttribute('title')).toBe(
+    expect(status()?.querySelector('[data-status-level=warning]')).toBeTruthy();
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partialHint',
     );
   });
@@ -315,7 +430,7 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
   it('counts the files whose OCR was skipped', async () => {
     await mount({ ...teamDoc(null), ocr_skipped: SKIPPED });
     expect(status()?.getAttribute('data-source-status')).toBe('ocrSkipped');
-    expect(status()?.textContent).toBe(
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.ocrSkippedBudget(count=214,files=214)',
     );
   });
@@ -330,10 +445,13 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
       ingest_limit: PARTIAL,
       ocr_skipped: SKIPPED,
     });
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+    const details = await hint();
+    expect(details).toContain(
       'settings.sources.syncPaused.repeatedFailures(count=3)',
     );
+    expect(details).toContain('settings.sources.status.partial(');
     expect(status()).toBeNull();
+    expect(card()?.querySelector('[data-status-level=danger]')).toBeTruthy();
 
     await mount({
       ...teamDoc(null),
@@ -346,13 +464,7 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
 
   it('says it above the opened source, with what to do', async () => {
     await mount({ ...teamDoc(null), ingest_limit: PARTIAL });
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Carrier onboarding pack"]',
-        )!
-        .click(),
-    );
+    await openSource();
     const alert = container.querySelector('[data-source-status="partial"]');
     expect(alert?.textContent).toContain('settings.sources.status.partial(');
     expect(alert?.textContent).toContain('settings.sources.status.partialHint');

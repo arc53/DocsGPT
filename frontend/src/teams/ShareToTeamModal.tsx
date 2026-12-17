@@ -1,4 +1,5 @@
-import { ArrowRight, Trash2, UserRound, UsersRound } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { ArrowRight, UserRound, UsersRound } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -728,9 +729,9 @@ export default function ShareToTeamModal({
           </SelectContent>
         </Select>
         <IconButton
+          place="row"
           variant="ghost-destructive"
-          size="icon-sm"
-          icon={Trash2}
+          icon={ACTIONS.remove.icon}
           disabled={rowBusy}
           label={t('settings.teams.share.removeAccess')}
           onClick={() => setShareToRemove(share)}
@@ -1327,7 +1328,7 @@ export default function ShareToTeamModal({
               })
         }
         footer={
-          <Button size="lg" shape="pill" onClick={onClose}>
+          <Button place="footer" onClick={onClose}>
             {t('settings.teams.share.done')}
           </Button>
         }
@@ -1370,7 +1371,7 @@ export default function ShareToTeamModal({
       }
       onBack={step === 'all' ? () => setStep('main') : undefined}
       footer={
-        <Button size="lg" shape="pill" disabled={inFlight} onClick={onClose}>
+        <Button place="footer" disabled={inFlight} onClick={onClose}>
           {t('settings.teams.share.done')}
         </Button>
       }

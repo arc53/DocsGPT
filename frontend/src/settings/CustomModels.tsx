@@ -1,13 +1,6 @@
-import {
-  Copy,
-  Globe,
-  Pencil,
-  Power,
-  PowerOff,
-  Tag,
-  Trash2,
-  UserRound,
-} from 'lucide-react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { Copy, Globe, Power, PowerOff, Tag, UserRound } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -19,7 +12,6 @@ import { Pagination, pageRangeParams } from '../components/ui/pagination';
 import { SHORT_LIST_PAGE_SIZE, useClientPage } from '../hooks/usePageState';
 import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardFooter, CardTitle } from '../components/ui/card';
 import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
@@ -265,7 +257,7 @@ export default function CustomModels() {
     if (!modelCan(model, 'manage')) return [];
     const options: MenuOption[] = [
       {
-        icon: Pencil,
+        icon: ACTIONS.edit.icon,
         label: t('settings.customModels.actions.edit'),
         onClick: () => openEditModal(model),
         variant: 'default',
@@ -289,11 +281,10 @@ export default function CustomModels() {
         variant: 'default',
       });
     options.push({
-      icon: Trash2,
+      icon: ACTIONS.delete.icon,
       label: t('settings.customModels.actions.delete'),
       onClick: () => requestDelete(model),
       variant: 'destructive',
-      separatorBefore: true,
     });
     return options;
   };
@@ -346,12 +337,7 @@ export default function CustomModels() {
           }
           action={
             canAdd ? (
-              <Button
-                type="button"
-                size="field"
-                shape="pill"
-                onClick={openAddModal}
-              >
+              <Button place="chrome" type="button" onClick={openAddModal}>
                 {t('settings.customModels.addModel')}
               </Button>
             ) : undefined
@@ -407,9 +393,10 @@ export default function CustomModels() {
                           {model.display_name}
                         </CardTitle>
                         {!model.enabled && (
-                          <Badge variant="neutral">
-                            {t('settings.customModels.disabledBadge')}
-                          </Badge>
+                          <StatusTag
+                            level="neutral"
+                            label={t('settings.customModels.disabledBadge')}
+                          />
                         )}
                       </div>
                     </div>

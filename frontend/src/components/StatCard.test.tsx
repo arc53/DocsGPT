@@ -65,7 +65,7 @@ describe('StatCard', () => {
       <StatCard label="A" value="1" tone="destructive" />,
     );
     expect(html).toContain('data-tone="destructive"');
-    expect(html).toContain('bg-destructive/10');
+    expect(html).toContain('bg-destructive/5');
     expect(
       renderToStaticMarkup(<StatCard label="A" value="1" />),
     ).not.toContain('data-tone');

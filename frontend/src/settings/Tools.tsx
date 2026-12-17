@@ -1,12 +1,13 @@
+import { ActionButton } from '@/components/ui/actions';
+import { serviceStatus } from '@/connectors/connectionStatus';
+import KindFilter from '../components/KindFilter';
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Eye,
   Folder as FolderIcon,
   FolderInput,
   FolderOpen,
-  Pencil,
   Plug,
-  RefreshCw,
-  Trash2,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -15,7 +16,6 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import devicesService from '../api/services/devicesService';
 import userService from '../api/services/userService';
 import FilterSelect from '../components/FilterSelect';
 import PageToolbar from '../components/PageToolbar';
@@ -38,19 +38,20 @@ import {
 } from '../components/ui/tooltip';
 import SkeletonLoader from '../components/SkeletonLoader';
 import ToolIcon from '../components/ToolIcon';
-import { Badge } from '../components/ui/badge';
+import { StatusTag } from '../components/ui/status-mark';
 import { Button } from '../components/ui/button';
 import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
 import { SectionHeader } from '../components/ui/section-header';
 import { Switch } from '../components/ui/switch';
 import { EmptyState } from '../components/ui/empty-state';
-import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
+import { LoadingState } from '../components/ui/loading-state';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import ConnectorTile from '../connectors/ConnectorTile';
 import {
   connectionNeedsSignIn,
   reloadConnectors,
   selectConnectorCatalog,
+  selectConnectorsEnabled,
   selectWorkspaceConnections,
 } from '../connectors/connectorsSlice';
 import { accountLine, connectorDescription } from '../connectors/i18n';
@@ -63,9 +64,9 @@ import {
   isTeamConnection,
 } from '../connectors/teamConnections';
 import { toolServiceOf } from '../connectors/toolService';
-import { useLoaderState } from '../hooks';
 import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
-import type { AvailableToolType } from '../modals/types';
+import useAvailableTools from '../modals/useAvailableTools';
+import { toolListInvalidated } from '../modals/useCreateTool';
 import AddToolModal from '../modals/AddToolModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import MCPServerModal from '../modals/MCPServerModal';
@@ -94,6 +95,8 @@ import {
 import CreatorMeta, { showsCreator } from '../workspace/CreatorMeta';
 import SharedFromMeta, { showsSharedFrom } from '../workspace/SharedFromMeta';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
+import { requestWorkspace } from '../workspace/requestWorkspace';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import {
   roleAtLeast,
   selectCurrentWorkspace,
@@ -108,6 +111,7 @@ import {
 } from './folderListing';
 import FolderSection from './FolderSection';
 import RemoteDeviceConfig from './RemoteDeviceConfig';
+import RevokeDeviceModal from './RevokeDeviceModal';
 import ToolConfig from './ToolConfig';
 import { toolGroupTitle } from './toolGroupTitle';
 import {
@@ -124,6 +128,9 @@ import { selectCanCreateHere, selectInTeam } from './workspaceAccess';
 
 /** A tool as the list carries it: its workspace fields and its filing. */
 type ListedTool = UserToolType & AccessFields & FiledItem;
+
+const pairedDeviceId = (tool: UserToolType | null): string | undefined =>
+  tool?.name === 'remote_device' ? tool.config?.device_id : undefined;
 
 const GRID =
   'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
@@ -153,8 +160,11 @@ export default function Tools() {
   const dispatch = useDispatch<AppDispatch>();
   // The workspace's accounts: the team's in a team (its tools run on
   // them), else the caller's own.
-  const connections = useSelector(selectWorkspaceConnections);
-  const catalog = useSelector(selectConnectorCatalog);
+  const connectorsEnabled = useSelector(selectConnectorsEnabled);
+  const workspaceConnections = useSelector(selectWorkspaceConnections);
+  const connectorCatalog = useSelector(selectConnectorCatalog);
+  const connections = connectorsEnabled ? workspaceConnections : [];
+  const catalog = connectorsEnabled ? connectorCatalog : [];
   const inTeam = useSelector(selectInTeam);
   const canCreate = useSelector(selectCanCreateHere);
   const role = useSelector(selectWorkspaceRoleOrNull);
@@ -181,12 +191,16 @@ export default function Tools() {
   // ToolConfig seeds its form from the tool once; a bump remounts it on the
   // tool as saved (after a reconnect from its ⋯).
   const [toolConfigVersion, setToolConfigVersion] = React.useState(0);
-  // The open tool as a reload sees it when it lands, not as it was sent.
-  const selectedToolRef = React.useRef(selectedTool);
-  React.useEffect(() => {
-    selectedToolRef.current = selectedTool;
-  }, [selectedTool]);
-  const [loading, setLoading] = useLoaderState(false);
+  // A newer list request can take over a reconnect refresh. Leaving the
+  // editor cancels it, even if the same tool is opened again.
+  const selectedToolId = React.useRef(selectedTool?.id);
+  const pendingReopenId = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    selectedToolId.current = selectedTool?.id;
+    pendingReopenId.current = undefined;
+  }, [selectedTool?.id]);
+  const [loading, setLoading] = React.useState(false);
+  const listRequest = React.useRef(0);
   // The first load failed: an error with Retry, not the empty state.
   const [loadFailed, setLoadFailed] = React.useState(false);
   const [deleteModalState, setDeleteModalState] =
@@ -259,40 +273,29 @@ export default function Tools() {
     setDeleteModalState('ACTIVE');
   };
 
-  // Returned to ConfirmationModal: it stays pending while the delete runs,
-  // closes on success and keeps a failure in the dialog.
-  const confirmDeleteTool = async () => {
-    if (!toolToDelete) return;
-    // Remote-device tools front a paired device + live session token. Revoke
-    // the device server-side (marks revoked, closes any session, invalidates
-    // the token, and drops the user_tools row) instead of deleting only the
-    // tool row, which would leave the daemon polling with a live token.
-    const deviceId =
-      toolToDelete.name === 'remote_device'
-        ? toolToDelete.config?.device_id
-        : undefined;
-    if (deviceId) {
-      const result = await devicesService.revoke(deviceId, token);
-      if (result?.success === false) {
-        throw new Error('Failed to revoke device');
-      }
-    } else {
-      const response: Response = await userService.deleteTool(
-        { id: toolToDelete.id },
-        token,
-      );
-      if (!response.ok) throw new Error('Failed to delete tool');
-    }
+  const deviceToRevoke = pairedDeviceId(toolToDelete);
+  const onToolRemoved = () => {
     getUserTools();
     fetchMcpStatuses();
     // Deleted from its own page: back to the list.
     if (
       selectedTool &&
       'id' in selectedTool &&
-      selectedTool.id === toolToDelete.id
+      selectedTool.id === toolToDelete?.id
     )
       setSelectedTool(null);
+    setDeleteModalState('INACTIVE');
     setToolToDelete(null);
+  };
+
+  const confirmDeleteTool = async () => {
+    if (!toolToDelete) return;
+    const response = await userService.deleteTool(
+      { id: toolToDelete.id },
+      token,
+    );
+    if (!response.ok) throw new Error('Failed to delete tool');
+    onToolRemoved();
   };
 
   const handleReconnect = (tool: UserToolType) => {
@@ -349,7 +352,7 @@ export default function Tools() {
       connectionNeedsSignIn(connection)
     )
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.reconnect.icon,
         label: t('settings.connectors.status.reconnect'),
         onClick: () =>
           reconnect(connection, tool.name === 'mcp_tool' ? tool.id : undefined),
@@ -362,7 +365,7 @@ export default function Tools() {
       options.push(
         canEdit
           ? {
-              icon: Pencil,
+              icon: ACTIONS.edit.icon,
               label: t('settings.tools.edit'),
               onClick: () => setSelectedTool(tool),
               variant: 'default',
@@ -386,7 +389,7 @@ export default function Tools() {
       !isSharedOAuthMcp(tool)
     ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.reconnect.icon,
         label: t('settings.tools.reconnect'),
         onClick: () => handleReconnect(tool),
         variant: 'default',
@@ -420,11 +423,12 @@ export default function Tools() {
     }
     if (can(tool, 'delete')) {
       options.push({
-        icon: Trash2,
-        label: t('settings.tools.delete'),
+        icon: ACTIONS.delete.icon,
+        label: pairedDeviceId(tool)
+          ? t('settings.devices.revoke')
+          : t('settings.tools.delete'),
         onClick: () => handleDeleteTool(tool),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
     return options;
@@ -446,9 +450,11 @@ export default function Tools() {
     onConnected: () => getUserTools(),
   });
 
-  // `reopenId`: the open tool changed outside its editor (a reconnect);
-  // the editor opens again on the tool as loaded.
-  const getUserTools = (reopenId?: string) => {
+  const getUserTools = (reconnectedId?: string) => {
+    if (reconnectedId) pendingReopenId.current = reconnectedId;
+    // Dismissed creates may finish together. Only the latest reload owns
+    // the list, the spinner and the error state.
+    const request = ++listRequest.current;
     setLoading(true);
     userService
       .getUserTools(token)
@@ -457,6 +463,7 @@ export default function Tools() {
         return res.json();
       })
       .then((data) => {
+        if (request !== listRequest.current) return;
         // Pure builtins (agent-only, e.g. a future builtin without an
         // agentless path) carry no per-user state and only apply when
         // added to an agent, so hide them from the management page. Dual-
@@ -468,9 +475,10 @@ export default function Tools() {
         );
         setUserTools(filtered);
         setHeldUsage({ key: '', inUse: {} });
-        const open = selectedToolRef.current;
+        const reopenId = pendingReopenId.current;
+        pendingReopenId.current = undefined;
         const reopened =
-          reopenId && open && 'id' in open && open.id === reopenId
+          reopenId && selectedToolId.current === reopenId
             ? filtered.find((tool: UserToolType) => tool.id === reopenId)
             : undefined;
         if (reopened) {
@@ -481,6 +489,9 @@ export default function Tools() {
         setLoading(false);
       })
       .catch((error) => {
+        if (request !== listRequest.current) return;
+        // A later list refresh must preserve edits made after this failure.
+        pendingReopenId.current = undefined;
         console.error('Error fetching tools:', error);
         setLoadFailed(true);
         setLoading(false);
@@ -557,20 +568,31 @@ export default function Tools() {
       .catch((error) => console.error('Error fetching tools:', error));
   };
 
-  // New tools from Add tool, whatever made them: the list reloads, and a
-  // lone new tool opens so its actions can be set up. Inside a folder they
-  // are filed there first, however they were made (a built-in, a form, a
-  // connection, a paired device).
+  // The original opener supplies the destination folder. Use the latest
+  // credentials for follow-up requests if the session renewed in between.
+  const afterCreate = React.useRef({
+    folderActions,
+    getUserTools,
+    handleToolAdded,
+  });
+  React.useLayoutEffect(() => {
+    afterCreate.current = { folderActions, getUserTools, handleToolAdded };
+  });
+
+  const showCreated = (toolIds: string[], dismissed = false) => {
+    afterCreate.current.getUserTools();
+    if (!dismissed && toolIds.length === 1)
+      afterCreate.current.handleToolAdded(toolIds[0]);
+  };
+
+  // Built-ins are filed by create_tool. Connections and paired devices
+  // still need filing after the tools they made are known.
   const handleToolsCreated = (toolIds: string[]) => {
-    const show = () => {
-      getUserTools();
-      if (toolIds.length === 1) handleToolAdded(toolIds[0]);
-    };
     if (!folderId || toolIds.length === 0) {
-      show();
+      showCreated(toolIds);
       return;
     }
-    folderActions
+    afterCreate.current.folderActions
       .fileItems(toolIds, folderId)
       .catch(() =>
         dispatch(
@@ -580,18 +602,25 @@ export default function Tools() {
           }),
         ),
       )
-      .finally(show);
+      .finally(() => showCreated(toolIds));
   };
 
   React.useEffect(() => {
     getUserTools();
     fetchMcpStatuses();
-    // The caller's own accounts and, in a team, the team's.
-    dispatch(reloadConnectors({ token }));
+    // A previous picker can finish after this page loaded its own snapshot.
+    return workspaceListenerMiddleware.startListening({
+      actionCreator: toolListInvalidated,
+      effect: ({ payload }) => {
+        if (payload === requestWorkspace()) afterCreate.current.getUserTools();
+      },
+    });
   }, []);
+  React.useEffect(() => {
+    if (connectorsEnabled) dispatch(reloadConnectors({ token }));
+  }, [connectorsEnabled, dispatch, token]);
 
-  // The Connectors page opens a new OpenAPI tool here as an unsaved draft:
-  // the spec import opens straight away and the tool is created on save.
+  // Both the picker and Connectors open an unsaved OpenAPI draft here.
   const routeState = location.state as {
     openToolId?: string;
     newApiTool?: boolean;
@@ -613,30 +642,26 @@ export default function Tools() {
     handleToolAdded(openToolId);
     navigate(location.pathname, { replace: true, state: null });
   }, [openToolId]);
-  React.useEffect(() => {
-    if (!newApiTool) return;
+  // Keep the launch in route state until a template arrives or the user cancels.
+  const apiTemplates = useAvailableTools(!!newApiTool);
+  const apiTemplate = apiTemplates.tools.find(
+    (item) => item.name === 'api_tool',
+  );
+  const clearLaunch = () =>
     navigate(location.pathname, { replace: true, state: null });
-    userService
-      .getAvailableTools(token)
-      .then((res) => res.json())
-      .then((data) => {
-        const template = (data.data as AvailableToolType[] | undefined)?.find(
-          (candidate) => candidate.name === 'api_tool',
-        );
-        if (!template) return;
-        setSelectedTool({
-          id: '',
-          name: template.name,
-          displayName: template.displayName,
-          customName: '',
-          description: template.description,
-          config: {},
-          actions: template.actions,
-          status: true,
-        } as unknown as UserToolType);
-      })
-      .catch(() => undefined);
-  }, [newApiTool]);
+  React.useEffect(() => {
+    if (!newApiTool || !apiTemplate) return;
+    setSelectedTool({
+      id: '',
+      name: apiTemplate.name,
+      displayName: apiTemplate.displayName,
+      customName: '',
+      description: apiTemplate.description,
+      config: { actions: {} },
+      status: true,
+    });
+    clearLaunch();
+  }, [newApiTool, apiTemplate]);
 
   const matchesUsage = (tool: UserToolType, key: UsageFilter) =>
     key === 'all' ||
@@ -731,16 +756,14 @@ export default function Tools() {
     // A team's account paused: nothing runs on it until it is reconnected.
     if (isConnectionPaused(connection))
       return (
-        <Badge
-          variant="warning"
-          title={connectionPauseText(t, connection, {
+        <StatusTag
+          {...serviceStatus(t, 'paused')!}
+          hint={connectionPauseText(t, connection, {
             teamName,
             me,
             language: i18n.language,
           })}
-        >
-          {t('settings.connectors.status.paused')}
-        </Badge>
+        />
       );
     // A tool on each person's own sign-in has no state of its own: each
     // person signs in when they use it.
@@ -749,17 +772,9 @@ export default function Tools() {
         ? mcpStatuses[tool.id]
         : undefined;
     if (connectionNeedsSignIn(connection) || mcpStatus === 'needs_auth')
-      return (
-        <Badge variant="warning">
-          {t('settings.connectors.status.reconnect')}
-        </Badge>
-      );
+      return <StatusTag {...serviceStatus(t, 'reconnect')!} />;
     if (mcpStatus === 'connected')
-      return (
-        <Badge variant="success">
-          {t('settings.connectors.status.connected')}
-        </Badge>
-      );
+      return <StatusTag {...serviceStatus(t, 'connected')!} />;
     return null;
   };
 
@@ -911,14 +926,34 @@ export default function Tools() {
   const foldersFailed = page.list.failed && !page.list.loaded;
   const addToolButton = (
     <Button
+      place="chrome"
       type="button"
-      size="field"
-      shape="pill"
       onClick={() => setAddToolModalState('ACTIVE')}
     >
       {t('settings.tools.addTool')}
     </Button>
   );
+
+  if (newApiTool) {
+    const cancel = (
+      <Button place="row" variant="ghost" onClick={clearLaunch}>
+        {t('settings.tools.cancel')}
+      </Button>
+    );
+    return apiTemplates.loading || apiTemplate ? (
+      <div className="flex flex-col items-center">
+        <LoadingState fill="block" />
+        {cancel}
+      </div>
+    ) : (
+      <EmptyState
+        tone="destructive"
+        title={t('settings.tools.openApiLoadFailed')}
+        action={cancel}
+        onRetry={apiTemplates.retry}
+      />
+    );
+  }
 
   // The open tool's ⋯ (none for a draft without an id, or with no items).
   const detailMenuOptions =
@@ -940,15 +975,7 @@ export default function Tools() {
             tool={selectedTool}
             setTool={setSelectedTool}
             handleGoBack={handleGoBack}
-            menu={
-              detailMenuOptions.length > 0 ? (
-                <ActionMenu
-                  size="toolbar"
-                  triggerLabel={t('settings.tools.toolActions')}
-                  options={detailMenuOptions}
-                />
-              ) : undefined
-            }
+            menuOptions={detailMenuOptions}
           />
         )
       ) : (
@@ -974,6 +1001,7 @@ export default function Tools() {
               </div>
             )}
             <PageToolbar
+              stack={false}
               search={
                 <SearchInput
                   maxLength={256}
@@ -994,7 +1022,7 @@ export default function Tools() {
               // Below Editor in a team nothing can be added here.
               action={
                 canCreate ? (
-                  <div className="flex w-full items-center gap-2 *:flex-1 sm:w-auto sm:*:flex-none">
+                  <div className="flex items-center gap-2">
                     <NewFolderButton
                       atDepthLimit={!canCreateIn(tree, folderId)}
                       onClick={page.newFolder}
@@ -1008,35 +1036,24 @@ export default function Tools() {
               {/* A picked filter stays drawn while the search empties the
                   list, so it can still be seen and changed. */}
               {!loading && !loadFailed && inReach.length > 0 ? (
-                <div className="mb-6 flex flex-wrap items-center gap-3 empty:hidden">
-                  {kinds.length > 0 ? (
-                    <ToggleGroup
-                      type="single"
-                      value={kind}
-                      onValueChange={(value) =>
-                        value && setKind(value as ToolKindFilter)
-                      }
-                      aria-label={t('settings.tools.kindFilterLabel')}
-                    >
-                      {kinds.map((key) => (
-                        <ToggleGroupItem
-                          key={key}
-                          value={key}
-                          count={kindCounts[key]}
-                        >
-                          {toolKindLabel(t, key)}
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
-                  ) : null}
-                  <FilterSelect
-                    value={usage}
-                    onValueChange={setUsage}
-                    values={USAGE_FILTERS}
-                    counts={usageCounts}
-                    labelOf={(value) => t(`settings.usage.filters.${value}`)}
-                    ariaLabel={t('settings.usage.filterLabel')}
-                  />
+                <div className="has-[button]:mb-6">
+                  <KindFilter
+                    value={kind}
+                    onValueChange={setKind}
+                    values={kinds}
+                    counts={kindCounts}
+                    labelOf={(key) => toolKindLabel(t, key)}
+                    ariaLabel={t('settings.tools.kindFilterLabel')}
+                  >
+                    <FilterSelect
+                      value={usage}
+                      onValueChange={setUsage}
+                      values={USAGE_FILTERS}
+                      counts={usageCounts}
+                      labelOf={(value) => t(`settings.usage.filters.${value}`)}
+                      ariaLabel={t('settings.usage.filterLabel')}
+                    />
+                  </KindFilter>
                 </div>
               ) : null}
             </PageToolbar>
@@ -1068,23 +1085,23 @@ export default function Tools() {
                 action={
                   canCreate ? (
                     <div className="flex flex-wrap justify-center gap-2">
-                      <Button
-                        type="button"
-                        shape="pill"
+                      <ActionButton
+                        verb="add"
+                        place="row"
                         onClick={() => setAddToolModalState('ACTIVE')}
-                      >
-                        {t('settings.tools.addTool')}
-                      </Button>
+                        label={t('settings.tools.addTool')}
+                      />
                       {/* A team's accounts are its Admins' to connect. */}
-                      {inTeam && !isTeamAdmin ? null : (
+                      {!connectorsEnabled || (inTeam && !isTeamAdmin) ? null : (
                         <Button
+                          place="row"
                           type="button"
                           variant="outline"
-                          shape="pill"
                           onClick={() =>
                             navigate('/settings/connectors?capability=tools')
                           }
                         >
+                          <ACTIONS.reconnect.icon />
                           {t('settings.tools.connectService')}
                         </Button>
                       )}
@@ -1101,7 +1118,16 @@ export default function Tools() {
                   icon={FolderOpen}
                   title={t('folders.emptyTitle')}
                   description={t('settings.tools.folders.emptyHint')}
-                  action={canCreate ? addToolButton : undefined}
+                  action={
+                    canCreate ? (
+                      <ActionButton
+                        verb="add"
+                        place="row"
+                        onClick={() => setAddToolModalState('ACTIVE')}
+                        label={t('settings.tools.addTool')}
+                      />
+                    ) : undefined
+                  }
                 />
               ) : (
                 <EmptyState
@@ -1163,37 +1189,56 @@ export default function Tools() {
               </>
             )}
           </div>
-          <AddToolModal
-            message={t('settings.tools.selectToolSetup')}
-            modalState={addToolModalState}
-            setModalState={setAddToolModalState}
-            getUserTools={() => getUserTools()}
-            onToolsCreated={handleToolsCreated}
-          />
         </div>
       )}
+      {/* A dismissed create can finish while another tool is open. */}
+      <AddToolModal
+        message={t('settings.tools.selectToolSetup')}
+        modalState={addToolModalState}
+        setModalState={setAddToolModalState}
+        getUserTools={() => getUserTools()}
+        onToolsCreated={handleToolsCreated}
+        folderId={folderId}
+        onBuiltInCreated={(id, dismissed) => showCreated([id], dismissed)}
+      />
       {page.dialogs}
       {/* The tool's dialogs serve its tile and its open page alike. */}
-      <ConfirmationModal
-        message={t('settings.tools.deleteWarning', {
-          interpolation: { escapeValue: false },
-          toolName: toolToDelete?.customName || toolToDelete?.displayName || '',
-        })}
-        description={
-          agentUseCount(toolToDelete?.used_by) > 0
-            ? t('settings.tools.deleteUsedBy', {
-                ...usedBySentence(t, toolToDelete?.used_by),
-                interpolation: { escapeValue: false },
-              })
-            : t('settings.tools.deleteConsequence')
-        }
-        modalState={deleteModalState}
-        setModalState={setDeleteModalState}
-        handleSubmit={confirmDeleteTool}
-        error={t('settings.tools.deleteFailed')}
-        submitLabel={t('settings.tools.delete')}
-        variant="destructive"
-      />
+      {deviceToRevoke && toolToDelete ? (
+        <RevokeDeviceModal
+          deviceId={deviceToRevoke}
+          name={
+            toolToDelete.customName ||
+            toolToDelete.displayName ||
+            toolToDelete.name
+          }
+          usage={toolToDelete.used_by}
+          modalState={deleteModalState}
+          setModalState={setDeleteModalState}
+          onRevoked={onToolRemoved}
+        />
+      ) : (
+        <ConfirmationModal
+          message={t('settings.tools.deleteWarning', {
+            interpolation: { escapeValue: false },
+            toolName:
+              toolToDelete?.customName || toolToDelete?.displayName || '',
+          })}
+          description={
+            agentUseCount(toolToDelete?.used_by) > 0
+              ? t('settings.tools.deleteUsedBy', {
+                  ...usedBySentence(t, toolToDelete?.used_by),
+                  interpolation: { escapeValue: false },
+                })
+              : t('settings.tools.deleteConsequence')
+          }
+          modalState={deleteModalState}
+          setModalState={setDeleteModalState}
+          handleSubmit={confirmDeleteTool}
+          error={t('settings.tools.deleteFailed')}
+          submitLabel={t('settings.tools.delete')}
+          variant="destructive"
+        />
+      )}
       {signInModals}
       <MCPServerModal
         modalState={reconnectModalState}

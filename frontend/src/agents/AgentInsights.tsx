@@ -15,6 +15,7 @@ import TimeFilterSelect, {
   type TimeFilter,
 } from '../settings/TimeFilterSelect';
 import { canAgent } from './agentAccess';
+import { analyticsOf, withAnalytics } from './analyticsConfig';
 import AgentPageToolbar, { LastUsedMeta } from './components/AgentPageToolbar';
 import InsightsSettingsSheet from './components/InsightsSettingsSheet';
 import { useAgent } from './hooks/useAgent';
@@ -30,7 +31,7 @@ import { agentLogsPath } from './paths';
 export default function AgentInsights() {
   const { t } = useTranslation();
   const { agentId } = useParams();
-  const { agent, error, reload, setAgent } = useAgent(agentId);
+  const { agent, error, reload, refresh, setAgent } = useAgent(agentId);
   const [settings, setSettings] = useState<{
     open: boolean;
     startEnabled: boolean;
@@ -56,10 +57,9 @@ export default function AgentInsights() {
             <TimeFilterSelect value={timeFilter} onChange={setTimeFilter} />
             {canEdit && (
               <Button
+                place="chrome"
                 type="button"
                 variant="outline"
-                size="field"
-                shape="pill"
                 onClick={() => openSettings(false)}
               >
                 <Settings2 />
@@ -88,6 +88,24 @@ export default function AgentInsights() {
             onRetry={insights.retry}
             onTurnOn={canEdit ? () => openSettings(true) : undefined}
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
+            onTopicConflict={refresh}
+            onTopicPromoted={(topic) => {
+              // Settings can open before the refresh finishes. A retry may
+              // return a newer copy of a topic the agent already has.
+              setAgent((prev) => {
+                const config = analyticsOf(prev.config?.analytics);
+                const topics = [...config.topics];
+                const index = topics.findIndex((item) => item.id === topic.id);
+                if (index === -1) topics.push(topic);
+                else topics[index] = topic;
+                return {
+                  ...prev,
+                  config: withAnalytics(prev.config, { ...config, topics }),
+                };
+              });
+              refresh();
+              insights.refresh();
+            }}
           />
         )
       )}

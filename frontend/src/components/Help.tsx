@@ -1,9 +1,9 @@
+import { SidebarButton } from '@/components/ui/button';
 import { FileText, Info, Mail, ShieldCheck } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { selectIsAdmin } from '../preferences/preferenceSlice';
-import { Button } from './ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,14 +19,10 @@ const Help = () => {
     <div className="inline-block text-sm">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="sidebar-item"
-            className="mx-4 my-auto w-full"
-          >
+          <SidebarButton type="button" className="mx-4 my-auto w-full">
             <Info className="text-muted-foreground size-5 shrink-0" />
             {t('help')}
-          </Button>
+          </SidebarButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" className="w-48">
           {isAdmin && (
