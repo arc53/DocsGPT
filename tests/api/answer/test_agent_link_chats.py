@@ -62,15 +62,19 @@ def _published(conn, owner, token="link-token") -> str:
     return str(agent["id"])
 
 
-def _turn(caller, agent_id, *, workspace=None, reserve=True, extra=None):
-    """One turn of a new chat as the stream route runs it; returns the new conversation's id."""
+def _turn(caller, agent_id, *, workspace=None, reserve=True, extra=None, claims=None):
+    """One turn of a new chat as the stream route runs it; returns the new conversation's id.
+
+    ``claims`` replaces the session claims, as a personal access token's do.
+    """
     from docsgpt.api.answer.services.conversation_service import ConversationService
     from docsgpt.api.answer.services.stream_processor import StreamProcessor
 
     headers = {WORKSPACE_HEADER: workspace} if workspace else {}
     with Flask(__name__).test_request_context("/stream", method="POST", headers=headers):
-        request.decoded_token = {"sub": caller}
-        proc = StreamProcessor({"question": "q", "agent_id": agent_id, **(extra or {})}, {"sub": caller})
+        decoded = claims or {"sub": caller}
+        request.decoded_token = decoded
+        proc = StreamProcessor({"question": "q", "agent_id": agent_id, **(extra or {})}, decoded)
         proc._configure_agent()
     common = {
         "agent_id": proc.agent_id,
@@ -311,3 +315,32 @@ class TestPresentingTheLinkGrantsNothingLasting:
         users.upsert("eve")
         users.add_shared("eve", aid)
         assert _turn("eve", aid)
+
+    def test_a_personal_access_token_presenting_the_link_gains_nothing_lasting(self, use_conn, monkeypatch):
+        from docsgpt.api.pat import tokens
+        from docsgpt.storage.db.repositories.personal_access_tokens import PersonalAccessTokensRepository
+
+        @contextmanager
+        def _yield():
+            yield use_conn
+
+        monkeypatch.setattr(tokens.settings, "PAT_ENABLED", True)
+        monkeypatch.setattr(tokens.settings, "AUTH_TYPE", "oidc")
+        monkeypatch.setattr(tokens, "db_readonly", _yield)
+        monkeypatch.setattr(tokens, "db_session", _yield)
+        secret, digest, prefix = tokens.generate_token()
+        PersonalAccessTokensRepository(use_conn).create(
+            "eve", "ci", token_hash=digest, token_prefix=prefix, scopes=["chat:run"]
+        )
+        with Flask(__name__).test_request_context("/stream", method="POST"):
+            claims = tokens.authenticate_pat(secret, request)
+        assert tokens.is_pat(claims) and claims["sub"] == "eve"
+
+        aid = _published(use_conn, "alice", token="tok-old")
+        assert _turn("eve", aid, extra={"shared_token": "tok-old"}, claims=claims)
+        assert not UsersRepository(use_conn).has_shared("eve", aid)
+        with pytest.raises(Exception, match="Unauthorized"):
+            _turn("eve", aid, claims=claims)
+        AgentsRepository(use_conn).update(aid, "alice", {"shared_token": "tok-new"})
+        with pytest.raises(Exception, match="Unauthorized"):
+            _turn("eve", aid, extra={"shared_token": "tok-old"}, claims=claims)
