@@ -1733,11 +1733,7 @@ class StreamProcessor:
                 # recorded as holding it, as opening the link page records them:
                 # their chat's later turns and the conversation API rely on it.
                 record_link = bool(
-                    is_outside
-                    and user_id
-                    and not is_principal_id(user_id)
-                    and self._presents_share_link(agent)
-                    and not UsersRepository(conn).has_shared(user_id, str(agent["id"]))
+                    is_outside and user_id and not is_principal_id(user_id) and self._presents_share_link(agent)
                 )
 
             if record_link:
@@ -1847,7 +1843,8 @@ class StreamProcessor:
         """Record that ``user_id`` holds ``agent_id``'s public link, as opening the link page does.
 
         Best effort: the turn is already authorized by the token it carries, so
-        a failed write only costs the record.
+        a failed lookup or write only costs the record. A caller already
+        recorded is not written again.
 
         Args:
             user_id: The signed-in caller.
@@ -1856,6 +1853,8 @@ class StreamProcessor:
         try:
             with db_session() as conn:
                 users = UsersRepository(conn)
+                if users.has_shared(user_id, agent_id):
+                    return
                 users.upsert(user_id)
                 users.add_shared(user_id, agent_id)
         except Exception:

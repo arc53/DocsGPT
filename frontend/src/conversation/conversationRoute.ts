@@ -26,21 +26,39 @@ export async function resolveConversationRoute(
   if (!data.agent_id) return plain;
 
   if (data.is_shared_usage && data.shared_token) {
-    const sharedResponse = await userService.getSharedAgent(
-      data.shared_token,
-      token,
+    const agent = await readAgent(() =>
+      userService.getSharedAgent(data.shared_token as string, token),
     );
-    if (sharedResponse.ok) {
-      const agent: Agent = await sharedResponse.json();
+    if (agent)
       return { path: sharedAgentPath(agent.shared_token), agent: null };
-    }
   }
 
-  const agentResponse = await userService.getAgent(data.agent_id, token);
-  if (!agentResponse.ok) return plain;
-  const agent: Agent = await agentResponse.json();
+  // A failed lookup still opens the chat, without its agent.
+  const agent = await readAgent(() =>
+    userService.getAgent(data.agent_id as string, token),
+  );
+  if (!agent) return plain;
   if (agent.shared_token) {
     return { path: sharedAgentPath(agent.shared_token), agent: null };
   }
   return { path: agentChatPath(data.agent_id, index), agent };
+}
+
+/**
+ * The agent a lookup returns, or null when it is refused, fails or answers
+ * with something unreadable.
+ *
+ * Args:
+ *   lookup: The request for the agent.
+ */
+async function readAgent(
+  lookup: () => Promise<Response>,
+): Promise<Agent | null> {
+  try {
+    const response = await lookup();
+    if (!response.ok) return null;
+    return (await response.json()) as Agent;
+  } catch {
+    return null;
+  }
 }

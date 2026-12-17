@@ -330,3 +330,22 @@ class TestPresentingTheLinkRecordsIt:
         monkeypatch.setattr(stream_processor, "db_session", _first_write_fails)
         assert _turn("eve", aid, extra={"shared_token": "tok-present"})
         assert not UsersRepository(use_conn).has_shared("eve", aid)
+
+    def test_a_failed_lookup_of_the_record_does_not_refuse_the_turn(self, use_conn, monkeypatch):
+        aid = _published(use_conn, "alice", token="tok-present")
+
+        def _lookup_fails(self, user_id, agent_id):
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(UsersRepository, "has_shared", _lookup_fails)
+        assert _turn("eve", aid, extra={"shared_token": "tok-present"})
+
+    def test_a_caller_already_recorded_is_not_written_again(self, use_conn, monkeypatch):
+        aid = _published(use_conn, "alice", token="tok-present")
+        users = UsersRepository(use_conn)
+        users.upsert("eve")
+        users.add_shared("eve", aid)
+        writes = []
+        monkeypatch.setattr(UsersRepository, "add_shared", lambda self, u, a: writes.append((u, a)))
+        _turn("eve", aid, extra={"shared_token": "tok-present"})
+        assert writes == []

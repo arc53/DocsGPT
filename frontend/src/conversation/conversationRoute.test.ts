@@ -73,6 +73,41 @@ describe('resolveConversationRoute', () => {
     expect(route).toEqual({ path: '/c/c1', agent: null });
   });
 
+  it('opens the chat on its own when the agent lookup fails', async () => {
+    userService.getAgent.mockRejectedValue(new Error('network down'));
+    const route = await resolveConversationRoute(
+      'c1',
+      { agent_id: 'a1', is_shared_usage: true },
+      't',
+    );
+    expect(route).toEqual({ path: '/c/c1', agent: null });
+  });
+
+  it('opens the chat on its own when the agent answer is unreadable', async () => {
+    userService.getAgent.mockResolvedValue({
+      ok: true,
+      json: () => Promise.reject(new SyntaxError('bad json')),
+    });
+    const route = await resolveConversationRoute(
+      'c1',
+      { agent_id: 'a1', is_shared_usage: true },
+      't',
+    );
+    expect(route).toEqual({ path: '/c/c1', agent: null });
+  });
+
+  it('falls back to the agent when the link lookup fails', async () => {
+    const agent = { id: 'a1', shared_token: '' };
+    userService.getSharedAgent.mockRejectedValue(new Error('network down'));
+    userService.getAgent.mockResolvedValue(respond(true, agent));
+    const route = await resolveConversationRoute(
+      'c1',
+      { agent_id: 'a1', is_shared_usage: true, shared_token: 'tok' },
+      't',
+    );
+    expect(route).toEqual({ path: '/agents/a1/c/c1', agent });
+  });
+
   it("opens the owner's published agent on its link page", async () => {
     userService.getAgent.mockResolvedValue(
       respond(true, { id: 'a1', shared_token: 'tok' }),
