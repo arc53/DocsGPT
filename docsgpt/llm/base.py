@@ -980,6 +980,9 @@ class BaseLLM(ABC):
         # taken for a trailing-frame failure: no fallback, and an empty answer
         # kept as complete.
         _clear_finish(self)
+        # A cached fallback may have completed a previous invocation.
+        if self._fallback_llm is not None:
+            _clear_finish(self._fallback_llm)
         chunks_yielded = 0
         # Reasoning alone is not the answer: a fallback after it repeats nothing.
         answer_yielded = reasoned = False
