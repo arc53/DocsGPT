@@ -4021,3 +4021,98 @@ class TestOutputSchemaAndStructuredResults:
             tool.execute_action("anything")
 
         assert tool.take_structured_result() is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("auth_type", ["none", "oauth"])
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        "Browser session expired",
+        "HTTP 401 Unauthorized",
+    ],
+)
+def test_tool_error_does_not_trigger_auth_retry(
+    monkeypatch, mcp_config, error_message, auth_type
+):
+    """A tool-level failure must not replay a potentially completed write."""
+    import httpx2
+
+    tool_calls = []
+
+    def handler(request):
+        if request.method in ("GET", "DELETE"):
+            return httpx2.Response(405)
+
+        assert request.method == "POST"
+        payload = json.loads(request.content)
+        method = payload["method"]
+
+        if method == "server/discover":
+            reply = {
+                "error": {
+                    "code": -32601,
+                    "message": "Method not found",
+                },
+            }
+        elif method == "initialize":
+            reply = {
+                "result": {
+                    "protocolVersion": payload["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {
+                        "name": "test-mcp",
+                        "version": "1.0",
+                    },
+                },
+            }
+        elif method == "notifications/initialized":
+            return httpx2.Response(202)
+        else:
+            assert method == "tools/call", method
+            tool_calls.append(payload["params"])
+            reply = {
+                "result": {
+                    "isError": True,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": error_message,
+                        },
+                    ],
+                },
+            }
+
+        return httpx2.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                **reply,
+            },
+        )
+
+    def mock_http_client(**kwargs):
+        return httpx2.AsyncClient(
+            transport=httpx2.MockTransport(handler),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(
+        "docsgpt.agents.tools.mcp_tool._mcp_http_client",
+        mock_http_client,
+    )
+
+    tool = _make_tool(mcp_config)
+    tool._client = tool._build_client()
+    tool.auth_type = auth_type
+    original_client = tool._client
+
+    with pytest.raises(Exception) as exc_info:
+        tool.execute_action("create_ticket", title="Example ticket")
+
+    assert len(tool_calls) == 1
+    assert str(exc_info.value) == (
+        f"Failed to execute action 'create_ticket': {error_message}"
+    )
+    assert tool._client is original_client
