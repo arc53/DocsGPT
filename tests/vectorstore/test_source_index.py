@@ -263,9 +263,13 @@ class TestReconcile:
         assert report["skipped"] == ["another index of the table is being built"]
 
     def test_another_process_holding_the_lock_waits_its_turn(self, run):
+        """Before it reads the indexes: an index it read as a failed build may be the other's, finished since."""
+        name = source_index.source_index_name("big")
+        indexes = [(name, "hnsw", "(source_id = 'big'::text)", False)]
         with patch("docsgpt.vectorstore.index_lock._redis_lock", side_effect=SourceBusy("busy")):
-            report, executed = run(_rules(counts=[("big", 40)]))
-        assert report["skipped"] == ["another process is building one"]
+            report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
+        assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
+        assert not any(sql.startswith("DROP") or "pg_index" in sql for sql in executed)
 
     def test_no_table_or_no_hnsw(self, run):
         rules = _rules(counts=[("big", 40)])

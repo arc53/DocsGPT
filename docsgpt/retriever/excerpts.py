@@ -477,17 +477,33 @@ def excerpt_candidate_chunks(store: Any, report: Any) -> ExcerptCandidates:
     return ExcerptCandidates(chunks, keep)
 
 
+#: The offsets a lean row was read with, together with its text: they stay those of that read, as
+#: the excerpt assembly joins overlapping chunks by them.
+_POSITION_FIELDS = ("char_start", "char_end")
+
+
 def _read_metadata(store: Any, chunks: Sequence[Dict[str, Any]]) -> None:
-    """Give the lean rows among ``chunks`` (``"_lean"``, text and position only) their metadata, in one read."""
+    """Give the lean rows among ``chunks`` (``"_lean"``, text and position only) their metadata, in one read.
+
+    The metadata is read after the text, so a chunk edited in between would
+    pair its old text with its new offsets (an edit of the text clears
+    them); the offsets stay those read with the text, and only the rest
+    (names, labels) comes from the later read.
+    """
     lean = [chunk for chunk in chunks if chunk.get("_lean")]
     if not lean:
         return
     found = store.metadata_by_ids(chunk["doc_id"] for chunk in lean)
     for chunk in lean:
         metadata = found.get(str(chunk["doc_id"]))
-        if metadata is not None:
-            chunk["metadata"] = metadata
-            chunk.pop("_lean", None)
+        if metadata is None:
+            continue
+        if isinstance(metadata, dict):
+            read_with_text = chunk.get("metadata") or {}
+            metadata = {key: value for key, value in metadata.items() if key not in _POSITION_FIELDS}
+            metadata.update({key: read_with_text[key] for key in _POSITION_FIELDS if key in read_with_text})
+        chunk["metadata"] = metadata
+        chunk.pop("_lean", None)
 
 
 def excerpts_for_source(

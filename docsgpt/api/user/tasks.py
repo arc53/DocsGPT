@@ -1400,7 +1400,8 @@ def index_lexical(self):
     reads a document's chunks by key, concurrently, if it is missing. Then
     writes the side rows the index rows lack (``backfill_side_tables``) and
     builds or drops one per-source vector index (``reconcile_vector_indexes``);
-    a phase that fails is logged and the next one runs.
+    a phase that fails (the keyword index's included) is logged, reported
+    under ``error`` (its own) or its name, and the next one runs.
     """
     from docsgpt.vectorstore.lexical_backfill import (
         backfill_side_tables,
@@ -1420,7 +1421,11 @@ def index_lexical(self):
             vectors = {source_id: with_vector for source_id, (_, with_vector) in counts.items()}
     except Exception:
         logger.warning("index-lexical: counting the chunks failed", exc_info=True)
-    report = index_pending_sources(chunk_counts=chunks) if chunks is not None else index_pending_sources()
+    try:
+        report = index_pending_sources(chunk_counts=chunks) if chunks is not None else index_pending_sources()
+    except Exception as exc:
+        logger.warning("index-lexical: the keyword index phase failed", exc_info=True)
+        report = {"sources": [], "error": type(exc).__name__}
     phases = (
         ("side_tables", backfill_side_tables),
         ("source_indexes", lambda: reconcile_vector_indexes(chunk_counts=vectors)),

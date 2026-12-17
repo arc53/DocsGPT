@@ -382,6 +382,26 @@ class TestExcerptCandidates:
         assert found == ExcerptCandidates(found.chunks, ["a", "b"])
         assert all(row.get("_lean") for row in found.chunks)
 
+    def test_a_chunk_edited_after_its_text_was_read_keeps_the_offsets_of_that_text(self):
+        """The text and its offsets come from one read; the later metadata read only adds names and labels."""
+        from docsgpt.retriever.excerpts import _read_metadata
+
+        store = Mock()
+        # Edited since: new text (offsets cleared) and a new title.
+        store.metadata_by_ids.return_value = {
+            "1": {"doc_id": "d", "title": "New", "ordinal": 0},
+            "2": {"doc_id": "d", "title": "New", "char_start": 3, "char_end": 9},
+        }
+        chunks = [
+            {"doc_id": "1", "text": "impact ener", "_lean": True,
+             "metadata": {"doc_id": "d", "ordinal": 0, "char_start": 0, "char_end": 11}},
+            {"doc_id": "2", "text": "energy result", "_lean": True, "metadata": {"doc_id": "d", "ordinal": 1}},
+        ]
+        _read_metadata(store, chunks)
+        assert chunks[0]["metadata"] == {"doc_id": "d", "title": "New", "ordinal": 0, "char_start": 0, "char_end": 11}
+        assert chunks[1]["metadata"] == {"doc_id": "d", "title": "New"}
+        assert not any(chunk.get("_lean") for chunk in chunks)
+
     def test_the_rows_without_metadata_get_it_where_it_is_used(self):
         store = LeanFakeLexicalStore(_corpus())
         report = _report(store)

@@ -42,6 +42,7 @@ class _Redis:
         if self.fail:
             raise ConnectionError("down")
         self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
+        return int(self.data[key])  # as Redis gives it
 
 
 @pytest.fixture

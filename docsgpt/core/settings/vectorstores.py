@@ -65,9 +65,10 @@ class VectorStoreSettings(SettingsGroup):
         description=(
             "Per-process connections of a second pool that lets one hybrid search run its reads side by side "
             "(the vector search beside the keyword ranking, the excerpt read beside the selection). A search "
-            "that finds none free runs them one after another. A process holds at most "
-            "PGVECTOR_POOL_MAX_SIZE + PGVECTOR_HELPER_POOL_MAX_SIZE connections to the vectors database "
-            "(8 + 4 by default). 0 turns the side-by-side reads off."
+            "that finds none free runs them one after another. With pooling on, the two pools of one process "
+            "hold at most PGVECTOR_POOL_MAX_SIZE + PGVECTOR_HELPER_POOL_MAX_SIZE connections per vectors "
+            "database (8 + 4 by default); with PGVECTOR_POOL_MAX_SIZE = 0 each store opens its own connection "
+            "and no helper is used. 0 turns the side-by-side reads off."
         ),
     )
     PGVECTOR_HELPER_POOL_MIN_SIZE: Optional[int] = Field(
@@ -95,8 +96,9 @@ class VectorStoreSettings(SettingsGroup):
             "when the source falls under half of this. That source's vector search then becomes approximate "
             "nearest-neighbour search, faster on a large source but no longer exact. It needs the database's "
             "hnsw.iterative_scan = strict_order (or hnsw.ef_search at least 80); docsgpt doctor checks. 0 (the "
-            "default) builds none and keeps every search exact. Nothing is built while the table has an index "
-            "over every source."
+            "default) builds and drops none: a source searches exactly unless an index made earlier is still "
+            "there, so to return to exact search after using it, drop the per-source indexes "
+            "(documents_embedding_hnsw_src_<hash>) first. Nothing is built while the table has an index over every source."
         ),
     )
     PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB: int = Field(

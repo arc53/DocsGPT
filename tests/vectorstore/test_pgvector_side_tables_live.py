@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import uuid
 
@@ -56,6 +57,7 @@ class _Redis:
 
     def incr(self, key):
         self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
+        return int(self.data[key])  # as Redis gives it
 
     def pipeline(self):
         redis = self
@@ -81,20 +83,6 @@ def redis(monkeypatch):
     client = _Redis()
     monkeypatch.setattr(pgvector_module, "_redis", lambda: client)
     return client
-
-
-@pytest.fixture(autouse=True)
-def _close_helper_pools():
-    yield
-    for dsn, pool in list(pgconn._HELPER_POOLS.items()):
-        try:
-            pool.close()
-        except Exception:
-            pass
-    for executor in pgconn._HELPER_EXECUTORS.values():
-        executor.shutdown(wait=False)
-    pgconn._HELPER_POOLS.clear()
-    pgconn._HELPER_EXECUTORS.clear()
 
 
 class _SeededEmbeddings:
@@ -146,6 +134,16 @@ def _run(conn, sql, params=()):
 
 def _has_halfvec(conn) -> bool:
     return _rows(conn, "SELECT to_regclass('documents_dense') IS NOT NULL")[0][0]
+
+
+def _side_tables_there(conn) -> str:
+    """The side tables the schema has, for a grant: the half-precision one only from pgvector 0.7."""
+    return "documents_layout, documents_dense" if _has_halfvec(conn) else "documents_layout"
+
+
+def _needs_halfvec(conn) -> None:
+    if not _has_halfvec(conn):
+        pytest.skip("no halfvec before pgvector 0.7")
 
 
 def _out_of_sync(conn, source_id):
@@ -432,8 +430,50 @@ class TestReadyMarker:
                          "('old writer', NULL, '{}'::jsonb, %s)", (s._source_id,))
         assert s._source_id in lexical_pending_sources(connection_string=s._connection_string)
         assert redis.data[s._epoch_key()] == b"1", "the marker's epoch has passed"
-        redis.incr(s._generation_key())
+        # No write moved the generation: the cached status itself must not outlive the epoch.
         assert not PGVectorStore(source_id=s._source_id, connection_string=s._connection_string).lexical_status().ready
+
+    def test_an_older_writers_unindexed_chunk_is_counted_before_any_sweep(self, store, postgresql, redis):
+        """During a rolling deploy: its index write failed, its chunk committed, its generation moved; no epoch."""
+        s = _filled(store, 1, 3)
+        assert s.lexical_status().ready and s._ready_key() in redis.data
+        _run(postgresql, "INSERT INTO documents (text, embedding, metadata, source_id) VALUES "
+                         "('older writer', NULL, '{\"doc_id\": \"doc-0\"}'::jsonb, %s)", (s._source_id,))
+        redis.incr(s._generation_key())
+        reader = PGVectorStore(source_id=s._source_id, connection_string=s._connection_string)
+        status = reader.lexical_status()
+        assert (status.chunks, status.indexed, status.ready) == (4, 3, False)
+
+    def test_writes_of_this_version_keep_the_source_marked(self, store, postgresql, redis):
+        s = _filled(store, 1, 3)
+        assert s.lexical_status().ready
+        before = s._generation()
+        s.add_texts(["one more"], [{"doc_id": "doc-0", "ordinal": 9}])
+        assert s._generation() == str(int(before) + 1)
+        assert redis.data[s._ready_key()].endswith(f":{s._generation()}".encode()), "carried to the write's"
+        reader = PGVectorStore(source_id=s._source_id, connection_string=s._connection_string)
+        status = reader.lexical_status()
+        assert (status.chunks, status.indexed, status.layout_missing) == (4, 4, 0)
+
+    def test_a_cached_status_is_not_read_over_side_tables_made_again(self, store, postgresql, redis):
+        """No write after the restart, so the source's own generation stands: the side tables' must part them."""
+        s = _filled(store, 2, 6)
+        if not _has_halfvec(postgresql):
+            pytest.skip("no halfvec before pgvector 0.7")
+        vector, keys = s._embedding.embed_query("impact energy"), ["doc-0", "doc-1"]
+        expected = [(doc.doc_id, round(score, 6)) for doc, score in s.lexical_dense(vector, 5, keys, lean=False)]
+        assert s.lexical_status().ready and s.dense_ready()
+        assert any(key.startswith("docsgpt:lexical:status:") for key in redis.data), "its status is cached"
+        # The documented change of vector width, then a restart.
+        _run(postgresql, "DROP TRIGGER documents_side_rows ON documents")
+        _run(postgresql, "DROP TABLE documents_dense")
+        ensure_vector_schema()
+        pgvector_module._SIDE_TABLES.clear()
+        fresh = PGVectorStore(source_id=s._source_id, connection_string=s._connection_string)
+        fresh._embedding = s._embedding
+        assert not fresh.dense_ready()
+        found = [(doc.doc_id, round(score, 6)) for doc, score in fresh.lexical_dense(vector, 5, keys, lean=True)]
+        assert found == expected
 
     @pytest.mark.parametrize("table", ["documents_dense", "documents_layout"])
     def test_a_side_table_made_again_voids_the_marker_and_the_sweeps_skip(self, store, postgresql, redis, table):
@@ -460,8 +500,9 @@ class TestReadyMarker:
         assert not (fresh.dense_ready() if table == "documents_dense" else fresh.layout_ready())
         assert [doc.doc_id for doc, _ in fresh.lexical_dense(vector, 5, keys, lean=True)] == expected
         # The sweep looks again rather than trust its "nothing missing" of before, and fills the table.
+        # The layout rows too, after the dense table's trigger was gone: writes meanwhile left them stale.
         assert side_rows_pending(connection_string=s._connection_string)[s._source_id] == (
-            (0, 12) if table == "documents_dense" else (12, 0)
+            (12, 12) if table == "documents_dense" else (12, 0)
         )
         fresh.backfill_side_rows()
         fresh.__dict__.pop("_last_status", None)
@@ -741,6 +782,7 @@ class TestPrivileges:
 
     def test_a_function_it_may_not_replace_fails_no_write(self, store, postgresql, live_dsn):  # noqa: F811
         owner = _filled(store, 1, 2)
+        _needs_halfvec(postgresql)
         # The function in another form than this version makes (the boot that made it and the triggers did so
         # in one transaction, so its names are qualified too): the writer would replace it, and may not.
         _run(postgresql, "CREATE OR REPLACE FUNCTION documents_dense_copy(v vector) RETURNS halfvec LANGUAGE sql "
@@ -759,7 +801,7 @@ class TestPrivileges:
         owner = _filled(store, 2, 4)
         reader_dsn = _role(postgresql, live_dsn, (
             "GRANT USAGE ON SCHEMA public TO {role}",
-            "GRANT SELECT ON documents, documents_lexical, documents_layout, documents_dense TO {role}",
+            f"GRANT SELECT ON documents, documents_lexical, {_side_tables_there(postgresql)} TO {{role}}",
         ))
         reader = PGVectorStore(source_id=owner._source_id, connection_string=reader_dsn)
         try:
@@ -782,6 +824,7 @@ class TestSchemaUpkeep:
 
     def test_the_widths_come_from_the_column_not_the_caller(self, store, postgresql, live_dsn):  # noqa: F811
         store()
+        _needs_halfvec(postgresql)
         _run(postgresql, "DROP TABLE documents_dense CASCADE")
         conn = self._conn(live_dsn)
         try:
@@ -811,6 +854,10 @@ class TestSchemaUpkeep:
         blocker = self._conn(live_dsn)
         blocker.execute("LOCK TABLE documents_lexical IN ROW EXCLUSIVE MODE")  # as an open chunk write holds it
         conn = self._conn(live_dsn)
+        # Its own deadline, a little past the asserted one: a boot that stopped bounding its lock waits
+        # fails here instead of waiting for the lock this test only lets go in ``finally``.
+        conn.execute("SET statement_timeout = '6s'")
+        conn.commit()
         try:
             started = time_module.monotonic()
             PGVectorStore.create_schema(conn, dimension=STUB_DIM)
@@ -827,26 +874,67 @@ class TestSchemaUpkeep:
         assert fresh._side_tables() == (False, False), "off without its trigger"
         assert pgvector_module.repair_side_schema(connection_string=live_dsn) is True
         pgvector_module._SIDE_TABLES.clear()
-        assert fresh._side_tables() == (True, True)
+        assert fresh._side_tables() == (True, _has_halfvec(postgresql))
         fresh.close()
 
     def test_a_failed_rebuilds_leftovers_go_and_the_rebuild_runs_once(self, store, postgresql, live_dsn):  # noqa
+        import psycopg
+
         _filled(store, 2, 5)
-        # What a failed REINDEX CONCURRENTLY leaves: an invalid index named after it.
-        with pytest.raises(Exception):
-            _run(postgresql, "CREATE UNIQUE INDEX CONCURRENTLY documents_layout_order_idx_ccnew "
+        # What a failed REINDEX CONCURRENTLY leaves: an invalid index named after it. A concurrent build
+        # runs outside a transaction, so on a connection of its own; the rows' one source breaks UNIQUE.
+        with psycopg.connect(live_dsn, autocommit=True) as conn:
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute("CREATE UNIQUE INDEX CONCURRENTLY documents_layout_order_idx_ccnew "
                              "ON documents_layout (source_id)")
-        postgresql.rollback()
+        assert _rows(postgresql, "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                                 "WHERE c.relname = 'documents_layout_order_idx_ccnew'") == [(False,)]
         assert pgvector_module.compact_side_indexes(connection_string=live_dsn) == "rebuilt"
         names = {row[0] for row in _rows(postgresql, "SELECT relname FROM pg_class WHERE relname ~ '_cc(new|old)'")}
         assert names == set()
-        assert _rows(postgresql, "SELECT value FROM docsgpt_vector_meta WHERE key = 'side_indexes_compacted'")[0][0] \
+        assert _rows(postgresql, "SELECT value FROM docsgpt_vector_meta "
+                                 "WHERE key LIKE 'side_indexes_compacted:%%'")[0][0] \
             .startswith("done:")
         pgvector_module._COMPACTED.clear()
         assert pgvector_module.compact_side_indexes(connection_string=live_dsn) is None
 
+    def test_a_side_table_made_again_is_rebuilt_once_more_after_its_refill(self, store, postgresql, live_dsn):  # noqa
+        s = _filled(store, 2, 5)
+        if not _has_halfvec(postgresql):
+            pytest.skip("no halfvec before pgvector 0.7")
+        assert pgvector_module.compact_side_indexes(connection_string=live_dsn) == "rebuilt"
+        assert pgvector_module.compact_side_indexes(connection_string=live_dsn) is None
+        _run(postgresql, "DROP TRIGGER documents_side_rows ON documents")
+        _run(postgresql, "DROP TABLE documents_dense")
+        ensure_vector_schema()
+        pgvector_module._SIDE_TABLES.clear()
+        s.backfill_side_rows()
+        assert pgvector_module.compact_side_indexes(connection_string=live_dsn) == "rebuilt"
+        assert pgvector_module.compact_side_indexes(connection_string=live_dsn) is None
+        assert len(_rows(postgresql, "SELECT key FROM docsgpt_vector_meta "
+                                     "WHERE key LIKE 'side_indexes_compacted:%%' AND value LIKE 'done:%%'")) == 2
+
 
 class TestWhatTheTriggersWrite:
+    def test_rows_kept_while_a_trigger_was_missing_are_written_again(self, store, postgresql, live_dsn):  # noqa
+        """A position edited with the chunk trigger gone left its layout row stale; nothing reads it as it is."""
+        s = _filled(store, 1, 4)
+        chunk = _rows(postgresql, "SELECT min(id) FROM documents WHERE source_id = %s", (s._source_id,))[0][0]
+        _run(postgresql, "DROP TRIGGER documents_side_rows ON documents")
+        _run(postgresql, "UPDATE documents SET metadata = jsonb_set(metadata, '{ordinal}', '99') WHERE id = %s",
+             (chunk,))
+        pgvector_module._SIDE_TABLES.clear()
+        reader = PGVectorStore(source_id=s._source_id, connection_string=live_dsn)
+        assert reader._side_tables() == (False, False), "neither table reads without both triggers"
+        assert pgvector_module.repair_side_schema(connection_string=live_dsn) is True
+        pgvector_module._SIDE_TABLES.clear()
+        reader.__dict__.pop("_last_status", None)
+        assert not reader.layout_ready(), "emptied, its rows count as missing"
+        reader.backfill_side_rows()
+        _assert_in_sync(postgresql, s._source_id)
+        assert reader.layout_ready()
+        reader.close()
+
     @pytest.mark.parametrize("missing", ["documents_dense", "documents_layout"])
     def test_a_rewritten_index_row_brings_the_side_row_there_up_to_date_and_writes_the_missing_one(
         self, store, postgresql, missing,
@@ -863,14 +951,14 @@ class TestWhatTheTriggersWrite:
 
     def test_an_unchanged_row_is_not_written_again(self, store, postgresql):
         s = _filled(store, 1, 3)
-        before = _rows(postgresql, "SELECT id, xmin::text FROM documents_layout UNION ALL "
-                                   "SELECT id, xmin::text FROM documents_dense ORDER BY 1, 2")
+        rows = "SELECT id, xmin::text FROM documents_layout" + (
+            " UNION ALL SELECT id, xmin::text FROM documents_dense" if _has_halfvec(postgresql) else ""
+        ) + " ORDER BY 1, 2"
+        before = _rows(postgresql, rows)
         _run(postgresql, "UPDATE documents_lexical SET version = version, length = length")
         (chunk,) = _rows(postgresql, "SELECT id, text, metadata FROM documents ORDER BY id LIMIT 1")
         s.update_chunk(str(chunk[0]), chunk[1], {k: v for k, v in chunk[2].items() if k != "source_id"})
-        after = _rows(postgresql, "SELECT id, xmin::text FROM documents_layout UNION ALL "
-                                  "SELECT id, xmin::text FROM documents_dense ORDER BY 1, 2")
-        assert after == before
+        assert _rows(postgresql, rows) == before
 
     def test_the_document_key_is_pythons_and_follows_a_raw_metadata_edit(self, store, postgresql):
         from docsgpt.vectorstore.lexical import document_key
@@ -890,6 +978,21 @@ class TestWhatTheTriggersWrite:
                          (json.dumps({"doc_id": blank, "source": "s"}),))[0][0] == \
                 document_key({"doc_id": blank, "source": "s"})
 
+    def test_a_documents_first_chunk_is_one_the_full_read_keeps(self, store, postgresql):
+        """A number where the key is read as text: SQL takes ``source: 17`` for ``'17'``, Python never does."""
+        s = store()
+        s.add_texts(["by number", "by text", "after"], [
+            {"source": 17, "title": "wrong", "ordinal": 0},
+            {"source": "17", "title": "right", "ordinal": 1},
+            {"source": "17", "title": "later", "ordinal": 2},
+        ])
+        full = s.chunks_of_documents(["17"])
+        assert full[0]["metadata"]["title"] == "right"
+        for layout in (True, False):
+            s._last_status = pgvector_module.LexicalStatus(3, 3, 1.0, 0 if layout else -1, -1)
+            assert s.layout_ready() is layout
+            assert s.document_first_chunks(["17"])["17"]["metadata"]["title"] == "right"
+
     def test_metadata_that_is_no_object_reads_without_error(self, store, postgresql):
         s = _filled(store, 1, 4)
         chunk = _rows(postgresql, "SELECT min(id) FROM documents WHERE source_id = %s", (s._source_id,))[0][0]
@@ -908,7 +1011,8 @@ def _drop_pools():
         try:
             pool.close()
         except Exception:
-            pass
+            # A pool whose connections already broke still goes: the next store opens a new one.
+            logging.debug("closing a vectors pool failed", exc_info=True)
         pgvector_module._POOLS.pop(dsn, None)
 
 
@@ -997,7 +1101,7 @@ class TestHardening:
         dsn = _role(postgresql, live_dsn, (
             "GRANT USAGE ON SCHEMA public TO {role}",
             "GRANT SELECT, INSERT, UPDATE, DELETE ON documents, documents_lexical TO {role}",
-            "GRANT SELECT ON documents_layout, documents_dense, docsgpt_vector_meta TO {role}",
+            f"GRANT SELECT ON {_side_tables_there(postgresql)}, docsgpt_vector_meta TO {{role}}",
         ))
         monkeypatch.setattr(settings, "PGVECTOR_CONNECTION_STRING", dsn)
         monkeypatch.setattr(pgvector_module, "_SWEEP_SKIP_LOGGED", {})

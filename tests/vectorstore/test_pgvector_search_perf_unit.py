@@ -48,6 +48,7 @@ class _Redis:
 
     def incr(self, key):
         self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
+        return int(self.data[key])  # as Redis gives it
 
     def pipeline(self):
         redis = self
@@ -77,8 +78,16 @@ def redis(monkeypatch):
 
 #: The side tables' generation (their OIDs and their triggers') the mocked catalog answers with.
 GENERATION = "16401.16410.16420.16421"
-DENSE_MARK = f"0:dense:{GENERATION}".encode()
-LAYOUT_MARK = f"0:layout:{GENERATION}".encode()
+#: Markers made at epoch 0, over those side tables, at the source's generation 0.
+DENSE_MARK = f"0:dense:{GENERATION}:0".encode()
+LAYOUT_MARK = f"0:layout:{GENERATION}:0".encode()
+
+
+def _usable(store, layout=True, dense=True):
+    """As if the store had looked its side tables up and found them usable by its role."""
+    pgvector_module._SIDE_TABLES[(store._connection_string, store._table_name)] = (
+        time.monotonic(), (layout, dense), GENERATION,
+    )
 
 
 def _with_side_tables(conn, layout=True, dense=True, generation=GENERATION):
@@ -135,9 +144,13 @@ class TestAutocommitReads:
 
     def test_a_failing_read_sets_autocommit_back(self):
         conn = self._conn()
-        with pytest.raises(RuntimeError):
+
+        def read():
             with pgvector_module.PGVectorStore._autocommit_read(conn):
                 raise RuntimeError("relation does not exist")
+
+        with pytest.raises(RuntimeError):
+            read()
         assert conn.autocommit is False
 
     def test_a_connection_in_a_transaction_is_left_alone(self):
@@ -174,9 +187,10 @@ class TestSideTableLookup:
         assert sql.count("relnamespace") == 4
         generation, generation_params = pgvector_module.side_generation_sql("documents")
         assert sql.endswith(f", {generation};")
+        # Both triggers for the layout too: the chunk trigger keeps its rows' documents and positions.
         assert params == (
-            "documents_layout_order_idx", "documents_lexical", "documents_lexical_side_rows", "documents_layout",
-            "documents_layout", "documents",
+            "documents_layout_order_idx", "documents_lexical", "documents_lexical_side_rows",
+            "documents", "documents_side_rows", "documents_layout", "documents_layout", "documents",
             "documents_dense_doc_idx", "documents_lexical", "documents_lexical_side_rows",
             "documents", "documents_side_rows", "documents_dense", "documents_dense", "documents",
             *generation_params,
@@ -277,8 +291,11 @@ class TestStatus:
         cursor.fetchall.return_value = [(5, 5, 2.0, 0, 0)]
         assert store.lexical_status().ready
         assert redis.data[store._ready_key()] == DENSE_MARK
-        # The next generation (a write) reads the layout rows alone.
-        redis.incr(store._generation_key())
+        # A write of this version moves the generation on and carries the marker with it: the next status
+        # reads the layout rows alone.
+        store._lexical_written = True
+        store._bump_generation()
+        assert redis.data[store._ready_key()] == DENSE_MARK[:-1] + b"1"
         cursor.fetchall.return_value = [(6, 3.0)]
         status = store.lexical_status()
         assert status == LexicalStatus(6, 6, 3.0, 0, 0)
@@ -315,6 +332,43 @@ class TestStatus:
         cursor.fetchall.return_value = [(5, 5, 2.0, 0, 5)]
         assert store.lexical_status() == LexicalStatus(5, 5, 2.0, 0, 5), "counted in full"
         assert not store.dense_ready()
+
+    def test_a_writer_that_knows_nothing_of_the_marker_voids_it(self, redis):
+        """An older version during a rolling deploy: its failed index write moves the generation, not the epoch."""
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn)
+        cursor.fetchall.return_value = [(5, 5, 2.0, 0, 0)]
+        store.lexical_status()
+        redis.incr(store._generation_key())  # all such a writer does
+        cursor.fetchall.return_value = [(6, 5, 2.0, 0, 0)]
+        assert store.lexical_status() == LexicalStatus(6, 5, 2.0, 0, 0), "counted in full"
+
+    def test_a_failed_write_of_this_version_carries_no_marker(self, redis):
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn)
+        cursor.fetchall.return_value = [(5, 5, 2.0, 0, 0)]
+        store.lexical_status()
+        store._lexical_written = store._index_incomplete = True
+        store._bump_generation()
+        assert redis.data[store._ready_key()] == DENSE_MARK, "left at its generation"
+        assert "_last_status" not in store.__dict__, "its own status is read again"
+
+    def test_a_status_cached_before_the_sweep_moved_the_epoch_is_counted_again(self, redis):
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn)
+        cursor.fetchall.return_value = [(5, 5, 2.0, 0, 0)]
+        store.lexical_status()
+        pgvector_module.invalidate_ready("documents", ["s"])  # the sweep found it incomplete
+        cursor.fetchall.return_value = [(6, 5, 2.0, 0, 0)]
+        again = pgvector_module.PGVectorStore.__new__(pgvector_module.PGVectorStore)
+        again.__dict__.update({k: v for k, v in store.__dict__.items() if k != "_last_status"})
+        assert again.lexical_status() == LexicalStatus(6, 5, 2.0, 0, 0)
+
+    def test_a_role_that_may_not_read_them_is_not_ready_on_another_roles_cached_status(self, redis):
+        store, conn, cursor, _ = _make_store(source_id="s")
+        store._last_status = LexicalStatus(5, 5, 2.0, 0, 0)  # as another role cached it
+        _usable(store, layout=False, dense=False)
+        assert not store.layout_ready() and not store.dense_ready()
 
     def test_a_writer_that_could_not_read_the_identity_still_voids_the_marker(self, redis):
         """It reached the database by another DSN, or could not read the meta table: one epoch for all."""
@@ -359,7 +413,8 @@ class TestStatus:
         cursor.fetchall.return_value = [(5, 5, 2.0, 0, 3)]
         store.lexical_status()
         assert redis.data[store._ready_key()] == LAYOUT_MARK
-        redis.incr(store._generation_key())
+        store._lexical_written = True
+        store._bump_generation()
         cursor.fetchall.return_value = [(5, 2.0)]
         assert store.lexical_status() == LexicalStatus(5, 5, 2.0, 0, -1)
         assert store.layout_ready() and not store.dense_ready()
@@ -407,12 +462,15 @@ class TestRedisKeys:
         assert len(a) == 12
 
     def test_two_databases_sharing_one_redis_keep_their_keys_apart(self):
-        one, _, _, _ = _make_store(source_id="s", connection_string="postgresql://u:p@db1/v")
-        two, _, _, _ = _make_store(source_id="s", connection_string="postgresql://u:p@db2/v")
+        one, conn, _, _ = _make_store(source_id="s", connection_string="postgresql://u:p@db1/v")
+        two, other, _, _ = _make_store(source_id="s", connection_string="postgresql://u:p@db2/v")
+        _with_side_tables(conn)
+        _with_side_tables(other)
         assert one._status_cache_key("0") != two._status_cache_key("0")
         assert one._ready_key() != two._ready_key()
         identity = pgvector_module.database_identity("postgresql://u:p@db1/v")
-        assert one._status_cache_key("3") == f"docsgpt:lexical:status:{identity}:documents:s:3"
+        # The side tables' generation too: a status counted over side tables since made again is never read.
+        assert one._status_cache_key("3") == f"docsgpt:lexical:status:{identity}:documents:s:3:{GENERATION}"
         assert one._ready_key() == f"docsgpt:lexical:ready:{identity}:documents:s:v{LEXICAL_VERSION}"
 
     def test_an_unparseable_dsn_still_gets_a_name(self):
@@ -620,6 +678,7 @@ class TestHalfPrecisionRead:
     def _dense_ready_store(self):
         store, _, cursor, _ = _make_store(source_id="s")
         store._last_status = LexicalStatus(10, 10, 1.0, 0, 0)
+        _usable(store)
         return store, cursor
 
     def test_the_band_is_measured_again_in_full_precision(self):
@@ -676,6 +735,7 @@ class TestLayoutReads:
     def _layout_ready_store(self):
         store, _, cursor, _ = _make_store(source_id="s")
         store._last_status = LexicalStatus(10, 10, 1.0, 0, -1)
+        _usable(store)
         return store, cursor
 
     def test_a_documents_chunks_are_found_through_the_layout(self):
@@ -737,8 +797,10 @@ class TestLayoutReads:
         assert params == ("s", sorted([_md5("a"), _md5("b")]), ["a", "b"], 5000, ["a"])
         cursor.fetchall.return_value = [("a", {"doc_id": "a"})]
         assert store.document_first_chunks(["a"]) == {"a": {"metadata": {"doc_id": "a"}}}
-        assert "SELECT DISTINCT ON (c.k) c.k, c.mm FROM c ORDER BY c.k, c.o NULLS LAST, c.id;" in \
-               cursor.execute.call_args.args[0]
+        # Only a row the full read keeps (its key by Python's rule) may be a document's first.
+        key = pgvector_module.document_key_exact_sql("c.mm")
+        assert f"SELECT DISTINCT ON (c.k) c.k, c.mm FROM c WHERE {key} = c.k ORDER BY c.k, c.o NULLS LAST, c.id;" \
+            in cursor.execute.call_args.args[0]
 
     def test_nothing_to_read(self):
         store, cursor = self._layout_ready_store()
@@ -908,6 +970,17 @@ class TestBackfill:
         assert redis.data[store._epoch_key()] == b"1", "its status is counted again"
         assert redis.data[store._generation_key()] == b"1"
 
+    def test_a_later_batch_that_fails_leaves_the_committed_ones_counted(self, redis):
+        """So the sweep charges them to its budget, and the source's status is counted again."""
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn, dense=False)
+        cursor.fetchall.side_effect = [[(1,), (2,), (3,)], [(1,), (2,)], RuntimeError("connection lost")]
+        cursor.rowcount = 2
+        done = store.backfill_side_rows(limit=10, batch_size=2)
+        assert done == {"layout": 2, "dense": 0, "error": "RuntimeError"}
+        assert conn.rollback.call_count == 1, "the failed batch alone"
+        assert redis.data[store._epoch_key()] == b"1" and redis.data[store._generation_key()] == b"1"
+
     def test_a_failed_batch_rolls_back_and_raises(self):
         store, conn, cursor, _ = _make_store(source_id="s")
         cursor.execute.side_effect = RuntimeError("lock timeout")
@@ -1007,7 +1080,7 @@ class TestSweepHelpers:
 
     @staticmethod
     def _meta_conn(state=None, claimed=True, version=170000, fail=False, indexes=((True, True), (True, True)),
-                   leftovers=(), owner=True):
+                   leftovers=(), owner=True, tables="16401.16410", settled=1):
         conn = MagicMock()
         executed = []
         index_states = list(indexes)
@@ -1015,7 +1088,9 @@ class TestSweepHelpers:
         def execute(sql, params=None):
             executed.append(sql)
             result = MagicMock()
-            if sql == pgvector_module._META_EXISTS_SQL:
+            if "|| '.' ||" in sql:
+                result.fetchone.return_value = (tables,)
+            elif sql == pgvector_module._META_EXISTS_SQL:
                 result.fetchone.return_value = (True,)
             elif sql.startswith("SELECT value FROM docsgpt_vector_meta"):
                 result.fetchone.return_value = (state,) if state else None
@@ -1024,7 +1099,9 @@ class TestSweepHelpers:
             elif "to_regclass(%s) IS NOT NULL, coalesce" in sql:
                 result.fetchone.return_value = index_states.pop(0)
             elif sql.startswith("INSERT INTO docsgpt_vector_meta"):
-                result.fetchone.return_value = ("side_indexes_compacted",) if claimed else None
+                result.fetchone.return_value = ("claimed:2026-12-17 10:00:00+00|token",) if claimed else None
+            elif sql.startswith("UPDATE docsgpt_vector_meta"):
+                result.rowcount = settled
             elif sql.startswith("SHOW server_version_num"):
                 result.fetchone.return_value = (str(version),)
             elif "_cc(new|old)" in sql:
@@ -1044,12 +1121,23 @@ class TestSweepHelpers:
         psycopg, executed = self._meta_conn()
         with patch.dict("sys.modules", {"psycopg": psycopg}):
             assert pgvector_module.compact_side_indexes() == "rebuilt"
+            assert executed[-1].startswith("UPDATE docsgpt_vector_meta SET value = 'done:' || now()::text")
             assert pgvector_module.compact_side_indexes() is None, "once per process"
         assert [sql for sql in executed if sql.startswith("REINDEX")] == [
             "REINDEX INDEX CONCURRENTLY documents_layout_order_idx;",
             "REINDEX INDEX CONCURRENTLY documents_dense_doc_idx;",
         ]
-        assert executed[-1].startswith("UPDATE docsgpt_vector_meta SET value = 'done:' || now()::text")
+        assert pgvector_module._COMPACTED == {"postgresql://u:p@h/db": "side_indexes_compacted:16401.16410"}
+
+    def test_side_tables_made_again_are_rebuilt_once_more(self):
+        """A new vector width: the dense table, made again and refilled, has its index half full again."""
+        psycopg, executed = self._meta_conn()
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            assert pgvector_module.compact_side_indexes() == "rebuilt"
+        psycopg, executed = self._meta_conn(tables="16401.17000")
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            assert pgvector_module.compact_side_indexes() == "rebuilt"
+        assert sum(sql.startswith("REINDEX") for sql in executed) == 2
 
     def test_a_claim_is_a_lease_taken_over_once_it_runs_out(self):
         """A process killed mid-rebuild leaves its claim; another takes it over after the lease."""
@@ -1058,7 +1146,22 @@ class TestSweepHelpers:
             pgvector_module.compact_side_indexes()
         claim = next(sql for sql in executed if sql.startswith("INSERT INTO docsgpt_vector_meta"))
         assert "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE meta.value LIKE 'claimed:%%' AND " \
-               "substr(meta.value, 9)::timestamptz < now() - make_interval(secs => %s)" in claim
+               "split_part(substr(meta.value, 9), '|', 1)::timestamptz < now() - make_interval(secs => %s)" in claim
+        assert "'claimed:' || now()::text || '|' || %s" in claim, "with a token of its own"
+
+    def test_a_process_whose_claim_was_taken_over_settles_nothing(self):
+        psycopg, executed = self._meta_conn(settled=0)
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            assert pgvector_module.compact_side_indexes() is None
+        assert executed[-1].startswith("UPDATE docsgpt_vector_meta SET value = 'done:' || now()::text "
+                                       "WHERE key = %s AND value = %s;")
+        assert pgvector_module._COMPACTED == {}
+
+    def test_nothing_is_marked_done_without_a_layout_table(self):
+        psycopg, executed = self._meta_conn(tables="-.-")
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            assert pgvector_module.compact_side_indexes() is None
+        assert not any(sql.startswith(("INSERT", "REINDEX", "UPDATE")) for sql in executed)
 
     def test_a_failed_rebuilds_leftovers_are_dropped_first(self):
         psycopg, executed = self._meta_conn(leftovers=("documents_layout_order_idx_ccnew", "x_ccold1"))
@@ -1116,7 +1219,7 @@ class TestSweepHelpers:
         psycopg, executed = self._meta_conn(fail=True)
         with patch.dict("sys.modules", {"psycopg": psycopg}):
             assert pgvector_module.compact_side_indexes() == "error"
-        assert executed[-1].startswith("DELETE FROM docsgpt_vector_meta WHERE key = %s")
+        assert executed[-1].startswith("DELETE FROM docsgpt_vector_meta WHERE key = %s AND value = %s;")
         assert pgvector_module._COMPACTED == {}
 
     def test_a_server_that_cant_rebuild_concurrently_is_left_alone(self):

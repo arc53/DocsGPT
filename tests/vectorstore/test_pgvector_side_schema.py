@@ -13,7 +13,7 @@ class _Cursor:
     """Answers each statement by the first rule whose text it holds; raises for a rule whose answer is one."""
 
     def __init__(self, rules):
-        self.rules = list(rules)
+        self.rules = list(rules) + [("SELECT current_setting('lock_timeout')", [("0",)])]
         self.executed = []
         self._last = None
 
@@ -187,6 +187,18 @@ class TestEnsureMeta:
         assert pgvector_module.ensure_meta(cursor) is True
         sql = " ".join(cursor.executed)
         assert "CREATE TABLE IF NOT EXISTS docsgpt_vector_meta" in sql and "INSERT INTO docsgpt_vector_meta" in sql
+
+    def test_it_waits_for_no_lock_longer_than_the_side_tables_do(self):
+        """It runs while boot holds the schema lock: a long transaction on the meta table must not stall it."""
+        cursor = _Cursor([(pgvector_module._META_EXISTS_SQL, [(True,)]), ("SELECT EXISTS (SELECT 1", [(True,)])])
+        assert pgvector_module.ensure_meta(cursor) is True
+        assert cursor.executed[:4] == [
+            "SAVEPOINT docsgpt_meta;", "SELECT current_setting('lock_timeout');",
+            "SET LOCAL lock_timeout = '3s';", pgvector_module._META_EXISTS_SQL,
+        ]
+        assert cursor.executed[-2:] == [
+            "SELECT set_config('lock_timeout', %s, true);", "RELEASE SAVEPOINT docsgpt_meta;",
+        ]
 
     def test_only_read_when_there(self):
         cursor = _Cursor([(pgvector_module._META_EXISTS_SQL, [(True,)]), ("SELECT EXISTS (SELECT 1", [(True,)])])

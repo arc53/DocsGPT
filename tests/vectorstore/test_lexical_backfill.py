@@ -281,3 +281,17 @@ def test_chunks_held_by_an_edit_end_the_visit_unfinished():
     with _creating(store):
         report = lexical_backfill.index_source("s1", batch_size=5)
     assert report["indexed"] == 3 and report["locked"] and not report["done"]
+
+
+def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run():
+    from docsgpt.api.user import tasks
+
+    with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
+            patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", side_effect=ConnectionError("x")), \
+            patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables",
+                  return_value={"sources": [], "pending": 0}) as side, \
+            patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes", return_value=None) as indexes:
+        report = tasks.index_lexical.run()
+    assert report == {"sources": [], "error": "ConnectionError", "side_tables": {"sources": [], "pending": 0}}
+    side.assert_called_once_with()
+    indexes.assert_called_once_with(chunk_counts=None)

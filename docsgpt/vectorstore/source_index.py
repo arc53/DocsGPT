@@ -179,8 +179,10 @@ def reconcile_source_indexes(
     :func:`source_index_name`) is ever dropped: when its source is gone or
     below ``min_rows * DROP_RATIO``, or when it is the invalid leftover of a
     failed build. Then the missing index of the biggest source is built, one
-    per call, concurrently and under a Redis lock, while the database's search
-    settings keep HNSW search exact in order (:func:`search_settings_problem`).
+    per call, concurrently, while the database's search settings keep HNSW
+    search exact in order (:func:`search_settings_problem`). The whole of it,
+    from reading the indexes to the build, runs under one Redis lock per
+    table, so two sweeps never act on each other's half-made index.
 
     Args:
         min_rows: The threshold; ``PGVECTOR_SOURCE_INDEX_MIN_ROWS`` when None, 0 or less does nothing.
@@ -213,62 +215,64 @@ def reconcile_source_indexes(
             if not has_table or not has_hnsw:
                 report["skipped"].append("no vectors table" if not has_table else "pgvector has no HNSW")
                 return report
-            indexes = _vector_indexes(cursor, table_name, vector_column)
-            if any(predicate is None for _, _, predicate, _ in indexes):
-                report["skipped"].append("the table has an index over every source")
-                return report
-            actual: Dict[str, Tuple[str, str, bool]] = {}
-            for name, method, predicate, valid in indexes:
-                source_id = predicate_source(predicate)
-                if source_id is not None:
-                    actual.setdefault(source_id, (name, method, valid))
-            # Rows with a vector: a source whose rows have none would get an empty index.
-            if chunk_counts is None:
-                cursor.execute(
-                    sql.SQL("SELECT source_id, count({}) FROM {} GROUP BY source_id;").format(
-                        sql.Identifier(vector_column), sql.Identifier(table_name),
-                    )
-                )
-                counts = {str(source_id): int(count) for source_id, count in cursor.fetchall()}
-            else:
-                counts = dict(chunk_counts)
-
-            building = None
-            for source_id, (name, method, valid) in sorted(actual.items()):
-                # One this sweep did not make (by hand, another name) is never dropped here.
-                if name != source_index_name(source_id, table_name):
-                    continue
-                if counts.get(source_id, 0) >= min_rows * DROP_RATIO and valid:
-                    continue
-                if not valid:
-                    building = _building_elsewhere(cursor, table_name) if building is None else building
-                    if building:
-                        continue
-                cursor.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {};").format(sql.Identifier(name)))
-                report["dropped"].append(name)
-                actual.pop(source_id)
-                logger.info("%s dropped (source %s has %d rows)", name, source_id, counts.get(source_id, 0))
-
-            missing = sorted(
-                (source_id for source_id, count in counts.items() if count >= min_rows and source_id not in actual),
-                key=lambda source_id: (-counts[source_id], source_id),
-            )
-            unsafe = [source_id for source_id in missing if not _SAFE_SOURCE_ID.match(source_id)]
-            if unsafe:
-                report["skipped"].append(f"{len(unsafe)} source ids that can't be written into a predicate")
-            missing = [source_id for source_id in missing if _SAFE_SOURCE_ID.match(source_id)]
-            if not missing:
-                return report
-            problem = _search_settings_problem(cursor)
-            if problem:
-                report["skipped"].append(f"{problem}; no index is built (see docsgpt doctor)")
-                return report
-            if _building_elsewhere(cursor, table_name):
-                report["skipped"].append("another index of the table is being built")
-                return report
-            source_id = missing[0]
+            # Held from the catalog read through every drop and the build: another sweep's build can't
+            # finish between this one's read of an index as invalid and its drop of it.
             try:
                 with source_vector_index_lock(table_name):
+                    indexes = _vector_indexes(cursor, table_name, vector_column)
+                    if any(predicate is None for _, _, predicate, _ in indexes):
+                        report["skipped"].append("the table has an index over every source")
+                        return report
+                    actual: Dict[str, Tuple[str, str, bool]] = {}
+                    for name, method, predicate, valid in indexes:
+                        source_id = predicate_source(predicate)
+                        if source_id is not None:
+                            actual.setdefault(source_id, (name, method, valid))
+                    # Rows with a vector: a source whose rows have none would get an empty index.
+                    if chunk_counts is None:
+                        cursor.execute(
+                            sql.SQL("SELECT source_id, count({}) FROM {} GROUP BY source_id;").format(
+                                sql.Identifier(vector_column), sql.Identifier(table_name),
+                            )
+                        )
+                        counts = {str(source_id): int(count) for source_id, count in cursor.fetchall()}
+                    else:
+                        counts = dict(chunk_counts)
+
+                    building = None
+                    for source_id, (name, method, valid) in sorted(actual.items()):
+                        # One this sweep did not make (by hand, another name) is never dropped here.
+                        if name != source_index_name(source_id, table_name):
+                            continue
+                        if counts.get(source_id, 0) >= min_rows * DROP_RATIO and valid:
+                            continue
+                        if not valid:
+                            building = _building_elsewhere(cursor, table_name) if building is None else building
+                            if building:
+                                continue
+                        cursor.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {};").format(sql.Identifier(name)))
+                        report["dropped"].append(name)
+                        actual.pop(source_id)
+                        logger.info("%s dropped (source %s has %d rows)", name, source_id, counts.get(source_id, 0))
+
+                    missing = sorted(
+                        (source_id for source_id, count in counts.items() if count >= min_rows and source_id not in actual),
+                        key=lambda source_id: (-counts[source_id], source_id),
+                    )
+                    unsafe = [source_id for source_id in missing if not _SAFE_SOURCE_ID.match(source_id)]
+                    if unsafe:
+                        report["skipped"].append(f"{len(unsafe)} source ids that can't be written into a predicate")
+                    missing = [source_id for source_id in missing if _SAFE_SOURCE_ID.match(source_id)]
+                    if not missing:
+                        return report
+                    problem = _search_settings_problem(cursor)
+                    if problem:
+                        report["skipped"].append(f"{problem}; no index is built (see docsgpt doctor)")
+                        return report
+                    if _building_elsewhere(cursor, table_name):
+                        report["skipped"].append("another index of the table is being built")
+                        return report
+                    source_id = missing[0]
                     report["built"].append(
                         _build(dsn, cursor, conn, table_name, vector_column, source_id, counts[source_id])
                     )
