@@ -283,16 +283,67 @@ class TestSweepPhases:
     @pytest.fixture(autouse=True)
     def _may_write(self):
         with patch("docsgpt.vectorstore.pgvector.repair_side_schema", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_backfill_allowed", return_value=True) as allowed:
+                patch("docsgpt.vectorstore.pgvector.ensure_source_order_index", return_value="present"), \
+                patch("docsgpt.vectorstore.pgvector.side_backfill_allowed", return_value=(True, True)) as allowed:
             yield allowed
 
-    def test_a_role_that_may_not_write_them_skips_the_backfill(self, _may_write):
-        _may_write.return_value = False
+    @pytest.mark.parametrize("outcome", ["locked", "no_table"])
+    def test_no_pass_while_the_source_order_index_is_not_there(self, outcome):
+        """Without it a slice would walk the table: the pass waits for the next tick."""
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_rows_pending", return_value={"a": (1, 0)}), \
+                patch("docsgpt.vectorstore.pgvector.ensure_source_order_index", return_value=outcome), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create:
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3}) == {
+                "sources": [], "pending": 1, "skipped": f"source order index {outcome}",
+            }
+        create.assert_not_called()
+
+    def test_a_failed_source_order_index_build_waits_before_the_next_try(self, monkeypatch, caplog):
+        """Not dropped and built again every tick: logged once, then left for the backoff (Redis's expiry)."""
+        caplog.set_level("WARNING")
+        client = _Redis()
+        monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: client)
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.ensure_source_order_index",
+                      side_effect=RuntimeError("could not create unique index")) as ensure, \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create:
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3})["skipped"] == \
+                "source order index failed"
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3})["skipped"] == \
+                "source order index backing off"
+        assert ensure.call_count == 1 and caplog.text.count("source-order index") == 1
+        assert list(client.ttl.values()) == [lexical_backfill.ORDER_INDEX_BACKOFF_SECONDS]
+        create.assert_not_called()
+        client.data.clear()  # the backoff expired
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value={}), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create:
+            create.return_value.backfill_side_rows.return_value = {"layout": 0, "dense": 0, "ready": True}
+            report = lexical_backfill.backfill_side_tables(chunk_counts={"a": 3})
+        assert "skipped" not in report and create.called
+
+    def test_nothing_pending_builds_no_index(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.ensure_source_order_index") as ensure, \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=[]), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value={}), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"):
+            lexical_backfill.backfill_side_tables(chunk_counts={"a": 3})
+        ensure.assert_not_called()
+
+    def test_a_role_that_may_not_write_them_skips_the_backfill(self, _may_write):
+        _may_write.return_value = (False, False)
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
                 patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create, \
                 patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact:
-            assert lexical_backfill.backfill_side_tables() == {"sources": [], "pending": 1, "skipped": "privileges"}
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3}) == {
+                "sources": [], "pending": 1, "skipped": "privileges",
+            }
         create.assert_not_called()
         compact.assert_not_called()
 
@@ -300,64 +351,123 @@ class TestSweepPhases:
         with patch.object(lexical_backfill, "store_has_index", return_value=False):
             assert lexical_backfill.backfill_side_tables() is None
             assert lexical_backfill.reconcile_vector_indexes() is None
+            assert lexical_backfill.chunk_counts_for_sweep() is None
 
-    def test_the_side_rows_fewest_missing_first_within_the_budget(self):
+    def test_a_role_that_may_not_write_the_half_precision_rows_keeps_the_layout(self, _may_write):
+        """And its sources, ready through their layout, are not gone through again every tick."""
+        _may_write.return_value = (True, False)
+        store = MagicMock()
+        store.backfill_side_rows.return_value = {"layout": 1, "dense": 0, "scanned": 1, "ready": True}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]) as pending, \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value=None) as compact, \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store):
+            lexical_backfill.backfill_side_tables(chunk_counts={"a": 1})
+        pending.assert_called_once_with(["a"], dense=False)
+        assert store.backfill_side_rows.call_args.kwargs["dense"] is False
+        compact.assert_called_once_with(["a"], dense=False)
+
+    def test_nothing_without_the_side_tables(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=None), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact:
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3}) == {"sources": [], "pending": 0}
+        compact.assert_not_called()
+
+    def test_the_sources_not_ready_smallest_first_within_the_budgets(self):
         stores = {}
 
         def create(store_name, source_id, key):
             store = MagicMock()
-            store.backfill_side_rows.side_effect = lambda limit: {"layout": min(limit, 3), "dense": 0}
+            store.backfill_side_rows.side_effect = lambda limit, budget, dense: {
+                "layout": min(limit, 3), "dense": 0, "scanned": min(budget, counts[source_id]), "ready": True,
+            }
             stores[source_id] = store
             return store
 
-        pending = {"a": (5, 5), "b": (1, 0), "c": (2, 2)}
+        counts = {"a": 50, "b": 1, "c": 2, "ready": 9}
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_rows_pending", return_value=pending), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a", "b", "c"]) as pending, \
                 patch("docsgpt.vectorstore.pgvector.vacuum_side_tables") as vacuum, \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact, \
                 patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", side_effect=create):
-            report = lexical_backfill.backfill_side_tables(row_budget=5)
-        assert [entry["source_id"] for entry in report["sources"]] == ["b", "c"]
-        assert stores["b"].backfill_side_rows.call_args.kwargs == {"limit": 5}
-        assert stores["c"].backfill_side_rows.call_args.kwargs == {"limit": 2}
+            report = lexical_backfill.backfill_side_tables(row_budget=5, chunk_counts=counts)
+            pending.assert_called_once_with(["a", "b", "c", "ready"], dense=True)
+            assert [entry["source_id"] for entry in report["sources"]] == ["b", "c"]
+            assert stores["b"].backfill_side_rows.call_args.kwargs == {
+                "limit": 5, "budget": lexical_backfill.SIDE_CHECKS_PER_TICK, "dense": True,
+            }
+            assert stores["c"].backfill_side_rows.call_args.kwargs["limit"] == 2
+            # The ids a pass goes through are charged as it goes: past the budget, the rest waits for the next tick.
+            report = lexical_backfill.backfill_side_tables(row_budget=100, chunk_counts=counts, check_budget=3)
+            assert [entry["source_id"] for entry in report["sources"]] == ["b", "c"]
+            assert stores["c"].backfill_side_rows.call_args.kwargs["budget"] == 2
         assert all(store.close.called for store in stores.values())
-        vacuum.assert_called_once_with()
-        assert report["pending"] == 3
+        assert vacuum.call_count == 2 and report["pending"] == 3
+        compact.assert_not_called()  # "a" left behind
 
-    def test_with_nothing_left_to_write_the_indexes_are_rebuilt_once(self):
+    def test_with_every_source_ready_the_indexes_are_rebuilt_once(self):
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_rows_pending", return_value={}), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=[]), \
                 patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value="rebuilt") as compact:
-            assert lexical_backfill.backfill_side_tables() == {"sources": [], "pending": 0, "compacted": "rebuilt"}
-        compact.assert_called_once_with()
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 1}) == {
+                "sources": [], "pending": 0, "compacted": "rebuilt",
+            }
+        compact.assert_called_once_with(["a"], dense=True)
+        # The last pending source made ready this tick: rebuilt this tick too.
+        ready = MagicMock()
+        ready.backfill_side_rows.return_value = {"layout": 1, "dense": 1, "ready": True}
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_rows_pending", return_value={"a": (1, 0)}), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
                 patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
-                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=ready), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value="rebuilt") as compact:
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 1})["compacted"] == "rebuilt"
+        # One not made ready: not rebuilt.
+        ready.backfill_side_rows.return_value = {"layout": 1, "dense": 1, "ready": False}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=ready), \
                 patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact:
-            lexical_backfill.backfill_side_tables()
+            lexical_backfill.backfill_side_tables(chunk_counts={"a": 1})
         compact.assert_not_called()
+
+    def test_the_counts_are_read_when_the_sweep_has_none(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.chunk_counts_by_source", return_value={"a": 2}) as counts, \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=[]) as pending, \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value=None):
+            lexical_backfill.backfill_side_tables()
+        counts.assert_called_once_with()
+        pending.assert_called_once_with(["a"], dense=True)
 
     def test_a_failed_source_is_reported_and_the_next_one_runs(self):
         failing, working = MagicMock(), MagicMock()
         failing.backfill_side_rows.side_effect = RuntimeError("lock timeout")
-        working.backfill_side_rows.return_value = {"layout": 0, "dense": 0}
+        working.backfill_side_rows.return_value = {"layout": 0, "dense": 0, "ready": True}
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
-                patch("docsgpt.vectorstore.pgvector.side_rows_pending", return_value={"a": (1, 0), "b": (2, 0)}), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a", "b"]), \
                 patch("docsgpt.vectorstore.pgvector.vacuum_side_tables") as vacuum, \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact, \
                 patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
                       side_effect=[failing, working]):
-            report = lexical_backfill.backfill_side_tables()
+            report = lexical_backfill.backfill_side_tables(chunk_counts={"a": 1, "b": 2})
         assert report["sources"][0] == {"source_id": "a", "error": "RuntimeError"}
         assert report["sources"][1]["source_id"] == "b"
         vacuum.assert_not_called()
+        compact.assert_not_called()
 
     def test_the_index_phase_runs_the_reconciler_only_when_it_is_on(self, monkeypatch):
         monkeypatch.setattr(lexical_backfill.settings, "PGVECTOR_SOURCE_INDEX_MIN_ROWS", 0)
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
                 patch("docsgpt.vectorstore.source_index.reconcile_source_indexes") as run, \
-                patch("docsgpt.vectorstore.pgvector.chunk_and_vector_counts") as counts:
+                patch("docsgpt.vectorstore.pgvector.chunk_and_vector_counts") as counts, \
+                patch("docsgpt.vectorstore.pgvector.chunk_counts_by_source", return_value={"a": 2}):
             assert lexical_backfill.reconcile_vector_indexes() is None
-            assert lexical_backfill.chunk_counts_for_sweep() is None
+            # The chunks alone, for the other phases.
+            assert lexical_backfill.chunk_counts_for_sweep() == {"a": (2, None)}
         run.assert_not_called()
         counts.assert_not_called()
         monkeypatch.setattr(lexical_backfill.settings, "PGVECTOR_SOURCE_INDEX_MIN_ROWS", 10)
@@ -373,3 +483,88 @@ class TestSweepPhases:
 
         assert Settings.model_fields["PGVECTOR_SOURCE_INDEX_MIN_ROWS"].default == 0
         assert "approximate" in Settings.model_fields["PGVECTOR_SOURCE_INDEX_MIN_ROWS"].description
+
+
+class _Redis:
+    def __init__(self):
+        self.data, self.ttl = {}, {}
+
+    def mget(self, keys):
+        return [self.data.get(key) for key in keys]
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value, ex=None):
+        self.data[key], self.ttl[key] = value.encode(), ex
+
+    def delete(self, key):
+        self.data.pop(key, None)
+
+
+class TestFailedBuildBackoff:
+    @pytest.fixture
+    def redis(self, monkeypatch):
+        client = _Redis()
+        monkeypatch.setattr(source_index, "_redis", lambda: client)
+        return client
+
+    def test_a_failed_build_waits_longer_each_time_and_a_success_clears_it(self, run, redis, monkeypatch, caplog):
+        caplog.set_level("WARNING")
+        clock = [1_000_000.0]
+        monkeypatch.setattr(source_index.time, "time", lambda: clock[0])
+        name = source_index.source_index_name("big")
+        with patch.object(source_index, "_build", side_effect=RuntimeError("could not resize shared memory")) as build:
+            report, _ = run(_rules(counts=[("big", 40)]))
+            assert report["failed"] == [name] and build.call_count == 1
+            assert caplog.text.count("the build failed") == 1
+            # The next ticks within the hour: left out, tried (and logged) no more.
+            report, _ = run(_rules(counts=[("big", 40)]))
+            assert report["skipped"] == ["1 sources waiting after a failed build"] and build.call_count == 1
+            assert caplog.text.count("the build failed") == 1
+            clock[0] += 3601
+            report, _ = run(_rules(counts=[("big", 40)]))
+            assert build.call_count == 2 and report["failed"] == [name]
+            (value,) = redis.data.values()
+            assert value.decode().startswith("2|") and float(value.decode().split("|")[1]) == clock[0] + 6 * 3600
+            clock[0] += 6 * 3600 + 1
+            run(_rules(counts=[("big", 40)]))
+            assert float(next(iter(redis.data.values())).decode().split("|")[1]) == clock[0] + 24 * 3600
+        assert list(redis.ttl.values()) == [source_index.FAILED_BUILD_MEMORY_SECONDS]
+        clock[0] += 24 * 3600 + 1
+        report, _ = run(_rules(counts=[("big", 40)]))
+        assert report["built"] == [name] and redis.data == {}, "a build that succeeds clears it"
+
+    def test_other_settings_end_the_wait(self, run, redis, monkeypatch):
+        with patch.object(source_index, "_build", side_effect=RuntimeError("out of memory")):
+            run(_rules(counts=[("big", 40)]), min_rows=10)
+        report, _ = run(_rules(counts=[("big", 40)]), min_rows=20)
+        assert report["built"] == [source_index.source_index_name("big")], "a new threshold tries it again"
+        with patch.object(source_index, "_build", side_effect=RuntimeError("out of memory")):
+            run(_rules(counts=[("big", 40)]))
+        monkeypatch.setattr(source_index.settings, "PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB", 2048)
+        report, _ = run(_rules(counts=[("big", 40)]))
+        assert report["built"], "so does more build memory"
+
+    def test_another_source_is_built_while_one_waits(self, run, redis):
+        with patch.object(source_index, "_build", side_effect=RuntimeError("out of memory")):
+            run(_rules(counts=[("big", 40), ("next", 30)]))
+        report, _ = run(_rules(counts=[("big", 40), ("next", 30)]))
+        assert report["built"] == [source_index.source_index_name("next")]
+        assert report["skipped"] == ["1 sources waiting after a failed build"]
+
+    def test_a_recorded_value_of_another_shape_is_not_waiting(self, run, redis):
+        """A value that does not parse (a number that is not one, a key of another use) ends nothing."""
+        name = source_index.source_index_name("big")
+        for value in (b"1|soon|x", b"junk", b"1|nan|" + source_index._build_settings(10).encode()):
+            redis.data = {source_index._failed_key("documents", "big"): value}
+            assert source_index._backed_off("documents", ["big"], 10) == set()
+        report, _ = run(_rules(counts=[("big", 40)]))
+        assert report["built"] == [name]
+
+    def test_without_redis_it_is_tried_again(self, run, monkeypatch):
+        monkeypatch.setattr(source_index, "_redis", lambda: None)
+        with patch.object(source_index, "_build", side_effect=RuntimeError("out of memory")) as build:
+            run(_rules(counts=[("big", 40)]))
+            run(_rules(counts=[("big", 40)]))
+        assert build.call_count == 2

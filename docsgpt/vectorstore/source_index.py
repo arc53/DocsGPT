@@ -49,6 +49,13 @@ SEARCH_ROWS = 80
 #: A source id that may appear in an index predicate: it is written into the statement as a literal.
 _SAFE_SOURCE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
+#: How long a source whose index build failed is left out, by how many builds of it in a row have failed (the
+#: last for every one after): a build that fails for want of memory fails again at once.
+FAILED_BUILD_BACKOFF_SECONDS = (3600, 6 * 3600, 24 * 3600)
+#: How long the count of a source's failed builds is kept: past it, the next failure counts as the first.
+FAILED_BUILD_MEMORY_SECONDS = 7 * 24 * 3600
+_FAILED_BUILD_KEY = "docsgpt:source_index:failed:"
+
 #: The predicate of a one-source index as ``pg_get_expr`` prints it.
 _PREDICATE = re.compile(r"^\(?source_id = '((?:[^']|'')*)'(?:::text)?\)?$")
 
@@ -164,6 +171,74 @@ def _building_elsewhere(cursor: Any, table_name: str) -> bool:
     return bool(row and row[0])
 
 
+def _redis() -> Any:
+    """The app's Redis client, or None: without it a failed build is tried again at the next tick."""
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        return get_redis_instance()
+    except Exception:
+        return None
+
+
+def _build_settings(min_rows: int) -> str:
+    """What a failed build was tried with: a backoff holds only while these are the same."""
+    return f"{min_rows}:{SOURCE_INDEX_M}:{SOURCE_INDEX_EF_CONSTRUCTION}:{settings.PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB}"
+
+
+def _failed_key(table_name: str, source_id: str) -> str:
+    return f"{_FAILED_BUILD_KEY}{table_name}:{source_id}"
+
+
+def _backed_off(table_name: str, source_ids: List[str], min_rows: int) -> set:
+    """Of ``source_ids``, those whose last build failed within its backoff, under the same settings."""
+    client = _redis()
+    if client is None or not source_ids:
+        return set()
+    try:
+        values = client.mget([_failed_key(table_name, source_id) for source_id in source_ids])
+    except Exception:
+        return set()
+    now, current = time.time(), _build_settings(min_rows)
+    waiting = set()
+    for source_id, value in zip(source_ids, values):
+        try:
+            _, until, tried_with = (value.decode() if isinstance(value, bytes) else str(value)).split("|", 2)
+            if tried_with == current and now < float(until):
+                waiting.add(source_id)
+        except (AttributeError, ValueError):
+            continue  # nothing recorded, or a value of another shape: not waiting
+    return waiting
+
+
+def _mark_build_failed(table_name: str, source_id: str, min_rows: int) -> int:
+    """Count a failed build of a source and set its backoff; returns how many in a row have failed."""
+    client = _redis()
+    if client is None:
+        return 1
+    key, current = _failed_key(table_name, source_id), _build_settings(min_rows)
+    try:
+        value = client.get(key)
+        count, _, tried_with = (value.decode() if isinstance(value, bytes) else str(value or "0||")).split("|", 2)
+        failures = (int(count) if tried_with == current else 0) + 1
+        wait = FAILED_BUILD_BACKOFF_SECONDS[min(failures, len(FAILED_BUILD_BACKOFF_SECONDS)) - 1]
+        client.set(key, f"{failures}|{time.time() + wait}|{current}", ex=FAILED_BUILD_MEMORY_SECONDS)
+        return failures
+    except Exception:
+        logger.debug("could not record the failed index build of %s", source_id, exc_info=True)
+        return 1
+
+
+def _clear_build_failed(table_name: str, source_id: str) -> None:
+    client = _redis()
+    if client is None:
+        return
+    try:
+        client.delete(_failed_key(table_name, source_id))
+    except Exception:
+        logger.debug("could not clear the failed index build of %s", source_id, exc_info=True)
+
+
 def reconcile_source_indexes(
     *,
     min_rows: Optional[int] = None,
@@ -191,9 +266,14 @@ def reconcile_source_indexes(
         table_name: The vectors table.
         vector_column: Its vector column.
 
+    A source whose build failed is left out for a while, longer each time
+    it fails again (:data:`FAILED_BUILD_BACKOFF_SECONDS`), as long as the
+    threshold and build settings are the ones it failed under; a build that
+    succeeds clears it. Kept in Redis (without it, tried again every tick).
+
     Returns:
-        dict | None: ``built``, ``dropped`` and ``skipped`` (with the reason);
-        None when it is turned off.
+        dict | None: ``built``, ``dropped`` and ``skipped`` (with the reason),
+        and ``failed`` when a build failed; None when it is turned off.
     """
     if min_rows is None:
         min_rows = settings.PGVECTOR_SOURCE_INDEX_MIN_ROWS
@@ -263,6 +343,12 @@ def reconcile_source_indexes(
                     if unsafe:
                         report["skipped"].append(f"{len(unsafe)} source ids that can't be written into a predicate")
                     missing = [source_id for source_id in missing if _SAFE_SOURCE_ID.match(source_id)]
+                    # A source whose build failed waits out its backoff (1 h, 6 h, then a day), under the same
+                    # settings: tried again at every tick, a build that fails for want of memory fails each time.
+                    waiting = _backed_off(table_name, missing, min_rows)
+                    if waiting:
+                        report["skipped"].append(f"{len(waiting)} sources waiting after a failed build")
+                    missing = [source_id for source_id in missing if source_id not in waiting]
                     if not missing:
                         return report
                     problem = _search_settings_problem(cursor)
@@ -273,9 +359,22 @@ def reconcile_source_indexes(
                         report["skipped"].append("another index of the table is being built")
                         return report
                     source_id = missing[0]
-                    report["built"].append(
-                        _build(dsn, cursor, conn, table_name, vector_column, source_id, counts[source_id])
-                    )
+                    try:
+                        report["built"].append(
+                            _build(dsn, cursor, conn, table_name, vector_column, source_id, counts[source_id])
+                        )
+                    except Exception as exc:
+                        # Logged once a failure: the backoff keeps the next ticks from trying (and logging) again.
+                        failures = _mark_build_failed(table_name, source_id, min_rows)
+                        logger.warning(
+                            "%s: the build failed (%s, %d in a row); left out for %d s",
+                            source_index_name(source_id, table_name), type(exc).__name__, failures,
+                            FAILED_BUILD_BACKOFF_SECONDS[min(failures, len(FAILED_BUILD_BACKOFF_SECONDS)) - 1],
+                            exc_info=True,
+                        )
+                        report["failed"] = [source_index_name(source_id, table_name)]
+                        return report
+                    _clear_build_failed(table_name, source_id)
             except SourceBusy:
                 report["skipped"].append("another process is building one")
     return report

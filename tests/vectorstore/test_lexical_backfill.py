@@ -293,5 +293,5 @@ def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run():
             patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes", return_value=None) as indexes:
         report = tasks.index_lexical.run()
     assert report == {"sources": [], "error": "ConnectionError", "side_tables": {"sources": [], "pending": 0}}
-    side.assert_called_once_with()
+    side.assert_called_once_with(chunk_counts=None)
     indexes.assert_called_once_with(chunk_counts=None)

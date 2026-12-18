@@ -1412,7 +1412,8 @@ def index_lexical(self):
     )
 
     ensure_lookup_index()
-    # Read once when the per-source index phase is on (it needs them too), else the keyword phase counts.
+    # Read once for every phase (with the vectors when the per-source index phase is on); a phase counts on
+    # its own when this fails.
     chunks = vectors = None
     try:
         counts = chunk_counts_for_sweep()
@@ -1427,7 +1428,7 @@ def index_lexical(self):
         logger.warning("index-lexical: the keyword index phase failed", exc_info=True)
         report = {"sources": [], "error": type(exc).__name__}
     phases = (
-        ("side_tables", backfill_side_tables),
+        ("side_tables", lambda: backfill_side_tables(chunk_counts=chunks)),
         ("source_indexes", lambda: reconcile_vector_indexes(chunk_counts=vectors)),
     )
     for name, phase in phases:

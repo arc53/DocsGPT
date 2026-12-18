@@ -1,5 +1,4 @@
 import contextlib
-import functools
 import hashlib
 import json
 import logging
@@ -52,18 +51,6 @@ LEXICAL_STATUS_TTL = 600
 LEXICAL_DF_TTL = 6 * 3600
 _CACHE_PREFIX = "docsgpt:lexical:"
 
-#: How long a source's "every chunk is indexed" marker lives in Redis, in seconds
-#: (:meth:`PGVectorStore.lexical_status`). Every writer keeps a marked source
-#: complete. A write that leaves it incomplete (a failed index write, a staged
-#: rebuild), and the ``index-lexical`` sweep when it finds a source incomplete,
-#: move the source's epoch on after their commit; a marker from an older epoch
-#: is ignored.
-READY_MARKER_TTL = 7 * 24 * 3600
-
-#: How long a source's epoch outlives its last move, in seconds: longer than a
-#: marker, so no marker can outlive the epoch it was made under.
-READY_EPOCH_TTL = 2 * READY_MARKER_TTL
-
 #: The cosine-distance band the half-precision read of ``lexical_dense`` measures
 #: again in full precision. Half precision rounds each component by a relative
 #: u = 2**-11; a component below its normal range (2**-14) by at most 2**-25. A
@@ -83,8 +70,20 @@ HALF_MIN_NORMAL = 2.0 ** -14
 #: Widest vector given a half-precision copy (pgvector's ``halfvec`` limit for an index).
 DENSE_MAX_DIMENSION = 4000
 
-#: Seconds a process keeps what it found of the side tables (missing, or there and their generation)
-#: before it looks again: side tables dropped and made again are seen by a process that kept running.
+#: Chunks one slice of the sweep's pass through a source covers (:meth:`PGVectorStore.backfill_side_rows`).
+SIDE_SCAN_WINDOW = 10_000
+
+#: How long the sweep's backfill waits for a write that holds a row it is to write: then it stops there, and goes
+#: through that slice again at its next tick.
+SIDE_LOCK_TIMEOUT = "2s"
+
+
+class _SideRowsBusy(Exception):
+    """A row the backfill is to write was held by a write longer than :data:`SIDE_LOCK_TIMEOUT`."""
+
+#: Seconds a process keeps whether the side tables are there for it to read (made, readable by its role)
+#: before it looks again. Only a shortcut: whether a source reads through them is asked in each read itself
+#: (:func:`side_ready_sql`), and a table gone since makes the read fail and fall back.
 SIDE_TABLE_RECHECK_SECONDS = 300
 
 #: BM25's saturation and length normalisation.
@@ -92,18 +91,22 @@ BM25_K1 = 1.2
 BM25_B = 0.75
 
 
-def layout_table_name(table_name: str) -> str:
-    """The side table of each indexed chunk's document and position: ``documents`` → ``documents_layout``."""
-    return f"{table_name}_layout"
+def layout_table_name(table_name: str, version: Optional[int] = None) -> str:
+    """The side table of each chunk's document and position: ``documents`` → ``documents_layout_v1``.
+
+    Versioned (:data:`SIDE_SCHEMA_VERSION`, or ``version``; ``0`` gives the
+    unversioned name of the builds before versioning).
+    """
+    return f"{table_name}_layout{_version_suffix(version)}"
 
 
-def dense_table_name(table_name: str) -> str:
-    """The side table of each indexed chunk's half-precision vector: ``documents`` → ``documents_dense``."""
-    return f"{table_name}_dense"
+def dense_table_name(table_name: str, version: Optional[int] = None) -> str:
+    """The side table of each indexed chunk's half-precision vector: ``documents`` → ``documents_dense_v1``."""
+    return f"{table_name}_dense{_version_suffix(version)}"
 
 
 def layout_index_name(table_name: str) -> str:
-    """The covering index the layout reads use (document, position, then the status columns)."""
+    """The covering index the layout reads use (document, position, then the offsets)."""
     return f"{layout_table_name(table_name)}_order_idx"
 
 
@@ -128,19 +131,39 @@ def layout_exprs(metadata: str) -> Tuple[str, str, str]:
     """
 
     def integer(field: str) -> str:
-        """The field as a bigint when it is a JSON integer, else NULL."""
+        """The field when it is a JSON integer (of any size, as Python reads it), else NULL."""
         return (
             f"CASE WHEN jsonb_typeof({metadata}->'{field}') = 'number' "
-            f"AND {metadata}->>'{field}' ~ '^-?[0-9]{{1,18}}$' THEN ({metadata}->>'{field}')::bigint END"
+            f"AND {metadata}->>'{field}' ~ '^-?[0-9]+$' THEN ({metadata}->>'{field}')::numeric END"
         )
 
     ordinal = f"CASE WHEN jsonb_typeof({metadata}->'ordinal') = 'number' THEN ({metadata}->>'ordinal')::numeric END"
     return ordinal, integer("char_start"), integer("char_end")
 
 
-def dense_copy_function(table_name: str) -> str:
-    """The SQL function giving a vector's half-precision copy, NULL when it has none."""
-    return f"{dense_table_name(table_name)}_copy"
+#: The version of the side schema, in the name of every side table, function and trigger
+#: (``documents_layout_v1``, ``documents_side_rows_v1``...). A build that changes a function's body, what a trigger
+#: fires on, or a side table's shape bumps it: its upkeep makes its own version's objects, and drops those of the
+#: versions before it (:data:`SIDE_OLD_VERSIONS`) where they are, so a name is never reused for another shape. An
+#: older process still running in a rolling deploy then reads and writes only its own version's tables, and
+#: replaces (``CREATE OR REPLACE``) only functions no trigger of this version calls; it makes its own objects again
+#: only at its boot, and the next sweep's upkeep drops them.
+SIDE_SCHEMA_VERSION = 1
+
+#: The earlier versions upkeep drops the objects of: ``0`` for the unversioned names of the builds before
+#: versioning (never deployed; dropped where a test or sandbox database still has them).
+SIDE_OLD_VERSIONS = (0,)
+
+
+def dense_copy_function(table_name: str, version: Optional[int] = None) -> str:
+    """The SQL function giving a vector's half-precision copy, NULL when it has none: ``documents_dense_copy_v1``."""
+    return f"{table_name}_dense_copy{_version_suffix(version)}"
+
+
+def _version_suffix(version: Optional[int]) -> str:
+    """``_v<version>``, of :data:`SIDE_SCHEMA_VERSION` when ``version`` is None; ``""`` for ``0`` (unversioned)."""
+    version = SIDE_SCHEMA_VERSION if version is None else version
+    return f"_v{version}" if version else ""
 
 
 def dense_copy_sql(dimension: int, vector_schema: Optional[str] = None) -> str:
@@ -177,9 +200,22 @@ def query_has_dense_copy(vector: Sequence[float]) -> bool:
     return HALF_MIN_NORMAL * math.sqrt(max(1, len(vector))) <= norm <= HALF_MAX
 
 
-def side_trigger_names(table_name: str) -> Tuple[str, str]:
-    """The triggers keeping the side tables: on the index table, and on the vectors table."""
-    return f"{lexical_table_name(table_name)}_side_rows", f"{table_name}_side_rows"
+def side_trigger_names(table_name: str, version: Optional[int] = None) -> Tuple[str, str]:
+    """The triggers (and their functions) keeping the side tables: on the index table, and on the vectors table."""
+    suffix = _version_suffix(version)
+    return f"{lexical_table_name(table_name)}_side_rows{suffix}", f"{table_name}_side_rows{suffix}"
+
+
+def side_ready_table_name(table_name: str, version: Optional[int] = None) -> str:
+    """The table of the sources whose side rows were checked complete: ``documents`` → ``documents_side_ready_v1``."""
+    return f"{table_name}_side_ready{_version_suffix(version)}"
+
+
+#: The vectors database's own small key-value table: what the sweep has done once (the side indexes' rebuild).
+META_TABLE = "docsgpt_vector_meta"
+
+#: A table a statement names must exist when it is parsed, whatever its WHERE says: looked up first.
+_META_EXISTS_SQL = f"SELECT to_regclass('{META_TABLE}') IS NOT NULL;"
 
 
 def _python_whitespace_class() -> str:
@@ -244,6 +280,49 @@ def _qualifier(schema: Optional[str]) -> str:
 SIDE_TRIGGER_SEARCH_PATH = ("pg_catalog", "pg_temp")
 
 
+#: A layout row's columns after its id, in the order :func:`layout_values` gives them.
+LAYOUT_COLUMNS = ("source_id", "doc_hash", "key_hash", "ordinal", "char_start", "char_end")
+
+
+def layout_values(metadata: str) -> Tuple[str, str, str, str, str]:
+    """SQL of a chunk's layout row from its JSONB ``metadata``: ``doc_hash``, ``key_hash``, ``ordinal``, offsets.
+
+    The one definition of the layout columns, which the chunk trigger, the
+    sweep's refill and its check all use; the layout follows the chunk's
+    current metadata, never an index row. ``doc_hash`` is the ``md5`` of the
+    document key by the SQL rule the reads match on
+    (:func:`document_key_sql`, which counts toward their limit), ``key_hash``
+    that of the key by Python's rule (:func:`document_key_exact_sql`), which
+    the reads then keep a row by: a read through the layout picks the rows
+    the read by metadata picks, in its order.
+
+    Args:
+        metadata: A JSONB SQL expression.
+
+    Returns:
+        tuple: The five SQL expressions.
+    """
+    return (
+        f"md5(coalesce({document_key_sql(metadata)}, ''))::uuid",
+        f"md5({document_key_exact_sql(metadata)})::uuid",
+        *layout_exprs(metadata),
+    )
+
+
+def layout_differs_sql(row: str, values: Sequence[str]) -> str:
+    """SQL of a layout row ``row`` that is not ``values`` (``source_id`` and :func:`layout_values`).
+
+    The ordinal is compared as text: ``3.0`` and ``3`` are equal numbers, but
+    not the same ordinal to the excerpt code (only a JSON integer places a
+    chunk), so a rewrite from one to the other is written.
+    """
+    source_id, doc_hash, key_hash, ordinal, char_start, char_end = values
+    return (
+        f"({row}.source_id, {row}.doc_hash, {row}.key_hash, {row}.ordinal::text, {row}.char_start, {row}.char_end) "
+        f"IS DISTINCT FROM ({source_id}, {doc_hash}, {key_hash}, ({ordinal})::text, {char_start}, {char_end})"
+    )
+
+
 def side_trigger_bodies(
     table_name: str, metadata_column: str, vector_column: str, dense: bool,
     schema: Optional[str] = None, vector_schema: Optional[str] = None,
@@ -263,86 +342,72 @@ def side_trigger_bodies(
     """
     own, ext = _qualifier(schema), _qualifier(vector_schema)
     layout, chunks = f"{own}{layout_table_name(table_name)}", f"{own}{table_name}"
+    lexical = f"{own}{lexical_table_name(table_name)}"
     dense_table, copy = f"{own}{dense_table_name(table_name)}", f"{own}{dense_copy_function(table_name)}"
+
+    def there(name: str) -> str:
+        # Asked once a row, in the function: a side table dropped (to change the vector width, say) leaves the
+        # writes alone until boot makes it again, with no subtransaction a row to catch the error instead.
+        return "to_regclass('" + name.replace("'", "''") + "') IS NOT NULL"
+
     vector_eq = f"OPERATOR({_ident(vector_schema)}.=)" if vector_schema else "="
-    ordinal, char_start, char_end = layout_exprs("m")
-    key = document_key_exact_sql("m")
-    # Each side row there is brought up to date with the index row, written only where it differs:
-    # a rewrite with the same key, the sweep's re-index, writes nothing; a side row left stale by an
-    # earlier write is put right by the next one.
-    layout_refresh = f"""IF has_layout THEN
-      UPDATE {layout} SET source_id = NEW.source_id, doc_hash = md5(NEW.doc_key)::uuid, length = NEW.length,
-        version = NEW.version
-      WHERE id = NEW.id AND (source_id, doc_hash, length, version)
-        IS DISTINCT FROM (NEW.source_id, md5(NEW.doc_key)::uuid, NEW.length, NEW.version);
-    END IF;"""
+    values = layout_values("m")
+    excluded = ["EXCLUDED." + column for column in LAYOUT_COLUMNS]
     if dense:
-        dense_exists = f"has_dense := EXISTS (SELECT 1 FROM {dense_table} WHERE id = NEW.id);"
-        dense_refresh = f"""IF has_dense THEN
-      UPDATE {dense_table} SET source_id = NEW.source_id, doc_hash = md5(NEW.doc_key)::uuid
-      WHERE id = NEW.id AND (source_id, doc_hash) IS DISTINCT FROM (NEW.source_id, md5(NEW.doc_key)::uuid);
-    END IF;"""
-        dense_insert = f"""IF NOT has_dense THEN
-    INSERT INTO {dense_table} (id, source_id, doc_hash, embedding)
-    VALUES (NEW.id, NEW.source_id, md5(NEW.doc_key)::uuid, {copy}(v))
-    ON CONFLICT (id) DO UPDATE SET source_id = EXCLUDED.source_id, doc_hash = EXCLUDED.doc_hash,
-      embedding = EXCLUDED.embedding;
-  END IF;"""
-        vector_read = f", CASE WHEN has_dense THEN NULL ELSE d.{vector_column} END"
-        vector_into = ", v"
-        # pgvector's own ``=``, named: an operator of the same name elsewhere can't stand in for it.
-        dense_vector = f"""IF (NEW.{vector_column} IS NULL) <> (OLD.{vector_column} IS NULL)
-     OR NOT (NEW.{vector_column} {vector_eq} OLD.{vector_column}) THEN
-    UPDATE {dense_table} SET embedding = {copy}(NEW.{vector_column}) WHERE id = NEW.id;
-  END IF;"""
-    else:
-        dense_exists = dense_refresh = dense_insert = vector_read = vector_into = dense_vector = ""
-    on_lexical = f"""
+        # An index row's half-precision row: its source and document are the index row's (the full-vector read
+        # matches on them), its vector the chunk's, read under a share lock so a vector rewritten at the same time
+        # is waited for and read as it ends. Written only where it differs; the vector by the chunk trigger.
+        on_lexical = f"""
 DECLARE
-  m jsonb;
-  v {ext}vector;
-  has_layout boolean := FALSE;
-  has_dense boolean := {'FALSE' if dense else 'TRUE'};
+  v {ext}halfvec;
 BEGIN
-  IF TG_OP = 'UPDATE' THEN
-    has_layout := EXISTS (SELECT 1 FROM {layout} WHERE id = NEW.id);
-    {dense_exists}
-    {layout_refresh}
-    {dense_refresh}
-    IF has_layout AND has_dense THEN
-      RETURN NULL;
-    END IF;
+  IF NOT {there(dense_table)} THEN
+    RETURN NULL;
   END IF;
-  -- A side row is missing (a new index row, or one indexed before the side tables): one read of the
-  -- chunk, only of what the missing rows need.
-  SELECT CASE WHEN has_layout THEN NULL ELSE jsonb_path_query_first(d.{metadata_column}, '$') END{vector_read}
-    INTO m{vector_into} FROM {chunks} d WHERE d.id = NEW.id;
+  IF TG_OP = 'UPDATE' AND NEW.source_id IS NOT DISTINCT FROM OLD.source_id
+     AND NEW.doc_key IS NOT DISTINCT FROM OLD.doc_key
+     AND EXISTS (SELECT 1 FROM {dense_table} WHERE id = NEW.id) THEN
+    RETURN NULL;
+  END IF;
+  SELECT {copy}(d.{vector_column}) INTO v FROM {chunks} d WHERE d.id = NEW.id FOR SHARE;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  IF NOT has_layout THEN
-    INSERT INTO {layout} (id, source_id, doc_hash, ordinal, char_start, char_end, length, version)
-    VALUES (NEW.id, NEW.source_id, md5(NEW.doc_key)::uuid, {ordinal}, {char_start}, {char_end}, NEW.length,
-            NEW.version)
-    ON CONFLICT (id) DO UPDATE SET source_id = EXCLUDED.source_id, doc_hash = EXCLUDED.doc_hash,
-      ordinal = EXCLUDED.ordinal, char_start = EXCLUDED.char_start, char_end = EXCLUDED.char_end,
-      length = EXCLUDED.length, version = EXCLUDED.version;
-  END IF;
-  {dense_insert}
+  -- The vector too, read just now: a row the chunk trigger could not keep (written while it was off) is put right.
+  INSERT INTO {dense_table} AS x (id, source_id, doc_hash, embedding)
+  VALUES (NEW.id, NEW.source_id, md5(NEW.doc_key)::uuid, v)
+  ON CONFLICT (id) DO UPDATE SET source_id = EXCLUDED.source_id, doc_hash = EXCLUDED.doc_hash,
+    embedding = EXCLUDED.embedding;
   RETURN NULL;
 END
 """
+        # pgvector's own ``=``, named: an operator of the same name elsewhere can't stand in for it.
+        dense_vector = f"""IF TG_OP = 'UPDATE' AND ((NEW.{vector_column} IS NULL) <> (OLD.{vector_column} IS NULL)
+     OR NOT (NEW.{vector_column} {vector_eq} OLD.{vector_column})) AND {there(dense_table)} THEN
+    INSERT INTO {dense_table} AS x (id, source_id, doc_hash, embedding)
+    SELECT l.id, l.source_id, md5(l.doc_key)::uuid, {copy}(NEW.{vector_column}) FROM {lexical} l WHERE l.id = NEW.id
+    ON CONFLICT (id) DO UPDATE SET source_id = EXCLUDED.source_id, doc_hash = EXCLUDED.doc_hash,
+      embedding = EXCLUDED.embedding;
+  END IF;"""
+    else:
+        on_lexical = "\nBEGIN\n  RETURN NULL;\nEND\n"
+        dense_vector = ""
+    # A chunk's layout row: its documents (by both key rules) and position, from its current metadata. Written in
+    # the chunk's own statement, only where it differs (a rewrite of the same metadata writes nothing); a chunk
+    # written before the trigger existed gets its row at its next write.
     on_vectors = f"""
 DECLARE
   m jsonb;
 BEGIN
-  IF NEW.{metadata_column} IS DISTINCT FROM OLD.{metadata_column} THEN
+  -- The metadata compared as text: jsonb's own ``=`` takes ``3`` and ``3.0`` for one value, which the layout
+  -- (and the excerpt code, and a key of ``17.0``) does not.
+  IF (TG_OP = 'INSERT' OR NEW.source_id IS DISTINCT FROM OLD.source_id
+      OR NEW.{metadata_column}::text IS DISTINCT FROM OLD.{metadata_column}::text) AND {there(layout)} THEN
     m := jsonb_path_query_first(NEW.{metadata_column}, '$');
-    -- The document too: an edit of the chunk's doc_id that never rewrote its index row moves it.
-    UPDATE {layout} SET doc_hash = md5({key})::uuid, ordinal = {ordinal}, char_start = {char_start},
-      char_end = {char_end}
-    WHERE id = NEW.id AND (doc_hash, ordinal, char_start, char_end)
-      IS DISTINCT FROM (md5({key})::uuid, {ordinal}, {char_start}, {char_end});
+    INSERT INTO {layout} AS y (id, {", ".join(LAYOUT_COLUMNS)})
+    VALUES (NEW.id, NEW.source_id, {", ".join(values)})
+    ON CONFLICT (id) DO UPDATE SET {", ".join(f"{column} = EXCLUDED.{column}" for column in LAYOUT_COLUMNS)}
+    WHERE {layout_differs_sql("y", excluded)};
   END IF;
   {dense_vector}
   RETURN NULL;
@@ -361,17 +426,38 @@ def side_trigger_sql(
     version, an older one during a rolling deploy or after a downgrade, the
     re-embed script, raw SQL.
 
-    - An index row inserted gets its layout row (its document and position,
-      read once from the chunk's metadata) and its half-precision row (the
-      chunk's vector, :func:`dense_copy_sql`). An index row updated (a new
-      source after a staged rebuild, a new document key or tokenizer version)
-      moves its side rows with it when what they copy changed, and writes
-      them in full when they are missing.
-    - A chunk whose metadata or vector is rewritten gets its document,
-      position and half-precision copy again, when they changed.
-    - A deleted index row takes its side rows with it (``ON DELETE CASCADE``).
+    - A chunk inserted, or its source or metadata rewritten, gets its layout
+      row (its document and position, from its metadata); its vector
+      rewritten, its half-precision copy (:func:`dense_copy_sql`).
+    - An index row inserted, or its source or document key rewritten, gets
+      its half-precision row.
+    - A deleted chunk or index row takes its side rows with it (``ON DELETE
+      CASCADE``).
 
-    None can fail a write: the copy is NULL where it would be out of range.
+    Each writes only what differs, and none reads more than the row's own
+    primary keys. The copy is NULL where it would be out of range, so a
+    vector never fails a write; a side table that is not there (dropped to
+    change the vector width) is skipped, so neither does that. Otherwise,
+    like a foreign key, a side-row write that fails (a lock not granted in
+    time, a disk full) fails the chunk write it belongs to, which the writer
+    sees and can retry: the side rows are never left behind silently. They
+    take only row locks on their own rows and a share lock on the chunk the
+    index-row trigger reads, which nothing holds for long (the sweep's refill
+    locks a batch of chunks for one short transaction; ``REINDEX
+    CONCURRENTLY`` blocks no writes). Catching the error in the function
+    instead would cost a subtransaction for every row written.
+
+    The triggers are ordinary (``ENABLE``, origin mode); upkeep makes one
+    found disabled, replica-only or ``ALWAYS`` ordinary again. A logical-replication
+    subscriber's apply worker runs in replica mode and fires none of them: it
+    gets the publisher's side rows (and their deletes) through replication
+    itself, when the side tables are published with the chunks. Its reads
+    then go the old way: the flags it receives are of the publisher's
+    generation, never its own. A writer that sets ``session_replication_role
+    = replica`` outside logical replication skips these triggers and every
+    foreign key's cascade, as it skips any trigger: the side rows are not
+    kept for it, and that is not supported.
+
     The functions run as their owner (``SECURITY DEFINER``), so a role that
     may write chunks keeps the side rows without privileges on the side
     tables; ``EXECUTE`` is revoked from ``PUBLIC``, and a trigger function
@@ -383,11 +469,20 @@ def side_trigger_sql(
     For an operator: the triggers make ``ALTER TABLE documents ALTER COLUMN
     embedding TYPE ...`` fail ("used in a trigger definition") and ``TRUNCATE
     documents_lexical`` need ``CASCADE``. To change the vector width, drop the
-    trigger ``documents_side_rows`` and the table ``documents_dense`` first; the
+    trigger ``documents_side_rows_v1`` and the table ``documents_dense_v1`` first; the
     next boot (or ``index-lexical`` sweep) makes them again at the new width.
-    A side table found without both its triggers is emptied when they are made
-    again (writes in between left its rows stale), and the sweep refills the
-    tables; searches read the old way until it has.
+    Any of that (a side table made again or emptied, a trigger dropped,
+    disabled, made again or its function replaced) makes every source read
+    the old way until the sweep has checked its side rows again
+    (:func:`side_generation_sql`), and rewritten those left behind meanwhile.
+    Write the side tables only through the triggers and the sweep.
+
+    Upgrading from an earlier side-schema version (:data:`SIDE_SCHEMA_VERSION`):
+    upkeep drops that version's triggers once, each with a moment's ``ACCESS
+    EXCLUSIVE`` lock on its table under :data:`SIDE_SCHEMA_LOCK_TIMEOUT` (a
+    write that holds the table longer makes it give up until the next boot
+    or sweep), then its functions and side tables; the sweep fills this
+    version's tables, and sources read the old way until then.
 
     Args:
         table_name: The vectors table.
@@ -448,59 +543,28 @@ def _in_savepoint(cursor: Any, name: str, work: Callable[[], Any], what: str) ->
     return True
 
 
-def ensure_meta(cursor: Any) -> bool:
-    """Make :data:`META_TABLE` and the database's identity in it, when missing, in the caller's transaction.
-
-    Reads first and writes only what is missing, so a role that may not write
-    there (it did not make it) changes nothing. Waits for a lock no longer
-    than :data:`SIDE_SCHEMA_LOCK_TIMEOUT`. A failure never fails the
-    caller: the identity then stays unread, and the ready markers are not
-    used (:meth:`PGVectorStore.lexical_status`).
-
-    Args:
-        cursor: A cursor in the caller's transaction.
-
-    Returns:
-        bool: Whether the identity is there.
-    """
-    def work() -> None:
-        cursor.execute(_META_EXISTS_SQL)
-        if (cursor.fetchone() or (None,))[0] is not True:
-            cursor.execute(f"CREATE TABLE IF NOT EXISTS {META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
-        cursor.execute(f"SELECT EXISTS (SELECT 1 FROM {META_TABLE} WHERE key = 'database_id');")  # nosec B608
-        if (cursor.fetchone() or (None,))[0] is not True:
-            cursor.execute(
-                f"INSERT INTO {META_TABLE} (key, value) VALUES ('database_id', "  # nosec B608
-                "md5(random()::text || clock_timestamp()::text || pg_backend_pid()::text)) "
-                "ON CONFLICT (key) DO NOTHING;"
-            )
-
-    return _in_savepoint(cursor, "docsgpt_meta", work, "The vectors database's identity")
-
-
 def ensure_side_schema(
     cursor: Any, table_name: str = "documents", metadata_column: str = "metadata", vector_column: str = "embedding",
 ) -> bool:
     """Make whatever is missing of the side tables, their indexes, functions and triggers, in the caller's transaction.
 
-    Everything is read first and only what is missing, or a function whose
-    body differs, is written; so on a schema made by another (owning) role,
-    this role writes nothing. The widths come from the tables' own columns,
-    never from a caller. Run under a savepoint with
+    Everything is read first and only what is missing, or a function or
+    trigger that differs, is written; so on a schema made by another
+    (owning) role, this role writes nothing. The widths come from the
+    tables' own columns, never from a caller. Run under a savepoint with
     :data:`SIDE_SCHEMA_LOCK_TIMEOUT`: a lock not granted in time, a privilege
     missing or any other error leaves the caller's transaction as it was,
-    and the side tables off (they count as usable only with their triggers,
-    ``PGVectorStore._side_tables``) until the ``index-lexical`` sweep or the
-    next boot makes them.
+    and the side tables unused until the ``index-lexical`` sweep or the next
+    boot makes them. Nothing made here is read before the sweep has checked
+    it (:func:`side_generation_sql`).
 
     For an operator: the role that boots first (or the one that owns the
     vectors tables) makes the side tables, functions and triggers and owns
     them. A role that only writes chunks needs no grant on them (the
     triggers run as their owner); a role that reads through them needs
-    ``SELECT`` on ``documents_layout`` and ``documents_dense``, and on
-    ``docsgpt_vector_meta`` for the shortcut status. Without those grants it
-    reads as before. See :func:`side_trigger_sql` for ``ALTER ... TYPE`` and
-    ``TRUNCATE``.
+    ``SELECT`` on ``documents_layout_v1``, ``documents_dense_v1`` and
+    ``documents_side_ready_v1``. Without those grants it reads as before. See
+    :func:`side_trigger_sql` for ``ALTER ... TYPE`` and ``TRUNCATE``.
 
     Args:
         cursor: A cursor in the caller's transaction.
@@ -578,28 +642,46 @@ def _side_schema(cursor: Any, table_name: str, metadata_column: str, vector_colu
     lexical = f"{own}{_ident(lexical_table_name(table_name))}"
     layout = f"{own}{_ident(layout_table_name(table_name))}"
     dense = f"{own}{_ident(dense_table_name(table_name))}"
+    ready = f"{own}{_ident(side_ready_table_name(table_name))}"
+    meta = f"{own}{_ident(META_TABLE)}"
     table = f"{own}{_ident(table_name)}"
     cursor.execute(
-        "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL;",
-        (lexical, layout, dense),
+        "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, "
+        "to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL;",
+        (lexical, layout, dense, ready, meta),
     )
-    has_lexical, has_layout, has_dense = cursor.fetchone()
+    has_lexical, has_layout, has_dense, has_ready, has_meta = cursor.fetchone()
     if has_lexical is not True:
         return
-    kept = [name for name, there in ((layout, has_layout), (dense, has_dense)) if there is True]
+    if has_ready is not True:
+        # The sources whose side rows the sweep found complete and right, and the side tables' generation
+        # then (:func:`side_generation_sql`): the reads check it in their own statement. And the sweep's pass
+        # through a source under way: the chunk id it goes on after, and the generation and mode it began under.
+        cursor.execute(f"""
+        CREATE TABLE IF NOT EXISTS {ready} (
+            source_id TEXT PRIMARY KEY,
+            layout BOOLEAN NOT NULL DEFAULT FALSE,
+            dense BOOLEAN NOT NULL DEFAULT FALSE,
+            generation TEXT NOT NULL DEFAULT '',
+            checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            scan_generation TEXT,
+            scan_next BIGINT
+        );
+        """)
+    if has_meta is not True:
+        cursor.execute(f"CREATE TABLE IF NOT EXISTS {meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
     if has_layout is not True:
-        # The layout: each chunk's document (``md5(doc_key)``) and position, so a document's chunks are
+        # The layout: each chunk's document (``md5`` of its key) and position, so a document's chunks are
         # found by an index-only scan instead of by reading every chunk's metadata.
         cursor.execute(f"""
         CREATE TABLE IF NOT EXISTS {layout} (
-            id INTEGER PRIMARY KEY REFERENCES {lexical}(id) ON DELETE CASCADE,
+            id INTEGER PRIMARY KEY REFERENCES {table}(id) ON DELETE CASCADE,
             source_id TEXT NOT NULL,
             doc_hash UUID NOT NULL,
+            key_hash UUID NOT NULL,
             ordinal NUMERIC,
-            char_start BIGINT,
-            char_end BIGINT,
-            length INTEGER NOT NULL,
-            version SMALLINT NOT NULL
+            char_start NUMERIC,
+            char_end NUMERIC
         );
         """)
     dimension = _vector_width(cursor, table, vector_column, "vector")
@@ -618,9 +700,9 @@ def _side_schema(cursor: Any, table_name: str, metadata_column: str, vector_colu
         has_dense = True
     has_dense = has_dense is True
     indexes = {
-        # Covers the layout reads and the shortcut status count, so both are index-only scans.
+        # Covers the layout reads, so they are index-only scans.
         f"{own}{layout_index_name(table_name)}": f"CREATE INDEX IF NOT EXISTS {layout_index_name(table_name)} "
-        f"ON {layout} (source_id, doc_hash, ordinal, id) INCLUDE (char_start, char_end, length, version);",
+        f"ON {layout} (source_id, doc_hash, ordinal, id) INCLUDE (key_hash, char_start, char_end);",
     }
     if has_dense:
         indexes[f"{own}{dense_index_name(table_name)}"] = (
@@ -643,29 +725,94 @@ def _side_schema(cursor: Any, table_name: str, metadata_column: str, vector_colu
     config = ["search_path=" + ", ".join(SIDE_TRIGGER_SEARCH_PATH)]
     for qualified, body, create in functions:
         _ensure_function(cursor, f"{qualified}()", body, create, definer=True, config=config)
-    # A trigger takes its table's SHARE ROW EXCLUSIVE lock, so only a missing one is created.
+    _ensure_triggers(cursor, table_name, metadata_column, vector_column, lexical, table, functions)
+    _drop_old_versions(cursor, table_name, schema, vector_schema, lexical, table)
+
+
+def _drop_old_versions(
+    cursor: Any, table_name: str, schema: str, vector_schema: Optional[str], lexical: str, table: str,
+) -> None:
+    """Drop the triggers, functions and side tables of the side schema's earlier versions, where they are.
+
+    Looked up first, so a database without them takes no lock. Their
+    triggers go first (each locks its table, ``ACCESS EXCLUSIVE``, for the
+    moment of the drop, under :data:`SIDE_SCHEMA_LOCK_TIMEOUT`: a write
+    holding it makes upkeep give up until the next boot or sweep), then the
+    functions they called, then their side tables (derived data; dropping one
+    also locks the table its foreign key references).
+    """
+    own, ext = _qualifier(schema), _qualifier(vector_schema)
+    for version in SIDE_OLD_VERSIONS:
+        on_lexical, on_vectors = side_trigger_names(table_name, version)
+        cursor.execute(
+            "SELECT t.tgname FROM pg_trigger t WHERE NOT t.tgisinternal AND ((t.tgname = %s AND t.tgrelid = "
+            "to_regclass(%s)) OR (t.tgname = %s AND t.tgrelid = to_regclass(%s)));",
+            (on_lexical, lexical, on_vectors, table),
+        )
+        for (name,) in cursor.fetchall():
+            cursor.execute(f"DROP TRIGGER {_ident(name)} ON {lexical if name == on_lexical else table};")
+        signatures = [f"{own}{_ident(on_lexical)}()", f"{own}{_ident(on_vectors)}()",
+                      f"{own}{_ident(dense_copy_function(table_name, version))}({ext}vector)"]
+        cursor.execute(
+            "SELECT s FROM unnest(%s::text[]) AS s WHERE to_regprocedure(s) IS NOT NULL;", (signatures,),
+        )
+        for (signature,) in cursor.fetchall():
+            cursor.execute(f"DROP FUNCTION {signature};")
+        tables = [f"{own}{_ident(name(table_name, version))}"
+                  for name in (dense_table_name, layout_table_name, side_ready_table_name)]
+        cursor.execute("SELECT t FROM unnest(%s::text[]) AS t WHERE to_regclass(t) IS NOT NULL;", (tables,))
+        for (old_table,) in cursor.fetchall():
+            cursor.execute(f"DROP TABLE {old_table};")
+
+
+#: ``pg_trigger.tgtype`` of an ``AFTER INSERT OR UPDATE ... FOR EACH ROW`` trigger (ROW 1 | INSERT 4 | UPDATE 16).
+_TRIGGER_TYPE = 1 | 4 | 16
+
+
+def _ensure_triggers(
+    cursor: Any, table_name: str, metadata_column: str, vector_column: str, lexical: str, table: str,
+    functions: List[Tuple[str, str, str]],
+) -> None:
+    """Make each side-row trigger that is missing, and make again one an earlier build made otherwise.
+
+    A trigger takes its table's ``SHARE ROW EXCLUSIVE`` lock, so one already
+    right is left alone. One disabled, set to fire in replica mode only, or
+    set to ``ALWAYS`` (which a logical-replication subscriber's apply worker
+    would fire too), is made an ordinary trigger again (origin mode); since
+    that moves its catalog row, every source is checked again before it
+    reads through the side tables (:func:`side_generation_sql`).
+    """
     on_lexical, on_vectors = side_trigger_names(table_name)
+    wanted = {
+        on_lexical: (lexical, f"{functions[0][0]}()", [], f"AFTER INSERT OR UPDATE ON {lexical}"),
+        on_vectors: (
+            table, f"{functions[1][0]}()", sorted(["source_id", metadata_column, vector_column]),
+            f"AFTER INSERT OR UPDATE OF source_id, {metadata_column}, {vector_column} ON {table}",
+        ),
+    }
     cursor.execute(
-        "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgname = ANY(%s) "
-        "AND tgrelid IN (to_regclass(%s), to_regclass(%s));",
-        ([on_lexical, on_vectors], lexical, table),
+        "SELECT t.tgname, t.tgtype, t.tgfoid = to_regprocedure(CASE t.tgname WHEN %s THEN %s ELSE %s END), "
+        "t.tgenabled, "
+        "coalesce((SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a "
+        "WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr::int2[])), '{}') "
+        "FROM pg_trigger t WHERE NOT t.tgisinternal AND ((t.tgname = %s AND t.tgrelid = to_regclass(%s)) "
+        "OR (t.tgname = %s AND t.tgrelid = to_regclass(%s)));",
+        (on_lexical, wanted[on_lexical][1], wanted[on_vectors][1], on_lexical, lexical, on_vectors, table),
     )
-    triggers = {row[0] for row in cursor.fetchall()}
-    if kept and not {on_lexical, on_vectors} <= triggers:
-        # A trigger was missing (dropped by hand, or for a change of vector width): the writes made
-        # meanwhile left the side rows there as they were, so none can be trusted. Emptied, they count
-        # as missing, and the sweep writes them again from the chunks (the reads go the old way till then).
-        cursor.execute(f"TRUNCATE {', '.join(kept)};")
-    if on_lexical not in triggers:
-        cursor.execute(
-            f"CREATE TRIGGER {on_lexical} AFTER INSERT OR UPDATE ON {lexical} "
-            f"FOR EACH ROW EXECUTE FUNCTION {functions[0][0]}();"
-        )
-    if on_vectors not in triggers:
-        cursor.execute(
-            f"CREATE TRIGGER {on_vectors} AFTER UPDATE OF {metadata_column}, {vector_column} ON {table} "
-            f"FOR EACH ROW EXECUTE FUNCTION {functions[1][0]}();"
-        )
+    found = {
+        name: (tgtype == _TRIGGER_TYPE and same_function is True and sorted(columns or []) == wanted[name][2], enabled)
+        for name, tgtype, same_function, enabled, columns in cursor.fetchall()
+        if name in wanted
+    }
+    for name, (relation, function, _, events) in wanted.items():
+        right, enabled = found.get(name, (None, None))
+        if right is not True:
+            if name in found:
+                cursor.execute(f"DROP TRIGGER {_ident(name)} ON {relation};")
+            cursor.execute(f"CREATE TRIGGER {_ident(name)} {events} FOR EACH ROW EXECUTE FUNCTION {function};")
+            enabled = "O"
+        if enabled not in (None, "O"):
+            cursor.execute(f"ALTER TABLE {relation} ENABLE TRIGGER {_ident(name)};")
 
 
 def _lean_metadata(key: str, ordinal: Any, char_start: Any, char_end: Any) -> Dict[str, Any]:
@@ -694,86 +841,6 @@ def _lean_metadata(key: str, ordinal: Any, char_start: Any, char_end: Any) -> Di
     if char_end is not None:
         metadata["char_end"] = int(char_end)
     return metadata
-
-
-#: The vectors database's own small key-value table: its identity, and what the sweep has done once.
-META_TABLE = "docsgpt_vector_meta"
-
-#: DSN -> the identity read from the database itself (:func:`load_database_identity`).
-_DB_IDENTITIES: Dict[str, str] = {}
-#: DSN -> when a read of it last failed; the host-based name stands in until it is read again.
-_DB_IDENTITY_MISSES: Dict[str, float] = {}
-DB_IDENTITY_RETRY_SECONDS = 60
-
-#: Two statements: a table a statement names must exist when it is parsed, whatever its WHERE says.
-_META_EXISTS_SQL = f"SELECT to_regclass('{META_TABLE}') IS NOT NULL;"
-_IDENTITY_SQL = f"SELECT value FROM {META_TABLE} WHERE key = 'database_id';"  # nosec B608
-
-
-@functools.lru_cache(maxsize=64)
-def _dsn_identity(dsn: str) -> str:
-    """The stand-in identity: a hash of the host, port and database a DSN names (never its password)."""
-    try:
-        from psycopg.conninfo import conninfo_to_dict
-
-        parts = conninfo_to_dict(dsn)
-        name = f"{parts.get('host', '')}:{parts.get('port', '')}/{parts.get('dbname', '')}"
-    except Exception:
-        name = str(dsn)
-    return hashlib.md5(name.encode(), usedforsecurity=False).hexdigest()[:12]
-
-
-def database_identity(dsn: str) -> str:
-    """A short name of the vectors database ``dsn`` reaches, for Redis keys.
-
-    The database's own identity (a random value boot stores in
-    :data:`META_TABLE`) once this process has read it
-    (:func:`load_database_identity`): the API through a pooler and a worker
-    connecting directly then share their keys. Until then, or where it can't
-    be read, a hash of the DSN's host, port and database. Either way two vector
-    databases sharing one Redis keep their keys apart.
-
-    Args:
-        dsn: A libpq connection string or URL.
-
-    Returns:
-        str: 12 hex characters.
-    """
-    return _DB_IDENTITIES.get(dsn) or _dsn_identity(dsn)
-
-
-def identity_needs_loading(dsn: str) -> bool:
-    """Whether this process has yet to read (or should read again) the identity of ``dsn``'s database."""
-    if dsn in _DB_IDENTITIES:
-        return False
-    missed = _DB_IDENTITY_MISSES.get(dsn)
-    return missed is None or time.monotonic() - missed >= DB_IDENTITY_RETRY_SECONDS
-
-
-def load_database_identity(dsn: str, read: Callable[[str], Any]) -> str:
-    """Read ``dsn``'s database identity once per process, through ``read`` (a query to its first row).
-
-    Args:
-        dsn: The vectors database.
-        read: Runs a query and returns its first row; may raise.
-
-    Returns:
-        str: :func:`database_identity` after the read.
-    """
-    if not identity_needs_loading(dsn):
-        return database_identity(dsn)
-    try:
-        exists = read(_META_EXISTS_SQL)
-        row = read(_IDENTITY_SQL) if exists and exists[0] is True else None
-        value = row[0] if row else None
-    except Exception:
-        logging.debug("could not read the vectors database's identity", exc_info=True)
-        value = None
-    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{12,64}", value):
-        _DB_IDENTITIES[dsn] = value[:12]
-    else:
-        _DB_IDENTITY_MISSES[dsn] = time.monotonic()
-    return database_identity(dsn)
 
 
 def probe(conn: Any, sql: str, params: Sequence[Any] = ()) -> Any:
@@ -813,100 +880,73 @@ def probe(conn: Any, sql: str, params: Sequence[Any] = ()) -> Any:
         return row
 
 
-def _connection_identity(dsn: str, conn: Any) -> str:
-    """:func:`load_database_identity` on an open psycopg connection, inside its transaction or not (:func:`probe`)."""
-    return load_database_identity(dsn, lambda sql: probe(conn, sql))
 
+def side_generation_sql(table_name: str = "documents") -> str:
+    """SQL (no parameters) of the side tables' generation now: what a source's ready flag was checked under.
 
-def identity_known(dsn: str) -> bool:
-    """Whether this process has read ``dsn``'s database identity from the database itself.
-
-    Without it, its Redis keys may not be the ones another process (the
-    sweep) moves, so nothing that relies on them sharing keys is trusted.
-    """
-    return dsn in _DB_IDENTITIES
-
-
-def ready_marker_key(dsn: str, table_name: str, source_id: str) -> str:
-    """The Redis key of a source's "every chunk is indexed" marker (:data:`READY_MARKER_TTL`)."""
-    return f"{_CACHE_PREFIX}ready:{database_identity(dsn)}:{table_name}:{source_id}:v{LEXICAL_VERSION}"
-
-
-def ready_epoch_key(table_name: str, source_id: str) -> str:
-    """The Redis key of a source's epoch, which a write that leaves it incomplete moves on.
-
-    Not scoped by the database's identity, unlike the marker: a writer that
-    could not read the identity (or reached the database by another DSN)
-    moves the same key every reader checks. Source ids are random, so two
-    databases sharing a Redis share an epoch only for a cloned source, and then
-    a move costs the other a recount, never a wrong status.
-    """
-    return f"{_CACHE_PREFIX}epoch:{table_name}:{source_id}"
-
-
-def invalidate_ready(table_name: str, source_ids: Iterable[str]) -> None:
-    """Move the epoch of ``source_ids`` on, so a ready marker made before is ignored; a Redis failure is ignored.
-
-    Called after the commit that left a source incomplete. A status that
-    counted before that commit read the older epoch first, so its marker never
-    matches; one that counts after it sees the source incomplete.
-
-    Args:
-        table_name: The vectors table.
-        source_ids: The sources.
-    """
-    keys = [ready_epoch_key(table_name, str(source_id)) for source_id in source_ids]
-    client = _redis()
-    if client is None or not keys:
-        return
-    try:
-        pipe = client.pipeline()
-        for key in keys:
-            pipe.incr(key)
-            pipe.expire(key, READY_EPOCH_TTL)
-        pipe.execute()
-    except Exception:
-        logging.debug("lexical ready-epoch move failed", exc_info=True)
-
-
-def side_generation_sql(table_name: str) -> Tuple[str, Tuple[str, ...]]:
-    """SQL of the side tables' generation, and its parameters: what a ready marker is tied to.
-
-    The OIDs of the side tables and of the triggers that keep them: a side
-    table or trigger dropped and made again (the documented change of vector
-    width, a restore) gets a new OID, so every marker and "nothing missing"
-    look made before no longer matches, and the source is counted again.
+    The file nodes of the side tables; for each side-row trigger, while it is
+    enabled for ordinary writers (origin mode or ``ALWAYS``, not replica mode
+    only), its OID and the transaction that last wrote its catalog
+    row and its function's; and that transaction for the copy function. A
+    side table made again or emptied (``TRUNCATE``, also by ``CASCADE``) gets
+    a new file node; a trigger dropped, disabled or set to fire only in
+    replica mode has none; one made again, disabled then enabled
+    again, or whose function or the copy function was replaced (``CREATE OR
+    REPLACE``, by an older build at its boot say), has another. Each makes
+    every ready flag checked before stale, so no source reads through side
+    rows that may have been left behind until the sweep has checked them
+    again. (``VACUUM FULL`` or ``CLUSTER`` of a side table does too,
+    harmlessly.) Names resolve by the ``search_path``, as the reads' own do.
 
     Args:
         table_name: The vectors table.
 
     Returns:
-        tuple: A SQL expression giving text, and its parameters.
+        str: A text SQL expression.
     """
+    def literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
     on_lexical, on_vectors = side_trigger_names(table_name)
-    trigger = "coalesce((SELECT oid::text FROM pg_trigger WHERE tgrelid = to_regclass(%s) AND tgname = %s), '-')"
-    sql = (
-        "concat_ws('.', coalesce(to_regclass(%s)::oid::text, '-'), coalesce(to_regclass(%s)::oid::text, '-'), "
-        f"{trigger}, {trigger})"
+    node = "coalesce(pg_relation_filenode(to_regclass({}))::text, '-')"
+    trigger = (
+        "coalesce((SELECT t.oid::text || ':' || t.xmin::text || ':' || p.xmin::text FROM pg_trigger t "
+        "JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = to_regclass({}) AND t.tgname = {} "
+        "AND t.tgenabled IN ('O', 'A')), '-')"
     )
-    return sql, (
-        layout_table_name(table_name), dense_table_name(table_name),
-        lexical_table_name(table_name), on_lexical, table_name, on_vectors,
+    copy = (
+        "coalesce((SELECT string_agg(p.oid::text || ':' || p.xmin::text, ',' ORDER BY p.oid) FROM pg_proc p "
+        "WHERE p.proname = {} AND p.pronamespace = (SELECT relnamespace FROM pg_class "
+        "WHERE oid = to_regclass({}))), '-')"
+    )
+    return "concat_ws('.', " + ", ".join([
+        node.format(literal(layout_table_name(table_name))),
+        node.format(literal(dense_table_name(table_name))),
+        trigger.format(literal(lexical_table_name(table_name)), literal(on_lexical)),
+        trigger.format(literal(table_name), literal(on_vectors)),
+        copy.format(literal(dense_copy_function(table_name)), literal(dense_table_name(table_name))),
+    ]) + ")"
+
+
+def side_ready_sql(table_name: str, kind: str) -> str:
+    """SQL of whether a source (the one parameter) reads through a side table: its flag, under today's generation.
+
+    Args:
+        table_name: The vectors table.
+        kind: ``layout`` or ``dense``.
+
+    Returns:
+        str: A boolean SQL expression; false for a source never checked.
+    """
+    column = {"layout": "layout", "dense": "dense"}[kind]
+    return (
+        f"coalesce((SELECT r.{column} AND r.generation = {side_generation_sql(table_name)} "  # nosec B608
+        f"FROM {side_ready_table_name(table_name)} r WHERE r.source_id = %s), false)"
     )
 
 
-# (DSN, table) -> (when checked, (layout usable, dense usable), their generation: :func:`side_generation_sql`).
-_SIDE_TABLES: Dict[Tuple[str, str], Tuple[float, Tuple[bool, bool], str]] = {}
-
-#: An index row (``l``) without its layout row (``y``) or half-precision row
-#: (``x``): written before the side tables existed. Every write after that keeps
-#: them (:func:`side_trigger_sql`).
-_LAYOUT_MISSING = "y.id IS NULL"
-_DENSE_MISSING = "x.id IS NULL"
-
-#: Redis key prefix of "no side row was missing" per database: the sweep skips looking until it expires.
-_SIDE_COMPLETE_KEY = f"{_CACHE_PREFIX}side_complete:"
-SIDE_COMPLETE_TTL = 24 * 3600
+# (DSN, table) -> (when checked, (layout readable here, dense readable here)).
+_SIDE_TABLES: Dict[Tuple[str, str], Tuple[float, Tuple[bool, bool]]] = {}
 
 
 def _redis():
@@ -945,16 +985,15 @@ def _cache_set(items: Dict[str, str], ttl: int) -> None:
         logging.debug("lexical cache write failed", exc_info=True)
 
 
-def _cache_incr(key: str) -> Optional[int]:
-    """Move a counter on and return its new value; a Redis failure is ignored (None)."""
+def _cache_incr(key: str) -> None:
+    """Move a counter on; a Redis failure is ignored."""
     client = _redis()
     if client is None:
-        return None
+        return
     try:
-        return int(client.incr(key))
+        client.incr(key)
     except Exception:
         logging.debug("lexical cache increment failed", exc_info=True)
-        return None
 
 
 def _md5(key: str) -> str:
@@ -984,11 +1023,32 @@ def document_key_sql(metadata_column: str = "metadata") -> str:
     # Kept as it is: it is the expression of the existing ``documents_source_doc_key_idx``, which any
     # change would stop matching. ``btrim`` strips spaces alone, so a ``doc_id`` of other whitespace
     # (a tab, a newline, U+3000) counts here as a key where ``lexical.document_key`` falls back to the
-    # ``source``; such a document is read by its ``doc_id`` here. The layout side table follows Python
-    # exactly (:func:`document_key_exact_sql`).
+    # ``source``; the reads match rows by this key (it counts toward their limit) and keep them by
+    # Python's. The layout keeps both (:func:`layout_values`), so its reads pick the same rows.
     return (
         f"CASE WHEN jsonb_typeof({meta}->'doc_id') = 'string' AND btrim({meta}->>'doc_id') <> '' "
         f"THEN {meta}->>'doc_id' ELSE {meta}->>'source' END"
+    )
+
+
+def source_order_index_name(table_name: str = "documents") -> str:
+    """The name of the vectors table's ``(source_id, id)`` index: a source's chunks in id order."""
+    return f"{table_name}_source_order_idx"
+
+
+def source_order_index_sql(table_name: str = "documents", concurrently: bool = False) -> str:
+    """``CREATE INDEX`` of the index the side tables' sweep goes through a source's chunks by, a slice at a time.
+
+    Args:
+        table_name: The vectors table.
+        concurrently: Build it with ``CREATE INDEX CONCURRENTLY`` (outside a transaction).
+
+    Returns:
+        str: The statement.
+    """
+    return (
+        f"CREATE INDEX {'CONCURRENTLY ' if concurrently else ''}IF NOT EXISTS {source_order_index_name(table_name)} "
+        f"ON {table_name} (source_id, id);"
     )
 
 
@@ -1287,7 +1347,7 @@ class PGVectorStore(BaseVectorStore):
             # hold every chunk write queued behind it meanwhile.
             cursor.execute(
                 "SELECT name FROM unnest(%s::text[]) AS name WHERE to_regclass(name) IS NULL;",
-                ([*indexes, document_key_index_name(table_name)],),
+                ([*indexes, document_key_index_name(table_name), source_order_index_name(table_name)],),
             )
             missing = {row[0] for row in cursor.fetchall()}
             for name, statement in indexes.items():
@@ -1297,14 +1357,21 @@ class PGVectorStore(BaseVectorStore):
             # table, where it is instant: on a filled one a plain build would hold chunk
             # writes for its whole length, so ``ensure_document_key_index`` builds it
             # concurrently from the ``index-lexical`` sweep or ``docsgpt lexical-index``.
-            if document_key_index_name(table_name) in missing:
+            # So is the one the side tables' sweep goes through a source's chunks by (``ensure_source_order_index``).
+            built_on_empty = [
+                (name, statement) for name, statement in (
+                    (document_key_index_name(table_name), document_key_index_sql(table_name, metadata_column)),
+                    (source_order_index_name(table_name), source_order_index_sql(table_name)),
+                ) if name in missing
+            ]
+            if built_on_empty:
                 cursor.execute(f"SELECT NOT EXISTS (SELECT 1 FROM {table_name});")  # nosec B608
                 row = cursor.fetchone()
                 if row and row[0] is True:
-                    cursor.execute(document_key_index_sql(table_name, metadata_column))
-            # The database's identity, and the side tables with what keeps them: each under a savepoint,
-            # neither able to fail the caller (a role that does not own them, a lock not granted in time).
-            ensure_meta(cursor)
+                    for _, statement in built_on_empty:
+                        cursor.execute(statement)
+            # The side tables with what keeps them, under a savepoint: unable to fail the caller (a role that
+            # does not own them, a lock not granted in time).
             ensure_side_schema(cursor, table_name, metadata_column, vector_column)
         finally:
             cursor.close()
@@ -1686,42 +1753,9 @@ class PGVectorStore(BaseVectorStore):
         value = _cache_get([self._generation_key()])[0]
         return str(value) if value is not None else "0"
 
-    def _load_identity(self) -> None:
-        """Read the database's identity once per process (:func:`load_database_identity`), on this connection."""
-        if identity_needs_loading(self._connection_string):
-            try:
-                conn = self._get_connection()
-            except Exception:
-                return
-            load_database_identity(self._connection_string, lambda sql: self._probe(conn, sql, ()))
-
     def _status_cache_key(self, generation: Optional[str] = None) -> str:
-        """The Redis key of the source's cached status.
-
-        Scoped to its database (:func:`database_identity`), the source's index
-        generation and the side tables' generation (:func:`side_generation_sql`):
-        a status counted over side tables since dropped and made again (a new
-        vector width) is never read over the new ones.
-        """
-        self._load_identity()
         generation = self._generation() if generation is None else generation
-        return (
-            f"{_CACHE_PREFIX}status:{database_identity(self._connection_string)}:"
-            f"{self._table_name}:{self._source_id}:{generation}:{self._side_generation() or '-'}"
-        )
-
-    def _ready_key(self) -> str:
-        """The Redis key of the source's "every chunk is indexed" marker (:func:`ready_marker_key`)."""
-        self._load_identity()
-        return ready_marker_key(self._connection_string, self._table_name, self._source_id)
-
-    def _epoch_key(self) -> str:
-        """The Redis key of the source's epoch (:func:`ready_epoch_key`)."""
-        return ready_epoch_key(self._table_name, self._source_id)
-
-    def _invalidate_ready(self) -> None:
-        """After a commit that may have left the source incomplete: its ready marker no longer counts."""
-        invalidate_ready(self._table_name, [self._source_id])
+        return f"{_CACHE_PREFIX}status:{self._table_name}:{self._source_id}:{generation}"
 
     def _index_changed(self) -> None:
         """After a committed delete (its index rows go with it), move the source's generation on."""
@@ -1733,42 +1767,10 @@ class PGVectorStore(BaseVectorStore):
 
         Called after the commit, not before: a status read between an index
         write and its commit is cached under the old generation and never read
-        again. An index write that failed in that transaction also moves the
-        source's epoch on (:func:`invalidate_ready`), now that its effect is
-        visible. This store's own status is read again too.
-
-        The ready marker is made at a generation and holds only at that one
-        (:meth:`lexical_status`). A write of this version that kept the source
-        complete carries it on to the generation the write moved to; a writer
-        that knows nothing of the marker (an older version during a rolling
-        deploy) moves the generation without carrying it, so its write, which
-        may have left a chunk unindexed, is counted.
+        again.
         """
-        incomplete = self.__dict__.pop("_index_incomplete", False)
-        written = self.__dict__.pop("_lexical_written", False)
-        if incomplete or written:
-            self.__dict__.pop("_last_status", None)
-        if incomplete:
-            self._invalidate_ready()
-        if written:
-            moved_to = _cache_incr(self._generation_key())
-            if moved_to is not None and not incomplete:
-                self._carry_marker(moved_to)
-
-    def _carry_marker(self, moved_to: int) -> None:
-        """Move the ready marker from generation ``moved_to - 1`` to ``moved_to``, if it stands there.
-
-        Not atomic, and needs none: a write of another writer between this
-        one's increment and here moves the generation past ``moved_to``, and
-        the marker, carried or not, no longer matches it.
-        """
-        if not identity_known(self._connection_string):
-            return
-        marker_key = self._ready_key()
-        marker = _cache_get([marker_key])[0]
-        parts = str(marker or "").split(":")
-        if len(parts) == 4 and parts[3] == str(moved_to - 1):
-            _cache_set({marker_key: ":".join([*parts[:3], str(moved_to)])}, READY_MARKER_TTL)
+        if self.__dict__.pop("_lexical_written", False):
+            _cache_incr(self._generation_key())
 
     def _lexical_statement(self, cursor, sql: str, params: Any, many: bool = False) -> bool:
         """Run one index statement inside the caller's transaction, under a savepoint.
@@ -1778,9 +1780,7 @@ class PGVectorStore(BaseVectorStore):
         not fail the chunk write it rides on. It is logged, rolled back to the
         savepoint, and the chunks are left for the ``index-lexical`` sweep;
         until then the source counts as not indexed and searches without the
-        index (once committed, its ready marker no longer counts:
-        :meth:`_bump_generation`). A savepoint that can't be opened, or
-        returned to, leaves the
+        index. A savepoint that can't be opened, or returned to, leaves the
         transaction aborted, and its commit would drop the chunk write too:
         that error is raised, and the chunk write fails.
 
@@ -1811,73 +1811,50 @@ class PGVectorStore(BaseVectorStore):
             logging.warning(
                 "Writing the lexical index of %s failed; the sweep indexes it later", self._source_id, exc_info=True,
             )
-            self._index_incomplete = True
             # A transaction that can't return to its savepoint is aborted: its
             # COMMIT would roll the chunk write back, so the write must fail.
             cursor.execute("ROLLBACK TO SAVEPOINT docsgpt_lexical;")
             return False
 
     def _side_tables(self) -> Tuple[bool, bool]:
-        """Whether this table's layout and half-precision side tables are usable here.
+        """Whether this table's layout and half-precision side tables are there for this role to read.
 
-        Usable: its index valid, both triggers that keep it in place, this
-        role allowed to read it (a role that may not reads the old way), and
-        the table found in the vectors table's own schema (where the triggers
-        write), so a read that resolves names by ``search_path`` reads the
-        table the triggers keep. Asked once per process and table every
-        :data:`SIDE_TABLE_RECHECK_SECONDS`, so a process that kept running
-        sees side tables dropped and made again. Asked on the store's connection:
-        as a read of its own when it is idle, else under a savepoint, so a
-        failure never aborts the caller's transaction.
+        There: made, in the vectors table's own schema (where the triggers
+        write, so a read that resolves names by ``search_path`` reads the
+        table they keep), with the ready table beside them, and this role
+        allowed to read both (a role that may not reads the old way). Only
+        whether to try: whether a source reads through them is asked in each
+        read itself (:func:`side_ready_sql`). Asked once per process and table
+        every :data:`SIDE_TABLE_RECHECK_SECONDS`, on the store's connection, as
+        a read of its own when it is idle, else under a savepoint, so a failure
+        never aborts the caller's transaction.
 
         Returns:
             tuple: ``(layout, dense)``.
         """
-        return self._side_state()[:2]
-
-    def _side_generation(self) -> str:
-        """The side tables' generation as :meth:`_side_tables` read it (:func:`side_generation_sql`)."""
-        return self._side_state()[2]
-
-    def _side_state(self) -> Tuple[bool, bool, str]:
-        """:meth:`_side_tables` and the generation, read together and cached together."""
         key = (self._connection_string, self._table_name)
         found = _SIDE_TABLES.get(key)
         if found is not None and time.monotonic() - found[0] < SIDE_TABLE_RECHECK_SECONDS:
-            return found[1][0], found[1][1], found[2]
-        on_lexical, on_vectors = side_trigger_names(self._table_name)
-        valid = "coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)"
-        trigger = (
-            "EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass(%s) AND tgname = %s AND tgenabled <> 'D')"
-        )
-        readable = "coalesce(has_table_privilege(to_regclass(%s), 'SELECT'), false)"
-        beside = (
-            "coalesce((SELECT relnamespace FROM pg_class WHERE oid = to_regclass(%s)) "
+            return found[1]
+        there = (
+            "coalesce(has_table_privilege(to_regclass(%s), 'SELECT'), false) "
+            "AND coalesce((SELECT relnamespace FROM pg_class WHERE oid = to_regclass(%s)) "
             "= (SELECT relnamespace FROM pg_class WHERE oid = to_regclass(%s)), false)"
         )
-        generation, generation_params = side_generation_sql(self._table_name)
-        # Both triggers for either table: the chunk trigger keeps a layout row's document and position too.
-        sql = (
-            f"SELECT {valid} AND {trigger} AND {trigger} AND {readable} AND {beside}, "
-            f"{valid} AND {trigger} AND {trigger} AND {readable} AND {beside}, {generation};"
-        )
-        layout, dense = layout_table_name(self._table_name), dense_table_name(self._table_name)
-        params = (
-            layout_index_name(self._table_name), self._lexical_table, on_lexical, self._table_name, on_vectors,
-            layout, layout, self._table_name,
-            dense_index_name(self._table_name), self._lexical_table, on_lexical, self._table_name, on_vectors, dense,
-            dense, self._table_name, *generation_params,
-        )
+        ready, table = side_ready_table_name(self._table_name), self._table_name
+        layout, dense = layout_table_name(table), dense_table_name(table)
         try:
             conn = self._get_connection()
-            row = self._probe(conn, sql, params)
+            row = self._probe(
+                conn, f"SELECT {there} AND {there}, {there} AND {there};",
+                (ready, ready, table, layout, layout, table, ready, ready, table, dense, dense, table),
+            )
             state = (row[0] is True, row[1] is True)
-            generation_value = str(row[2] or "")
         except Exception:
             logging.debug("could not look up the side tables of %s", self._table_name, exc_info=True)
-            return False, False, ""
-        _SIDE_TABLES[key] = (time.monotonic(), state, generation_value)
-        return state[0], state[1], generation_value
+            return False, False
+        _SIDE_TABLES[key] = (time.monotonic(), state)
+        return state
 
     def _probe(self, conn, sql: str, params: tuple) -> Any:
         """One catalog row, read without touching the caller's transaction (:func:`probe`)."""
@@ -1886,8 +1863,8 @@ class PGVectorStore(BaseVectorStore):
     def _write_lexical(self, cursor, rows: Iterable[Tuple[Any, str, Dict[str, Any]]]) -> bool:
         """Write the index rows of ``(id, text, metadata)`` chunks in the caller's transaction.
 
-        Their layout and half-precision rows follow from the database's
-        triggers (:func:`side_trigger_sql`), in the same statement.
+        Their half-precision rows follow from the database's triggers
+        (:func:`side_trigger_sql`), in the same statement.
 
         Args:
             cursor: The open cursor of the chunk write.
@@ -1911,7 +1888,7 @@ class PGVectorStore(BaseVectorStore):
         if self._lexical_statement(cursor, statement, params, many=True):
             return True
         # An edited chunk's old row would still read as current: drop it, so the chunk counts as not indexed
-        # (the source searches without the index) until the sweep writes it. Its side rows go with it.
+        # (the source searches without the index) until the sweep writes it.
         self._lexical_statement(
             cursor,
             f"DELETE FROM {self._lexical_table} WHERE id = ANY(%s);",  # nosec B608
@@ -1935,21 +1912,7 @@ class PGVectorStore(BaseVectorStore):
         """How far this source's index is written: its chunks, its rows of the current version, their mean length.
 
         Cached in Redis for ``LEXICAL_STATUS_TTL`` seconds under the source's
-        index generation, which a committed index write moves on, and the side
-        tables' generation (:meth:`_status_cache_key`). Where the
-        side tables exist it also counts the index rows without their layout
-        or half-precision row (written before the side tables existed).
-
-        A source found complete, its layout included, is marked so in Redis
-        for :data:`READY_MARKER_TTL`, under the source's epoch as it stood
-        before the count and the side tables' generation
-        (:func:`side_generation_sql`); while the mark stands for both, its
-        status counts the layout rows alone, by an index-only scan, instead of
-        every chunk of the source. Every writer keeps a complete source
-        complete (a chunk's rows are written in its own transaction, the side
-        rows by triggers, and deleted with it); a write that may not, and the
-        ``index-lexical`` sweep when it finds a source incomplete, move the
-        epoch on after their commit (:func:`invalidate_ready`).
+        index generation, which a committed index write moves on.
 
         Returns:
             LexicalStatus: The status; ``ready`` when every chunk has a row.
@@ -1957,131 +1920,27 @@ class PGVectorStore(BaseVectorStore):
         Raises:
             Exception: The database could not be read.
         """
-        source_generation = self._generation()
-        key, marker_key = self._status_cache_key(source_generation), self._ready_key()
-        cached, marker, epoch = _cache_get([key, marker_key, self._epoch_key()])
-        epoch = str(epoch or "0")
+        key = self._status_cache_key(self._generation())
+        cached = _cache_get([key])[0]
         if cached:
             try:
                 data = json.loads(cached)
-                # A status cached before the epoch moved (the sweep found the source incomplete) is counted again.
-                if str(data["epoch"]) != epoch:
-                    raise KeyError("epoch")
-                status = LexicalStatus(
-                    int(data["chunks"]), int(data["indexed"]), float(data["avg_length"]),
-                    int(data.get("layout_missing", -1)), int(data.get("dense_missing", -1)),
-                )
-                self._last_status = status
-                return status
+                return LexicalStatus(int(data["chunks"]), int(data["indexed"]), float(data["avg_length"]))
             except (ValueError, KeyError, TypeError):
                 pass
-        layout_ok, dense_ok, generation = self._side_state()
-        # A marker counts only under the database's own identity (a stand-in name could be another
-        # database's), for the current epoch, for the side tables it was made over (ones dropped and made
-        # again since have a new generation, and their rows are counted again), and at the source's
-        # current generation, which this version's writes carry it to (:meth:`_bump_generation`).
-        trusted = identity_known(self._connection_string)
-        marked = (str(marker or "").split(":", 3) + ["", "", ""])[:4]
-        if trusted and marker and marked[0] == epoch and marked[2] == generation \
-                and marked[3] == source_generation and layout_ok:
-            status = self._marked_status(marked[1] == "dense" and dense_ok)
-        else:
-            status = self._counted_status(layout_ok, dense_ok)
-            if trusted and status.ready and status.layout_missing == 0:
-                kind = "dense" if status.dense_missing == 0 else "layout"
-                _cache_set({marker_key: f"{epoch}:{kind}:{generation}:{source_generation}"}, READY_MARKER_TTL)
-        payload = {
-            "chunks": status.chunks, "indexed": status.indexed, "avg_length": status.avg_length, "epoch": epoch,
-        }
-        if status.layout_missing >= 0 or status.dense_missing >= 0:
-            payload.update(layout_missing=status.layout_missing, dense_missing=status.dense_missing)
-        _cache_set({key: json.dumps(payload)}, LEXICAL_STATUS_TTL)
-        self._last_status = status
-        return status
-
-    def _counted_status(self, layout_ok: bool, dense_ok: bool) -> LexicalStatus:
-        """The status counted in full: the source's chunks, its index rows and their side rows."""
-        if not (layout_ok or dense_ok):
-            rows = self._run_statement(
-                f"SELECT (SELECT count(*) FROM {self._table_name} WHERE source_id = %s), "  # nosec B608
-                f"count(*), COALESCE(avg(length), 0) FROM {self._lexical_table} WHERE source_id = %s AND version = %s;",
-                (self._source_id, self._source_id, LEXICAL_VERSION),
-                fetch=True,
-            )
-            chunks, indexed, avg_length = rows[0][:3]
-            return LexicalStatus(int(chunks or 0), int(indexed or 0), float(avg_length or 0.0))
-        columns, joins = [], []
-        if layout_ok:
-            columns.append(f"count(*) FILTER (WHERE {_LAYOUT_MISSING})")
-            joins.append(f"LEFT JOIN {layout_table_name(self._table_name)} y ON y.id = l.id")
-        if dense_ok:
-            columns.append(f"count(*) FILTER (WHERE {_DENSE_MISSING})")
-            joins.append(f"LEFT JOIN {dense_table_name(self._table_name)} x ON x.id = l.id")
         rows = self._run_statement(
             f"SELECT (SELECT count(*) FROM {self._table_name} WHERE source_id = %s), "  # nosec B608
-            f"count(*), COALESCE(avg(l.length), 0), {', '.join(columns)} FROM {self._lexical_table} l "
-            f"{' '.join(joins)} WHERE l.source_id = %s AND l.version = %s;",
+            f"count(*), COALESCE(avg(length), 0) FROM {self._lexical_table} WHERE source_id = %s AND version = %s;",
             (self._source_id, self._source_id, LEXICAL_VERSION),
             fetch=True,
         )
-        row = list(rows[0])
-        chunks, indexed, avg_length = row[:3]
-        counts = iter(row[3:])
-        layout_missing = int(next(counts, -1) or 0) if layout_ok else -1
-        dense_missing = int(next(counts, -1) or 0) if dense_ok else -1
-        return LexicalStatus(
-            int(chunks or 0), int(indexed or 0), float(avg_length or 0.0), layout_missing, dense_missing,
+        chunks, indexed, avg_length = rows[0]
+        status = LexicalStatus(int(chunks or 0), int(indexed or 0), float(avg_length or 0.0))
+        _cache_set(
+            {key: json.dumps({"chunks": status.chunks, "indexed": status.indexed, "avg_length": status.avg_length})},
+            LEXICAL_STATUS_TTL,
         )
-
-    def _marked_status(self, dense_complete: bool) -> LexicalStatus:
-        """The status of a source marked complete: its layout rows counted alone, by an index-only scan.
-
-        Args:
-            dense_complete: The mark says its half-precision rows are complete too.
-        """
-        rows = self._run_statement(
-            f"SELECT count(*), COALESCE(avg(length), 0) FROM {layout_table_name(self._table_name)} "  # nosec B608
-            "WHERE source_id = %s AND version = %s;",
-            (self._source_id, LEXICAL_VERSION),
-            fetch=True,
-        )
-        indexed, avg_length = rows[0][:2]
-        indexed = int(indexed or 0)
-        return LexicalStatus(indexed, indexed, float(avg_length or 0.0), 0, 0 if dense_complete else -1)
-
-    def _status(self) -> Optional[LexicalStatus]:
-        """This store's last status, read now if it has none; None when it can't be read."""
-        status = self.__dict__.get("_last_status")
-        if status is not None:
-            return status
-        try:
-            return self.lexical_status()
-        except Exception:
-            logging.debug("no lexical status for %s; reading the old way", self._source_id, exc_info=True)
-            return None
-
-    def layout_ready(self) -> bool:
-        """Whether this source's documents can be read through the layout side table.
-
-        Every chunk has its current index row and its current layout row
-        (``lexical_status``), and the layout is usable by this role
-        (:meth:`_side_tables`): asked here too, as the status may come from
-        Redis, cached by a role that may read the layout where this one may not.
-        """
-        status = self._status()
-        return status is not None and status.ready and status.layout_missing == 0 and self._side_tables()[0]
-
-    def dense_ready(self) -> bool:
-        """Whether ``lexical_dense`` can read this source through the half-precision side table.
-
-        Every chunk has its current index row and half-precision row, the
-        table is usable by this role (as for :meth:`layout_ready`), and
-        ``PGVECTOR_DENSE_SIDE_TABLE`` is on.
-        """
-        if getattr(settings, "PGVECTOR_DENSE_SIDE_TABLE", True) is False:
-            return False
-        status = self._status()
-        return status is not None and status.ready and status.dense_missing == 0 and self._side_tables()[1]
+        return status
 
     def lexical_df(self, terms: Sequence[str], chunks: int) -> Dict[str, int]:
         """How many of this source's chunks hold each term (its document frequency).
@@ -2240,8 +2099,8 @@ class PGVectorStore(BaseVectorStore):
         """The nearest chunks of some documents by the vector, for ranking inside them.
 
         Exact, nearest first, ties by row id. With ``lean`` on a source whose
-        half-precision rows are complete (:meth:`dense_ready`), read through
-        them (:meth:`_lexical_dense_half`): the same rows and scores.
+        half-precision rows the sweep has checked complete, read through them
+        (:meth:`_lexical_dense_half`): the same rows and scores.
 
         Args:
             query_vector: The embedded query.
@@ -2255,12 +2114,11 @@ class PGVectorStore(BaseVectorStore):
         """
         if not doc_keys or k <= 0 or (doc_ids is not None and not doc_ids):
             return []
-        if lean and doc_ids is None and self.dense_ready() and query_has_dense_copy(query_vector):
-            try:
-                return self._lexical_dense_half(query_vector, k, doc_keys)
-            except Exception:
-                logging.warning("Half-precision read of %s failed; reading the full vectors", self._source_id,
-                                exc_info=True)
+        if lean and doc_ids is None and getattr(settings, "PGVECTOR_DENSE_SIDE_TABLE", True) is not False \
+                and query_has_dense_copy(query_vector):
+            half = self._lexical_dense_half(query_vector, k, doc_keys)
+            if half is not None:
+                return half
         scope, scope_values = self._lexical_scope(doc_keys, doc_ids)
         columns = (
             "d.id, '' AS text, jsonb_build_object('doc_id', l.doc_key)" if lean
@@ -2287,8 +2145,17 @@ class PGVectorStore(BaseVectorStore):
 
     def _lexical_dense_half(
         self, query_vector: List[float], k: int, doc_keys: Sequence[str],
-    ) -> List[Tuple[Document, float]]:
-        """:meth:`lexical_dense`'s lean result, read through the half-precision side table.
+    ) -> Optional[List[Tuple[Document, float]]]:
+        """:meth:`lexical_dense`'s lean result, read through the half-precision side table; None to read the full.
+
+        None when the source's half-precision rows are not checked complete
+        under the side tables' generation now: the statement asks that itself
+        (:func:`side_ready_sql`) and then reads nothing, so no cached answer can
+        send it to rows left behind. None too when the read fails (a side table
+        dropped since this process looked). The band's k-th distance is taken
+        over the half-precision rows as they are: each has its index row (the
+        foreign key's cascade), except after a delete by a writer in replica
+        mode, which skips cascades and is not supported (:func:`side_trigger_sql`).
 
         The documents' half-precision rows are scanned (narrow, kept by
         document); every row whose half-precision distance is within
@@ -2306,23 +2173,31 @@ class PGVectorStore(BaseVectorStore):
             doc_keys: The documents.
 
         Returns:
-            list: ``(LeanDocument, cosine similarity)``, nearest first, ties by row id.
+            list | None: ``(LeanDocument, cosine similarity)``, nearest first, ties by row id.
         """
         by_hash = {_md5(key): str(key) for key in doc_keys if key}
-        rows = self._run_statement(
-            "WITH c AS MATERIALIZED (SELECT id, doc_hash, embedding <=> %s::vector::halfvec AS d16 "  # nosec B608
-            f"FROM {dense_table_name(self._table_name)} WHERE source_id = %s AND doc_hash = ANY(%s::uuid[])), "
+        rows = self._side_read(
+            "dense",
+            f"WITH ok AS MATERIALIZED (SELECT {side_ready_sql(self._table_name, 'dense')} AS ok), "  # nosec B608
+            "c AS MATERIALIZED (SELECT id, doc_hash, embedding <=> %s::vector::halfvec AS d16 "
+            f"FROM {dense_table_name(self._table_name)} WHERE (SELECT ok FROM ok) AND source_id = %s "
+            "AND doc_hash = ANY(%s::uuid[])), "
             "t AS (SELECT d16 FROM c ORDER BY d16 OFFSET %s LIMIT 1), "
             "b AS MATERIALIZED (SELECT id, doc_hash FROM c "
             "WHERE d16 IS NULL OR d16 = 'NaN'::float8 "
             "OR d16 <= COALESCE((SELECT d16 FROM t), 'Infinity'::float8) + %s) "
             # OFFSET 0 keeps each band row a primary-key read: joined, the planner may walk the whole table instead.
-            f"SELECT b.id, b.doc_hash, x.distance FROM b CROSS JOIN LATERAL (SELECT "
+            # The index row of each band row is the source's, as the full read's join has it: a guard, which the
+            # sweep's check keeps from ever dropping a row.
+            f"SELECT ok.ok, b.id, b.doc_hash, x.distance FROM ok LEFT JOIN (b CROSS JOIN LATERAL (SELECT "
             f"(d.{self._vector_column} <=> %s::vector) AS distance FROM {self._table_name} d "
-            "WHERE d.id = b.id OFFSET 0) x ORDER BY x.distance, b.id LIMIT %s;",
-            (query_vector, self._source_id, sorted(by_hash), int(k) - 1, DENSE_BAND, query_vector, int(k)),
-            fetch=True,
+            f"JOIN {self._lexical_table} l ON l.id = d.id WHERE d.id = b.id AND l.source_id = %s OFFSET 0) x) "
+            "ON ok.ok ORDER BY x.distance, b.id LIMIT %s;",
+            (self._source_id, query_vector, self._source_id, sorted(by_hash), int(k) - 1, DENSE_BAND, query_vector,
+             self._source_id, int(k)),
         )
+        if rows is None:
+            return None
         hits = []
         for row_id, doc_hash, distance in rows:
             key = by_hash.get(getattr(doc_hash, "hex", str(doc_hash).replace("-", "")))
@@ -2335,15 +2210,52 @@ class PGVectorStore(BaseVectorStore):
         return hits
 
     def _layout_candidates(self) -> str:
-        """``WITH c``: the layout rows ``chunks_of_documents`` reads, in its order and limit, by index-only scan.
+        """``WITH ok, c``: whether the source reads through its layout, and the layout rows ``chunks_of_documents``
+        reads, in its order and limit, by index-only scan (none unless ``ok``).
 
-        Parameters: the source id, the documents' md5 keys, the limit.
+        The rows of the documents by the SQL key rule (``doc_hash``), as the read
+        by metadata matches them, so the limit counts the same rows; each read
+        keeps them as that read then does (``key_hash``, Python's rule). The
+        chunks joined to them are checked to be the source's, a guard the
+        sweep's check keeps from ever dropping a row.
+
+        Parameters: the source id (twice), the documents' md5 keys, the limit.
         """
         return (
-            "WITH c AS MATERIALIZED (SELECT y.id, y.doc_hash, y.ordinal, y.char_start, y.char_end "  # nosec B608
-            f"FROM {layout_table_name(self._table_name)} y WHERE y.source_id = %s AND y.doc_hash = ANY(%s::uuid[]) "
-            "ORDER BY y.ordinal NULLS LAST, y.id LIMIT %s) "
+            f"WITH ok AS MATERIALIZED (SELECT {side_ready_sql(self._table_name, 'layout')} AS ok), "  # nosec B608
+            "c AS MATERIALIZED (SELECT y.id, y.doc_hash, y.key_hash, y.ordinal, y.char_start, y.char_end "
+            f"FROM {layout_table_name(self._table_name)} y WHERE (SELECT ok FROM ok) AND y.source_id = %s "
+            "AND y.doc_hash = ANY(%s::uuid[]) ORDER BY y.ordinal NULLS LAST, y.id LIMIT %s) "
         )
+
+    def _side_read(self, kind: str, sql: str, params: tuple) -> Optional[List[tuple]]:
+        """Run a read through a side table whose first column says whether the source may read through it.
+
+        The statement answers ``ok`` on every row and at least one row (a
+        ``LEFT JOIN`` of its rows to ``ok``), so "not ready" is told from "no
+        rows". The flag is the sweep's, under the side tables' generation now
+        (:func:`side_ready_sql`): nothing outside the statement is trusted.
+
+        Args:
+            kind: ``layout`` or ``dense``.
+            sql: The statement.
+            params: Its parameters.
+
+        Returns:
+            list | None: The rows without ``ok`` and the empty one; None when
+            the source is not ready, the tables aren't there for this role, or
+            the read failed: the caller then reads the old way.
+        """
+        if not self._side_tables()[0 if kind == "layout" else 1]:
+            return None
+        try:
+            rows = self._run_statement(sql, params, fetch=True)
+        except Exception:
+            logging.debug("the %s read of %s failed; reading the old way", kind, self._source_id, exc_info=True)
+            return None
+        if not rows or rows[0][0] is not True:
+            return None
+        return [tuple(row[1:]) for row in rows if row[1] is not None]
 
     def _metadata_candidates(self, extra: str) -> str:
         """``WITH c``: the chunks ``chunks_of_documents`` reads, with each chunk's metadata read once.
@@ -2377,8 +2289,8 @@ class PGVectorStore(BaseVectorStore):
 
         A chunk's document is its ``doc_id`` when that is non-blank text, else
         its ``source`` (``lexical.document_key``). A source whose layout rows
-        are complete (:meth:`layout_ready`) finds its chunks through them by
-        an index-only scan and reads only those chunks. Any other one matches
+        the sweep has checked (:meth:`_side_read`) finds its chunks through them
+        by an index-only scan and reads only those chunks. Any other one matches
         the key in SQL by the same rule (:func:`document_key_sql`), so a
         document is read whole whether or not the keyword index holds it yet:
         its ``md5`` through ``{table}_source_doc_key_idx`` when it exists, else
@@ -2396,15 +2308,14 @@ class PGVectorStore(BaseVectorStore):
         if not keys:
             return []
         text, meta = self._text_column, self._metadata_column
-        if self.layout_ready():
-            rows = self._run_statement(
-                self._layout_candidates()
-                + f"SELECT d.id, d.{text}, d.{meta} FROM c JOIN {self._table_name} d ON d.id = c.id "  # nosec B608
-                "ORDER BY c.ordinal NULLS LAST, c.id;",
-                (self._source_id, _md5_keys(keys), int(limit)),
-                fetch=True,
-            )
-        else:
+        rows = self._side_read(
+            "layout",
+            self._layout_candidates()
+            + f"SELECT ok.ok, d.id, d.{text}, d.{meta} FROM ok LEFT JOIN (c JOIN {self._table_name} d "  # nosec B608
+            "ON d.id = c.id AND d.source_id = %s) ON ok.ok ORDER BY c.ordinal NULLS LAST, c.id;",
+            (self._source_id, self._source_id, _md5_keys(keys), int(limit), self._source_id),
+        )
+        if rows is None:
             rows = self._run_statement(
                 self._metadata_candidates(f", d.{text} AS t, x.m AS mm")
                 + "SELECT c.id, c.t, c.mm FROM c ORDER BY c.o NULLS LAST, c.id;",
@@ -2425,7 +2336,7 @@ class PGVectorStore(BaseVectorStore):
 
         The limit applies over all of ``doc_keys`` in the same order, so the
         rows kept are exactly those the full read returns for ``keep``. Through
-        the layout table (:meth:`layout_ready`) a row carries its text and its
+        the layout table (:meth:`_side_read`) a row carries its text and its
         position only: metadata ``{"doc_id", "ordinal"?, "char_start"?,
         "char_end"?}`` and ``"_lean": True`` (:meth:`metadata_by_ids` reads the
         rest for the few chunks that need it). Otherwise its metadata comes
@@ -2443,26 +2354,29 @@ class PGVectorStore(BaseVectorStore):
         wanted = sorted({str(key) for key in keep if key})
         if not keys or not wanted:
             return []
-        if self.layout_ready():
-            by_hash = {_md5(key): key for key in keys}
-            rows = self._run_statement(
-                self._layout_candidates()
-                + f"SELECT c.id, d.{self._text_column}, c.doc_hash, c.ordinal, c.char_start, c.char_end "  # nosec B608
-                f"FROM c JOIN {self._table_name} d ON d.id = c.id WHERE c.doc_hash = ANY(%s::uuid[]) "
-                "ORDER BY c.ordinal NULLS LAST, c.id;",
-                (self._source_id, _md5_keys(keys), int(limit), _md5_keys(wanted)),
-                fetch=True,
-            )
+        rows = self._side_read(
+            "layout",
+            self._layout_candidates()
+            # Of the full read's rows, those its Python check puts in the documents kept.
+            + f"SELECT ok.ok, c.id, d.{self._text_column}, c.key_hash, c.ordinal, c.char_start, c.char_end "
+            f"FROM ok LEFT JOIN (c JOIN {self._table_name} d ON d.id = c.id AND d.source_id = %s) "  # nosec B608
+            "ON ok.ok AND c.key_hash = ANY(%s::uuid[]) ORDER BY c.ordinal NULLS LAST, c.id;",
+            (self._source_id, self._source_id, _md5_keys(keys), int(limit), self._source_id, _md5_keys(wanted)),
+        )
+        if rows is not None:
+            by_hash = {_md5(key): key for key in wanted}
             out = []
-            for row_id, text, doc_hash, ordinal, char_start, char_end in rows:
-                key = by_hash.get(getattr(doc_hash, "hex", str(doc_hash).replace("-", "")))
+            for row_id, text, key_hash, ordinal, char_start, char_end in rows:
+                key = by_hash.get(getattr(key_hash, "hex", str(key_hash).replace("-", "")))
                 if key is not None:
                     out.append({"doc_id": str(row_id), "text": text, "_lean": True,
                                 "metadata": _lean_metadata(key, ordinal, char_start, char_end)})
             return out
+        # Of the full read's rows (by the SQL key, within its limit), those whose key by Python's rule is kept.
         rows = self._run_statement(
             self._metadata_candidates(f", d.{self._text_column} AS t, {without_parent_text('x.m')} AS mm")
-            + "SELECT c.id, c.t, c.mm FROM c WHERE c.k = ANY(%s) ORDER BY c.o NULLS LAST, c.id;",
+            + f"SELECT c.id, c.t, c.mm FROM c WHERE {document_key_exact_sql('c.mm')} = ANY(%s) "
+            "ORDER BY c.o NULLS LAST, c.id;",
             (self._source_id, _md5_keys(keys), keys, int(limit), wanted),
             fetch=True,
         )
@@ -2487,30 +2401,33 @@ class PGVectorStore(BaseVectorStore):
         if not keys:
             return {}
         meta = self._metadata_column
-        if self.layout_ready():
+        rows = self._side_read(
+            "layout",
+            self._layout_candidates()
+            # Each document's first row of the full read's: by Python's key rule, which the full read keeps by.
+            + ", f AS (SELECT DISTINCT ON (key_hash) id, key_hash FROM c WHERE key_hash = ANY(%s::uuid[]) "
+            "ORDER BY key_hash, ordinal NULLS LAST, id) "
+            f"SELECT ok.ok, f.key_hash, {without_parent_text('d.' + meta)} FROM ok "  # nosec B608
+            f"LEFT JOIN (f JOIN {self._table_name} d ON d.id = f.id AND d.source_id = %s) ON ok.ok;",
+            (self._source_id, self._source_id, _md5_keys(keys), int(limit), _md5_keys(keys), self._source_id),
+        )
+        if rows is not None:
             by_hash = {_md5(key): key for key in keys}
-            rows = self._run_statement(
-                self._layout_candidates()
-                + ", f AS (SELECT DISTINCT ON (doc_hash) id, doc_hash FROM c "
-                "ORDER BY doc_hash, ordinal NULLS LAST, id) "
-                f"SELECT f.doc_hash, {without_parent_text('d.' + meta)} FROM f "  # nosec B608
-                f"JOIN {self._table_name} d ON d.id = f.id;",
-                (self._source_id, _md5_keys(keys), int(limit)),
-                fetch=True,
-            )
             found = {}
             for doc_hash, metadata in rows:
                 key = by_hash.get(getattr(doc_hash, "hex", str(doc_hash).replace("-", "")))
                 if key is not None and document_key(metadata or {}) == key:
                     found[key] = {"metadata": metadata or {}}
             return found
-        # Only rows whose key is the document's by Python's rule (the full read keeps no other) may be its
-        # first: a row whose ``source`` is the number 17 matches ``'17'`` in SQL, never in the full read.
+        # Each document's first row of the full read's (by the SQL key, within its limit), by the key the full
+        # read keeps a row by (Python's rule): a row whose ``source`` is the number 17 is ``'17'``'s in SQL, never
+        # in the full read; one whose ``doc_id`` is a newline is its ``source``'s in the full read.
+        exact = document_key_exact_sql("c.mm")
         rows = self._run_statement(
             self._metadata_candidates(f", {without_parent_text('x.m')} AS mm")
-            + f"SELECT DISTINCT ON (c.k) c.k, c.mm FROM c WHERE {document_key_exact_sql('c.mm')} = c.k "
-            "ORDER BY c.k, c.o NULLS LAST, c.id;",
-            (self._source_id, _md5_keys(keys), keys, int(limit)),
+            + f"SELECT DISTINCT ON ({exact}) {exact}, c.mm FROM c WHERE {exact} = ANY(%s) "
+            f"ORDER BY {exact}, c.o NULLS LAST, c.id;",
+            (self._source_id, _md5_keys(keys), keys, int(limit), keys),
             fetch=True,
         )
         return {key: {"metadata": metadata or {}} for key, metadata in rows}
@@ -2590,8 +2507,6 @@ class PGVectorStore(BaseVectorStore):
         sibling._connection = conn
         sibling._pooled = True
         sibling._helper = True
-        if "_last_status" in self.__dict__:
-            sibling._last_status = self._last_status
         try:
             sibling._apply_probes_once(conn)
         except Exception:
@@ -2603,96 +2518,290 @@ class PGVectorStore(BaseVectorStore):
         """The threads a sibling's reads run on, as many as the helper pool has connections."""
         return pgconn.helper_executor(self._connection_string)
 
-    def backfill_side_rows(self, limit: int = 10_000, batch_size: int = 1000) -> Dict[str, int]:
-        """Write the missing layout and half-precision rows of this source's index rows.
+    def _layout_wrong_sql(self) -> Tuple[str, str]:
+        """``FROM`` of this table's chunks ``d`` (metadata read once as ``x.m``) with their layout row ``y``, and
+        the condition of a row missing or not what the chunk trigger writes now (:func:`layout_values`).
+        """
+        source = (
+            f"{self._table_name} d CROSS JOIN LATERAL (SELECT jsonb_path_query_first(d.{self._metadata_column}, '$') "
+            f"AS m OFFSET 0) x LEFT JOIN {layout_table_name(self._table_name)} y ON y.id = d.id"
+        )
+        wrong = f"(y.id IS NULL OR {layout_differs_sql('y', ['d.source_id', *layout_values('x.m')])})"
+        return source, wrong
 
-        For index rows written before the side tables existed; every write
-        since keeps them (:func:`side_trigger_sql`). Rows are written in
-        document order, so a document's rows sit together. Each batch is a
-        transaction of its own that first locks its index rows and their
-        chunks (skipping any a write holds), so a write never interleaves with
-        it: one that comes after finds the rows and updates them. Moves the
-        source's generation and epoch on when it wrote anything, so its status
-        is counted again.
+    def _dense_wrong_sql(self) -> Tuple[str, str]:
+        """``FROM`` of this table's index rows ``l`` and chunks ``d`` with their half-precision row ``x``, and the
+        condition of a row missing or not what the triggers write now.
+        """
+        source = (
+            f"{self._lexical_table} l JOIN {self._table_name} d ON d.id = l.id "
+            f"LEFT JOIN {dense_table_name(self._table_name)} x ON x.id = l.id"
+        )
+        wrong = (
+            "(x.id IS NULL OR (x.source_id, x.doc_hash) IS DISTINCT FROM (l.source_id, md5(l.doc_key)::uuid) "
+            f"OR x.embedding IS DISTINCT FROM {dense_copy_function(self._table_name)}(d.{self._vector_column}))"
+        )
+        return source, wrong
+
+    def _strays_sql(self, kind: str) -> str:
+        """SQL of the side rows tagged with this source whose chunk (layout) or index row (dense) is another's.
+
+        Left by a source moved while a trigger was missing: the other source's
+        check rewrites them, and until it has, this source is not ready. Found
+        through the side table's own index (source first). Parameter: the
+        source id (twice).
+        """
+        if kind == "layout":
+            return (
+                f"SELECT y.id FROM {layout_table_name(self._table_name)} y JOIN {self._table_name} d "  # nosec B608
+                "ON d.id = y.id WHERE y.source_id = %s AND d.source_id <> %s"
+            )
+        return (
+            f"SELECT x.id FROM {dense_table_name(self._table_name)} x JOIN {self._lexical_table} l "  # nosec B608
+            "ON l.id = x.id WHERE x.source_id = %s AND l.source_id <> %s"
+        )
+
+    def backfill_side_rows(
+        self, limit: int = 10_000, batch_size: int = 1000, budget: Optional[int] = None, dense: bool = True,
+    ) -> Dict[str, Any]:
+        """Check this source's side rows and write those missing or wrong, a slice of its chunks at a time.
+
+        For chunks and index rows written before the side tables existed, or
+        while a trigger was missing or off; every write since keeps them
+        (:func:`side_trigger_sql`). A row is wrong when it differs from what
+        the triggers write now. The pass goes through the source's own chunks
+        in id order (``{table}_source_order_idx``), :data:`SIDE_SCAN_WINDOW` at
+        a time, each read once for their layout rows and once for their index
+        rows' half-precision rows, so it costs the source's own rows wherever
+        in the table they are. It stops when ``limit`` rows were written,
+        ``budget`` chunks gone through, or a row to write is held by a write
+        longer than :data:`SIDE_LOCK_TIMEOUT` (that slice is gone through again
+        next time, never left behind); it goes on from there at the next call
+        while the side tables' generation, and whether it keeps the
+        half-precision rows, are those it began with (recorded in the ready
+        table). At its end, the side rows tagged with this source whose chunk
+        or index row is another's (and the half-precision rows of this source's
+        index rows whose chunk is another's) are checked through the side
+        tables' own indexes and rewritten, and the source is marked ready
+        under that generation, if it still holds: every row was checked or
+        written in its slice, and the triggers, the same all along, kept every
+        one written since.
+
+        Each batch is a transaction of its own that first locks its chunks
+        (and index rows), waiting for a write that holds one at most
+        :data:`SIDE_LOCK_TIMEOUT`, and writes only rows that differ.
 
         Args:
             limit: Most rows written, layout and half-precision together.
             batch_size: Rows per transaction.
+            budget: Most chunks gone through (unbounded when None).
+            dense: Whether to keep the half-precision rows too (this role may).
 
         Returns:
-            dict: ``{"layout": rows written, "dense": rows written}``, the rows of
-            the batches committed before a batch failed included, with
-            ``error`` (the exception's name) when one did.
+            dict: ``{"layout": rows written, "dense": rows written, "scanned":
+            chunks gone through, "ready": marked ready}``, with ``"busy": True``
+            when a write held a row, the rows of the batches committed before a
+            batch failed included, and ``error`` (the exception's name) when one
+            did.
         """
+        # Asked afresh: a side table made again since this process last looked is kept from the first tick on.
+        _SIDE_TABLES.pop((self._connection_string, self._table_name), None)
         layout_ok, dense_ok = self._side_tables()
-        done: Dict[str, Any] = {"layout": 0, "dense": 0}
+        dense_ok = dense_ok and dense
+        done: Dict[str, Any] = {"layout": 0, "dense": 0, "scanned": 0, "ready": False}
+        if not layout_ok:
+            return done
         try:
-            self._backfill_side_rows(layout_ok, dense_ok, limit, batch_size, done)
+            done["ready"] = self._side_pass(dense_ok, max(0, int(limit)), batch_size, budget, done)
+        except _SideRowsBusy:
+            done["busy"] = True
         except Exception as exc:
             logging.warning("Writing the side rows of %s failed", self._source_id, exc_info=True)
             done["error"] = type(exc).__name__
-        if done["layout"] or done["dense"]:
-            self._invalidate_ready()
-            self._index_changed()
         return done
 
-    def _backfill_side_rows(
-        self, layout_ok: bool, dense_ok: bool, limit: int, batch_size: int, done: Dict[str, Any],
-    ) -> None:
-        """:meth:`backfill_side_rows`' writes, counting each committed batch into ``done`` as it goes."""
-        lexical, layout, dense = (
-            self._lexical_table, layout_table_name(self._table_name), dense_table_name(self._table_name),
+    def _side_pass(
+        self, dense: bool, limit: int, batch_size: int, budget: Optional[int], done: Dict[str, Any],
+    ) -> bool:
+        """:meth:`backfill_side_rows`' pass; whether it ended with the source marked ready."""
+        ready = side_ready_table_name(self._table_name)
+        generation = self._run_statement(f"SELECT {side_generation_sql(self._table_name)};", (), fetch=True)[0][0]
+        # What the pass began under: the generation, and whether it keeps the half-precision rows.
+        begun = f"{generation}|{'dense' if dense else 'layout'}"
+        state = self._run_statement(
+            f"SELECT scan_generation, scan_next FROM {ready} WHERE source_id = %s;",  # nosec B608
+            (self._source_id,), fetch=True,
         )
-        if layout_ok:
-            ids = [row[0] for row in self._run_statement(
-                f"SELECT l.id FROM {lexical} l LEFT JOIN {layout} y ON y.id = l.id "  # nosec B608
-                f"WHERE l.source_id = %s AND l.version = %s AND {_LAYOUT_MISSING} "
-                "ORDER BY md5(l.doc_key), l.id LIMIT %s;",
-                (self._source_id, LEXICAL_VERSION, max(0, int(limit))),
-                fetch=True,
-            )]
-            ordinal, char_start, char_end = layout_exprs("x.m")
-            self._backfill_batches(
-                f"INSERT INTO {layout} "  # nosec B608
-                "(id, source_id, doc_hash, ordinal, char_start, char_end, length, version) "
-                f"SELECT l.id, l.source_id, md5(l.doc_key)::uuid, {ordinal}, {char_start}, {char_end}, l.length, "
-                f"l.version FROM {lexical} l CROSS JOIN LATERAL (SELECT "
-                f"jsonb_path_query_first(d.{self._metadata_column}, '$') AS m FROM {self._table_name} d "
-                "WHERE d.id = l.id OFFSET 0) x WHERE l.id = ANY(%s) "
-                "ORDER BY md5(l.doc_key), 4 NULLS LAST, l.id ON CONFLICT (id) DO NOTHING;",
-                ids, batch_size, done, "layout",
+        scan_generation, cursor = state[0] if state else (None, None)
+        if scan_generation != begun or cursor is None:
+            cursor = -1
+            self._run_statement(
+                f"INSERT INTO {ready} AS r (source_id, scan_generation, scan_next) VALUES (%s, %s, %s) "  # nosec B608
+                "ON CONFLICT (source_id) DO UPDATE SET scan_generation = EXCLUDED.scan_generation, "
+                "scan_next = EXCLUDED.scan_next;",
+                (self._source_id, begun, cursor),
             )
-        left = max(0, int(limit)) - done["layout"]
-        if dense_ok and left > 0:
-            order_join = f"LEFT JOIN {layout} y ON y.id = l.id " if layout_ok else ""
-            order = "md5(l.doc_key), y.ordinal NULLS LAST, l.id" if layout_ok else "md5(l.doc_key), l.id"
+        left_budget = None if budget is None else max(0, int(budget))
+        while done["layout"] + done["dense"] < limit and (left_budget is None or left_budget > 0):
             ids = [row[0] for row in self._run_statement(
-                f"SELECT l.id FROM {lexical} l {order_join}LEFT JOIN {dense} x ON x.id = l.id "  # nosec B608
-                f"WHERE l.source_id = %s AND l.version = %s AND {_DENSE_MISSING} ORDER BY {order} LIMIT %s;",
-                (self._source_id, LEXICAL_VERSION, left),
-                fetch=True,
+                f"SELECT id FROM {self._table_name} WHERE source_id = %s AND id > %s "  # nosec B608
+                "ORDER BY id LIMIT %s;",
+                (self._source_id, cursor, SIDE_SCAN_WINDOW), fetch=True,
             )]
-            self._backfill_batches(
-                f"INSERT INTO {dense} (id, source_id, doc_hash, embedding) "  # nosec B608
-                f"SELECT l.id, l.source_id, md5(l.doc_key)::uuid, "
-                f"{dense_copy_function(self._table_name)}(d.{self._vector_column}) "
-                f"FROM {lexical} l JOIN {self._table_name} d ON d.id = l.id {order_join}"
-                f"WHERE l.id = ANY(%s) ORDER BY {order} ON CONFLICT (id) DO NOTHING;",
-                ids, batch_size, done, "dense",
+            if not ids:
+                cursor = None
+                break
+            self._write_side_rows(dense, batch_size, done, ids, ids)
+            done["scanned"] += len(ids)
+            if left_budget is not None:
+                left_budget -= len(ids)
+            cursor = ids[-1]
+            self._run_statement(
+                f"UPDATE {ready} SET scan_next = %s WHERE source_id = %s AND scan_generation = %s;",  # nosec B608
+                (cursor, self._source_id, begun),
             )
+            if len(ids) < SIDE_SCAN_WINDOW:
+                cursor = None
+                break
+        if cursor is not None:
+            return False
+        # Through the side tables' own indexes: rows tagged with this source that are another's, and the
+        # half-precision rows of this source's index rows whose chunk is another's (not among its chunks).
+        layout_strays = [row[0] for row in self._run_statement(
+            f"{self._strays_sql('layout')};", (self._source_id, self._source_id), fetch=True,
+        )]
+        dense_ids: List[int] = []
+        if dense:
+            dense_ids = [row[0] for row in self._run_statement(
+                f"{self._strays_sql('dense')} UNION SELECT l.id FROM {self._lexical_table} l "  # nosec B608
+                f"JOIN {self._table_name} d ON d.id = l.id WHERE l.source_id = %s AND d.source_id <> %s;",
+                (self._source_id, self._source_id, self._source_id, self._source_id), fetch=True,
+            )]
+        if layout_strays or dense_ids:
+            self._write_side_rows(dense, batch_size, done, layout_strays, dense_ids)
+        # Marked ready only under the generation the pass began under, still current, triggers on.
+        marked = self._run_statement(
+            f"UPDATE {ready} SET layout = true, dense = %s, generation = split_part(scan_generation, '|', 1), "
+            "checked_at = now(), scan_generation = NULL, scan_next = NULL "
+            f"WHERE source_id = %s AND scan_generation = %s "  # nosec B608
+            f"AND split_part(scan_generation, '|', 1) = {side_generation_sql(self._table_name)} "
+            "AND split_part(split_part(scan_generation, '|', 1), '.', 3) <> '-' "
+            "AND split_part(split_part(scan_generation, '|', 1), '.', 4) <> '-' RETURNING layout;",
+            (dense, self._source_id, begun), fetch=True,
+        )
+        return bool(marked)
 
-    def _backfill_batches(
-        self, statement: str, ids: Sequence[int], batch_size: int,
-        done: Optional[Dict[str, Any]] = None, kind: str = "",
-    ) -> int:
-        """Run a backfill ``statement`` (one ``ANY(%s)`` of index row ids) over ``ids``, a transaction a batch.
+    def _write_side_rows(
+        self, dense: bool, batch_size: int, done: Dict[str, Any], chunk_ids: Sequence[int], index_ids: Sequence[int],
+    ) -> None:
+        """Rewrite the wrong layout rows of the chunks ``chunk_ids`` and half-precision rows of the index rows
+        ``index_ids`` (any source's: a row tagged otherwise than its chunk is wrong), in document order.
+        """
+        layout_source, layout_wrong = self._layout_wrong_sql()
+        doc_hash, key_hash, ordinal, char_start, char_end = layout_values("x.m")
+        layout_ids = [row[0] for row in self._run_statement(
+            f"SELECT d.id FROM {layout_source} WHERE d.id = ANY(%s) AND {layout_wrong} "  # nosec B608
+            f"ORDER BY {doc_hash}, {ordinal} NULLS LAST, d.id;",
+            (list(chunk_ids),), fetch=True,
+        )] if chunk_ids else []
+        self._backfill_batches(
+            f"SELECT d.id FROM {self._table_name} d WHERE d.id = ANY(%s) ORDER BY d.id FOR SHARE;",  # nosec B608
+            f"INSERT INTO {layout_table_name(self._table_name)} AS y (id, {', '.join(LAYOUT_COLUMNS)}) "  # nosec B608
+            f"SELECT d.id, d.source_id, {doc_hash}, {key_hash}, {ordinal}, {char_start}, {char_end} "
+            f"FROM {self._table_name} d CROSS JOIN LATERAL (SELECT jsonb_path_query_first(d.{self._metadata_column}, "
+            "'$') AS m OFFSET 0) x WHERE d.id = ANY(%s) ORDER BY 3, 5 NULLS LAST, 1 "
+            f"ON CONFLICT (id) DO UPDATE SET {', '.join(f'{column} = EXCLUDED.{column}' for column in LAYOUT_COLUMNS)} "
+            f"WHERE {layout_differs_sql('y', ['EXCLUDED.' + column for column in LAYOUT_COLUMNS])};",
+            layout_ids, batch_size, done, "layout",
+        )
+        if not dense or not index_ids:
+            return
+        dense_source, dense_wrong = self._dense_wrong_sql()
+        # In document order (the layout's, just written), so a document's rows sit together.
+        order_join = f" LEFT JOIN {layout_table_name(self._table_name)} y ON y.id = l.id"
+        order = "md5(l.doc_key), y.ordinal NULLS LAST, l.id"
+        dense_ids = [row[0] for row in self._run_statement(
+            f"SELECT l.id FROM {dense_source}{order_join} WHERE l.id = ANY(%s) AND {dense_wrong} "  # nosec B608
+            f"ORDER BY {order};",
+            (list(index_ids),), fetch=True,
+        )]
+        # The chunks first, then their index rows: the order a chunk write takes them in.
+        self._backfill_batches(
+            [f"SELECT d.id FROM {self._table_name} d WHERE d.id = ANY(%s) ORDER BY d.id FOR SHARE;",  # nosec B608
+             f"SELECT l.id FROM {self._lexical_table} l WHERE l.id = ANY(%s) ORDER BY l.id FOR SHARE;"],  # nosec
+            f"INSERT INTO {dense_table_name(self._table_name)} AS x (id, source_id, doc_hash, embedding) "  # nosec
+            f"SELECT l.id, l.source_id, md5(l.doc_key)::uuid, "
+            f"{dense_copy_function(self._table_name)}(d.{self._vector_column}) "
+            f"FROM {self._lexical_table} l JOIN {self._table_name} d ON d.id = l.id{order_join} "
+            f"WHERE l.id = ANY(%s) ORDER BY {order} "
+            "ON CONFLICT (id) DO UPDATE SET source_id = EXCLUDED.source_id, doc_hash = EXCLUDED.doc_hash, "
+            "embedding = EXCLUDED.embedding;",
+            dense_ids, batch_size, done, "dense",
+        )
 
-        Each batch first locks its index rows and their chunks, skipping those
-        a write holds; only the locked ones are written.
+    def mark_side_ready(self, dense: bool = True) -> bool:
+        """Check this whole source's side rows and record the outcome, under the side tables' generation now.
+
+        One statement: a side table is ready for the source when none of its
+        chunks' (index rows') side rows is missing or wrong (what the backfill
+        writes) and no side row tagged with it belongs to another source's,
+        and only while both triggers are there and on, so every write after it
+        keeps the rows (:func:`side_trigger_sql`). The reads trust it only
+        under that same generation (:func:`side_ready_sql`). The sweep goes
+        through a large source in windows instead (:meth:`backfill_side_rows`).
 
         Args:
+            dense: Whether to check the half-precision table (there for this role).
+
+        Returns:
+            bool: Whether the source now reads through its layout (and its
+            half-precision rows, when ``dense``).
+        """
+        layout_source, layout_wrong = self._layout_wrong_sql()
+        dense_check = "false"
+        params: List[Any] = [self._source_id, self._source_id, self._source_id, self._source_id]
+        if dense:
+            dense_source, dense_wrong = self._dense_wrong_sql()
+            dense_check = (
+                f"NOT EXISTS (SELECT 1 FROM {dense_source} WHERE l.source_id = %s AND {dense_wrong}) "
+                f"AND NOT EXISTS ({self._strays_sql('dense')})"
+            )
+            params += [self._source_id, self._source_id, self._source_id]
+        rows = self._run_statement(
+            f"WITH g AS (SELECT {side_generation_sql(self._table_name)} AS g) "  # nosec B608
+            f"INSERT INTO {side_ready_table_name(self._table_name)} AS r "
+            "(source_id, layout, dense, generation, checked_at) "
+            f"SELECT %s, NOT EXISTS (SELECT 1 FROM {layout_source} WHERE d.source_id = %s AND {layout_wrong}) "
+            f"AND NOT EXISTS ({self._strays_sql('layout')}), {dense_check}, g.g, now() FROM g "
+            "WHERE split_part(g.g, '.', 3) <> '-' AND split_part(g.g, '.', 4) <> '-' "
+            "ON CONFLICT (source_id) DO UPDATE SET layout = EXCLUDED.layout, dense = EXCLUDED.dense, "
+            "generation = EXCLUDED.generation, checked_at = EXCLUDED.checked_at, scan_generation = NULL, "
+            "scan_next = NULL RETURNING r.layout, r.dense;",
+            tuple(params),
+            fetch=True,
+        )
+        if not rows:
+            return False
+        layout_ready, dense_ready = rows[0]
+        return layout_ready is True and (dense_ready is True or not dense)
+
+    def _backfill_batches(
+        self, lock: Any, statement: str, ids: Sequence[int], batch_size: int,
+        done: Optional[Dict[str, Any]] = None, kind: str = "",
+    ) -> int:
+        """Run a backfill ``statement`` (one ``ANY(%s)`` of ids) over ``ids``, a transaction a batch.
+
+        Each batch first runs ``lock`` (``FOR SHARE`` of its rows), waiting for
+        a write that holds one at most :data:`SIDE_LOCK_TIMEOUT`; then writes
+        them from what they hold now, and no write can change them before the
+        commit. A row not locked in time ends the call (:class:`_SideRowsBusy`):
+        the caller goes through those rows again later, never past them.
+
+        Args:
+            lock: The locking read (one ``ANY(%s)`` of ids), returning the ids it locked; or several, run in
+                order (the chunks before their index rows, as a chunk write takes them), the last one's ids kept.
             statement: The batch's statement.
-            ids: The index row ids.
+            ids: The ids.
             batch_size: Rows per transaction.
             done: Counts to add each committed batch's rows to, under ``kind``,
                 so a later batch that fails leaves them counted.
@@ -2700,18 +2809,24 @@ class PGVectorStore(BaseVectorStore):
 
         Returns:
             int: Rows written.
+
+        Raises:
+            _SideRowsBusy: A row was held longer than the lock timeout.
         """
+        import psycopg
+
         written = 0
         size = max(1, int(batch_size))
         for start in range(0, len(ids), size):
             conn = self._get_connection()
             cursor = conn.cursor()
             try:
-                cursor.execute(
-                    f"SELECT l.id FROM {self._lexical_table} l JOIN {self._table_name} d ON d.id = l.id "  # nosec B608
-                    "WHERE l.id = ANY(%s) ORDER BY l.id FOR UPDATE OF l SKIP LOCKED FOR SHARE OF d SKIP LOCKED;",
-                    (list(ids[start:start + size]),),
-                )
+                cursor.execute(f"SET LOCAL lock_timeout = '{SIDE_LOCK_TIMEOUT}';")
+                try:
+                    for statement_lock in ([lock] if isinstance(lock, str) else list(lock)):
+                        cursor.execute(statement_lock, (list(ids[start:start + size]),))
+                except psycopg.errors.LockNotAvailable as exc:
+                    raise _SideRowsBusy(str(exc)) from exc
                 locked = [row[0] for row in cursor.fetchall()]
                 rows = 0
                 if locked:
@@ -2856,7 +2971,6 @@ class PGVectorStore(BaseVectorStore):
             delete_query = f"DELETE FROM {self._table_name} WHERE source_id = %s;"
             cursor.execute(delete_query, (self._source_id,))
             conn.commit()
-            self._invalidate_ready()
             self._index_changed()
             
         except Exception as e:
@@ -2887,7 +3001,6 @@ class PGVectorStore(BaseVectorStore):
                 self._index_changed()
             total += deleted
             if deleted < size:
-                self._invalidate_ready()
                 return total
 
     def shares_catalog_transaction(self) -> bool:
@@ -2958,8 +3071,6 @@ class PGVectorStore(BaseVectorStore):
             if in_swap is not None:
                 in_swap(cursor)
             conn.commit()
-            # Every chunk was replaced: the next status counts them again.
-            self._index_incomplete = True
             self._bump_generation()
             return moved
         except Exception:
@@ -3542,7 +3653,7 @@ def lexical_pending_sources(
 
     Two ``GROUP BY`` counts, one over the vectors table and one over its index
     rows of the current version; meant for the ``index-lexical`` sweep, not a
-    request path. An incomplete source's ready marker no longer counts.
+    request path.
 
     Args:
         connection_string: The vectors database; defaults like ``PGVectorStore``.
@@ -3578,76 +3689,64 @@ def lexical_pending_sources(
                 (LEXICAL_VERSION,),
             )
             indexed = {str(source_id): int(count) for source_id, count in cursor.fetchall()}
-    pending = {
+    return {
         source_id: count - indexed.get(source_id, 0)
         for source_id, count in chunks.items()
         if count > indexed.get(source_id, 0)
     }
-    # An incomplete source's ready marker no longer counts, so its status counts it again.
-    invalidate_ready("documents", pending)
-    return pending
 
 
-def side_rows_pending(*, connection_string: Optional[str] = None) -> Dict[str, Tuple[int, int]]:
-    """Every source with index rows that lack their layout or half-precision row.
+def _side_complete_sql(dense: bool) -> str:
+    """SQL of a ready-table row ``r`` that is complete under the side tables' generation now."""
+    return (
+        f"coalesce(r.layout{' AND r.dense' if dense else ''} "
+        f"AND r.generation = {side_generation_sql('documents')}, false)"
+    )
 
-    Such rows were written before the side tables existed (or made again);
-    every write since writes them too (:func:`side_trigger_sql`). So once a
-    look finds none missing, the next looks are skipped for
-    :data:`SIDE_COMPLETE_TTL` (with Redis) while the side tables' generation
-    (:func:`side_generation_sql`) stays the one that look saw: a side table
-    dropped and made again is looked at at the next tick. Otherwise one
-    ``GROUP BY`` over the index rows of the current version, for the
-    ``index-lexical`` sweep; a source with rows missing has its ready marker
-    no longer count.
+
+def side_sources_pending(
+    source_ids: Sequence[str], *, dense: bool = True, connection_string: Optional[str] = None,
+) -> Optional[List[str]]:
+    """Of ``source_ids``, those not marked ready (:meth:`PGVectorStore.mark_side_ready`) under today's generation.
+
+    One read of the ready table, for the ``index-lexical`` sweep. Flags of
+    sources not in ``source_ids`` (gone since) are deleted with it, by a role
+    that may.
 
     Args:
+        source_ids: Every source with chunks (the sweep's counts).
+        dense: Whether the half-precision rows count (this role keeps them);
+            without, a source ready through its layout is not looked at again.
         connection_string: The vectors database; defaults like ``PGVectorStore``.
 
     Returns:
-        dict: ``{source_id: (layout rows missing, half-precision rows missing)}``,
-        only the sources with some; empty without the side tables.
+        list | None: The sources to check, in the order given; None without
+        the side tables (nothing to do).
     """
-    dsn = _vectors_dsn(connection_string, "index pgvector chunks")
+    dsn = _vectors_dsn(connection_string, "keep the pgvector side tables")
     import psycopg
 
-    lexical = lexical_table_name("documents")
-    layout, dense = layout_table_name("documents"), dense_table_name("documents")
-    generation_sql, generation_params = side_generation_sql("documents")
+    ready = side_ready_table_name("documents")
     with psycopg.connect(dsn) as conn:
-        _connection_identity(dsn, conn)
-        complete_key = _SIDE_COMPLETE_KEY + database_identity(dsn)
         with conn.cursor() as cursor:
             cursor.execute(
-                f"SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, {generation_sql};",
-                (layout, dense, *generation_params),
+                "SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, "
+                "coalesce(has_table_privilege(to_regclass(%s), 'DELETE'), false);",
+                (ready, layout_table_name("documents"), dense_table_name("documents"), ready),
             )
-            row = cursor.fetchone()
-            has_layout, has_dense = (row[0] is True, row[1] is True) if row else (False, False)
-            if not (has_layout or has_dense):
-                return {}
-            generation = str(row[2] or "")
-            if _cache_get([complete_key])[0] == generation:
-                return {}
-            layout_count = f"count(*) FILTER (WHERE {_LAYOUT_MISSING})" if has_layout else "0"
-            dense_count = f"count(*) FILTER (WHERE {_DENSE_MISSING})" if has_dense else "0"
-            joins = (f"LEFT JOIN {layout} y ON y.id = l.id " if has_layout else "") + (
-                f"LEFT JOIN {dense} x ON x.id = l.id " if has_dense else ""
-            )
+            there, has_dense, may_delete = cursor.fetchone() or (False, False, False)
+            if there is not True:
+                return None
+            ids = [str(source_id) for source_id in source_ids]
             cursor.execute(
-                f"SELECT l.source_id, {layout_count}, {dense_count} FROM {lexical} l {joins}"  # nosec B608
-                "WHERE l.version = %s GROUP BY l.source_id;",
-                (LEXICAL_VERSION,),
+                f"SELECT s.id FROM unnest(%s::text[]) WITH ORDINALITY AS s(id, n) LEFT JOIN {ready} r "  # nosec B608
+                f"ON r.source_id = s.id WHERE NOT {_side_complete_sql(has_dense is True and dense)} ORDER BY s.n;",
+                (ids,),
             )
-            pending = {
-                str(source_id): (int(layout_missing or 0), int(dense_missing or 0))
-                for source_id, layout_missing, dense_missing in cursor.fetchall()
-                if layout_missing or dense_missing
-            }
-    if pending:
-        invalidate_ready("documents", pending)
-    else:
-        _cache_set({complete_key: generation}, SIDE_COMPLETE_TTL)
+            pending = [row[0] for row in cursor.fetchall()]
+            if may_delete is True:
+                cursor.execute(f"DELETE FROM {ready} WHERE source_id <> ALL(%s::text[]);", (ids,))  # nosec B608
+        conn.commit()
     return pending
 
 
@@ -3656,7 +3755,10 @@ def repair_side_schema(*, connection_string: Optional[str] = None) -> bool:
 
     For a boot that could not: its DDL gave up waiting for a lock, or ran as
     a role that may not make them. In a transaction of its own, under the
-    schema lock boot takes, skipped while another process holds it.
+    schema lock boot takes, skipped while another process holds it. Rows a
+    missing trigger left behind need no emptying: the trigger made again
+    changes the side tables' generation, so no source reads through them
+    until the sweep has checked and rewritten them.
 
     Args:
         connection_string: The vectors database; defaults like ``PGVectorStore``.
@@ -3672,7 +3774,6 @@ def repair_side_schema(*, connection_string: Optional[str] = None) -> bool:
             cursor.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s));", (SCHEMA_LOCK_KEY,))
             if (cursor.fetchone() or (False,))[0] is not True:
                 return False
-            ensure_meta(cursor)
             complete = ensure_side_schema(cursor)
         conn.commit()
     return complete
@@ -3688,76 +3789,97 @@ def _log_skip_once(what: str, message: str, *args: Any) -> None:
     log(message, *args)
 
 
-def side_backfill_allowed(*, connection_string: Optional[str] = None) -> bool:
-    """Whether this role may write the side rows the sweep backfills (as a role that is not their owner).
+def side_backfill_allowed(*, connection_string: Optional[str] = None) -> Tuple[bool, bool]:
+    """Whether this role may write the layout rows, and the half-precision rows, the sweep backfills.
 
-    The backfill inserts into each side table there, calls the copy
-    function, and locks the index rows and their chunks
-    (``FOR UPDATE``/``FOR SHARE``, which need ``UPDATE`` on each). Without
-    any of those it is skipped, with one log line per process rather than a
-    failure every tick; searches read the old way for the sources it would
-    have filled.
+    The layout backfill inserts and updates the layout and ready tables'
+    rows, and locks the chunks it reads (``FOR SHARE``, which needs
+    ``UPDATE``); the half-precision one inserts and updates that table's rows,
+    calls the copy function, and locks the index rows too. Without the
+    layout's, the backfill is skipped; without the half-precision one's, it
+    keeps the layout alone, and the sources read through their layout only.
+    Either is said once per process, not at every tick.
 
     Args:
         connection_string: The vectors database; defaults like ``PGVectorStore``.
 
     Returns:
-        bool: Whether every privilege it needs is there.
+        tuple: ``(layout, dense)``; ``dense`` is False too without the table.
     """
     dsn = _vectors_dsn(connection_string, "keep the pgvector side tables")
     import psycopg
 
     layout, dense = layout_table_name("documents"), dense_table_name("documents")
+    ready, lexical = side_ready_table_name("documents"), lexical_table_name("documents")
+    # Both: ``has_table_privilege`` of a list of privileges is true when any of them is held.
+    writes = (
+        "coalesce(has_table_privilege(to_regclass(%s), 'INSERT') AND has_table_privilege(to_regclass(%s), 'UPDATE'), "
+        "false)"
+    )
     with psycopg.connect(dsn, autocommit=True) as conn:
         row = conn.execute(
-            "SELECT coalesce(has_table_privilege(to_regclass(%s), 'INSERT'), true), "
-            "coalesce(has_table_privilege(to_regclass(%s), 'INSERT'), true), "
+            f"SELECT {writes}, {writes}, coalesce(has_any_column_privilege(to_regclass(%s), 'UPDATE'), false), "
+            f"to_regclass(%s) IS NOT NULL, {writes}, "
             "coalesce((SELECT has_function_privilege(p.oid, 'EXECUTE') FROM pg_proc p "
             "WHERE p.proname = %s AND p.pronamespace = (SELECT relnamespace FROM pg_class "
-            "WHERE oid = to_regclass(%s)) LIMIT 1), to_regclass(%s) IS NULL), "
-            "coalesce(has_any_column_privilege(to_regclass(%s), 'UPDATE'), false), "
+            "WHERE oid = to_regclass(%s)) LIMIT 1), false), "
             "coalesce(has_any_column_privilege(to_regclass(%s), 'UPDATE'), false);",
-            (layout, dense, dense_copy_function("documents"), dense, dense, lexical_table_name("documents"),
-             "documents"),
+            (layout, layout, ready, ready, "documents", dense, dense, dense, dense_copy_function("documents"), dense,
+             lexical),
         ).fetchone()
-    names = ("INSERT on " + layout, "INSERT on " + dense, "EXECUTE on " + dense_copy_function("documents"),
-             "UPDATE on " + lexical_table_name("documents"), "UPDATE on documents")
-    missing = [name for name, granted in zip(names, row or ()) if granted is not True]
-    if missing:
+    layout_names = ("INSERT, UPDATE on " + layout, "INSERT, UPDATE on " + ready, "UPDATE on documents")
+    dense_names = ("INSERT, UPDATE on " + dense, "EXECUTE on " + dense_copy_function("documents"),
+                   "UPDATE on " + lexical)
+    granted = list(row or (False,) * 7)
+    layout_missing = [name for name, ok in zip(layout_names, granted[:3]) if ok is not True]
+    dense_there = granted[3] is True
+    dense_missing = [name for name, ok in zip(dense_names, granted[4:]) if ok is not True] if dense_there else []
+    if layout_missing:
         _log_skip_once(
             "side_backfill", "index-lexical: the side rows' backfill is skipped; this role lacks %s",
-            ", ".join(missing),
+            ", ".join(layout_missing + dense_missing),
         )
-        return False
-    return True
+    elif dense_missing:
+        _log_skip_once(
+            "side_backfill_dense", "index-lexical: the half-precision rows' backfill is skipped (the layout's runs); "
+            "this role lacks %s", ", ".join(dense_missing),
+        )
+    return not layout_missing, not layout_missing and dense_there and not dense_missing
 
 
-#: The meta key prefix of the one rebuild of the side tables' indexes, followed by the side tables' file
-#: nodes (``side_indexes_compacted:<layout>.<dense>``): ``done:<time>``, or ``claimed:<time>|<token>``
-#: while a process rebuilds them (a claim older than :data:`COMPACT_LEASE_SECONDS` is taken over). A side
-#: table made again or emptied (``TRUNCATE``) gets a new file node, so its index is rebuilt once more after
-#: its refill; a rebuild of an index leaves its table's file node as it was.
+#: The meta key prefix of the one rebuild of the side tables' indexes, followed by the side tables' generation
+#: (:func:`side_generation_sql`): ``done:<time>``, or ``claimed:<time>|<token>`` while a process rebuilds them
+#: (a claim older than :data:`COMPACT_LEASE_SECONDS` is taken over). Side tables made again or emptied are of
+#: another generation, so their indexes are rebuilt once more after their refill; a rebuild of an index leaves
+#: the generation as it was.
 SIDE_INDEXES_COMPACTED = "side_indexes_compacted"
 COMPACT_LEASE_SECONDS = 3600
 #: DSN -> the meta key this process saw done.
 _COMPACTED: Dict[str, str] = {}
 
 
-def compact_side_indexes(*, connection_string: Optional[str] = None) -> Optional[str]:
+def compact_side_indexes(
+    source_ids: Sequence[str], *, dense: bool = True, connection_string: Optional[str] = None,
+) -> Optional[str]:
     """Rebuild the side tables' indexes once, after their backfill is over, so their pages are full.
 
     The backfill inserts into the middle of the indexes, source by source,
     and leaves their pages about two thirds full; rebuilt, they hold the same
     rows in fewer pages, which is what a cold read pays for. Runs once per
-    database and side tables (made again, they are rebuilt once more after
-    their refill), with ``REINDEX INDEX CONCURRENTLY`` (writes go on):
+    database and side-table generation (made again or emptied, they are
+    rebuilt once more after their refill), with ``REINDEX INDEX
+    CONCURRENTLY`` (writes go on):
 
     - Only by a role that owns the side tables (or a superuser); another
       role skips it, with one log line per process.
     - Only while every side index there is valid; nothing is claimed before.
-    - The process that claims it in :data:`META_TABLE` holds the claim for
-      :data:`COMPACT_LEASE_SECONDS`; one that died holding it (killed mid-way)
-      is taken over after that.
+    - Claimed only when every one of ``source_ids`` is marked ready under the
+      generation the claim is for, in the claim's own statement: a refill
+      still to come (tables emptied since the sweep looked) claims nothing.
+    - The process that claims it in :data:`META_TABLE` holds the claim, with
+      a token of its own, for :data:`COMPACT_LEASE_SECONDS`; one that died
+      holding it (killed mid-way) is taken over after that, and settles
+      nothing then.
     - The invalid leftovers of a rebuild that failed (``<index>_ccnew``,
       ``_ccold``...) are dropped first, concurrently.
     - A failed rebuild gives the claim back for the next sweep.
@@ -3765,6 +3887,8 @@ def compact_side_indexes(*, connection_string: Optional[str] = None) -> Optional
       done and nothing is rebuilt.
 
     Args:
+        source_ids: Every source with chunks (the sweep's counts).
+        dense: Whether the half-precision rows count toward ready (as in :func:`side_sources_pending`).
         connection_string: The vectors database; defaults like ``PGVectorStore``.
 
     Returns:
@@ -3776,19 +3900,18 @@ def compact_side_indexes(*, connection_string: Optional[str] = None) -> Optional
 
     tables = (layout_table_name("documents"), dense_table_name("documents"))
     indexes = (layout_index_name("documents"), dense_index_name("documents"))
+    ready = side_ready_table_name("documents")
     with psycopg.connect(dsn, autocommit=True) as conn:
-        nodes = conn.execute(
-            "SELECT coalesce(pg_relation_filenode(to_regclass(%s))::text, '-') || '.' "
-            "|| coalesce(pg_relation_filenode(to_regclass(%s))::text, '-');",
-            tables,
-        ).fetchone()[0]
-        if str(nodes).startswith("-."):
-            # No layout table (yet): nothing to rebuild, and nothing is marked done for it.
+        layout_there, has_dense, has_meta, has_ready = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL, "
+            "to_regclass(%s) IS NOT NULL;",
+            (tables[0], tables[1], META_TABLE, ready),
+        ).fetchone()
+        if not (layout_there and has_meta and has_ready):
             return None
-        meta_key = f"{SIDE_INDEXES_COMPACTED}:{nodes}"
+        generation = conn.execute(f"SELECT {side_generation_sql('documents')};").fetchone()[0]
+        meta_key = f"{SIDE_INDEXES_COMPACTED}:{generation}"
         if _COMPACTED.get(dsn) == meta_key:
-            return None
-        if conn.execute(_META_EXISTS_SQL).fetchone()[0] is not True:
             return None
         state = conn.execute(
             f"SELECT value FROM {META_TABLE} WHERE key = %s;", (meta_key,),  # nosec B608
@@ -3815,15 +3938,19 @@ def compact_side_indexes(*, connection_string: Optional[str] = None) -> Optional
             ).fetchone()
             if present is True and valid is not True:
                 return None
-        # The claim carries a token of its own, so a process whose lease another took over settles nothing.
+        # The claim carries a token of its own, so a process whose lease another took over settles nothing;
+        # and it is made only while the generation is still the one of its key and every source is marked
+        # ready under it (the tables' backfill over), checked in the same statement.
         token = uuid.uuid4().hex
         claimed = conn.execute(
             f"INSERT INTO {META_TABLE} AS meta (key, value) "  # nosec B608
-            "VALUES (%s, 'claimed:' || now()::text || '|' || %s) "
+            "SELECT %s, 'claimed:' || now()::text || '|' || %s "
+            f"WHERE %s = {side_generation_sql('documents')} AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) s(id) "
+            f"LEFT JOIN {ready} r ON r.source_id = s.id WHERE NOT {_side_complete_sql(has_dense is True and dense)}) "
             "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE meta.value LIKE 'claimed:%%' "
             "AND split_part(substr(meta.value, 9), '|', 1)::timestamptz < now() - make_interval(secs => %s) "
             "RETURNING value;",
-            (meta_key, token, COMPACT_LEASE_SECONDS),
+            (meta_key, token, generation, [str(source_id) for source_id in source_ids], COMPACT_LEASE_SECONDS),
         ).fetchone()
         if not claimed:
             return None
@@ -3964,11 +4091,39 @@ def ensure_document_key_index(
         or ``"no_table"``.
     """
     dsn = _vectors_dsn(connection_string, "index pgvector chunks")
+    return _ensure_index_concurrently(
+        dsn, table_name, document_key_index_name(table_name),
+        document_key_index_sql(table_name, metadata_column, concurrently=True),
+    )
+
+
+def ensure_source_order_index(*, connection_string: Optional[str] = None, table_name: str = "documents") -> str:
+    """Build the vectors table's ``(source_id, id)`` index concurrently, when it is missing or invalid.
+
+    The side tables' sweep goes through a source's chunks by it, a slice of
+    ids at a time, so a pass costs the source's own rows, wherever in the
+    table they are. Built as :func:`ensure_document_key_index` builds its own
+    (and under the same lock: one concurrent build on the table at a time).
+
+    Args:
+        connection_string: The vectors database; defaults like ``PGVectorStore``.
+        table_name: The vectors table.
+
+    Returns:
+        str: As :func:`ensure_document_key_index`.
+    """
+    dsn = _vectors_dsn(connection_string, "index pgvector chunks")
+    return _ensure_index_concurrently(
+        dsn, table_name, source_order_index_name(table_name), source_order_index_sql(table_name, concurrently=True),
+    )
+
+
+def _ensure_index_concurrently(dsn: str, table_name: str, name: str, create: str) -> str:
+    """:func:`ensure_document_key_index`'s work for the index ``name``, made by ``create`` (a concurrent build)."""
     import psycopg
 
     from docsgpt.vectorstore.index_lock import SourceBusy, document_key_index_lock
 
-    name = document_key_index_name(table_name)
     with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.cursor() as cursor:
             state = _document_key_index_state(cursor, table_name, name)
@@ -3978,7 +4133,7 @@ def ensure_document_key_index(
                         # Again under the lock: another build may have ended or begun since.
                         state = _document_key_index_state(cursor, table_name, name)
                         if state in ("missing", "invalid"):
-                            return _build_document_key_index(cursor, table_name, metadata_column, name, state)
+                            return _build_index(cursor, table_name, name, create, state)
                 except SourceBusy:
                     state = "building"
             if state == "building":
@@ -3987,14 +4142,14 @@ def ensure_document_key_index(
             return state
 
 
-def _build_document_key_index(cursor: Any, table_name: str, metadata_column: str, name: str, state: str) -> str:
-    """Build the document-key index concurrently, dropping a failed build's invalid index first.
+def _build_index(cursor: Any, table_name: str, name: str, create: str, state: str) -> str:
+    """Build an index concurrently (``create``), dropping a failed build's invalid index first.
 
     Args:
         cursor: A cursor on an autocommit connection.
         table_name: The vectors table.
-        metadata_column: Its JSONB metadata column.
         name: The index.
+        create: Its ``CREATE INDEX CONCURRENTLY``.
         state: ``"missing"`` or ``"invalid"`` (:func:`_document_key_index_state`).
 
     Returns:
@@ -4007,6 +4162,6 @@ def _build_document_key_index(cursor: Any, table_name: str, metadata_column: str
         outcome = "rebuilt"
     logging.info("%s: building it concurrently on %s", name, table_name)
     started = time.monotonic()
-    cursor.execute(document_key_index_sql(table_name, metadata_column, concurrently=True))
+    cursor.execute(create)
     logging.info("%s: built in %.1f s", name, time.monotonic() - started)
     return outcome

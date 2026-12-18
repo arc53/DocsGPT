@@ -84,7 +84,7 @@ class VectorStoreSettings(SettingsGroup):
         default=True,
         description=(
             "Rank chunks inside a search's top documents through the half-precision copy of their vectors "
-            "(documents_dense), re-ranked exactly; false reads the full vectors as before. The copy is kept "
+            "(documents_dense_v1), re-ranked exactly; false reads the full vectors as before. The copy is kept "
             "either way."
         ),
     )

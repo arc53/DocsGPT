@@ -203,10 +203,9 @@ class TestCreateSchema:
         assert "documents_lexical_source_doc_idx" in statements
         # The document-key index only on an empty table, which a mocked one isn't.
         assert "CREATE INDEX IF NOT EXISTS documents_source_doc_key_idx" not in statements
-        # Then the identity and the side tables, each under a savepoint of its own: neither can fail the caller.
+        # Then the side tables, under a savepoint of their own: they can't fail the caller.
         statements = [str(c.args[0]) for c in cursor.execute.call_args_list]
-        assert len(statements[:9]) == 9 and "SAVEPOINT docsgpt_meta;" in statements[9:]
-        assert "SAVEPOINT docsgpt_side_schema;" in statements[9:]
+        assert len(statements[:9]) == 9 and "SAVEPOINT docsgpt_side_schema;" in statements[9:]
         conn.commit.assert_not_called()
 
     def test_ensure_table_exists_locks_then_commits(self):

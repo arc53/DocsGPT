@@ -27,6 +27,9 @@ BATCH_SIZE = 1000
 
 #: Most layout and half-precision rows one beat tick writes, across sources.
 SIDE_ROWS_PER_TICK = 100_000
+#: Most chunk ids the side tables' check goes through a tick, across sources: a source's pass goes through its ids
+#: once, in windows, and goes on at the next tick where it stopped.
+SIDE_CHECKS_PER_TICK = 2_000_000
 
 #: The store capability this needs.
 LEXICAL_INDEX = "lexical_index"
@@ -186,30 +189,43 @@ def index_pending_sources(
     return {"sources": reports, "pending": len(pending)}
 
 
-def backfill_side_tables(row_budget: int = SIDE_ROWS_PER_TICK) -> Optional[Dict[str, Any]]:
-    """Write the layout and half-precision rows of index rows that lack them, fewest missing first.
+def backfill_side_tables(
+    row_budget: int = SIDE_ROWS_PER_TICK,
+    chunk_counts: Optional[Dict[str, int]] = None,
+    check_budget: int = SIDE_CHECKS_PER_TICK,
+) -> Optional[Dict[str, Any]]:
+    """Check the side rows of the sources not marked ready, write those missing or wrong, smallest source first.
 
-    For index rows written before the side tables existed. A source reads
-    through its side tables once every one of its chunks has its rows; until
-    then it reads as before. The tables are vacuumed after a tick that wrote
-    rows, so their rows read by index-only scan, and once nothing is left
-    their indexes are rebuilt, once (``pgvector.compact_side_indexes``).
+    A source reads through its side tables only once a check of all its
+    rows has marked it ready under the side tables' generation then
+    (``PGVectorStore.mark_side_ready``); until then, or once that generation
+    has passed (a side table made again or emptied, a trigger dropped), it
+    reads as before. The tables are vacuumed after a tick that wrote rows, so
+    their rows read by index-only scan, and once every source is ready their
+    indexes are rebuilt, once per generation (``pgvector.compact_side_indexes``).
 
     Args:
         row_budget: Most rows written across sources.
+        chunk_counts: Every source's chunks, when the sweep has counted them already.
+        check_budget: Most chunk ids gone through across sources (each source's pass goes on at the next tick).
 
     Returns:
-        dict | None: ``sources`` (``{"source_id", "layout", "dense"}``, or
-        ``error``) and ``pending``, with ``skipped: "privileges"`` when this
-        role may not write them; None on a store without the keyword index.
+        dict | None: ``sources`` (``{"source_id", "layout", "dense", "ready"}``,
+        or ``error``) and ``pending`` (sources not ready at the start), with
+        ``skipped: "privileges"`` when this role may not write them, or
+        ``skipped: "source order index ..."`` while that index is not there, and
+        ``compacted`` when the indexes were rebuilt; None on a store without
+        the keyword index.
     """
     if not store_has_index():
         return None
     from docsgpt.vectorstore.pgvector import (
+        chunk_counts_by_source,
         compact_side_indexes,
+        ensure_source_order_index,
         repair_side_schema,
         side_backfill_allowed,
-        side_rows_pending,
+        side_sources_pending,
         vacuum_side_tables,
     )
     from docsgpt.vectorstore.vector_creator import VectorCreator
@@ -219,21 +235,32 @@ def backfill_side_tables(row_budget: int = SIDE_ROWS_PER_TICK) -> Optional[Dict[
         repair_side_schema()
     except Exception:
         logger.warning("Making the side tables failed; searches read without them", exc_info=True)
-    pending = side_rows_pending()
-    # A role that may not write them (not the tables' owner, no grants) skips it, logged once.
-    if pending and not side_backfill_allowed():
+    counts = dict(chunk_counts) if chunk_counts is not None else chunk_counts_by_source()
+    # A role that may not write them (not the tables' owner, no grants) skips it, logged once; one that may write
+    # the layout's but not the half-precision rows keeps the layout alone.
+    layout_ok, dense_ok = side_backfill_allowed()
+    pending = side_sources_pending(list(counts), dense=dense_ok)
+    if pending is None:
+        return {"sources": [], "pending": 0}
+    if pending and not layout_ok:
         return {"sources": [], "pending": len(pending), "skipped": "privileges"}
-    order = sorted(pending, key=lambda source_id: (sum(pending[source_id]), source_id))
+    # The index a pass goes through a source's chunks by, so it costs the source's own rows (built concurrently,
+    # once). Without it a slice would read the whole source, or walk the table: no pass until it is there.
+    if pending:
+        order_index = _source_order_index(ensure_source_order_index)
+        if order_index not in ("present", "built", "rebuilt"):
+            return {"sources": [], "pending": len(pending), "skipped": f"source order index {order_index}"}
+    order = sorted(pending, key=lambda source_id: (counts.get(source_id, 0), source_id))
     reports = []
-    left = max(0, int(row_budget))
+    left, checks = max(0, int(row_budget)), max(0, int(check_budget))
     for source_id in order:
-        if left <= 0:
+        if left <= 0 or checks <= 0:
             break
         report: Dict[str, Any] = {"source_id": source_id}
         store = None
         try:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
-            report.update(store.backfill_side_rows(limit=left))
+            report.update(store.backfill_side_rows(limit=left, budget=checks, dense=dense_ok))
         except Exception as exc:
             logger.warning("Writing the side rows of source %s failed", source_id, exc_info=True)
             report["error"] = type(exc).__name__
@@ -243,18 +270,58 @@ def backfill_side_tables(row_budget: int = SIDE_ROWS_PER_TICK) -> Optional[Dict[
                 close()
         reports.append(report)
         left -= report.get("layout", 0) + report.get("dense", 0)
+        checks -= report.get("scanned", 0)
     if any(report.get("layout") or report.get("dense") for report in reports):
         vacuum_side_tables()
         logger.info(
             "index-lexical: side rows written for %d sources (%d sources were pending)", len(reports), len(pending),
         )
     result: Dict[str, Any] = {"sources": reports, "pending": len(pending)}
-    if not pending:
-        # Nothing left to backfill: rebuild the indexes the backfill left half full, once per database.
-        compacted = compact_side_indexes()
+    if len(reports) == len(pending) and all(report.get("ready") for report in reports):
+        # Every source ready: rebuild the indexes the backfill left half full, once per generation. The claim
+        # checks again, in its own statement, that every source is ready under the generation it is for.
+        compacted = compact_side_indexes(list(counts), dense=dense_ok)
         if compacted:
             result["compacted"] = compacted
     return result
+
+
+#: How long a failed build of the source-order index waits before the next try, in seconds.
+ORDER_INDEX_BACKOFF_SECONDS = 3600
+_ORDER_INDEX_FAILED_KEY = "docsgpt:lexical:order_index_failed"
+
+
+def _source_order_index(ensure: Any) -> str:
+    """Build the source-order index if it is missing (``ensure``), unless a build failed within the backoff.
+
+    A failed build is logged once and not tried again for
+    :data:`ORDER_INDEX_BACKOFF_SECONDS` (with Redis; without, at the next tick).
+
+    Returns:
+        str: ``ensure``'s outcome, ``"backing off"``, or ``"failed"``.
+    """
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        client = get_redis_instance()
+    except Exception:
+        client = None
+    try:
+        if client is not None and client.get(_ORDER_INDEX_FAILED_KEY):
+            return "backing off"
+    except Exception:
+        logger.debug("could not read the source-order index's backoff", exc_info=True)
+    try:
+        return ensure()
+    except Exception:
+        logger.warning("Building the source-order index of the vectors table failed; tried again in %d s",
+                       ORDER_INDEX_BACKOFF_SECONDS, exc_info=True)
+        try:
+            if client is not None:
+                client.set(_ORDER_INDEX_FAILED_KEY, "1", ex=ORDER_INDEX_BACKOFF_SECONDS)
+        except Exception:
+            logger.debug("could not record the source-order index's backoff", exc_info=True)
+        return "failed"
 
 
 def source_indexes_on() -> bool:
@@ -263,17 +330,20 @@ def source_indexes_on() -> bool:
     return isinstance(threshold, int) and threshold > 0 and store_has_index()
 
 
-def chunk_counts_for_sweep() -> Optional[Dict[str, Tuple[int, int]]]:
-    """Every source's chunks and chunks with a vector, read once for the sweep's phases; None when not needed.
+def chunk_counts_for_sweep() -> Optional[Dict[str, Tuple[int, Optional[int]]]]:
+    """Every source's chunks, and with the per-source index phase on its chunks with a vector, read once a tick.
 
-    The keyword index phase counts on its own otherwise; the per-source index
-    phase needs the vectors too, so with it on both are read in one pass.
+    The keyword index and side-table phases need the chunk counts; the
+    per-source index phase needs the vectors too, so with it on both are read
+    in one pass. None on a store without the keyword index.
     """
-    if not source_indexes_on():
+    if not store_has_index():
         return None
-    from docsgpt.vectorstore.pgvector import chunk_and_vector_counts
+    from docsgpt.vectorstore.pgvector import chunk_and_vector_counts, chunk_counts_by_source
 
-    return chunk_and_vector_counts()
+    if source_indexes_on():
+        return dict(chunk_and_vector_counts())
+    return {source_id: (count, None) for source_id, count in chunk_counts_by_source().items()}
 
 
 def reconcile_vector_indexes(chunk_counts: Optional[Dict[str, int]] = None) -> Optional[Dict[str, Any]]:

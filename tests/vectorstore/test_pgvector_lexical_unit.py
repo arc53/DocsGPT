@@ -187,7 +187,7 @@ class TestEmptyAnswers:
         assert rows == [{"doc_id": "7", "text": "text", "metadata": {"source": "a.md"}}]
         sql = cursor.execute.call_args_list[-1].args[0]
         # Not layout-ready (no side tables here): matched by the key in the metadata, read once per row.
-        assert "btrim(x.m->>'doc_id') <> ''" in sql and "documents_layout" not in sql
+        assert "btrim(x.m->>'doc_id') <> ''" in sql and "documents_layout_v1" not in sql
 
 
 def test_pending_sources_need_a_database(monkeypatch):
@@ -283,6 +283,21 @@ class TestDocumentKeyIndex:
         )
 
     @pytest.mark.parametrize("empty", [True, False])
+    def test_create_schema_builds_the_source_order_index_on_an_empty_table_only(self, empty):
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+
+        conn, cursor = MagicMock(), MagicMock()
+        conn.cursor.return_value = cursor
+        cursor.fetchall.return_value = [("documents_source_order_idx",)]
+        cursor.fetchone.return_value = (empty,)
+        PGVectorStore.create_schema(conn, dimension=8)
+        built = [call.args[0] for call in cursor.execute.call_args_list if call.args[0].startswith("CREATE INDEX")]
+        assert built == ([pgvector_module.source_order_index_sql("documents")] if empty else [])
+        assert pgvector_module.source_order_index_sql("documents", concurrently=True) == (
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS documents_source_order_idx ON documents (source_id, id);"
+        )
+
+    @pytest.mark.parametrize("empty", [True, False])
     def test_create_schema_builds_it_on_an_empty_table_only(self, empty):
         from docsgpt.vectorstore.pgvector import PGVectorStore
 
@@ -311,7 +326,7 @@ class TestDocumentKeyIndex:
         (lookup, *_) = [call for call in cursor.execute.call_args_list if "unnest" in call.args[0]]
         assert lookup.args[1] == ([
             "documents_source_id_idx", "documents_text_fts_idx", "documents_lexical_terms_idx",
-            "documents_lexical_source_doc_idx", "documents_source_doc_key_idx",
+            "documents_lexical_source_doc_idx", "documents_source_doc_key_idx", "documents_source_order_idx",
         ],)
 
 

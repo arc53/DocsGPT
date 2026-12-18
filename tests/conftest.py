@@ -451,14 +451,14 @@ def _no_real_redis(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_cached_vector_side_tables():
-    """Start every test without pgvector's per-process answers ("which side tables exist", the database id).
+    """Start every test without pgvector's per-process answers ("which side tables exist", what was compacted).
 
     The answer is cached per DSN and table, and unit tests share a fake DSN, so
     one test's mocked connection would otherwise decide what the next one sees.
     """
     module = sys.modules.get("docsgpt.vectorstore.pgvector")
     if module is not None:
-        for cache in (module._SIDE_TABLES, module._DB_IDENTITIES, module._DB_IDENTITY_MISSES, module._COMPACTED):
+        for cache in (module._SIDE_TABLES, module._COMPACTED):
             cache.clear()
     yield
     # A live test's helper pool is keyed by its DSN, which the next live test on the worker can share
