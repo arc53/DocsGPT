@@ -978,6 +978,12 @@ class OpenAILLM(BaseLLM):
                     return normalized
         return ""
 
+    @staticmethod
+    def _extract_refusal_text(message) -> str:
+        """Text of a Chat Completions ``refusal`` on a message or delta, else ``""``."""
+        refusal = getattr(message, "refusal", None)
+        return refusal if isinstance(refusal, str) else ""
+
     @classmethod
     def _extract_reasoning_text(cls, delta):
         """Extract reasoning/thinking tokens from OpenAI-compatible delta chunks."""
@@ -1182,7 +1188,8 @@ class OpenAILLM(BaseLLM):
             return response.choices[0]
         if response.choices[0].message is None:
             raise ValueError("LLM returned empty or filtered response")
-        return response.choices[0].message.content
+        message = response.choices[0].message
+        return message.content or self._extract_refusal_text(message) or message.content
 
     def _raw_gen_stream(
         self,
@@ -1332,6 +1339,11 @@ class OpenAILLM(BaseLLM):
                     # finish reason or tool calls, so the chunk still has to
                     # go through the handling below.
                     delta.content = content = None
+                refusal = self._extract_refusal_text(delta)
+                if refusal:
+                    # A refusal is the model's answer, sent in its own field.
+                    yield refusal
+                    delta.refusal = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
 
