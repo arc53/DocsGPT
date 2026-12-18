@@ -1033,6 +1033,36 @@ def document_key_sql(metadata_column: str = "metadata") -> str:
     )
 
 
+def doc_id_is_its_key(doc_id: str) -> bool:
+    """Whether every chunk whose ``metadata->>'doc_id'`` is ``doc_id`` has ``doc_id`` as its document key.
+
+    The key (:func:`document_key_sql`) is the ``doc_id`` only when that is a
+    JSON string ``btrim`` leaves something of; otherwise it is the ``source``.
+    So a chunk matching ``doc_id`` by ``->>`` has another key when ``doc_id`` is
+    blank to ``btrim`` (spaces alone, or empty), or when it is the text of a
+    non-string JSON value (``->>`` reads ``123`` as ``'123'``, ``true`` as
+    ``'true'``). Text that parses as such a value is taken for one, whatever
+    the stored type: a JSON string ``"123"`` is then found the slower way,
+    never missed. Numbers are parsed by shape alone, so one of any length is
+    told apart (Python's ``int`` refuses past 4300 digits).
+
+    Args:
+        doc_id: A document id, as a search's filter holds it.
+
+    Returns:
+        bool: True when the document-key index finds all of its chunks.
+    """
+    if not doc_id.strip(" "):
+        return False
+    try:
+        value = json.loads(doc_id, parse_int=lambda _: 0, parse_float=lambda _: 0.0, parse_constant=lambda _: 0.0)
+    except RecursionError:  # nested too deep to parse: an array or object, not a string
+        return False
+    except ValueError:
+        return True
+    return isinstance(value, str)
+
+
 def source_order_index_name(table_name: str = "documents") -> str:
     """The name of the vectors table's ``(source_id, id)`` index: a source's chunks in id order."""
     return f"{table_name}_source_order_idx"
@@ -1483,7 +1513,7 @@ class PGVectorStore(BaseVectorStore):
         ]
 
     def _scope_sql(self, doc_ids: Optional[List[str]]) -> Tuple[str, tuple]:
-        """The WHERE clause scoping a search to this source (and to ``doc_ids``' chunks), with its values."""
+        """The WHERE clause scoping a keyword search to this source (and to ``doc_ids``' chunks), with its values."""
         if doc_ids is None:
             return "WHERE source_id = %s ", (self._source_id,)
         return (
@@ -1491,19 +1521,18 @@ class PGVectorStore(BaseVectorStore):
             (self._source_id, doc_ids),
         )
 
-    def _nearest_sql(self, doc_ids: Optional[List[str]] = None, lean: bool = False) -> str:
-        """Build the nearest-neighbour SELECT for this store's table.
+    def _nearest_sql(self, lean: bool = False) -> str:
+        """Build the nearest-neighbour SELECT over this source, the one a vector index may answer.
 
         Identifiers (table/column names) come from this instance's
         construction, never from a request, so they cannot be interpolated by a
-        caller; the query *values* are always bound parameters. With
-        ``doc_ids`` the rows are those documents' chunks only (D28). ``lean``
-        reads no text and the metadata without ``parent_text``.
+        caller; the query *values* are always bound parameters. ``lean`` reads
+        no text and the metadata without ``parent_text``. A search filtered to
+        documents never runs it (:meth:`_exact_sql`).
 
         No tie-break column follows the distance in ``ORDER BY``: one would stop
         an HNSW index from returning rows in its own order.
         """
-        scope, _ = self._scope_sql(doc_ids)
         columns = (
             f"'' AS {self._text_column}, {without_parent_text(self._metadata_column)}" if lean
             else f"{self._text_column}, {self._metadata_column}"
@@ -1512,15 +1541,95 @@ class PGVectorStore(BaseVectorStore):
             f"SELECT id, {columns}, "
             f"({self._vector_column} <=> %s::vector) AS distance "
             f"FROM {self._table_name} "
-            f"{scope}"
+            "WHERE source_id = %s "
             f"ORDER BY {self._vector_column} <=> %s::vector "
             "LIMIT %s;"
         )
 
-    def _nearest_params(self, query_vector, k: int, doc_ids: Optional[List[str]] = None) -> tuple:
+    def _nearest_params(self, query_vector, k: int) -> tuple:
         """The values of :meth:`_nearest_sql`, in placeholder order."""
-        _, scope = self._scope_sql(doc_ids)
-        return (query_vector, *scope, query_vector, k)
+        return (query_vector, self._source_id, query_vector, k)
+
+    def _scope_arms(self, doc_ids: Optional[Sequence[str]] = None) -> List[Tuple[str, tuple]]:
+        """WHERE conditions that together pick this source's chunks (only ``doc_ids``' when given), with their values.
+
+        Without ``doc_ids``, one: the source, through its ``source_id`` index.
+        With them, the ids that are their chunks' document key
+        (:func:`doc_id_is_its_key`) are found through the document-key index
+        (``{table}_source_doc_key_idx``, the ``md5`` of :func:`document_key_sql`
+        as the index is defined) with the ``doc_id`` checked again on each row,
+        so only those documents' chunks are read. Any other id (blank, or the
+        text of a non-string JSON value) has chunks keyed by their ``source``;
+        those are found among the source's chunks, never the whole table's.
+        Without the index (a table filled before it, until the ``index-lexical``
+        sweep builds it) the first arm reads through the ``source_id`` index
+        too: slower, the same rows. A row has one ``doc_id``, so no row is in
+        two arms.
+
+        Args:
+            doc_ids: The documents' ids, or None for the whole source.
+
+        Returns:
+            list: ``(condition, values)`` pairs, at least one.
+        """
+        if doc_ids is None:
+            return [("source_id = %s", (self._source_id,))]
+        meta = self._metadata_column
+        wanted = {str(doc_id) for doc_id in doc_ids}
+        keyed = sorted(doc_id for doc_id in wanted if doc_id_is_its_key(doc_id))
+        other = sorted(wanted.difference(keyed))
+        arms: List[Tuple[str, tuple]] = []
+        if keyed:
+            arms.append((
+                f"source_id = %s AND md5({document_key_sql(meta)}) = ANY(%s) AND {meta}->>'doc_id' = ANY(%s)",
+                (self._source_id, _md5_keys(keyed), keyed),
+            ))
+        if other or not arms:
+            arms.append((f"source_id = %s AND {meta}->>'doc_id' = ANY(%s)", (self._source_id, other)))
+        return arms
+
+    def _exact_sql(
+        self, query_vector, k: int, doc_ids: Optional[Sequence[str]] = None, lean: bool = False,
+    ) -> Tuple[str, tuple]:
+        """The exact top ``k`` of this source's chunks (only ``doc_ids``' when given), with its values.
+
+        The chunks are picked by :meth:`_scope_arms` and measured in a
+        materialized CTE, which no vector index can answer: a source's partial
+        HNSW index is never used, and nothing outside the source is read. The
+        top ``k`` are ordered by distance, ties by row id, chunks with no
+        vector (a NULL distance) last, as an exact ``ORDER BY ... LIMIT`` puts
+        them; only those ``k`` rows' text and metadata are read, each by its
+        primary key (a lateral read, ``OFFSET 0``: joined, the planner could
+        walk the whole table for them).
+
+        Args:
+            query_vector: The embedded query.
+            k: Most rows returned.
+            doc_ids: The documents the search is scoped to, if any.
+            lean: Read no text and the metadata without ``parent_text``, as :meth:`_nearest_sql` does.
+
+        Returns:
+            tuple: The statement and its values; rows are ``(id, text, metadata, distance)``.
+        """
+        arms = self._scope_arms(doc_ids)
+        picked = " UNION ALL ".join(
+            f"SELECT id, {self._vector_column} <=> %s::vector AS distance "  # nosec B608
+            f"FROM {self._table_name} WHERE {where}"
+            for where, _ in arms
+        )
+        columns = (
+            f"'' AS t, {without_parent_text('d.' + self._metadata_column)} AS m" if lean
+            else f"d.{self._text_column} AS t, d.{self._metadata_column} AS m"
+        )
+        values = [value for _, arm in arms for value in (query_vector, *arm)]
+        return (
+            f"WITH scoped AS MATERIALIZED ({picked}), "  # nosec B608
+            "nearest AS (SELECT id, distance FROM scoped ORDER BY distance, id LIMIT %s) "
+            f"SELECT n.id, x.t, x.m, n.distance FROM nearest n CROSS JOIN LATERAL (SELECT {columns} "
+            f"FROM {self._table_name} d WHERE d.id = n.id OFFSET 0) x "
+            "ORDER BY n.distance, n.id;",
+            (*values, int(k)),
+        )
 
     def _exact_search(
         self, cursor, query_vector, k: int, ann_results: list, doc_ids: Optional[List[str]] = None,
@@ -1529,7 +1638,10 @@ class PGVectorStore(BaseVectorStore):
         """Redo a short indexed search exactly, when the source (or its filtered documents) has more rows.
 
         Rows are counted only up to ``k``: whether the search came back short
-        is all the count decides, so a large source is not counted whole.
+        is all the count decides, so a large source is not counted whole. The
+        count and the exact read pick rows as :meth:`_exact_sql` does, so
+        neither reads past the source (or the documents): no planner setting
+        is changed, and no plan scans the whole table.
 
         Args:
             cursor: Open cursor on the search connection.
@@ -1544,21 +1656,17 @@ class PGVectorStore(BaseVectorStore):
             ``ann_results`` unchanged.
         """
         try:
-            scope, values = self._scope_sql(doc_ids)
+            arms = self._scope_arms(doc_ids)
+            picked = " UNION ALL ".join(f"SELECT 1 FROM {self._table_name} WHERE {where}" for where, _ in arms)
             cursor.execute(
-                f"SELECT count(*) FROM (SELECT 1 FROM {self._table_name} {scope}LIMIT %s) available;",  # nosec B608
-                (*values, int(k)),
+                f"SELECT count(*) FROM ({picked} LIMIT %s) available;",  # nosec B608
+                (*(value for _, arm in arms for value in arm), int(k)),
             )
             available = cursor.fetchone()[0]
             if len(ann_results) >= min(k, available):
                 return ann_results
 
-            cursor.execute("SET LOCAL enable_indexscan = off;")
-            cursor.execute("SET LOCAL enable_bitmapscan = off;")
-            cursor.execute(
-                self._nearest_sql(doc_ids, lean),
-                self._nearest_params(query_vector, k, doc_ids),
-            )
+            cursor.execute(*self._exact_sql(query_vector, k, doc_ids, lean), prepare=False)
             exact = cursor.fetchall()
             if len(exact) > len(ann_results):
                 logging.info(
@@ -1579,14 +1687,6 @@ class PGVectorStore(BaseVectorStore):
                 # Connection already gone; nothing left to roll back.
                 pass
             return ann_results
-        finally:
-            try:
-                # RESET, not "= on": a deployment may disable these globally.
-                cursor.execute("RESET enable_indexscan;")
-                cursor.execute("RESET enable_bitmapscan;")
-            except Exception:
-                # Cursor/transaction already unusable; the settings die with it.
-                pass
 
     def search_with_scores(
         self,
@@ -1607,7 +1707,8 @@ class PGVectorStore(BaseVectorStore):
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
             doc_ids: Search only these documents' chunks (``filtered_search``,
-                D28), in the query.
+                D28), in the query: exactly, never through a vector index
+                (:meth:`_exact_sql`).
             lean: Return :class:`LeanDocument` hits, without text or
                 ``parent_text`` (:meth:`chunks_by_ids` reads them in full).
         """
@@ -1628,9 +1729,12 @@ class PGVectorStore(BaseVectorStore):
             # prepared: a prepared statement can run a generic plan, which a source's
             # partial index (``WHERE source_id = '<id>'``) can never match.
             with self._autocommit_read(conn):
-                cursor.execute(
-                    self._nearest_sql(doc_ids, lean), self._nearest_params(query_vector, k, doc_ids), prepare=False,
-                )
+                if doc_ids is None:
+                    cursor.execute(self._nearest_sql(lean), self._nearest_params(query_vector, k), prepare=False)
+                else:
+                    # A few documents' chunks are read exactly, found through the document-key index: a vector
+                    # index walks the whole source for them, and with a bounded scan comes back short.
+                    cursor.execute(*self._exact_sql(query_vector, k, doc_ids, lean), prepare=False)
                 results = cursor.fetchall()
 
             # An ANN index filters ``source_id`` *after* choosing candidates, so
@@ -1639,8 +1743,8 @@ class PGVectorStore(BaseVectorStore):
             # ef_search only moves that threshold. When the result looks short,
             # redo the query exactly: correctness is worth one extra scan, and a
             # silent empty result reaches the model as "no documents exist".
-            if len(results) < k:
-                results = self._exact_search(cursor, query_vector, k, results, doc_ids, lean)
+            if doc_ids is None and len(results) < k:
+                results = self._exact_search(cursor, query_vector, k, results, lean=lean)
 
             max_distance = None
             if score_threshold is not None:

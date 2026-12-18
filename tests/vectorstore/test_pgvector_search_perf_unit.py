@@ -99,7 +99,7 @@ class TestDenseSearch:
         """A column after the distance would stop an HNSW index from returning rows in its own order."""
         store, _, _, _ = _make_store()
         for lean in (False, True):
-            assert store._nearest_sql(None, lean).endswith("ORDER BY embedding <=> %s::vector LIMIT %s;")
+            assert store._nearest_sql(lean).endswith("ORDER BY embedding <=> %s::vector LIMIT %s;")
 
     def test_it_is_never_prepared_and_a_lean_search_reads_no_text(self):
         store, _, cursor, _ = _make_store()
@@ -120,9 +120,89 @@ class TestDenseSearch:
         assert count.args == (
             "SELECT count(*) FROM (SELECT 1 FROM documents WHERE source_id = %s LIMIT %s) available;", ("s", 80),
         )
-        exact = [call.args[0] for call in cursor.execute.call_args_list if call.args[0].startswith("SELECT id, ''")]
-        assert len(exact) == 2, "the exact rerun reads lean rows too"
+        exact = cursor.execute.call_args_list[-1]
+        assert exact.args[0].startswith("WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance "
+                                        "FROM documents WHERE source_id = %s), ")
+        assert "SELECT '' AS t, CASE WHEN jsonb_typeof(d.metadata) = 'object'" in exact.args[0], \
+            "the exact rerun reads lean rows too"
+        assert exact.args[1] == ([0.1], "s", 80) and exact.kwargs == {"prepare": False}
         assert isinstance(hits[0][0], LeanDocument)
+
+
+KEY = pgvector_module.document_key_sql("metadata")
+
+
+class TestFilteredSearch:
+    """A search filtered to documents reads their chunks exactly, found through the document-key index."""
+
+    def test_it_reads_the_documents_chunks_exactly_by_their_key_and_never_counts(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = [(7, "t", {"doc_id": "b"}, 0.25), (9, "u", {"doc_id": "a"}, None)]
+        hits = store.search_with_scores("q", k=3, query_vector=[0.1], doc_ids={"b", "a", "a"})
+        assert cursor.execute.call_count == 1, "exact already: no count, no second read"
+        call = cursor.execute.call_args
+        assert call.args[0] == (
+            "WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance FROM documents "
+            f"WHERE source_id = %s AND md5({KEY}) = ANY(%s) AND metadata->>'doc_id' = ANY(%s)), "
+            "nearest AS (SELECT id, distance FROM scoped ORDER BY distance, id LIMIT %s) "
+            "SELECT n.id, x.t, x.m, n.distance FROM nearest n CROSS JOIN LATERAL (SELECT d.text AS t, d.metadata AS m "
+            "FROM documents d WHERE d.id = n.id OFFSET 0) x ORDER BY n.distance, n.id;"
+        )
+        assert call.args[1] == ([0.1], "s", sorted([_md5("a"), _md5("b")]), ["a", "b"], 3)
+        assert call.kwargs == {"prepare": False}
+        assert [(doc.doc_id, score) for doc, score in hits] == [("7", 0.75), ("9", None)]
+
+    def test_a_short_answer_is_final(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = [(7, "t", {"doc_id": "a"}, 0.5)]
+        assert len(store.search_with_scores("q", k=20, query_vector=[0.1], doc_ids=["a"])) == 1
+        assert cursor.execute.call_count == 1
+        assert not any("count(*)" in call.args[0] for call in cursor.execute.call_args_list)
+
+    @pytest.mark.parametrize("doc_id", ["", " ", "   ", "123", "-1.5", "true", "false", "null", "[1]", '{"a": 1}',
+                                        "[" * 100000, "9" * 5000, "-" + "9" * 5000, "1e999", "NaN", "Infinity"])
+    def test_an_id_its_chunks_are_not_keyed_by_is_found_among_the_sources_chunks(self, doc_id):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = []
+        store.search_with_scores("q", k=3, query_vector=[0.1], doc_ids=[doc_id, "a"])
+        sql, params = cursor.execute.call_args.args
+        assert (
+            f"WHERE source_id = %s AND md5({KEY}) = ANY(%s) AND metadata->>'doc_id' = ANY(%s) UNION ALL "
+            "SELECT id, embedding <=> %s::vector AS distance FROM documents "
+            "WHERE source_id = %s AND metadata->>'doc_id' = ANY(%s)), "
+        ) in sql
+        assert params == ([0.1], "s", [_md5("a")], ["a"], [0.1], "s", [doc_id], 3)
+
+    @pytest.mark.parametrize("doc_id", ["a", "\t", "\u3000", " x ", '"quoted"', "1a", "abc-123", "0x1F", "NaN1"])
+    def test_an_id_that_is_its_chunks_key_goes_through_the_index(self, doc_id):
+        assert pgvector_module.doc_id_is_its_key(doc_id)
+
+    def test_only_ids_its_chunks_are_not_keyed_by(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = []
+        store.search_with_scores("q", k=3, query_vector=[0.1], doc_ids=[42], lean=True)
+        sql, params = cursor.execute.call_args.args
+        assert "md5(" not in sql and "WHERE source_id = %s AND metadata->>'doc_id' = ANY(%s)), " in sql
+        assert "(SELECT '' AS t, CASE WHEN jsonb_typeof(d.metadata) = 'object' THEN d.metadata - " \
+               "'parent_text' ELSE d.metadata END AS m FROM documents d WHERE d.id = n.id OFFSET 0)" in sql
+        assert params == ([0.1], "s", ["42"], 3)
+
+    def test_the_threshold_drops_far_rows_and_keeps_rows_without_a_vector(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = [(1, "t", {}, 0.1), (2, "t", {}, 0.6), (3, "t", None, None)]
+        hits = store.search_with_scores("q", k=3, query_vector=[0.1], doc_ids=["a"], score_threshold=0.5)
+        assert [(doc.doc_id, score) for doc, score in hits] == [("1", 0.9), ("3", None)]
+
+    def test_the_fallback_counts_the_documents_by_their_key(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchone.return_value = (1,)
+        assert store._exact_search(cursor, [0.1], 5, [("x",)], doc_ids=["a", " "]) == [("x",)]
+        assert cursor.execute.call_args.args == (
+            f"SELECT count(*) FROM (SELECT 1 FROM documents WHERE source_id = %s AND md5({KEY}) = ANY(%s) "
+            "AND metadata->>'doc_id' = ANY(%s) UNION ALL SELECT 1 FROM documents WHERE source_id = %s "
+            "AND metadata->>'doc_id' = ANY(%s) LIMIT %s) available;",
+            ("s", [_md5("a")], ["a"], "s", [" "], 5),
+        )
 
 
 class TestAutocommitReads:
