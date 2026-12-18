@@ -362,7 +362,7 @@ function onLogout() {
 }
 ```
 
-The chat that the search bar opens with "Ask the AI" is a one-off: it isn't saved and doesn't show History.
+The chat that the search bar opens with "Ask the AI" is a one-off: it isn't saved in the browser and doesn't show History. The server keeps it like any widget conversation (see [the search bar's limits](/Extensions/search-widget#limits)).
 
 ---
 
@@ -495,7 +495,8 @@ The complete source code for the React-based widget is available in the `extensi
 - In the chat widget, a write action on the owner's connected accounts or saved credentials is refused unless the owner allows it under **Changes others can make as you**. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes).
 - The chat widget shows an answer's text, its sources and the names of the tools it used. It doesn't show files the agent creates ([artifacts](/Tools/artifacts-and-code-execution#artifacts)), [MCP Apps](/Tools/mcp-tools#mcp-apps) views, or the card of a workflow waiting at an [Ask a Person](/Agents/nodes#ask-a-person-node) step.
 - The chat widget shows only what arrives while an answer streams. A turn added to the conversation later, such as a background job's result or the rest of a workflow run after its Ask a Person step is answered, doesn't appear in the widget.
-- The chat widget keeps conversation history only in the visitor's browser, up to 30 conversations or about 1 MB per agent, oldest dropped first. Another browser or device doesn't see them. See [Conversation history](#conversation-history).
+- The chat widget's History is kept only in the visitor's browser, up to 30 conversations or about 1 MB per agent, oldest dropped first. Another browser or device doesn't see them. See [Conversation history](#conversation-history).
+- The server keeps every chat widget conversation, whatever `persistConversations` is set to: it is not listed in the agent owner's sidebar, but its questions and answers show in the agent's [Logs](/Using/analytics-and-logs), and DocsGPT sets no time limit on keeping them.
 - The chat widget's own text comes in eight languages (`en`, `es`, `fr`, `ja`, `zh`, `zh-TW`, `ru`, `de`); any other browser language gets English unless you pass `translations`. See [Languages](#languages).
 - Chat widget attachments are off until you set `allowedFileExtensions`. Each file is capped at `UPLOAD_MAX_FILE_BYTES` (100 MB by default) and a larger one is refused with the reason under its chip. The widget gives up on an upload after 2 minutes and on a file still processing after 5 minutes.
 - Chat widget voice input uses the browser's Web Speech API: it needs HTTPS or localhost and doesn't work in Firefox, where the microphone is hidden. See [Attachments and Voice Input](#attachments-and-voice-input).

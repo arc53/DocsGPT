@@ -87,7 +87,8 @@ assignee_id=1
 - The Chatwoot extension sends only a message's text: files attached to a Chatwoot message are not sent to the agent.
 - The Chatwoot extension posts only the answer's text back to Chatwoot, without its sources.
 - The Chatwoot extension waits up to 120 seconds for an answer. Past that, or when DocsGPT returns an error, it posts nothing and answers the webhook with `502`.
-- The Chatwoot extension can't approve tool calls, so a tool action that needs approval doesn't run in its answers.
+- The Chatwoot extension can't approve tool calls, so a tool action that needs approval doesn't run in its answers: the turn stops at the call and the extension posts only the text written before it, or nothing and `502` when there is none. A team agent's key refuses the call instead, and the agent answers without it.
+- The Chatwoot extension never posts the rest of an answer that waits in Activity: when a team agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait**, the turn ends waiting, and once someone answers, the rest is added to the conversation in DocsGPT, not posted to Chatwoot. See [Agent basics](/Agents/basics#core-components-of-an-agent).
 - The Chatwoot extension filters by one account id and one assignee id at most, and can't filter by inbox. See [Step 6](#step-6-optional-limit-which-conversations-get-answers).
 - The Chatwoot extension refuses webhook deliveries without a valid signature, or signed more than five minutes ago, with `401`; with `chatwoot_allow_unsigned` on, it accepts a delivery that carries no signature headers at all. See [Step 3](#step-3-add-a-webhook-in-chatwoot).
 - The Chatwoot extension sends no `Origin` header, so it can't use an agent key restricted to **Allowed origins**. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).
