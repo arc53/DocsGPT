@@ -542,9 +542,30 @@ OCR_ATTACHMENTS_ENABLED=true
 
 After changing these settings, restart the API and Celery worker.
 
-## Legacy Fallback Notes
+## Limits
 
-- If Docling is unavailable, DocsGPT falls back to the native OCR parsers (OCR on) or the legacy parsers (OCR off) for the formats anydoc does not cover, and anydoc's refusals of scanned PDFs become upload errors only when no OCR is available.
-- With OCR disabled, text-based PDFs can still parse, but scanned/image-heavy content may produce little text.
-- For image parsing without OCR, the legacy image parser only extracts text when `PARSE_IMAGE_REMOTE=true`.
+- OCR is off by default, for Knowledge (`OCR_ENABLED`) and for chat attachments (`OCR_ATTACHMENTS_ENABLED`).
+- The anydoc parser never runs OCR. Under it (the default engine) with OCR off, a scanned PDF added to Knowledge fails with an error that says to turn OCR on, and only the text pages of a mixed PDF are indexed. Under the `docling` engine with OCR off, a scanned PDF is read without OCR and yields little or no text. A source whose **Read scanned pages and images** switch is off leaves such files out instead; see [Scans and images](/Sources/Per-source-configuration#scans-and-images-ocr).
+- An image added to Knowledge adds no text while OCR is off, unless `PARSE_IMAGE_REMOTE` sends it to the hosted `https://llm.arc53.com/doc2md` service.
+- Neither tesseract nor Docling is in the base install or the default Docker image. With OCR on, the `native` backend and no `tesseract` binary, scanned pages fail with an install hint; the `docling` backend falls back to its own engine choice. `INSTALL_TESSERACT=true` installs only the English language pack.
+- On the `native` backend, a language listed in `OCR_LANGS` whose tesseract pack isn't installed fails every scanned page; the `docling` backend leaves that language out with a warning.
+- The `ocrmac`, `rapidocr` and `auto` engines run only on the `docling` backend; under `native` they become tesseract. `ocrmac` works only on macOS.
+- `OCR_ENGINE=deepseek` always runs on the `native` backend, whatever `OCR_BACKEND` says. A hosted preset (`novita`, `deepinfra`) sends every page that needs OCR to that provider.
+- On the `native` backend, a page rendered for OCR is capped at 40 million pixels and is rendered smaller when it would be larger. A TIFF or BMP chat attachment larger than 40 million pixels is refused.
+- HTML and XHTML files larger than `MARKUP_MAX_BYTES` (8 MB) are cut to their first 8 MB before they are parsed; under the `docling` engine the cap is `DOCLING_MARKUP_MAX_BYTES` (also 8 MB).
+- Once the payer's usage quota is used up, no further page is sent to a priced OCR endpoint: the file is indexed from the text it already holds. See [How OCR is priced](#how-ocr-is-priced).
+- Without Redis, the OCR rate limit (`OCR_MAX_IN_FLIGHT`) applies within each worker process. A file still rate limited after the cool-down is reported as not read; see [Rate limits](#rate-limits).
+- Upload and archive size caps are in [Document Upload Limits](/Deploying/DocsGPT-Settings#document-upload-limits).
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `OCR_ENABLED` | `false` | OCR when you add knowledge. |
+| `OCR_ATTACHMENTS_ENABLED` | `false` | OCR for chat attachments. |
+| `OCR_ENGINE` | `tesseract` | The recognition engine. |
+| `OCR_LANGS` | `eng` | Languages tesseract reads, such as `eng+chi_sim`. |
+| `OCR_RENDER_DPI` | `200` | Resolution of pages rendered for OCR on the `native` backend, clamped to 72–600. |
+| `OCR_DEEPSEEK_TIMEOUT` | `300` | Seconds one DeepSeek-OCR page request may take; a read timeout is not retried. |
+| `OCR_DEEPSEEK_MAX_RETRIES` | `3` | Retries per page after a retried status or a refused connection (0–10). |
+| `OCR_DEEPSEEK_CONCURRENCY` | `4` for `novita`, `deepinfra` and `vllm`, `1` for `ollama` and `custom` | Page requests in flight per file (1–32). |
+| `MARKUP_MAX_BYTES` | `8000000` | HTML and XHTML past this size are cut before parsing (the `anydoc` engine and web pages). `0` turns the cut off. |
 

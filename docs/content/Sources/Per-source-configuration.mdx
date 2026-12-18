@@ -496,6 +496,32 @@ Notes:
 - The `kind` field (classic / wiki / graphrag) cannot be changed through this endpoint — converting a source to a [Wiki](/Sources/Wiki-sources) or enabling [GraphRAG](/Sources/GraphRAG) uses dedicated endpoints.
 - Editing requires ownership of the source or a team `editor` grant; viewers receive `403`.
 
+## Limits
+
+- With `PER_SOURCE_RETRIEVAL_ENABLED=false`, every source is searched with the one retriever the agent or request names (`classic` by default) whatever its own config, and neither LLM screening nor relevance runs.
+- Chunking settings change only content ingested after the change: a source's existing chunks change when it is re-ingested. `max_tokens` is at most 4,096; a larger value is refused.
+- The `hybrid` retriever's keyword search runs only on pgvector. On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, `hybrid` ranks like `classic`, with vector search alone, and adds no [excerpt windows](#excerpt-windows). Its [file list](#file-list-for-list-questions) works on every store. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- The **Similarity threshold** (`score_threshold`) applies on pgvector, on Milvus, on Qdrant with its default `Cosine` distance, on a FAISS index of unit-length vectors, and with the `graphrag` retriever. Elasticsearch, MongoDB, other FAISS indexes and the `hybrid` retriever ignore it. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- The automatic name lookup runs on pgvector, Qdrant and FAISS, not on Milvus, Elasticsearch or MongoDB. It also skips a search with a document filter, a source indexed before documents had ids, and a source ranked by the `hybrid` keyword index. See [The automatic name lookup](#the-automatic-name-lookup).
+- The search tool's document filters (`doc_ids`, `name_contains`, `path_prefix`, `date_from`, `date_to`) run inside the search on pgvector, Qdrant and FAISS. On Milvus, Elasticsearch and MongoDB, and on a source indexed before documents had ids, they filter a search five times wider (at most 1,000 hits) afterwards, so fewer chunks may come back. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- `name_contains` takes at most 200 characters and 8 words. A source where more than 200 documents match the name is not searched.
+- The `hybrid` file list answers only list questions asked in English, needs a source with at least 20 documents, and lists at most 120 files within 1,500 tokens.
+- A source's `chunks` (top-k) is 1 to 500, and a value the source sets overrides the one a request sends.
+- A source uses LLM screening or relevance, never both; a config that sets both is refused with `400`.
+- Relevance runs only while the operator sets `DECISION_RELEVANCE_ENABLED` (off by default). One relevance call scores at most 100 chunks (`DECISION_RELEVANCE_MAX_PASSAGES`), and a call past its deadline (30 seconds on a CPU, `DECISION_RELEVANCE_CPU_TIMEOUT`; 2 on a GPU, `DECISION_RELEVANCE_TIMEOUT`) keeps the retriever's order. See [Relevance](#relevance).
+- The embeddable widget doesn't show the relevance labels of sources.
+- A source can mark at most 1,000 chunks safe from prompt-injection flags.
+- **Read scanned pages and images** applies to a source's own files. Chat attachments and the `read_document` tool follow the deployment's OCR settings.
+- Saving the [defaults for new sources](#defaults-for-new-sources) never changes an existing source.
+- A source's `kind` (classic, wiki or graphrag) can't be changed through the config `PATCH`; converting to a wiki and enabling GraphRAG have their own endpoints.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | `false` searches every source with the agent's or request's retriever (`classic` by default) and turns off LLM screening and relevance. |
+| `RETRIEVAL_NAME_LOOKUP_ENABLED` | `true` | `false` turns the automatic name lookup off for the instance. |
+| `DECISION_RELEVANCE_ENABLED` | `false` | Lets sources whose relevance is on use the decision model. |
+| `INTERNAL_SEARCH_TIMEOUT_SECONDS` | `60` | Seconds one search tool call may take before it returns a timeout result. `0` sets no limit. |
+
 ## Related
 
 - [GraphRAG](/Sources/GraphRAG) — knowledge-graph retrieval for a source.

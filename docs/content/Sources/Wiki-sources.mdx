@@ -148,6 +148,18 @@ GET /api/sources/<source_id>/wiki/settings   # {"allow_outside_edits": false, ..
 PUT /api/sources/<source_id>/wiki/settings   # owner only; body {"allow_outside_edits": true}
 ```
 
+## Limits
+
+- A wiki page is at most 1 MB (1,000,000 bytes); a larger save is refused.
+- A wiki never syncs: a sync schedule for it is refused, and so are **Sync now** and the sync endpoints.
+- A wiki doesn't take chunks added by hand: `POST /api/add_chunk` answers `409` with code `wiki`. Add the text to a page instead.
+- Each wiki page keeps its last 50 revisions. See [Page history](#page-history).
+- The Wiki tool goes to Classic, Agentic and Research agents. A workflow's AI Agent step doesn't get it, so a workflow can't edit a wiki.
+- An agent used through its API key, the widget or a webhook can read a wiki but not edit it, until the wiki's owner turns on **Let API and widget users edit this wiki**. Team editors can't change that switch, and a personal access token can only read it. See [Edits from the API, widget and public links](#edits-from-the-api-widget-and-public-links).
+- Converting a source that has files to a wiki makes a copy, and only the source's owner, or for a team's source a team member who can edit it, can make it; a blank source becomes a wiki in place. Conversion is refused with `409` while the source is still ingesting.
+- A converted file with more than 900 KB of text is split into several pages.
+- A wiki copy starts with GraphRAG off and without the original's shares.
+
 ## Related
 
 - [Per-Source Configuration](/Sources/Per-source-configuration) — exposure and retrieval settings a wiki uses.
