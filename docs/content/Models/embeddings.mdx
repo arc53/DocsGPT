@@ -145,7 +145,7 @@ A local embedding model costs a few hundred megabytes of resident memory per pro
 
 `EMBEDDINGS_THREADS` sets the intra-op threads of the local ONNX runner; unset, it uses every core. It scales sub-linearly, so several single-threaded workers do more than one many-threaded process on the same cores.
 
-Retrieval then depends on a worker consuming `EMBEDDINGS_QUEUE` (`embeddings` by default). A bare `celery worker` with no `-Q` consumes it along with everything else. **A worker started with an explicit `-Q` must list it** — the bundled Compose and Kubernetes manifests list it in `-Q docsgpt,parsing,embeddings,ingest,analytics` for exactly this reason. Omit it and every search blocks for `EMBEDDINGS_DELEGATE_TIMEOUT`, and the answer then says the attached sources could not be searched right now, and the API log names each source that could not be searched.
+Retrieval then depends on a worker consuming `EMBEDDINGS_QUEUE` (`embeddings` by default). A bare `celery worker` with no `-Q` consumes it along with everything else. **A worker started with an explicit `-Q` must list it** — the bundled Compose and Kubernetes manifests list it in `-Q docsgpt,parsing,embeddings,ingest,analytics` for exactly this reason. Omit it and a search waits up to `EMBEDDINGS_DELEGATE_TIMEOUT` before it fails (searches in the next 30 seconds fail at once), and the answer then says the attached sources could not be searched right now, and the API log names each source that could not be searched.
 
 Sharing one worker also shares its concurrency with ingest, so a query can queue behind a long parse. Run a dedicated worker to isolate query latency:
 
@@ -208,3 +208,26 @@ To plug in a different embedding library, look at these classes:
 
 - `EmbeddingsWrapper` in `docsgpt/vectorstore/embeddings_local.py` wraps the local runner in the `embed_query` / `embed_documents` interface the vector stores use.
 - `EmbeddingsSingleton` in `docsgpt/vectorstore/base.py` builds and caches one embeddings instance per model, and `get_embeddings` in the same file decides between the remote, OpenAI, delegated and local paths.
+
+## Limits
+
+- One embedding model, `EMBEDDINGS_NAME`, serves the whole install: every source is embedded and searched with it, and there is no per-source choice.
+- With `EMBEDDINGS_NAME` unset, the first boot pins the model in the database: `ibm-granite/granite-embedding-311m-multilingual-r2` for a new install, `huggingface_sentence-transformers/all-mpnet-base-v2` for an install that already has sources. Setting `EMBEDDINGS_NAME` overrides the pin.
+- A local model must be one FastEmbed ships or a Hugging Face repository with an ONNX export at `onnx/model.onnx`. A repository with PyTorch weights only doesn't load, and a model with a Dense projection layer is refused when DocsGPT loads it.
+- The only OpenAI model built in is `text-embedding-ada-002`; other OpenAI embedding models work only through `EMBEDDINGS_BASE_URL`. See [Using OpenAI Embeddings](#using-openai-embeddings).
+- Azure OpenAI is supported for embeddings only, and only for the built-in `text-embedding-ada-002` entry. See [Azure OpenAI Embeddings](#azure-openai-embeddings).
+- Changing `EMBEDDINGS_NAME` doesn't re-embed existing sources. A model of the same width raises no error and searches a different vector space, and a source's chunks can't be added or edited (`409` `embedding_model_mismatch`) until it is re-embedded or re-ingested. See [A matching dimension is not a matching model](#a-matching-dimension-is-not-a-matching-model).
+- The re-embed script, and the re-embedding a reingest does after a model change, work on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB, where a reingest of an uploaded source is refused and the source has to be deleted and added again. On pgvector and Qdrant every source shares one vector width; see [Vector Stores](/Deploying/Vector-Stores#limits).
+- Each search query is clipped to `EMBEDDINGS_MAX_QUERY_TOKENS` tokens (`512`) before it is embedded, whichever embedder runs; the rest of a longer query is not searched. See [Search query length](#search-query-length).
+- With `EMBEDDINGS_DELEGATE_TO_WORKER` on (the default), search depends on a worker consuming `EMBEDDINGS_QUEUE`: without one, a search fails after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT` (60 seconds), and the answer then says the sources could not be searched. See [Where the model runs](#where-the-model-runs).
+- In remote mode (`EMBEDDINGS_BASE_URL`), `EMBEDDINGS_KEY` is the only key sent, and worker delegation is off.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `EMBEDDINGS_NAME` | Pinned at first boot (see above) | The model every source is embedded and searched with. |
+| `EMBEDDINGS_DELEGATE_TO_WORKER` | `true` | Embed queries on the worker; ignored when `EMBEDDINGS_BASE_URL` is set. |
+| `EMBEDDINGS_DELEGATE_TIMEOUT` | `60` | Seconds the API waits for the worker to return a query embedding. |
+| `EMBEDDINGS_QUEUE` | `embeddings` | Celery queue the delegated embed runs on. |
+| `EMBEDDINGS_MAX_QUERY_TOKENS` | `512` | Tokens a search query is clipped to; `0` turns clipping off. |
+| `EMBEDDINGS_LOCAL_MAX_TOKENS` | unset (the model's own maximum) | Tokens past which a local model drops the rest of any input, documents included. |
+| `EMBEDDINGS_MAX_INPUT_TOKENS` | unset (the model's context window when DocsGPT knows the model) | Tokens past which each input to a remote server is cut. |
