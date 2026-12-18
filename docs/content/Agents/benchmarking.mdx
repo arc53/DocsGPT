@@ -61,7 +61,8 @@ The same case can be exercised through three wire protocols:
 <Callout type="info">
   The webhook target is asynchronous: the CLI posts `{"question": "..."}` to the agent's
   webhook URL and polls the task until it completes. Approval-gated tools are auto-denied
-  on webhook runs, and attachments are not supported. Mint the URL from your agent's
+  on webhook runs, unless the agent is a Classic or Agentic agent whose **When a tool needs approval
+  and nobody is in the chat** setting is **Ask in Activity and wait**, and attachments are not supported. Mint the URL from your agent's
   settings or `GET /api/agent_webhook?id=<agent_id>`.
 </Callout>
 
@@ -165,3 +166,11 @@ docsgpt-cli bench --junit report.xml     # JUnit XML for CI test reporting
     DOCSGPT_API_KEY: ${{ secrets.DOCSGPT_API_KEY }}
     DOCSGPT_NO_UPDATE_CHECK: "1"
 ```
+
+## Limits
+
+- Benchmarks run from `docsgpt-cli` on your own machine or CI runner. DocsGPT itself has no benchmark runner.
+- The `webhook` bench target can't send attachments: an agent's webhook takes only a JSON body or query parameters.
+- Only the `v1` bench target gets token usage back: `POST /stream` and an agent webhook's task result report no token counts.
+- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default) and its task ends with the status `timeout`.
+- A webhook run that stops to wait for someone's answer, at an [Ask a Person](/Agents/nodes#ask-a-person-node) step or at a tool approval asked in Activity, ends its task with the status `waiting`. The answer comes later and is not on the task the `webhook` bench target polls.

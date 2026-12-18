@@ -207,16 +207,25 @@ Schedule changes are also published on the [realtime events](/API/realtime-event
 
 ## Limits
 
+- Schedules fire only while a Celery beat scheduler runs. A recurring run due while it was down for longer than `SCHEDULE_MISFIRE_GRACE` is skipped as `missed`; a one-time task runs late instead.
+- The web app's schedule form offers **Once**, **Daily**, **Weekly**, **Monthly** and **Yearly**. Any other cadence, such as hourly or every weekday, needs a cron expression set through the [REST API](#rest-api).
+- A schedule can't switch between one-time and recurring after it is created.
+- One run of a schedule runs at a time. A recurring schedule's due run is skipped as `overlap` while the previous run is still running or an earlier run waits for someone's answer; a one-time task that comes due during a **Run now** of it waits for that run to finish.
+- A scheduled run has nobody to approve a tool call. An action that needs approval runs only when its tool is ticked under **Tools that need approval**, or when a Classic or Agentic agent set to **Ask in Activity and wait** gets it approved there, and tools that run in the browser are always refused. See [Tools in a scheduled run](#tools-in-a-scheduled-run).
+- The **Scheduling** tool sets one-time tasks only, and it is never available in a scheduled or webhook run.
+- The output of a recurring schedule, or of a one-time task created in the Schedules tab, stays in the run log and isn't added to a conversation. The run log keeps the first 24,000 characters of a run's output. See [Where the output goes](#where-the-output-goes).
+- A scheduled run of a Classic, Agentic or Research agent that isn't tied to a chat saves no files: files the Code Executor writes are not kept, and the Artifact tool can't create a document.
+- Only a schedule on a team agent can be taken over, and not with a personal access token. See [Take over](#take-over).
+
 Operators set these in `.env`. See the [settings reference](/Deploying/Settings-Reference) for the full list.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `SCHEDULE_MIN_INTERVAL` | `900` | Shortest gap between recurring runs, in seconds. A cron expression that fires more often is rejected. `0` removes the limit. |
 | `SCHEDULE_MAX_PER_USER` | `50` | Active and paused schedules one user can have. `0` removes the limit. |
-| `SCHEDULE_RUN_TIMEOUT` | `600` | Seconds one run may take before it stops with **Timeout**. |
+| `SCHEDULE_RUN_TIMEOUT` | `600` | Seconds one run may take before it stops with **Timeout** (at least 30). |
 | `SCHEDULE_MISFIRE_GRACE` | `60` | Seconds past its due time that a recurring run may still start, for example after the scheduler was down. Later ones are skipped as `missed`. |
 | `SCHEDULE_AUTOPAUSE_FAILURES` | `3` | Failures in a row that pause a recurring schedule. `0` turns auto-pause off. |
-| `SCHEDULE_NOTIFY_RECURRING_FAILURES` | `false` | Also notify the owner of a recurring schedule on its first failed run in a row, not only when it pauses itself. |
 | `SCHEDULE_ONCE_MAX_HORIZON` | `31536000` | How far ahead a one-time task can be set, in seconds (one year). |
 | `SCHEDULE_DISPATCHER_INTERVAL` | `30` | Seconds between checks for due schedules (at least 15). |
 | `SCHEDULE_RUN_OUTPUT_RETENTION_DAYS` | `90` | Run log entries older than this are deleted, except the latest 50 of each schedule. |

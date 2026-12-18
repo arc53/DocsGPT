@@ -263,3 +263,19 @@ Draft with DocsGPT is for the signed-in web app only. [Personal access tokens](/
 `POST /api/check_prompt` (`{"content": "…"}`) is a prompts route, not a drafter one: it returns `checks`, the model-free [things to check](#things-to-check), whether Draft with DocsGPT is on or off, and a [personal access token](/API/personal-access-tokens#scopes) with `prompts:read` may call it. It answers `429` past 120 checks a minute per user.
 
 See the [REST API reference](/API/reference) for the full schemas.
+
+## Limits
+
+- Draft with DocsGPT is on the agent form of Classic, Agentic and Research agents, for those who can edit the agent: its owner and its editors. Viewers don't see it, and the workflow builder doesn't have it.
+- Draft with DocsGPT is for the signed-in web app only: a personal access token can't call its routes. See [Over the API](#over-the-api).
+- Draft with DocsGPT never publishes or deletes anything. The only thing it saves by itself is a prompt it wrote, when you choose **Use this prompt**.
+- Draft with DocsGPT never changes an agent's models, allowed origins, API write permissions, JSON response schema or sharing. See [What it may change](#what-it-may-change).
+- Draft with DocsGPT sets the agent type to **Classic** or **Research**, never **Agentic**.
+- A Draft with DocsGPT conversation holds up to 24 messages, and a message you write is up to 8,000 characters; when the conversation is full, the panel offers **Start over**.
+- Draft with DocsGPT asks at most three questions in a round and at most two rounds in a step, then drafts with what it knows.
+- A draft adds at most 30 sources, 30 Knowledge folders and 30 tools at a time, and up to four Insights topics.
+- **Improve** works from Insights only when Insights is on for the instance and the agent, and the agent has at least 10 analyzed conversations in the last 30 days. It lists up to three gaps. See [Fix what Insights found](#fix-what-insights-found).
+- **Suggest from conversations** needs at least 10 conversations in the last 30 days, reads up to 300 recent questions and suggests up to eight topics. See [Insights topics](#insights-topics).
+- Draft with DocsGPT works on prompts of up to 100,000 characters; a longer one is refused with **The prompt is too long**.
+- Draft with DocsGPT runs on a task model; with none it can use, it is hidden for that user.
+- Draft with DocsGPT is rate-limited per user, by default to 10 requests a minute (`DRAFTER_RATE_LIMIT_PER_MINUTE`) and 4 turns running at once (`DRAFTER_MAX_RUNNING_TURNS`), and a turn ends after 300 seconds (`DRAFTER_TURN_TIMEOUT_SECONDS`). Without Redis the rate limits are off. See [For operators](#for-operators).

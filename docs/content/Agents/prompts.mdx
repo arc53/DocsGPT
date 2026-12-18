@@ -745,3 +745,18 @@ The new template-based prompt system provides powerful flexibility while maintai
 - ✅ Easy to debug
 
 Start with simple templates and gradually add complexity as needed.
+
+## Limits
+
+- A prompt is rendered as a template only when it contains both `{{` and `}}`. A prompt with only `{% %}` tags is plain text: DocsGPT wraps it and sends the tags as written.
+- A template prompt gets nothing added: no boundaries, no date and no citation rules unless it includes `{{ source.citation_rules }}`. See [Template syntax](#template-syntax--used-exactly-as-written).
+- Chat and agent prompt templates read six namespaces: `system`, `source`, `passthrough`, `tools`, `artifacts` and `attachments` (a workflow's AI Agent step adds the run's state). A name outside them, or a misspelled one such as `{{ company }}`, renders empty instead of failing.
+- `{{ system.date }}`, `{{ system.time }}` and `{{ system.timestamp }}` are in UTC, not in the user's time zone.
+- The `passthrough` namespace keeps strings, numbers, booleans and `null`: a list or an object sent in `passthrough` doesn't reach the prompt. What is stored with the turn is capped too; see [Security Considerations](#security-considerations).
+- The `attachments` namespace gives a file's name (cut to 255 characters), MIME type and size, never its contents.
+- Named artifact references (`{{ artifacts.<name> }}`) exist only in workflow runs, and `artifacts.artifact(id)` finds only artifacts of the current conversation or workflow run.
+- Tool pre-fetching runs only the tool actions a template references, and on another user's tools only those that would run without asking anyone. See [Tool Pre-Fetching](#tool-pre-fetching).
+- Tool pre-fetching runs for chat and API turns only: in a scheduled run, a webhook run or a workflow step, `{{ tools.<tool>.<action> }}` renders empty.
+- A `system_prompt_override` sent through the API is used only when the agent allows it, and then as written: it isn't rendered as a template, so its variables stay as text.
+- A prompt template render stops once it writes more than 4,000,000 characters or takes more than 1,000,000 steps, plus 4 characters and a quarter of a step for each character of the documents and other values it was given. A chat turn then ends with an error; a scheduled run, a webhook run or a workflow step sends the prompt as written.
+- A workflow's AI Agent step sends a plain-text prompt as written, without wrapping it. See [The step's prompt](/Agents/nodes#the-steps-prompt).
