@@ -254,6 +254,12 @@ class TestReconcile:
         assert report["skipped"] == ["the table has an index over every source"]
         assert not any("CREATE INDEX" in sql for sql in executed)
 
+    def test_an_invalid_index_over_every_source_stops_nothing(self, run):
+        """A failed build over the whole table covers no source: the sources still get their own."""
+        report, executed = run(_rules(indexes=[("all", "hnsw", None, False)], counts=[("big", 40)]))
+        assert report["built"] == [source_index.source_index_name("big")] and report["skipped"] == []
+        assert not any(sql.startswith("DROP") for sql in executed)
+
     def test_an_existing_index_counts_whatever_its_name(self, run):
         indexes = [("hand_made", "hnsw", "(source_id = 'big'::text)", True)]
         report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
@@ -343,6 +349,9 @@ class TestReconcile:
         assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
         assert not any(sql.startswith("DROP") or "pg_index" in sql or "CREATE INDEX" in sql for sql in executed)
         assert "[holder] SELECT pg_try_advisory_xact_lock(hashtext('docsgpt:source_index:documents'));" in executed
+        # The idle-transaction timeouts are off for its transaction alone (set_config's is_local).
+        assert "[holder] SELECT set_config(name, '0', true) FROM pg_settings WHERE name IN " \
+               "('idle_in_transaction_session_timeout', 'transaction_timeout');" in executed
         run.holder.close.assert_called()
 
     def test_the_database_lock_is_held_from_the_catalog_read_through_the_build(self, run):
@@ -385,6 +394,16 @@ class TestReconcile:
                    ("hand_made", "hnsw", "(source_id = 'big'::text)", True)]
         report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
         assert report["built"] == [] and not any("CREATE INDEX" in sql for sql in executed)
+        # Its own failed leftover is still dropped: the hand-made index covering the source doesn't hide it.
+        assert report["dropped"] == [own]
+
+    def test_its_own_index_is_dropped_when_its_source_is_gone_even_beside_one_made_by_hand(self, run):
+        own = source_index.source_index_name("gone")
+        indexes = [(own, "hnsw", "(source_id = 'gone'::text)", True),
+                   ("a_hand_made", "hnsw", "(source_id = 'gone'::text)", True)]
+        report, executed = run(_rules(indexes=indexes, counts=[]))
+        assert report["dropped"] == [own]
+        assert not any("a_hand_made" in sql for sql in executed if sql.startswith("DROP"))
 
     def test_a_name_taken_by_another_relation_is_a_failed_build(self, run, caplog):
         """``IF NOT EXISTS`` then makes nothing: reported failed (and backed off), not built."""

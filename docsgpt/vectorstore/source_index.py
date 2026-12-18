@@ -15,7 +15,7 @@ builds the missing ones, the biggest source first and one a call, with
 ``CREATE INDEX CONCURRENTLY``, and drops the ones it made for sources deleted
 or shrunk below half the threshold. An index is recognised by its predicate,
 whatever its name, so one made by hand counts as there (and is never
-dropped). Nothing is done while the table has an index over every source, and
+dropped). Nothing is done while the table has a valid index over every source, and
 nothing is built while the database's HNSW search settings would make the index
 return fewer rows than a search asks for, or return them out of order.
 """
@@ -184,9 +184,14 @@ def _database_lock(dsn: str, table_name: str) -> Any:
     transaction pooler, which keeps a transaction on one server connection).
     Sent without parameters (the simple query protocol): so the transaction,
     idle while it holds the lock, keeps no snapshot (``backend_xmin``), which
-    the concurrent build would otherwise wait for to the end. A server's
-    ``idle_in_transaction_session_timeout`` may end it during a long build;
-    the drop of an invalid index is checked again right before it then.
+    the concurrent build would otherwise wait for to the end. The server's
+    ``idle_in_transaction_session_timeout`` (and ``transaction_timeout``,
+    PostgreSQL 17) is turned off for this transaction alone, so a long build
+    doesn't lose the lock; a pooler's own idle-transaction timeout can still
+    end it, and the drop of an invalid index is checked again right before it.
+    It takes a second server connection for the sweep's own statements: a
+    pooler that gives the vectors database only one makes the sweep wait
+    until the pooler gives up, and the sweep's phase then reports the error.
 
     Args:
         dsn: The vectors database.
@@ -200,6 +205,12 @@ def _database_lock(dsn: str, table_name: str) -> Any:
 
     holder = psycopg.connect(dsn)
     try:
+        # ``set_config(..., true)``: for this transaction only (nothing left on a pooled server connection), and
+        # only the settings this server has.
+        holder.execute(
+            "SELECT set_config(name, '0', true) FROM pg_settings "
+            "WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout');"
+        )
         row = holder.execute(
             sql.SQL("SELECT pg_try_advisory_xact_lock(hashtext({}));").format(sql.Literal(_DB_LOCK_KEY + table_name))
         ).fetchone()
@@ -324,8 +335,10 @@ def reconcile_source_indexes(
     search exact in order (:func:`search_settings_problem`). The whole of it,
     from reading the indexes to the build, runs under one lock per table in
     the database (:func:`_database_lock`, so without Redis too) and one in
-    Redis, so two sweeps never act on each other's half-made index. Only a
-    valid index counts as its source's; a build is reported only once the
+    Redis, so two sweeps never act on each other's half-made index. An
+    invalid index counts as its source's only while it is this sweep's own
+    (a build under way, or dropped); one made by hand, or an invalid index
+    over every source, covers nothing. A build is reported only once the
     catalog holds this source's valid index under its name, and the vectors
     are counted again before a drop or a build.
 
@@ -375,16 +388,22 @@ def reconcile_source_indexes(
             try:
                 with source_vector_index_lock(table_name):
                     indexes = _vector_indexes(cursor, table_name, vector_column)
-                    if any(predicate is None for _, _, predicate, _ in indexes):
+                    # Only a valid one: an invalid index over every source (a failed build) covers nothing.
+                    if any(predicate is None and valid for _, _, predicate, valid in indexes):
                         report["skipped"].append("the table has an index over every source")
                         return report
                     actual: Dict[str, Tuple[str, str, bool]] = {}
+                    # Every index this sweep made, whichever index covers its source: each is checked for a drop.
+                    owned: List[Tuple[str, str, bool]] = []
                     # A valid index first: it is the source's, whichever else there is.
                     for name, method, predicate, valid in sorted(indexes, key=lambda index: (not index[3], index[0])):
                         source_id = predicate_source(predicate)
                         if source_id is None:
                             continue
-                        if not valid and name != source_index_name(source_id, table_name):
+                        mine = name == source_index_name(source_id, table_name)
+                        if mine:
+                            owned.append((source_id, name, valid))
+                        if not valid and not mine:
                             # Another's failed build: no search can use it, and it is not this sweep's to drop.
                             continue
                         actual.setdefault(source_id, (name, method, valid))
@@ -400,10 +419,8 @@ def reconcile_source_indexes(
                         counts = dict(chunk_counts)
 
                     building = None
-                    for source_id, (name, method, valid) in sorted(actual.items()):
-                        # One this sweep did not make (by hand, another name) is never dropped here.
-                        if name != source_index_name(source_id, table_name):
-                            continue
+                    # One this sweep did not make (by hand, another name) is never dropped here.
+                    for source_id, name, valid in sorted(owned):
                         if counts.get(source_id, 0) >= min_rows * DROP_RATIO and valid:
                             continue
                         if valid:
@@ -418,7 +435,8 @@ def reconcile_source_indexes(
                                 continue
                         cursor.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {};").format(sql.Identifier(name)))
                         report["dropped"].append(name)
-                        actual.pop(source_id)
+                        if actual.get(source_id, ("",))[0] == name:
+                            actual.pop(source_id)
                         logger.info("%s dropped (source %s has %d rows)", name, source_id, counts.get(source_id, 0))
 
                     missing = sorted(

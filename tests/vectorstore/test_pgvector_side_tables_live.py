@@ -955,11 +955,15 @@ class TestSourceIndexes:
         from docsgpt.vectorstore import source_index as source_index_module
 
         big = _filled(store, 1, 12)
+        _run(postgresql, "DO $$BEGIN EXECUTE format('ALTER DATABASE %%I SET idle_in_transaction_session_timeout = "
+                         "%%L', current_database(), '1s'); END$$")
         holder = source_index_module._database_lock(live_dsn, "documents")
         try:
             assert holder is not None
             assert _rows(postgresql, "SELECT backend_xmin IS NULL, state FROM pg_stat_activity WHERE pid = %s",
                          (holder.info.backend_pid,)) == [(True, "idle in transaction")]
+            # The database's idle-transaction timeout is off for its transaction: a long build keeps the lock.
+            assert holder.execute("SHOW idle_in_transaction_session_timeout").fetchone() == ("0",)
             report = reconcile_source_indexes(min_rows=10, connection_string=live_dsn)
             assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
             # A build while it is held (as the holder's own sweep runs it) does not wait for it.
