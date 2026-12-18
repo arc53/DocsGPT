@@ -166,7 +166,7 @@ class TestPlan:
     def test_the_analytics_worker_restarts_on_save_like_the_worker(self, tmp_path, analytics_on):
         analytics = dev.plan(_args(), tmp_path, watching=True, platform="win32")[2]
         assert "watchfiles" in analytics.command
-        assert "docsgpt worker --analytics" in " ".join(analytics.command)
+        assert analytics.command[analytics.command.index("--args") + 1] == "worker --analytics -l INFO"
 
     @pytest.mark.parametrize("platform", ["darwin", "win32"])
     def test_with_analytics_off_no_analytics_worker_idles(self, tmp_path, analytics_off, platform):
@@ -334,9 +334,32 @@ class TestRun:
 
 class TestReloadingCommand:
     def test_an_interpreter_path_with_spaces_survives(self):
-        command = dev._reloading_command(["/opt/my venv/bin/python", "-m", "docsgpt", "worker"], Path("/srv/pkg"))
+        launcher = ["/opt/my venv/bin/python", "-m", "docsgpt"]
+        command = dev._reloading_command(launcher, ["worker"], Path("/srv/pkg"), "linux")
         assert "'/opt/my venv/bin/python' -m docsgpt worker" in command
-        assert command[-1] == "/srv/pkg"
+        assert command[-1] == str(Path("/srv/pkg"))
+
+    @pytest.mark.skipif(not dev.watchfiles_available(), reason="runs the command through the watchfiles CLI")
+    def test_on_windows_the_worker_args_reach_the_cli_through_watchfiles(self, tmp_path, monkeypatch):
+        from watchfiles import cli as watchfiles_cli
+        from watchfiles.run import run_function
+
+        (tmp_path / "docsgpt").mkdir()
+        python = r"D:\My Projects\DocsGPT\.venv\Scripts\python.exe"
+        launcher = [python, "-m", "docsgpt"]
+        worker = dev.plan(_args(), tmp_path, watching=True, platform="win32", launcher=launcher)[1]
+        delivered = []
+
+        def run_process(*paths, target, target_type, **kwargs):
+            assert target_type == "function"
+            run_function(target, None, (), {})
+
+        monkeypatch.setattr("docsgpt.cli.main", lambda argv=None: delivered.append(sys.argv[1:]))
+        monkeypatch.setattr(watchfiles_cli, "run_process", run_process)
+        monkeypatch.setattr(sys, "argv", list(sys.argv))
+        watchfiles_cli.cli(*worker.command[3:])
+
+        assert delivered == [["worker", "-l", "INFO"]]
 
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP, process groups and kill(2) are POSIX")

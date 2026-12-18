@@ -189,9 +189,25 @@ def api_address(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-def _reloading_command(command: list[str], watched: Path) -> list[str]:
-    """``command`` under watchfiles, restarted when a Python file under ``watched`` changes."""
-    return [sys.executable, "-m", "watchfiles", "--filter", "python", shlex.join(command), str(watched)]
+def _reloading_command(launcher: list[str], cli_args: list[str], watched: Path, platform: Optional[str]) -> list[str]:
+    """The CLI under watchfiles, restarted when a Python file under ``watched`` changes.
+
+    Args:
+        launcher: Command prefix that starts the DocsGPT CLI.
+        cli_args: Arguments for the CLI.
+        watched: Directory to watch.
+        platform: A ``sys.platform`` value; this machine's when None.
+
+    Returns:
+        The watchfiles command. On Windows it calls ``docsgpt.cli.main`` instead of running ``launcher``:
+        watchfiles splits a command line there without removing quotes and reads backslashes literally,
+        so a ``shlex``-quoted interpreter path cannot be started.
+    """
+    watch = [sys.executable, "-m", "watchfiles", "--filter", "python"]
+    if (platform or sys.platform) == "win32":
+        function = ["--target-type", "function", "--args", shlex.join(cli_args), "docsgpt.cli.main"]
+        return [*watch, *function, str(watched)]
+    return [*watch, shlex.join([*launcher, *cli_args]), str(watched)]
 
 
 def plan(
@@ -257,14 +273,16 @@ def plan(
     children.append(Child(name="api", command=api, cwd=checkout, env=dict(environment)))
 
     if getattr(args, "worker", True):
-        worker = [*launcher, "worker", "-l", getattr(args, "loglevel", "INFO")]
+        worker_args = ["worker", "-l", getattr(args, "loglevel", "INFO")]
+        worker = [*launcher, *worker_args]
         if getattr(args, "reload", True) and watching:
-            worker = _reloading_command(worker, package)
+            worker = _reloading_command(launcher, worker_args, package, platform)
         children.append(Child(name="worker", command=worker, cwd=checkout, env=dict(environment)))
         if needs_analytics_worker(platform) and analytics_enabled(Path(environment["DOCSGPT_HOME"])):
-            analytics = [*launcher, "worker", "--analytics", "-l", getattr(args, "loglevel", "INFO")]
+            analytics_args = ["worker", "--analytics", "-l", getattr(args, "loglevel", "INFO")]
+            analytics = [*launcher, *analytics_args]
             if getattr(args, "reload", True) and watching:
-                analytics = _reloading_command(analytics, package)
+                analytics = _reloading_command(launcher, analytics_args, package, platform)
             children.append(Child(name="analytics", command=analytics, cwd=checkout, env=dict(environment)))
 
     if getattr(args, "ui", False):
