@@ -748,6 +748,32 @@ class TestPrepareStructuredOutputFormat:
         assert len(result["anyOf"]) == 2
         assert result["anyOf"][0]["type"] == "STRING"
 
+    def test_nullable_type_list(self, llm):
+        """An optional field spelled as OpenAI strict mode does keeps the schema."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "due": {"type": ["string", "null"], "format": "date"},
+                "tags": {"type": ["array", "null"], "items": {"type": "string"}},
+            },
+            "required": ["answer", "due", "tags"],
+        }
+        result = llm.prepare_structured_output_format(schema)
+        assert result is not None
+        assert result["properties"]["answer"] == {"type": "STRING"}
+        assert result["properties"]["due"] == {"type": "STRING", "nullable": True, "format": "date-time"}
+        assert result["properties"]["tags"] == {"type": "ARRAY", "nullable": True, "items": {"type": "STRING"}}
+
+    def test_type_list_of_several_types(self, llm):
+        schema = {"type": ["string", "integer", "null"], "description": "An id"}
+        result = llm.prepare_structured_output_format(schema)
+        assert result == {
+            "nullable": True,
+            "anyOf": [{"type": "STRING"}, {"type": "INTEGER"}],
+            "description": "An id",
+        }
+
 
 # ---------------------------------------------------------------------------
 # get_supported_attachment_types
