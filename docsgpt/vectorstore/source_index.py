@@ -182,7 +182,8 @@ def _database_lock(dsn: str, table_name: str) -> Any:
     the caller closes it: it serialises the sweeps' catalog reads, drops and
     builds in the database whether Redis is there or not (and through a
     transaction pooler, which keeps a transaction on one server connection).
-    Sent without parameters (the simple query protocol): so the transaction,
+    In ``READ COMMITTED`` (whatever the default) and sent without parameters
+    (the simple query protocol): so the transaction,
     idle while it holds the lock, keeps no snapshot (``backend_xmin``), which
     the concurrent build would otherwise wait for to the end. The server's
     ``idle_in_transaction_session_timeout`` (and ``transaction_timeout``,
@@ -204,6 +205,9 @@ def _database_lock(dsn: str, table_name: str) -> Any:
     from psycopg import sql
 
     holder = psycopg.connect(dsn)
+    # READ COMMITTED whatever the database's or role's default: under REPEATABLE READ the transaction would keep
+    # its first statement's snapshot, which the concurrent build would wait for while this holds the lock.
+    holder.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
     try:
         # ``set_config(..., true)``: for this transaction only (nothing left on a pooled server connection), and
         # only the settings this server has.
@@ -293,7 +297,10 @@ def _mark_build_failed(table_name: str, source_id: str, min_rows: int) -> int:
     try:
         value = client.get(key)
         try:
-            count, _, tried_with = (value.decode() if isinstance(value, bytes) else str(value or "0||")).split("|", 2)
+            count, until, tried_with = (value.decode() if isinstance(value, bytes) else str(value or "0||")).split(
+                "|", 2,
+            )
+            float(until)  # a deadline that does not parse (which _backed_off ignores) makes the record unreadable
             before = max(0, int(count)) if tried_with == current else 0
         except (AttributeError, ValueError):
             before = 0  # a record that does not parse: replaced, counted from this failure

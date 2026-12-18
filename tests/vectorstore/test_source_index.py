@@ -88,9 +88,11 @@ def run(monkeypatch):
         """``now``: each source's vector count at the recount (the sweep's otherwise); ``db_lock``: whether the
         database lock is granted; ``collide``: another relation has the built index's name (nothing is made)."""
         psycopg, conn, cursor = _connect(rules)
+        from psycopg import IsolationLevel
         from psycopg import sql as real_sql
 
         psycopg.sql = real_sql
+        psycopg.IsolationLevel = IsolationLevel
         # The catalog as the statements change it: a drop takes an index away, a build adds one.
         catalog = list(next((answer for needle, answer in rules if needle == "FROM pg_index i JOIN pg_class c"), []))
         counted = {**dict(next((a for needle, a in rules if needle == "GROUP BY source_id"), [])),
@@ -138,6 +140,7 @@ def run(monkeypatch):
             return MagicMock(fetchone=MagicMock(return_value=(db_lock,)))
 
         holder.execute.side_effect = hold
+        holder.isolation_level = None
         _run.holder = holder
 
         def connect(*args, **kwargs):
@@ -359,6 +362,10 @@ class TestReconcile:
         indexes = [(name, "hnsw", "(source_id = 'big'::text)", False)]
         report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
         assert report["dropped"] == [name] and report["built"] == [name]
+        # READ COMMITTED whatever the default: no snapshot kept for the build to wait for.
+        from psycopg import IsolationLevel
+
+        assert run.holder.isolation_level == IsolationLevel.READ_COMMITTED
         lock = executed.index("[holder] SELECT pg_try_advisory_xact_lock(hashtext('docsgpt:source_index:documents'));")
         assert lock < min(i for i, sql in enumerate(executed) if "pg_index" in sql)
         run.holder.close.assert_called_once()
@@ -781,7 +788,11 @@ class TestFailedBuildBackoff:
         report, _ = run(_rules(counts=[("big", 40)]))
         assert report["built"] == [name]
 
-    @pytest.mark.parametrize("value", [b"junk", b"x|y|z", b"2|soon"])
+    @pytest.mark.parametrize("value", [
+        b"junk", b"x|y|z", b"2|soon",
+        # Its count and settings readable, its deadline not (so it never held the source back): counted afresh.
+        b"2|soon|" + source_index._build_settings(10).encode(),
+    ])
     def test_a_record_that_does_not_parse_is_replaced_at_the_next_failure(self, run, redis, monkeypatch, value):
         """Not left as it is (which would let every tick try again): counted from this failure."""
         clock = [1_000_000.0]

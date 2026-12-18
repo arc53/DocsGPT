@@ -957,6 +957,9 @@ class TestSourceIndexes:
         big = _filled(store, 1, 12)
         _run(postgresql, "DO $$BEGIN EXECUTE format('ALTER DATABASE %%I SET idle_in_transaction_session_timeout = "
                          "%%L', current_database(), '1s'); END$$")
+        # And a default isolation that keeps a transaction's snapshot: the holder still keeps none.
+        _run(postgresql, "DO $$BEGIN EXECUTE format('ALTER DATABASE %%I SET default_transaction_isolation = "
+                         "%%L', current_database(), 'repeatable read'); END$$")
         holder = source_index_module._database_lock(live_dsn, "documents")
         try:
             assert holder is not None
