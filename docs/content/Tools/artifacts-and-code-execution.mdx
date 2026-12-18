@@ -262,9 +262,10 @@ A snapshot can't change once it's built, so a new version of the contents comes 
 - A Code Executor session closes after `SANDBOX_MAX_TTL` (1200 seconds) idle, and the next run starts with no
   files or variables from earlier runs. On Daytona each run is a new Python interpreter, so only files and
   installed packages carry over between runs.
-- A Code Executor run is stopped after `SANDBOX_EXEC_TIMEOUT` (60 seconds), or after `BACKGROUND_JOB_MAX_SECONDS`
-  (1000 seconds) for a run started with `background=true`, unless the model passes its own `timeout`. A `timeout`
-  is capped at `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds); a larger one is cut to the cap.
+- A Code Executor run is stopped after `SANDBOX_EXEC_TIMEOUT` (60 seconds), or for a run started with
+  `background=true` after `BACKGROUND_JOB_MAX_SECONDS` (1000 seconds) or `SANDBOX_EXEC_MAX_TIMEOUT`, whichever is
+  smaller, unless the model passes its own `timeout`. A `timeout` is capped at `SANDBOX_EXEC_MAX_TIMEOUT`
+  (1000 seconds); a larger one is cut to the cap.
 - The model gets a summary of each Code Executor run, never file bytes: the last 4,000 characters of output,
   references to the saved files and at most four displayed charts.
 - The Code Executor saves only files written inside the workspace, none under `scratch/` or `tmp/` unless the
