@@ -176,6 +176,6 @@ The rest, including the output and file size caps and the Daytona settings, are 
 - On Docker Compose, neither sandbox overlay stops the runner from reaching the DocsGPT API and worker, which share its `sandbox-net` network.
 - The standalone install (`docsgpt up` and the one-line installer) has no sandbox option, and the Kubernetes manifests leave the runner out of `kustomization.yaml`, so `kubectl apply -k` doesn't start it.
 - Each API or worker process keeps at most `SANDBOX_MAX_SESSIONS` (32) live sandbox sessions. At the cap the least recently used idle session is closed, and when every session is busy, a new one is refused.
-- On Daytona each API or worker process keeps at most `DAYTONA_MAX_SANDBOXES` (50) live sandboxes, and creating another is refused.
+- On Daytona each API or worker process keeps at most `DAYTONA_MAX_SANDBOXES` (50) live sandboxes, and creating another is refused. The count is checked before a sandbox is created, so new sessions opened at the same moment can pass it together.
 - A sandbox run that uses more memory than the runner allows (`SANDBOX_MEMORY`, `4g` by default on Compose) has its kernel killed, and the next run starts a new session.
 - The run timeouts, the idle session lifetime and the file size caps users meet are listed in [Artifacts and code execution](/Tools/artifacts-and-code-execution#limits).

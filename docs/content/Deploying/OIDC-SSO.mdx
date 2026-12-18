@@ -223,13 +223,13 @@ Separately from *who may sign in*, you can map an IdP group to the global **admi
 OIDC_ADMIN_GROUPS=platform-admins
 ```
 
-Members of the listed groups are granted admin; the mapping is re-evaluated at every login **and** every [silent renewal](#silent-session-renewal), so removing a user from the admin group revokes their admin at the next renewal (exactly like the sign-in allowlist). It is independent of `OIDC_ALLOWED_GROUPS`, and leaving it unset never mass-revokes admin. On a fresh deployment, bootstrap the first admin with this mapping or with the `docsgpt grant-admin` command (see [Bootstrapping the first admin](/Deploying/Access-Control#bootstrapping-the-first-admin)). For the full roles, teams, and admin-dashboard model see [Access Control, Roles & Teams](/Deploying/Access-Control).
+Members of the listed groups are granted admin; the mapping is re-evaluated at every login **and** every [silent renewal](#silent-session-renewal) that brings a fresh ID token, so removing a user from the admin group revokes their admin at the next such renewal (exactly like the sign-in allowlist). It is independent of `OIDC_ALLOWED_GROUPS`, and leaving it unset never mass-revokes admin. On a fresh deployment, bootstrap the first admin with this mapping or with the `docsgpt grant-admin` command (see [Bootstrapping the first admin](/Deploying/Access-Control#bootstrapping-the-first-admin)). For the full roles, teams, and admin-dashboard model see [Access Control, Roles & Teams](/Deploying/Access-Control).
 
 ## Silent session renewal
 
 The DocsGPT session JWT lives for `OIDC_SESSION_LIFETIME_SECONDS` (default 8 hours). Sessions renew without user-visible interruptions, in one of two ways:
 
-- **With a refresh token.** When the IdP issues one, the backend stores it server-side (in Redis — never in the browser) and the frontend calls `POST /api/auth/oidc/refresh` about 15 minutes before the session expires. The backend redeems the refresh token at the IdP, re-validates the fresh ID token (including the [group allowlist](#restricting-sign-in-by-group)), mints a new session JWT, and rotates the stored refresh token. The user notices nothing.
+- **With a refresh token.** When the IdP issues one, the backend stores it server-side (in Redis — never in the browser) and the frontend calls `POST /api/auth/oidc/refresh` about 15 minutes before the session expires. The backend redeems the refresh token at the IdP, re-validates the fresh ID token (including the [group allowlist](#restricting-sign-in-by-group) and the [admin mapping](#granting-admin-via-groups)) when the IdP returns one, mints a new session JWT, and rotates the stored refresh token. The user notices nothing. A refresh response without an ID token still renews the session, with no group check.
 - **Without a refresh token.** The frontend lets the session run to expiry and then redirects through the IdP again. While the IdP session is still alive, this round-trip is also silent; the user only sees a sign-in page once the IdP session is gone too.
 
 Getting a refresh token:
@@ -345,7 +345,8 @@ Other issues:
 - OIDC sign-in accepts only ID tokens signed with an asymmetric algorithm (the RS, ES and PS families). An IdP that signs ID tokens with a shared secret, such as HS256, is refused.
 - OIDC groups do two things only: `OIDC_ALLOWED_GROUPS` decides who may sign in, and `OIDC_ADMIN_GROUPS` grants the global `admin` role. Groups don't map to teams or team roles, and group names must match exactly, case included.
 - DocsGPT reads groups from the ID token or the userinfo endpoint only. It never queries Microsoft Graph, so an Entra user in more than 200 groups arrives with no groups (see [Restrict access with app roles or groups](#entra-id-access)).
-- A group change, or a user disabled at the IdP, takes effect at the user's next sign-in or [silent renewal](#silent-session-renewal), up to `OIDC_SESSION_LIFETIME_SECONDS` (8 hours) later, unless the IdP sends a back-channel logout or the user is deactivated over SCIM.
+- A user disabled at the IdP keeps their DocsGPT session until its next [silent renewal](#silent-session-renewal), up to `OIDC_SESSION_LIFETIME_SECONDS` (8 hours) later, where the IdP refuses their refresh token. A back-channel logout from the IdP, or deactivating the user over SCIM, ends the session at once instead.
+- An OIDC group change takes effect at the user's next sign-in, or at a silent renewal only when the IdP's refresh response carries a new ID token. A renewal without one keeps the session going without rechecking `OIDC_ALLOWED_GROUPS` or `OIDC_ADMIN_GROUPS`, so `OIDC_SESSION_LIFETIME_SECONDS` doesn't bound how long a user removed from a group keeps what the group gave them.
 - DocsGPT supports OIDC back-channel logout but not front-channel logout, so with an IdP that offers only front-channel logout, such as Entra ID, signing out at the IdP doesn't end a DocsGPT session.
 - Changing `OIDC_USER_ID_CLAIM` after users have signed in gives every existing user a new, empty account.
 - SSO sign-in and session renewal need Redis: without it the login endpoints answer `503`.

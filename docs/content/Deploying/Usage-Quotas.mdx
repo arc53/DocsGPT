@@ -123,7 +123,7 @@ models:
 The built-in catalogs ship list prices for hosted models. Override or add rates by dropping a YAML with the same model `id` into `MODELS_CONFIG_DIR`. The cost of each call is stored with its usage row when the call is made, so later price changes do not rewrite history.
 
 <Callout type="warning">
-A model with no declared price is recorded at $0, so a cost budget cannot see it. The Quotas tab lists such models once they have been used. Either limit them with a token budget, declare their rates, or set [`QUOTA_UNPRICED_RATE_PER_MILLION`](/Deploying/Settings-Reference#quotas) to charge a fallback rate. Custom models, added by a user or a team with their own API key, are always $0, but their tokens still count.
+A model with no declared price is recorded at $0, so a cost budget cannot see it. The Quotas tab lists such models once they have been used. Either limit them with a token budget, declare their rates, or set [`QUOTA_UNPRICED_RATE_PER_MILLION`](/Deploying/Settings-Reference#quotas) to charge a fallback rate (DeepSeek-OCR on a local Ollama or vLLM with no rate stays free even then). Custom models, added by a user or a team with their own API key, are always $0, but their tokens still count.
 </Callout>
 
 ## API
@@ -170,7 +170,7 @@ a cost limit above zero is too small to store (it would round to `0`, a block), 
 - A request over a usage quota is refused before it starts with HTTP `429` (`quota-exceeded`, or `agent_paused` for outside callers). A run that reaches the quota part way stops before its next model call, and the call that crosses the limit completes, so usage can end up one call past it (see [Windows and enforcement](#windows-and-enforcement)).
 - A guardrail judge's model call counts toward the usage quota but is never refused.
 - When the usage-quota check itself fails, for example on a database error, the request is allowed.
-- A cost budget sees only models with a declared price: an unpriced model is recorded at $0 unless `QUOTA_UNPRICED_RATE_PER_MILLION` is set, and a custom model added with its own API key is always recorded at $0, though its tokens still count (see [Pricing](#pricing)).
+- A cost budget sees only models with a declared price: an unpriced model is recorded at $0 unless `QUOTA_UNPRICED_RATE_PER_MILLION` is set, and a custom model added with its own API key is always recorded at $0, though its tokens still count (see [Pricing](#pricing)). DeepSeek-OCR on a local Ollama or vLLM that `OCR_MODEL` doesn't name stays free with no rate, even with the fallback set (see [How OCR is priced](/Sources/ocr#how-ocr-is-priced)).
 - Embeddings and speech-to-text aren't counted against any usage quota, and OCR counts only where it is billed.
 - Usage quotas are set only by instance admins, who exist only under `AUTH_TYPE=oidc` or a no-auth install with `LOCAL_MODE_ADMIN=true`. Team admins cannot set them, and under `simple_jwt` every request counts as the one user `local`.
 - The **Admin → Quotas** page edits only the `all` bucket; a policy for `direct` or `agent` traffic is set through the [API](#api).
