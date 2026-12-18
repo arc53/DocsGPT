@@ -217,14 +217,13 @@ For a restricted family the token:
 - **cannot create** new resources of that family, since a new resource would be outside the list;
 - cannot attach a resource outside the list to something else, for example set an agent's source to a source the token may not use;
 - is refused (`403`, `"error": "resource_not_allowed"`) wherever DocsGPT cannot prove the request stays inside the list:
-  - **Conversations, analytics and message replay** (`/api/messages/<id>/tail`, `/api/messages/<id>/events`) are closed to every restricted token. They span all agents and contain cited source text and tool output.
+  - **Conversations, analytics and message replay** (`/api/messages/<id>/tail`, `/api/messages/<id>/events`) are closed to every restricted token. They span all agents and contain cited source text and tool output. The one exception is an agent's topics and discovered topics, which a token restricted only on agents can read for the agents it lists.
   - **Schedules** run an agent with a free-form instruction and store the output. A token restricted to agents can list and create schedules for its agents; every other schedule route, and schedules altogether for tokens restricted on another family, are closed.
   - **Workflow writes** are closed to tokens restricted on sources, tools or prompts, because a workflow graph names those inside its nodes. Such a token also cannot attach a workflow to an agent unless it is restricted on workflows too, in which case only the listed workflows can be attached.
   - **Workflow runs** belong to the agent that ran them. A token restricted to agents lists and reads only those agents' runs and downloads only their files; any other run, and a run started from the workflow builder's preview, answers `404`. Runs and their files are closed to tokens restricted on another family, and the `/api/artifacts` routes are closed to every restricted token.
   - `/api/sources/paginated` is closed to source-restricted tokens (use `/api/sources`).
   - **Folders** (`/api/folders` and the `/api/agents/folders` routes) aren't on any list. A token restricted on agents can list agent folders and file the listed agents with `POST /api/folders/items`, but not create, rename, move or delete agent folders; a token restricted on sources gets the same for Knowledge folders and the listed sources.
   - **Knowledge folders on agents and in chat**: a folder brings in every source filed in it, which no list names, so a token restricted on sources is refused for a non-empty `folders` on `POST /api/create_agent` and `PUT /api/update_agent/<agent_id>`, and for `active_folders` in chat.
-  - **The chat prompt** (`/api/user/preferences`): a token restricted on prompts can't read it, since the stored pick may be outside its list. It can set it to a preset (`default`, `creative`, `strict`) or a prompt on its list. Sending `only_if_unset` is refused (`403`, `resource_not_allowed`), since the answer could carry a stored pick outside its list.
   - **The chat prompt** (`/api/user/preferences`): a token restricted on prompts never reads it, since the stored pick may be outside its list. With `models:read` it still reads the [task model](/Using/web-app#task-model) fields from the same route, and the answer leaves the chat prompt fields out; without `models:read` the read is refused. It can set the chat prompt to a preset (`default`, `creative`, `strict`) or a prompt on its list. Sending `only_if_unset` is refused (`403`, `resource_not_allowed`), since the answer could carry a stored pick outside its list. Setting the [task model](/Using/web-app#task-model) through the same route (`task_model_id`) needs `models:write` instead of `prompts:write`, and names no prompt, so the prompt list doesn't limit it.
 
 A restriction covers what the token *asks for*, not what an allowed resource already contains: an agent on the list runs with its own sources, prompt and tools even when the token is also restricted on those families. List an agent only if you are happy for the token to use everything that agent uses.
@@ -306,7 +305,7 @@ An agent that can change tools still cannot read or move a credential a tool sto
 
 Treat the agent like the token: anyone who can chat with an agent that has this tool can ask it to act on your account, and so can text the agent reads, such as a web page or a document in a source. Do not add the tool to an agent you share publicly, and prefer read scopes for an agent that reads content you do not control.
 
-The tool calls the API at the address this web app uses. Agent tools can't call `localhost` or private IP addresses, so on an instance reached at such an address the button reports that agents can't reach it and creates nothing.
+The tool calls the API at the address this web app uses. Agent tools can't call `localhost` or private IP addresses, so on an instance reached at such an address the button reports that agents can't reach it and creates nothing. An operator can open a private host name, IP address or range by listing it in `SAFE_URL_ALLOWED_HOSTS`; the name `localhost` can't be opened.
 
 ## Good practice
 
@@ -314,3 +313,14 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 - Store tokens in your CI system's secret store. Never commit them. The `dgpt_pat_` prefix lets secret scanners recognise them.
 - Prefer short lifetimes for tokens used by automation you can easily re-provision.
 - Revoke a token as soon as it is no longer needed or may have been exposed.
+
+## Limits
+
+- Personal access tokens work only with `AUTH_TYPE=oidc` or with authentication off, not with `simple_jwt` or `session_jwt`, and `PAT_ENABLED=false` stops every token at once. See [Operator settings](#operator-settings).
+- A personal access token can't create, list, regenerate or revoke tokens; that takes a signed-in session. A team can't hold a token.
+- A personal access token never carries the `admin` role and can't reach the admin API, connectors and connections, remote devices, `/v1`, the live event stream, Activity (including reading, answering or cancelling a request), stopping a running answer, Draft with DocsGPT, the agent webhook trigger or moves between Personal and a team. See [Scopes](#scopes).
+- A personal access token's resource restrictions cover only agents, sources, prompts, tools and workflows, with at most 200 ids per family. A restricted token can't create in that family or reach conversations, analytics or message replay (a token restricted only on agents still reads its listed agents' topics), and a tools restriction can't be combined with `chat:run`. See [Resource restrictions](#resource-restrictions).
+- A personal access token expires after `PAT_DEFAULT_LIFETIME_DAYS` (90 by default) unless created with another lifetime, at most `PAT_MAX_LIFETIME_DAYS` (365 by default). A longer lifetime is refused with `400`, and a token that never expires needs `PAT_ALLOW_NON_EXPIRING=true`.
+- Each user holds at most `PAT_MAX_PER_USER` live personal access tokens (25 by default); creating one more is refused with `409`. A token's name is at most 100 characters and unique among the user's live tokens.
+- A revoked personal access token stops on the next request and can't be regenerated. An admin's **revoke sessions** (force-logout) revokes all of that user's tokens, and a deactivated user's tokens stop until the user is reactivated. See [Expiry and revocation](#expiry-and-revocation).
+- The agent tool made from a personal access token never gets deleting all conversations, custom model changes, file uploads, agent imports or streaming chat, and its actions are fixed when it is created. See [Let an agent work in your account](#let-an-agent-work-in-your-account).

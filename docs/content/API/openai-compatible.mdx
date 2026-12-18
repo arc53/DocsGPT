@@ -439,3 +439,20 @@ A fallback that takes over in the middle of a stream starts its answer over, so 
 ## When to Use Native Endpoints Instead
 
 Use [`/api/answer` or `/stream`](/API/agent-api) if you need sidebar visibility control via `visibility`. To upload a file once and refer to it by id instead of sending its bytes, use the native `/api/store_attachment`; the resulting id then works in `docsgpt.attachments`.
+
+## Limits
+
+- The OpenAI-compatible API serves only `POST /v1/chat/completions` and `GET /v1/models`. It has no embeddings, legacy completions, Responses API, images, audio, files or moderation endpoints.
+- `/v1` takes only an agent API key, and one key reaches one agent: `GET /v1/models` lists that agent alone. A session token or a [personal access token](/API/personal-access-tokens) can't call `/v1`.
+- The `model` field of a `/v1` request doesn't pick a model: the agent's own model answers, and the response's `model` is the agent's name.
+- `/v1` rejects `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object with `400`. It ignores OpenAI request fields this page doesn't list, such as `logit_bias`, `reasoning_effort` or `service_tier`. See [Sampling Parameters](#sampling-parameters).
+- `/v1` drops `system` and `developer` messages unless the agent has **Allow prompt override** on. See [System Prompt Override](#system-prompt-override).
+- On a `/v1` request that ends with a user message and doesn't continue a stored conversation, earlier messages become history as pairs of a user message and the assistant message right after it, as text: tool calls, tool results and any message outside such a pair are left out.
+- Nobody can approve a tool action through `/v1`: a `role: "tool"` message a client posts for a call that needs approval is not taken as its result, and the call is recorded as denied. See [Base URL & Auth](#base-url--auth).
+- `/v1` never asks clarifying questions: the assistant answers without asking.
+- When a client disconnects from a streamed `/v1` answer, the agent stops and saves what it wrote so far; a `/v1` stream can't be reconnected.
+- `/v1` sends the `usage` chunk just before the chunk with `finish_reason`, not after it. See [Streaming](#streaming).
+- `/v1` replays a response for an `Idempotency-Key` only on non-streaming requests, for 24 hours, with keys of up to 256 characters. See [Idempotent Retries](#idempotent-retries).
+- `/v1` session headers link requests to a conversation only while Redis is reachable, for `V1_SESSION_TTL_SECONDS` (24 hours by default) after the last request. See [Session headers](#session-headers).
+- Conversations made through `/v1` never appear in the agent owner's sidebar.
+- A file sent inline to `/v1` can be up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default); a larger, unreadable or unsupported file is removed from the request. `file_id` parts and remote image URLs are passed on unchanged. See [Files and Images](#files-and-images).

@@ -250,3 +250,16 @@ A webhook run happens in the background, with nobody watching it. While it runs,
 ### Keep the URL secret
 
 The token in the URL is the only credential: anyone who has the URL can run the agent as its owner, with the owner's accounts and quota. The token never changes and there is no way to rotate it yet, so treat the URL like a password: keep it out of client-side code and logs, and call it only from systems you control. If it leaks, the only way to stop it is to delete the agent. You can [export](/API/agent-api#agent-portability-export--import) the agent first, delete it and import the file again; the new agent gets a new webhook URL.
+
+## Limits
+
+- An agent webhook only queues a run: it answers with a `task_id`, never with the result, and it doesn't call your system back. The result is read from `/api/task_status` for 7 days.
+- An agent webhook's URL token is its only credential: the webhook checks no signature (such as GitHub's or Stripe's), and the URL can't be rotated. See [Keep the URL secret](#keep-the-url-secret).
+- An agent webhook `POST` takes only a JSON body; any other content type is refused with `415`. A `GET` keeps one value per query parameter, as text.
+- An agent webhook's `Idempotency-Key` deduplicates for 24 hours, and a key longer than 256 characters is refused with `400`.
+- Agent webhook triggers have no rate limit of their own. The agent's usage limits and the payer's quota are checked when the run starts, so a trigger still gets a `task_id` and the task ends with `quota_exceeded` or `agent_paused`. The trigger itself is refused with `403` only while the agent's outside access is paused or nobody pays for it.
+- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default) and ends with `"status": "timeout"`.
+- A webhook run never hands a tool call off to a background job: every call runs inside the run, within `WEBHOOK_RUN_TIMEOUT`. See [Background Jobs](/Tools/background-jobs#limits).
+- A webhook run has nobody in a chat: it never asks clarifying questions, isn't offered the `scheduler` tool, and refuses a tool that needs approval unless the agent asks in Activity. See [How a webhook run behaves](#how-a-webhook-run-behaves).
+- A webhook run has no conversation: each call starts without the history of earlier calls, and its answer is kept only in the task result and the agent's Logs.
+- A webhook run of an agent that isn't a workflow agent saves no files: the Code Executor runs, but the files it makes are not kept, and the Artifact tool can't create one.

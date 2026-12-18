@@ -13,7 +13,7 @@ DocsGPT pushes realtime updates to the browser over **Server-Sent Events (SSE)**
 - **Chat reconnect** — `GET /api/messages/<message_id>/events`: resume an answer stream that was interrupted mid-generation.
 
 <Callout type="info">
-Both channels require Redis (already a DocsGPT dependency). The publisher can be turned off instance-wide with `ENABLE_SSE_PUSH=false`.
+The user events channel requires Redis (already a DocsGPT dependency). The chat reconnect replays an answer from the Postgres journal and tails the rest of it live through Redis: without Redis it replays what the journal holds and then closes. The publisher can be turned off instance-wide with `ENABLE_SSE_PUSH=false`.
 </Callout>
 
 <Callout type="warning">
@@ -139,3 +139,19 @@ Both channels need the API served through the ASGI app (`docsgpt.asgi:asgi_app`)
 <Callout type="info">
 Operators debugging delivery issues ("the toast never appeared", "the answer didn't reconnect") can follow the [SSE notifications runbook](/Deploying/Troubleshooting/sse-notifications).
 </Callout>
+
+## Limits
+
+- Both event channels need the API served through the ASGI app: under `flask run` they return `404`. See [ASGI-only features](/Deploying/Development-Environment#asgi-only-features).
+- `GET /api/events` needs Redis: the backlog and live delivery both live there.
+- With `ENABLE_SSE_PUSH=false`, nothing is published and `GET /api/events` sends one `: push_disabled` comment and closes, so the web app gets no live notifications and an [MCP server that signs in with OAuth](/Tools/mcp-tools) can't be added.
+- `GET /api/events` carries one user's own events. There is no stream for a whole team or for the instance.
+- `GET /api/events` takes the web app's session token (none with `AUTH_TYPE` unset) and refuses a personal access token.
+- Neither event channel accepts an agent API key, and the [chat widget](/Extensions/chat-widget#limits) opens neither, so a widget visitor gets no events and can't resume an interrupted answer.
+- A connection to `GET /api/events` without a `Last-Event-ID` starts live and replays nothing: only a client that sends its last id catches up on what it missed.
+- A replay of `GET /api/events` reaches back at most `EVENTS_STREAM_MAXLEN` events (1000 by default) and `EVENTS_REPLAY_MAX_AGE_HOURS` (48 by default), and returns at most `EVENTS_REPLAY_MAX_PER_REQUEST` events (200) per connection. A cursor older than that reach gets `backlog.truncated`. See [Reconnecting and backlog replay](#reconnecting-and-backlog-replay).
+- A user can hold at most `SSE_MAX_CONCURRENT_PER_USER` event connections at once (8 by default), counting both channels. Each browser tab with the web app open holds its own, and a new connection past the cap gets `429`; a chat reconnect evicts the user's oldest streams first. See [Chat answer reconnect](#chat-answer-reconnect).
+- At most `EVENTS_REPLAY_BUDGET_REQUESTS_PER_WINDOW` reconnects to `GET /api/events` that send a `Last-Event-ID` (30 by default) are served per user in `EVENTS_REPLAY_BUDGET_WINDOW_SECONDS` (60); past that they get `429`.
+- An answer can be resumed for `MESSAGE_EVENTS_RETENTION_DAYS` (14 by default), and only by the user who owns the message.
+
+The settings and their defaults are in [Settings](#settings).

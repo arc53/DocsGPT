@@ -83,11 +83,11 @@ Common request body fields:
 | `agent_id` | `string` | No | `/api/answer`, `/stream` | Alternative to `api_key` when using authenticated user context. |
 | `capabilities` | `string[]` | No | `/api/answer`, `/stream` | What your client can render. `["forms"]` lets the assistant ask clarifying questions, which pause the turn so your client can show them. Optional: unknown values are ignored, and without `"forms"` the assistant never asks. See [Clarifying questions](#clarifying-questions). |
 
-Streaming-only fields:
+Fields for `/stream` (`/api/answer` ignores `index`):
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `attachments` | `string[]` | No | List of attachment IDs from `/api/task_status` success result. |
+| `attachments` | `string[]` | No | List of attachment IDs from `/api/task_status` success result. `/api/answer` reads it too and the files reach the model, but it doesn't save them with the question, so later turns of the conversation don't see them. |
 | `attachments_mode` | `string` | No | `"auto"` (default) or `"reference"`. In reference mode none of the turn's files go into the prompt; the model reads, searches or processes them with its tools by their `F` ref. Any other value is treated as `"auto"`. See [Reference mode](/API/openai-compatible#reference-mode). |
 | `index` | `number` | No | Update an existing query index. If provided, `conversation_id` is required. The turns from that index on are replaced, so it is refused with HTTP `409` and an `error` event with `code: "request_open"` while one of them waits for a person's answer. |
 
@@ -709,3 +709,24 @@ GET /api/search_conversations?q=<query>&limit=30
 | `limit` | `30` | Max results (max `100`). |
 
 Each result includes a `match_field` (`name`, `prompt`, or `response`) and a `match_snippet` showing the matched text in context, in addition to the fields returned by `/api/get_conversations`.
+
+## Limits
+
+**Agent API keys**
+
+- An agent API key reaches one agent, and only through `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachment uploads and their task status, feedback, the artifacts of that agent's conversations, `/v1` and the MCP server. It can't list or read the agent's conversations, change the agent, or delete or restore an artifact.
+- With authentication on, reconnecting to an interrupted stream (`GET /api/messages/<message_id>/events`) takes a session token or a personal access token; a caller that holds only the agent's API key can't reconnect. See [Reconnecting to an interrupted stream](#reconnecting-to-an-interrupted-stream).
+- **Allowed origins** keeps other websites from using an agent's API key, but it can't stop a server or script that sends any `Origin` it likes, and a restricted key refuses every request that has no origin, such as `curl`. See [Restricting which websites can use the key](#restricting-which-websites-can-use-the-key).
+- A caller with an agent's API key can't approve a write action on the owner's connected accounts or saved credentials: the action is refused unless the owner allows it, and the allowlist holds at most 200 actions. See [Letting API callers make changes](#letting-api-callers-make-changes).
+- A tool approval asked for over the API waits 30 minutes; a team agent called with its key never pauses for one in the conversation. See [Tools that need approval](#tools-that-need-approval).
+- The Agent API asks clarifying questions only when the request sends `"capabilities": ["forms"]`; without it the assistant answers without asking. See [Clarifying questions](#clarifying-questions).
+- Requests through an agent are refused with `429` once the agent's own **Token limiting** or **Request limiting** budget for the last 24 hours is used up (the run that crosses it completes), or once the payer's quota is used up, which an API caller sees only as `agent_paused`. A turn that reaches the token limit or the payer's quota part way stops before its next model call. See [Outside callers](/Deploying/Usage-Quotas#outside-callers).
+- The `passthrough` values kept with a conversation and its Logs rows are at most 32 keys of up to 64 characters, with text values cut to 1,000 characters. The prompt still reads the values as sent.
+
+**Attachments**
+
+- An attachment upload to `/api/store_attachment` takes files of up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default), and audio files of up to `STT_MAX_FILE_SIZE_MB` (50 MB by default), in a request of up to `UPLOAD_MAX_REQUEST_BYTES` (256 MB by default). A file over the cap is not stored, and a request over its cap is refused with `413`. A file that no parser reads and that is not plain text, such as a video, is not stored either.
+
+**Agent export and import**
+
+- An agent import file can be at most 512 KB and list at most 100 sources, tools, prompts or models, and a workflow in it at most 200 nodes and 400 edges. A larger file is refused with `400`, and a workflow agent that uses more than 100 of those can't be exported.
