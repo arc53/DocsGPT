@@ -757,6 +757,9 @@ class GoogleLLM(BaseLLM):
         self._record_usage(getattr(response, "usage_metadata", None))
 
         if tools:
+            blocked = _block_reason(response)
+            if blocked:
+                raise ContentBlockedError(blocked)
             return response
         text = response.text
         if text is None:
@@ -829,6 +832,9 @@ class GoogleLLM(BaseLLM):
             for chunk in response:
                 provider_event()
                 self._record_usage(getattr(chunk, "usage_metadata", None))
+                blocked = _block_reason(chunk)
+                if blocked:
+                    raise ContentBlockedError(blocked)
                 if hasattr(chunk, "candidates") and chunk.candidates:
                     for candidate in chunk.candidates:
                         self._note_finish_reason(candidate)
