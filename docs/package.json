@@ -9,6 +9,7 @@
     "dates:sync": "node scripts/sync-dates.mjs",
     "generated:check": "node scripts/check-generated.mjs",
     "limits:check": "node scripts/check-limits.mjs",
+    "website:check": "node scripts/check-website.mjs",
     "test": "node --test \"scripts/*.test.mjs\""
   },
   "license": "MIT",

@@ -6,7 +6,8 @@ still apply; [README.md](README.md) explains the layout and how to run the site.
 
 ## Every page's frontmatter
 
-Each page under `content/` opens with three fields, plus an optional sidebar label:
+Each page under `content/` opens with three fields, plus an optional sidebar label and an
+optional [website link](#linking-to-the-website):
 
 ```yaml
 ---
@@ -77,6 +78,7 @@ From `docs/`:
 npm test               # the docs scripts' own tests
 npm run dates:check    # every page has a valid lastUpdated
 npm run limits:check   # every feature page has its Limits section
+npm run website:check  # every `website` link names a page www.docsgpt.cloud serves
 npm run build          # fails on broken MDX
 node scripts/check-links.mjs   # after the build: internal links and #anchors
 ```
@@ -162,6 +164,33 @@ line and links to that section. When another page owns it, link to that page's `
 that enforces it, and give the default the code has, not the one another page quotes. A
 pull request that changes a cap, a default or what a feature supports updates the page's
 Limits section in the same change.
+
+## Linking to the website
+
+A docs page may link to the page of [www.docsgpt.cloud](https://www.docsgpt.cloud) that
+presents the same feature, the way the website's pages link to the docs. The page names the
+route in its frontmatter and the layout shows the link under the text ("On the DocsGPT
+website: …", `components/WebsiteLink.jsx`):
+
+```yaml
+website: /product/agents
+```
+
+- **One link a page, and only to a real counterpart**: the website page on the feature the
+  docs page documents, which as a rule already links to that docs page. A page with no
+  counterpart (a reference, a runbook, the changelog) has no `website` field. Don't link to
+  the comparison, solutions, pricing or contact pages, and don't add other website links in
+  the body for the sake of search engines.
+- **The route comes from `lib/website-pages.json`**, which lists each website page a docs
+  page may name with the text of its link. To link to a website page that is not there, add
+  it with link text that describes that page (its headline, not "learn more"). The build
+  fails on a route the list does not hold.
+- **`npm run website:check`** fails on such a route, on a listed route no page uses, and on
+  a listed route missing from the website's sitemap, which is how a page renamed or removed
+  there is noticed (the internal link check never sees these links). It fetches
+  `https://www.docsgpt.cloud/sitemap.xml`; when the website cannot be reached it warns and
+  checks the rest, and `-- --offline` skips the fetch.
+- The field is frontmatter, so adding or changing it does not move the page's `lastUpdated`.
 
 ## Page metadata
 
