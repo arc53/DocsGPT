@@ -59,6 +59,18 @@ A `(shared)` agent can back several links, for example links from different conv
 
 The page for an identifier is `/share/<id>` on the web app.
 
+## Limits
+
+- A shared conversation link shows the messages that existed when it was created; messages added later never appear on it.
+- Anyone who has a shared conversation link can open it without signing in; a link can't be limited to certain people.
+- A shared conversation link has no expiry and can't be revoked on its own: deleting the conversation stops every link to it (see [Stop a link](#stop-a-link)).
+- A shared conversation page shows file names but not the files, leaves out interactive MCP App views, and shows of a run waiting for a person's answer only that it waits, never who was asked or the answer.
+- A chat in a team workspace can be shared only as a read-only link, only by the people the team's [setting for taking items outside](/Using/team-workspaces#who-can-take-items-outside) allows, and its links stop opening while the team is locked. The same lock stops links to chats with the locked team's agents.
+- A promptable link can't use a source someone else shared with you, because anyone who opens the link can search it.
+- A promptable link doesn't reuse the agent you chatted with: it runs on a `(shared)` agent with your chat prompt, the source you picked and 6 chunks per query, and the web app has no setting for the chunks (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
+- Questions asked on a promptable page aren't saved as conversations, and the page never asks [clarifying questions](/Using/web-app#clarifying-questions).
+- A share link is created only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't create one.
+
 ## Related
 
 - [Teams and sharing](/Using/teams-and-sharing): share agents, sources, prompts and tools with other signed-in users instead of the public.

@@ -109,13 +109,6 @@ The rest of the run arrives in the same chat as a new message, and you are notif
 - **No tab open**: a new request reaches the people asked as a Web Push notification headed "Waiting for you", when the operator set Web Push up (see [Notifications](/Tools/background-jobs#notifications)). When the person who started a run from a chat is asked, it opens the chat; otherwise it opens the request's panel.
 - **A run with no chat**, such as a scheduled run, tells the person who started it when someone else answered ("Request answered", with the answer and who gave it) or when nobody did ("Request expired"). A run started from a chat says this in its new message instead. "Workflow stopped" says a workflow run couldn't go on after the answer, and why (for example, the agent's request limit was reached), or that it went on and failed at a later step.
 
-### Limits
-
-- Requests are answered in the app, signed in. A [personal access token](/API/personal-access-tokens) can't read, answer or cancel one, and an agent's API key, widget or public link can't reach them.
-- A tool that needs approval inside a workflow's [AI Agent step](/Agents/nodes#ai-agent-node) still stops the run: a workflow step can't wait for an approval yet.
-- At most 10 of an agent's tool approvals wait at once. Past that, a call that needs approval is refused, as with **Deny the action**.
-- A request waits 30 days at most.
-
 ## Calendar
 
 **Calendar** shows your schedules and knowledge syncs over time as a **Day**, **Week**, **Month** or **Agenda** (a list of days). A phone offers only **Month** and **Agenda**, and opens on **Agenda**. Use **Today** and the arrows to move, and filter by agent.
@@ -180,3 +173,30 @@ The browser tab's title counts the chats with a red, amber or purple dot, so a t
 - `GET /api/person_requests/<request_id>` returns a request you were asked or started, `POST /api/person_requests/<request_id>/answer` answers it (`{"answer": "<sourceHandle>", "comment": "…", "field_values": {…}}`), and `POST /api/person_requests/<request_id>/cancel` cancels it, for the person who started the run. A late answer or cancel gets `409` with the request, which says who answered.
 
 All of these take a session token only; [personal access tokens](/API/personal-access-tokens) can't call them, because they span every chat and agent of the account, or, for requests, because an answer is a person's decision. The [REST API reference](/API/reference) describes them.
+
+## Limits
+
+**Requests and approvals**
+
+- Requests are answered in the app, signed in. A [personal access token](/API/personal-access-tokens) can't read, answer or cancel one, and an agent's API key, widget or public link can't reach them.
+- An agent's **Ask in Activity and wait** setting works on Classic and Agentic agents only. In a Research agent's scheduled and webhook runs, a call that needs approval is refused, as with **Deny the action**.
+- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for a tool approval. In a chat, the run stops at the step with a message to set the action to **Allow** or take the tool off the step; in a scheduled or webhook run, the call is refused, as with **Deny the action**, and the step goes on.
+- At most 10 of an agent's tool approvals wait in Activity at once. Past that, a call that needs approval is refused, as with **Deny the action**.
+- A request waits 30 days at most, the longest answer-by time a step or the agent setting offers.
+- An overdue request is closed only while the worker's scheduler (beat) runs; without beat, the run keeps waiting (see [When nobody answers in time](#when-nobody-answers-in-time)).
+- The **Waiting for you** toast lists the newest 50 requests and 50 paused chats, and counts the rest (see [Notifications for requests](#notifications-for-requests)).
+
+**Now**
+
+- **Stop** on a chat answer from the Now page needs Redis; without it, the answer can only be stopped in its chat (see [Stop a running answer](#stop-a-running-answer)).
+- **Stop** works only on an answer that is being written: an answer paused for a tool approval is approved or denied in its chat instead.
+
+**Calendar and History**
+
+- One `GET /api/activity/planned` request covers at most 62 days; a wider window is refused.
+- The Calendar draws only coming knowledge syncs, not past ones, and marks a slot **Missed** no further back than scheduled runs are kept (see [Calendar](#calendar)).
+- History goes back 90 days at most, and each kind of run only as long as it is kept (see [History](#history)).
+
+**Schedules and Monitors**
+
+- The **Schedules** and **Monitors** pages list what [Agent Schedules](/Agents/schedules#limits) and [Monitors](/Tools/monitors#limits) do; the limits of each are on its own page.
