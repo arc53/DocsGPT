@@ -62,7 +62,6 @@ os.environ.setdefault("PARSE_CACHE_ENABLED", "false")
 os.environ.setdefault("EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
 
 import atexit
-import logging
 import subprocess
 import sys
 import tempfile
@@ -470,7 +469,7 @@ def _no_cached_vector_side_tables():
                 pool.close()
             except Exception:
                 # Its database may already be dropped with the test; the pool is discarded either way.
-                logging.debug("closing a test's helper pool failed", exc_info=True)
+                pass
         for executor in list(pgconn._HELPER_EXECUTORS.values()):
             executor.shutdown(wait=False)
         pgconn._HELPER_POOLS.clear()

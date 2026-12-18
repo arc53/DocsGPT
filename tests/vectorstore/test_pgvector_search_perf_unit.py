@@ -226,11 +226,13 @@ class TestReadiness:
         sql = pgvector_module.side_generation_sql("documents")
         assert sql.startswith("concat_ws('.', coalesce(pg_relation_filenode(to_regclass('documents_layout_v1'))::text")
         assert "pg_relation_filenode(to_regclass('documents_dense_v1'))" in sql
-        # Each trigger only while ALWAYS on, with its catalog row's transaction and its function's.
+        # Each trigger only while on for ordinary writers and unconditional (no WHEN), with its catalog row's
+        # transaction and its function's.
         assert "SELECT t.oid::text || ':' || t.xmin::text || ':' || p.xmin::text FROM pg_trigger t JOIN pg_proc p " \
                "ON p.oid = t.tgfoid WHERE t.tgrelid = to_regclass('documents_lexical') AND " \
-               "t.tgname = 'documents_lexical_side_rows_v1' AND t.tgenabled IN ('O', 'A')" in sql
-        assert "t.tgrelid = to_regclass('documents') AND t.tgname = 'documents_side_rows_v1' AND t.tgenabled IN ('O', 'A')" in sql
+               "t.tgname = 'documents_lexical_side_rows_v1' AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL" in sql
+        assert "t.tgrelid = to_regclass('documents') AND t.tgname = 'documents_side_rows_v1' AND " \
+               "t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL" in sql
         assert "WHERE p.proname = 'documents_dense_copy_v1' AND p.pronamespace = (SELECT relnamespace FROM pg_class " \
                "WHERE oid = to_regclass('documents_dense_v1'))" in sql
 
@@ -271,7 +273,11 @@ class TestTriggers:
         _, on_chunk = pgvector_module.side_trigger_bodies(
             "documents", "metadata", "embedding", True, "app", "extensions",
         )
-        doc_hash, key_hash, ordinal, start, end = pgvector_module.layout_values("m")
+        values = pgvector_module.layout_values("m")
+        assert len(values) == 5
+        doc_hash, key_hash = values[:2]
+        ordinal, start, end = pgvector_module.layout_exprs("m")
+        assert values[2:] == (ordinal, start, end)
         # The document by the SQL rule the reads match on, and by Python's they keep by.
         assert doc_hash == f"md5(coalesce({pgvector_module.document_key_sql('m')}, ''))::uuid"
         assert key_hash == f"md5({pgvector_module.document_key_exact_sql('m')})::uuid"
@@ -353,10 +359,12 @@ class TestLeanReads:
         cursor.fetchall.return_value = [(3, "", {"doc_id": "d"}, 1.5)]
         hits = store.lexical_rank({"ik10": 2.0}, ["ik10"], 10, 5.0, doc_keys=["d"], lean="key")
         sql = cursor.execute.call_args.args[0]
-        assert sql.startswith("WITH ranked AS (SELECT l.id, l.doc_key, ")
+        # Ranked on the index rows alone, picked by their key; each of the top k returns its chunk's key now.
+        assert sql.startswith("WITH ranked AS (SELECT l.id, ") and "AND md5(l.doc_key) = ANY(%s)" in sql
         assert "ORDER BY score DESC, l.id LIMIT %s) SELECT ranked.id, '' AS text, " \
-               "jsonb_build_object('doc_id', ranked.doc_key), ranked.score FROM ranked" in sql
-        assert " documents d" not in sql
+               f"jsonb_build_object('doc_id', {pgvector_module.document_key_exact_sql('d.metadata')}), " \
+               "ranked.score FROM ranked JOIN documents d ON d.id = ranked.id " in sql
+        assert "ranked.doc_key" not in sql
         assert isinstance(hits[0][0], LeanDocument) and hits[0][0].metadata == {"doc_id": "d"}
 
     def test_keyword_ranking_with_names_reads_the_top_k_metadata(self):
@@ -369,7 +377,8 @@ class TestLeanReads:
                "JOIN documents d ON d.id = ranked.id ORDER BY ranked.score DESC, ranked.id;" in sql
 
     @pytest.mark.parametrize("lean, columns", [
-        ("key", "d.id, '' AS text, jsonb_build_object('doc_id', l.doc_key)"),
+        ("key", f"d.id, '' AS text, jsonb_build_object('doc_id', "
+                f"{pgvector_module.document_key_exact_sql('d.metadata')})"),
         ("meta", "d.id, '' AS text, CASE WHEN jsonb_typeof(d.metadata) = 'object' THEN d.metadata - 'parent_text' "
                  "ELSE d.metadata END"),
     ])
@@ -387,6 +396,11 @@ class TestLeanReads:
             hits = store.lexical_dense([0.1], 5, ["d"], lean=lean)
             assert cursor.execute.call_args.args[0].endswith("ORDER BY d.embedding <=> %s::vector, d.id LIMIT %s;")
         assert isinstance(hits[0][0], LeanDocument) and hits[0][1] == 0.0
+        # The lean hit's document is its chunk's key now; the index row's key only picks the candidates.
+        sql = cursor.execute.call_args.args[0]
+        assert sql.startswith(f"SELECT d.id, '' AS text, jsonb_build_object('doc_id', "
+                              f"{pgvector_module.document_key_exact_sql('d.metadata')}), ")
+        assert "AND md5(l.doc_key) = ANY(%s)" in sql
 
     def test_reads_by_id(self):
         store, _, cursor, _ = _make_store(source_id="s")
@@ -413,7 +427,7 @@ class TestHalfPrecisionRead:
 
     def test_the_band_is_measured_again_in_full_precision_after_the_statement_asks_for_the_flag(self):
         store, cursor = self._store()
-        cursor.fetchall.return_value = [(True, 5, _uuid("b"), 0.25), (True, 9, _uuid("a"), None)]
+        cursor.fetchall.return_value = [(True, 5, _uuid("b"), 0.25, "b"), (True, 9, _uuid("a"), None, "a2")]
         hits = store.lexical_dense([0.1, 0.2], 80, ["b", "a"], lean=True)
         sql, params = cursor.execute.call_args.args
         assert sql.startswith(f"WITH ok AS MATERIALIZED (SELECT {DENSE_READY} AS ok), ")
@@ -425,26 +439,29 @@ class TestHalfPrecisionRead:
         assert "WHERE d16 IS NULL OR d16 = 'NaN'::float8 OR d16 <= COALESCE((SELECT d16 FROM t), " \
                "'Infinity'::float8) + %s" in sql
         # Each band row read by its key, its index row the source's (a guard).
-        assert "SELECT ok.ok, b.id, b.doc_hash, x.distance FROM ok LEFT JOIN (b CROSS JOIN LATERAL (SELECT " \
-               "(d.embedding <=> %s::vector) AS distance FROM documents d JOIN documents_lexical l ON l.id = d.id " \
-               "WHERE d.id = b.id AND l.source_id = %s OFFSET 0) x) ON ok.ok" in sql
+        assert "SELECT ok.ok, b.id, b.doc_hash, x.distance, x.doc_key FROM ok LEFT JOIN (b CROSS JOIN LATERAL " \
+               "(SELECT (d.embedding <=> %s::vector) AS distance, " \
+               f"{pgvector_module.document_key_exact_sql('d.metadata')} AS doc_key FROM documents d " \
+               "JOIN documents_lexical l ON l.id = d.id WHERE d.id = b.id AND l.source_id = %s OFFSET 0) x) ON ok.ok" \
+               in sql
         assert sql.endswith("ORDER BY x.distance, b.id LIMIT %s;")
         assert params == ("s", [0.1, 0.2], "s", sorted([_md5("a"), _md5("b")]), 79, pgvector_module.DENSE_BAND,
                           [0.1, 0.2], "s", 80)
+        # Picked by the index key's hash; each hit's document is its chunk's key now ("a2" after a rewrite).
         assert [(hit.doc_id, hit.metadata, score) for hit, score in hits] == [
-            ("5", {"doc_id": "b"}, 0.75), ("9", {"doc_id": "a"}, 0.0),
+            ("5", {"doc_id": "b"}, 0.75), ("9", {"doc_id": "a2"}, 0.0),
         ]
         assert all(isinstance(hit, LeanDocument) for hit, _ in hits)
 
     def test_ready_with_no_rows_is_no_rows(self):
         store, cursor = self._store()
-        cursor.fetchall.return_value = [(True, None, None, None)]
+        cursor.fetchall.return_value = [(True, None, None, None, None)]
         assert store.lexical_dense([0.1], 5, ["a"], lean=True) == []
         assert cursor.execute.call_count == 1
 
     def test_not_ready_reads_the_full_vectors_in_the_same_call(self):
         store, cursor = self._store()
-        cursor.fetchall.side_effect = [[(False, None, None, None)], [(4, "", {"doc_id": "a"}, 0.5)]]
+        cursor.fetchall.side_effect = [[(False, None, None, None, None)], [(4, "", {"doc_id": "a"}, 0.5)]]
         hits = store.lexical_dense([0.1], 5, ["a"], lean=True)
         first, second = _sql(cursor)
         assert "documents_dense_v1" in first and "documents_dense_v1" not in second
@@ -476,9 +493,14 @@ class TestHalfPrecisionRead:
                 raise RuntimeError("relation documents_dense_v1 does not exist")
 
         cursor.execute.side_effect = execute
-        cursor.fetchall.return_value = []
-        assert store.lexical_dense([0.1, 0.2], 5, ["a"], lean=True) == []
-        assert not any("documents_dense_v1" in sql for sql in _sql(cursor)[1:])
+        # Only the full read's statement gets this far: the half-precision one raised first.
+        cursor.fetchall.return_value = [(7, "", {"doc_id": "a"}, 0.25)]
+        hits = store.lexical_dense([0.1, 0.2], 5, ["a"], lean=True)
+        statements = _sql(cursor)
+        assert "documents_dense_v1" in statements[0], "the half-precision read was tried first"
+        assert not any("documents_dense_v1" in sql for sql in statements[1:])
+        assert statements[-1].endswith("ORDER BY d.embedding <=> %s::vector, d.id LIMIT %s;")
+        assert [(hit.doc_id, hit.metadata, score) for hit, score in hits] == [("7", {"doc_id": "a"}, 0.75)]
 
 
 class TestLayoutReads:
@@ -732,6 +754,8 @@ class _Pass:
             if sql.startswith("SELECT id FROM documents WHERE source_id = %s AND id > %s"):
                 after, size = params[1], params[2]
                 return [(i,) for i in chunk_ids if i > after][:size]
+            if sql.startswith("SELECT id FROM documents WHERE source_id = %s ORDER BY id"):
+                return [(i,) for i in chunk_ids][:params[1]]
             if sql.startswith("SELECT d.id FROM documents d CROSS JOIN LATERAL"):
                 return [row for row in layout if row[0] in params[0]]
             if sql.startswith("SELECT l.id FROM documents_lexical l JOIN documents d ON d.id = l.id LEFT JOIN"):
@@ -769,10 +793,13 @@ class TestBackfill:
         # Recorded with the generation and whether it keeps the half-precision rows.
         begun = next(params for sql, params in run.statements if sql.startswith(
             "INSERT INTO documents_side_ready_v1 AS r (source_id, scan_generation, scan_next)"))
-        assert begun == ("s", f"{_Pass.GEN}|dense", -1)
+        assert begun == ("s", f"{_Pass.GEN}|dense")
         # The source's own chunks, by its (source_id, id) index: wherever they are, the pass costs them alone.
         slices = [params for sql, params in run.statements if sql.startswith("SELECT id FROM documents WHERE")]
-        assert slices == [("s", -1, 2), ("s", 2, 2)]
+        # The first from the source's first chunk, whatever its id (no lower bound), then after the last one read.
+        assert slices == [("s", 2), ("s", 2, 2)]
+        assert any(sql.startswith("SELECT id FROM documents WHERE source_id = %s ORDER BY id LIMIT %s")
+                   for sql in statements)
         windows = [sql for sql in statements if sql.startswith("SELECT d.id FROM documents d CROSS JOIN LATERAL")]
         assert len(windows) == 2 and all("WHERE d.id = ANY(%s) AND (y.id IS NULL OR" in sql for sql in windows)
         dense_windows = [sql for sql in statements if sql.startswith(
@@ -817,8 +844,8 @@ class TestBackfill:
         _with_side_tables(conn, dense=False)
         run = _Pass(store, conn, cursor, state=state)
         store.backfill_side_rows()
-        assert [params for sql, params in run.statements if sql.startswith("SELECT id FROM documents WHERE")][0][1] \
-            == -1
+        assert [params for sql, params in run.statements if sql.startswith("SELECT id FROM documents WHERE")][0] \
+            == ("s", pgvector_module.SIDE_SCAN_WINDOW), "from the first chunk"
 
     def test_a_budget_spent_marks_nothing(self, monkeypatch):
         monkeypatch.setattr(pgvector_module, "SIDE_SCAN_WINDOW", 1)
@@ -828,6 +855,38 @@ class TestBackfill:
         done = store.backfill_side_rows(budget=2)
         assert done["scanned"] == 2 and done["ready"] is False
         assert not any(sql.startswith("UPDATE documents_side_ready_v1 SET layout = true") for sql in run.sql)
+
+    def test_a_deadline_passed_stops_the_pass_between_slices_and_marks_nothing(self, monkeypatch):
+        """The tick's time budget: the slice under way ends, its place is recorded, and the rest waits."""
+        monkeypatch.setattr(pgvector_module, "SIDE_SCAN_WINDOW", 1)
+        clock = [100.0]
+        monkeypatch.setattr(pgvector_module.time, "monotonic", lambda: clock[0])
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn, dense=False)
+        run = _Pass(store, conn, cursor, chunks=(1, 2, 3, 4, 5))
+        scripted = cursor.execute.side_effect
+
+        def execute(sql, params=None, **kwargs):
+            scripted(sql, params, **kwargs)
+            if str(sql).startswith("UPDATE documents_side_ready_v1 SET scan_next"):
+                clock[0] += 1.0  # each slice takes a second
+
+        cursor.execute.side_effect = execute
+        done = store.backfill_side_rows(deadline=102.0)
+        assert done["scanned"] == 2 and done["ready"] is False and done["out_of_time"] is True
+        recorded = [params[0] for sql, params in run.statements
+                    if sql.startswith("UPDATE documents_side_ready_v1 SET scan_next")]
+        assert recorded == [1, 2], "goes on after chunk 2 at the next tick"
+        assert not any(sql.startswith("UPDATE documents_side_ready_v1 SET layout = true") for sql in run.sql)
+
+    def test_a_deadline_already_passed_begins_no_slice(self, monkeypatch):
+        monkeypatch.setattr(pgvector_module.time, "monotonic", lambda: 500.0)
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn, dense=False)
+        run = _Pass(store, conn, cursor)
+        done = store.backfill_side_rows(deadline=499.0)
+        assert done["scanned"] == 0 and done["ready"] is False
+        assert not any(sql.startswith("SELECT id FROM documents WHERE") for sql in run.sql)
 
     def test_a_row_held_by_a_write_stops_the_pass_without_going_past_it(self):
         store, conn, cursor, _ = _make_store(source_id="s")
