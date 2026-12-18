@@ -358,6 +358,43 @@ class TestGoogleLLMHandler:
         assert isinstance(sig, str)
         assert _decode_thought_signature(sig) == signature_bytes
 
+    def test_parse_response_separates_thought_parts_from_content(self):
+        """Thought parts (part.thought=True) go to reasoning_content, not content."""
+        handler = GoogleLLMHandler()
+
+        thought_part = SimpleNamespace(text="Let me reason step by step.", thought=True)
+        answer_part = SimpleNamespace(text="Final answer.", thought=False)
+        mock_content = SimpleNamespace(parts=[thought_part, answer_part])
+        mock_candidate = SimpleNamespace(content=mock_content)
+        mock_response = SimpleNamespace(candidates=[mock_candidate])
+
+        result = handler.parse_response(mock_response)
+
+        assert result.content == "Final answer."
+        assert result.reasoning_content == "Let me reason step by step."
+        assert result.tool_calls == []
+        assert result.finish_reason == "stop"
+
+    def test_parse_response_thought_part_with_function_call(self):
+        """Thought part alongside a function call does not leak into content."""
+        handler = GoogleLLMHandler()
+
+        thought_part = SimpleNamespace(text="Need to call search.", thought=True)
+        fn_part = SimpleNamespace(
+            function_call=SimpleNamespace(name="search", args={"q": "docs"})
+        )
+        mock_content = SimpleNamespace(parts=[thought_part, fn_part])
+        mock_candidate = SimpleNamespace(content=mock_content)
+        mock_response = SimpleNamespace(candidates=[mock_candidate])
+
+        result = handler.parse_response(mock_response)
+
+        assert result.content == ""
+        assert result.reasoning_content == "Need to call search."
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0].name == "search"
+        assert result.finish_reason == "tool_calls"
+
 
 class TestThoughtSignatureRoundtrip:
     """Encoder / decoder helpers for Gemini's thought_signature field."""
