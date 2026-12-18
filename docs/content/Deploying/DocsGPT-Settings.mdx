@@ -658,7 +658,10 @@ DROP INDEX IF EXISTS documents_embedding_idx;
 DocsGPT still works with one in place — it raises `ivfflat.probes` to
 `sqrt(lists)` automatically and falls back to an exact search whenever an
 indexed search returns fewer rows than the source actually holds. You can pin
-probes explicitly with `PGVECTOR_IVFFLAT_PROBES`.
+probes explicitly with `PGVECTOR_IVFFLAT_PROBES`. A search narrowed to some
+documents of a source (such as an agent's search after it lists the files)
+never goes through a vector index: it reads only those documents' chunks,
+exactly.
 
 Only add an index once a corpus is genuinely large, size it to the data you
 actually have (IVFFlat's `lists` guidance is roughly `rows / 1000`), and build
