@@ -568,9 +568,10 @@ class TestSweepPhases:
             report = lexical_backfill.backfill_side_tables(row_budget=5, chunk_counts=counts)
             pending.assert_called_once_with(["a", "b", "c", "ready"], dense=True)
             assert [entry["source_id"] for entry in report["sources"]] == ["b", "c"]
-            kwargs = stores["b"].backfill_side_rows.call_args.kwargs
+            kwargs = dict(stores["b"].backfill_side_rows.call_args.kwargs)
             # The tick's deadline goes down to the pass, which stops between slices once it is past.
-            assert kwargs.pop("deadline") > 0
+            deadline = kwargs.pop("deadline")
+            assert deadline > 0
             assert kwargs == {"limit": 5, "budget": lexical_backfill.SIDE_CHECKS_PER_TICK, "dense": True}
             assert stores["c"].backfill_side_rows.call_args.kwargs["limit"] == 2
             # The ids a pass goes through are charged as it goes: past the budget, the rest waits for the next tick.
