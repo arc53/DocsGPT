@@ -123,8 +123,9 @@ and [The Tools page](/Tools/basics#the-tools-page).
 
 <Callout type="warning">
   A workflow step can't pause for someone to approve a tool call. In a run
-  started from a chat, a tool that requires approval fails the node, and with
-  it the run. In a scheduled or webhook run, the call is refused and the step
+  started from a chat, a tool that requires approval fails a **Classic** node,
+  and with it the run; a **Research** node refuses the call and carries on
+  without it. In a scheduled or webhook run, the call is refused and the step
   carries on without it, unless the schedule ticks the tool under **Tools that
   need approval**. Turn approval off for tools you use in workflow nodes. Nodes also run only the instance
   guardrail floor, not the parent agent's guardrails; see
@@ -807,7 +808,7 @@ that manage the graph on its own.
 **AI Agent**
 
 - The workflow builder offers **Classic** and **Research** for an AI Agent step, not **Agentic**. **Start from an agent** on an Agentic agent sets the step to **Classic**.
-- An AI Agent step can't wait for a person. In a run started from a chat, a tool action that needs approval, a tool whose account isn't connected yet, or a tool that needs someone to act in the chat fails the step, and the run stops (see [Settings](#settings)). In a scheduled or webhook run, a tool action that needs approval is refused and the step carries on without it. To wait for an answer, use an [Ask a Person](#ask-a-person-node) step.
+- An AI Agent step can't wait for a person. In a run started from a chat, a tool action that needs approval, a tool whose account isn't connected yet, or a tool that needs someone to act in the chat fails a **Classic** step, and the run stops (see [Settings](#settings)); a **Research** step refuses the call and carries on without it. In a scheduled or webhook run, a tool action that needs approval is refused and the step carries on without it, on either type. To wait for an answer, use an [Ask a Person](#ask-a-person-node) step.
 - An AI Agent step runs only the instance's guardrail floor, not the workflow agent's own guardrails. See [Guardrails](/Agents/guardrails#limits).
 - With **File passing** set to **Auto**, **Native** or **Extract**, an AI Agent step sends at most 5 documents natively (`WORKFLOW_NODE_NATIVE_MAX_FILES`) and extracts the rest to text. Past 5 documents that need the parser (`WORKFLOW_NODE_EXTRACT_MAX_FILES`), the step leaves the others out and tells the model so. A document larger than `SANDBOX_MAX_INPUT_BYTES` (25 MB) is skipped.
 - With **File passing** set to **Numbered lines**, an AI Agent step never cuts the text: when the documents don't fit the model's context window, the step fails. See [Line-numbered documents](#line-numbered-documents).

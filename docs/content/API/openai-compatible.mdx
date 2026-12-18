@@ -83,7 +83,7 @@ Set `"stream_options": {"include_usage": true}` to get a chunk with `usage` (pro
 
 Standard OpenAI sampling parameters are forwarded to the model. When omitted, the agent's configured defaults apply. Supported: `temperature`, `max_tokens` (or `max_completion_tokens`), `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `seed`. When the request has `tools`, `tool_choice` and `parallel_tool_calls` are forwarded too.
 
-Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error`) rather than ignored: `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object.
+Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error`) rather than ignored: `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object. `null` is accepted for all three.
 
 ```json
 {
@@ -446,7 +446,7 @@ Use [`/api/answer` or `/stream`](/API/agent-api) if you need sidebar visibility 
 - The OpenAI-compatible API serves only `POST /v1/chat/completions` and `GET /v1/models`. It has no embeddings, legacy completions, Responses API, images, audio, files or moderation endpoints.
 - `/v1` takes only an agent API key, and one key reaches one agent: `GET /v1/models` lists that agent alone. A session token or a [personal access token](/API/personal-access-tokens) can't call `/v1`.
 - The `model` field of a `/v1` request doesn't pick a model: the agent's own model answers, and the response's `model` is the agent's name.
-- `/v1` rejects `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object with `400`. It ignores OpenAI request fields this page doesn't list, such as `logit_bias`, `reasoning_effort` or `service_tier`. See [Sampling Parameters](#sampling-parameters).
+- `/v1` rejects `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object with `400`; `null` is accepted for all three. It ignores OpenAI request fields this page doesn't list, such as `logit_bias`, `reasoning_effort` or `service_tier`. See [Sampling Parameters](#sampling-parameters).
 - `/v1` drops `system` and `developer` messages unless the agent has **Allow prompt override** on. See [System Prompt Override](#system-prompt-override).
 - On a `/v1` request that ends with a user message and doesn't continue a stored conversation, earlier messages become history as pairs of a user message and the assistant message right after it, as text: tool calls, tool results and any message outside such a pair are left out.
 - Nobody can approve a tool action through `/v1`: a `role: "tool"` message a client posts for a call that needs approval is not taken as its result, and the call is recorded as denied. See [Base URL & Auth](#base-url--auth).
