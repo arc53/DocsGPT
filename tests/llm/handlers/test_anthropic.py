@@ -94,6 +94,10 @@ class TestParseMessage:
         assert parsed.content == "x"
         assert parsed.finish_reason == "length"
 
+    def test_refusal_stop_reason_maps_to_content_filter(self, handler):
+        parsed = handler.parse_response(message([], stop_reason="refusal"))
+        assert parsed.finish_reason == "content_filter"
+
     def test_raw_response_preserved(self, handler):
         msg = message([text_block("x")])
         assert handler.parse_response(msg).raw_response is msg
