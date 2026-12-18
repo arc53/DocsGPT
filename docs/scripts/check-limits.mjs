@@ -1,0 +1,163 @@
+#!/usr/bin/env node
+// Fails when a feature page has no `## Limits` section, or has one that the
+// website and other pages cannot link to as `#limits`.
+//
+// Every page that describes something DocsGPT does ends with that section:
+// what the feature does not do, where it works, its caps and defaults. It has
+// one name and one anchor on every page so a reader, and the website, can find
+// it without reading the page. See docs/AGENTS.md, "The Limits section".
+//
+//   node scripts/check-limits.mjs
+
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DOCS_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const CONTENT_DIR = join(DOCS_ROOT, 'content');
+const PAGE_RE = /\.mdx?$/;
+
+// Every page under these folders describes a feature.
+export const FEATURE_FOLDERS = ['Agents', 'Sources', 'Tools', 'Using', 'Models', 'Extensions'];
+
+// In these folders only some pages do; the others are guides and references.
+export const FEATURE_PAGES = [
+  'API/agent-api',
+  'API/mcp-server',
+  'API/openai-compatible',
+  'API/personal-access-tokens',
+  'API/realtime-events',
+  'API/webhooks',
+  'Deploying/Access-Control',
+  'Deploying/Air-Gapped',
+  'Deploying/Background-Jobs',
+  'Deploying/OIDC-SSO',
+  'Deploying/Observability',
+  'Deploying/Sandbox',
+  'Deploying/Usage-Quotas',
+  'Deploying/Vector-Stores',
+];
+
+// Pages in a feature folder that describe no feature of DocsGPT itself.
+export const EXEMPT = ['Extensions/community'];
+
+// Names the section has had. Each gave the page a different anchor.
+const OTHER_NAMES = /^(known limitations|limitations|caveats|scope and limitations)$/i;
+// Sections of links that may close a page, after Limits.
+const CLOSING = /^(related|next steps|see also|further reading)\b/i;
+
+/**
+ * Says whether a page must have a Limits section.
+ *
+ * @param {string} page The page's path from `content/`, such as `Agents/basics.mdx`.
+ * @returns {boolean} True when the page describes a feature.
+ */
+export function needsLimits(page) {
+  const name = page.split(sep).join('/').replace(PAGE_RE, '');
+  if (EXEMPT.includes(name)) return false;
+  if (FEATURE_PAGES.includes(name)) return true;
+  return FEATURE_FOLDERS.includes(name.split('/')[0]);
+}
+
+/**
+ * Lists a page's headings, leaving out the ones inside code blocks.
+ *
+ * @param {string} text The page's source.
+ * @returns {{ level: number, title: string, anchor: string | undefined, line: number }[]} The headings in order.
+ */
+function headings(text) {
+  const found = [];
+  let fence;
+  text.split('\n').forEach((line, index) => {
+    const mark = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (mark) {
+      if (!fence) fence = mark;
+      else if (mark[0] === fence[0] && mark.length >= fence.length) fence = undefined;
+      return;
+    }
+    if (fence) return;
+    const heading = line.match(/^(#{1,6})\s+(.*?)\s*$/);
+    if (!heading) return;
+    const anchor = heading[2].match(/\s*\[#([^\]]+)\]$/);
+    found.push({
+      level: heading[1].length,
+      title: anchor ? heading[2].slice(0, anchor.index) : heading[2],
+      anchor: anchor?.[1],
+      line: index,
+    });
+  });
+  return found;
+}
+
+/**
+ * Says what is wrong with a feature page's Limits section, if anything.
+ *
+ * @param {string} text The page's source.
+ * @returns {string[]} The problems, empty when the section is in order.
+ */
+export function limitsProblems(text) {
+  const all = headings(text);
+  const problems = all
+    .filter((heading) => OTHER_NAMES.test(heading.title))
+    .map((heading) => `calls a section "${heading.title}"; the section is \`## Limits\` on every page`);
+
+  const named = all.filter((heading) => heading.title === 'Limits');
+  if (named.length === 0) return [...problems, 'has no `## Limits` section'];
+  if (named.length > 1) problems.push('has more than one Limits heading; a page has one, at level 2');
+  for (const heading of named) {
+    if (heading.level !== 2) problems.push('has its Limits heading at another level; make it level 2 (`## Limits`)');
+    if (heading.anchor) problems.push('gives its Limits heading a custom anchor; other pages link to `#limits`');
+  }
+
+  const section = named.find((heading) => heading.level === 2 && !heading.anchor);
+  if (!section) return problems;
+  const lines = text.split('\n');
+  const after = all.filter((heading) => heading.level === 2 && heading.line > section.line);
+  for (const heading of after) {
+    if (!CLOSING.test(heading.title)) {
+      problems.push(
+        `"${heading.title}" comes after Limits; only a closing section of links (Related, Next steps, See also) may`,
+      );
+    }
+  }
+  const end = after[0]?.line ?? lines.length;
+  if (!lines.slice(section.line + 1, end).some((line) => /^\s*[-*]\s+\S/.test(line))) {
+    problems.push('has no list under `## Limits`; write one limit per bullet');
+  }
+  return problems;
+}
+
+/**
+ * Lists every page file under a folder.
+ *
+ * @param {string} dir Absolute folder path.
+ * @returns {string[]} Absolute page paths.
+ */
+function listPages(dir) {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return listPages(path);
+    return PAGE_RE.test(name) ? [path] : [];
+  });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const repoRoot = join(DOCS_ROOT, '..');
+  let failures = 0;
+  let checked = 0;
+  for (const path of listPages(CONTENT_DIR).sort()) {
+    if (!needsLimits(relative(CONTENT_DIR, path))) continue;
+    checked += 1;
+    const file = relative(repoRoot, path).split(sep).join('/');
+    for (const problem of limitsProblems(readFileSync(path, 'utf8'))) {
+      failures += 1;
+      if (process.env.GITHUB_ACTIONS) console.log(`::error file=${file}::${file} ${problem}`);
+      else console.log(`error: ${file} ${problem}`);
+    }
+  }
+  if (failures) {
+    console.error(`${failures} problem(s) with Limits sections. See docs/AGENTS.md, "The Limits section".`);
+    process.exit(1);
+  }
+  console.log(`${checked} feature pages each have a Limits section.`);
+}

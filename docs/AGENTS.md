@@ -76,6 +76,7 @@ From `docs/`:
 ```bash
 npm test               # the docs scripts' own tests
 npm run dates:check    # every page has a valid lastUpdated
+npm run limits:check   # every feature page has its Limits section
 npm run build          # fails on broken MDX
 node scripts/check-links.mjs   # after the build: internal links and #anchors
 ```
@@ -126,8 +127,12 @@ come after it.
 and the `Deploying/` pages about a feature an operator turns on (`Access-Control`,
 `Usage-Quotas`, `OIDC-SSO`, `Observability`, `Sandbox`, `Vector-Stores`, `Air-Gapped`,
 `Background-Jobs`). Pages that don't get one: install and setup guides, reference pages
-(settings, CLI, REST), folder indexes, `Concepts/`, the quickstart, the changelog, the
-upgrade notes and troubleshooting runbooks.
+(settings, CLI, REST), folder indexes that only list their pages, `Concepts/`, the
+quickstart, the changelog, the upgrade notes, troubleshooting runbooks and
+`Extensions/community`.
+`scripts/check-limits.mjs` holds the list, and `npm run limits:check` fails on a feature
+page with no such section, with one under another name, or with a section after it that is
+not a closing list of links. A new page in a feature folder is checked without being listed.
 
 **What goes in it.** A list, one limit per bullet, each a full sentence that still makes
 sense when quoted alone (name the feature, not "it"):

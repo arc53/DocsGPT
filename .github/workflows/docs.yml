@@ -87,6 +87,9 @@ jobs:
         # shellcheck disable=SC2086 # BASE is empty or two words
         run: npm run dates:check -- $BASE
 
+      - name: Check every feature page has a Limits section
+        run: npm run limits:check
+
       - name: Build the site
         run: npm run build
 
