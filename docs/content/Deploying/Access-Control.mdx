@@ -179,7 +179,7 @@ Members are added by email (or subject id). The invitee **must have signed in at
 
 Four resource types can be shared: **agents**, **sources**, **prompts**, and **tools**. Sharing is **additive** — it grants access to others without changing ownership.
 
-Sharing is for personal resources. A resource a team workspace owns is reached by team role only, so it has no per-item shares: a share on one returns `409` with `"error": "team_item"`, and `GET /api/resource_shares` for one returns the team, its member count and the agent's outside access instead of a list of people. To give a team ownership of a personal resource, [move it to the team](/Using/team-workspaces#move-to-team-and-back).
+Sharing with people is for personal resources. A resource a team workspace owns is reached by team role only, so it has no per-person shares: it can only be [shared with another whole team](/Using/team-workspaces#share-an-item-with-another-team) at `viewer` level. A share of one with a single member returns `400` with `team_share_whole_team_only`, one at `editor` level `400` with `team_share_viewer_only`, and `GET /api/resource_shares` for one returns the team, its member count and the agent's outside access instead of a list of people. To give a team ownership of a personal resource, [move it to the team](/Using/team-workspaces#move-to-team-and-back).
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -383,6 +383,22 @@ An unknown filter value is refused with a 400 rather than dropped. Dropping it w
 The per-user panel in **Admin → Users** deliberately lists identity and access events only. Data-plane events are filed under the user who performed them, so on an active account routine activity would push a denied login or a role grant out of the window; use the **Audit log** tab filtered by that user to see everything.
 
 Two guardrail columns are deliberately never projected into the feed or the export: `api_key` (a raw agent key) and `matched_value` (unredacted source text). Admin-gating is not a reason to widen what a list response carries.
+
+## Limits
+
+- DocsGPT has two global roles, `admin` and `user`. There are no custom global roles or per-permission grants.
+- The global `admin` role exists only under `AUTH_TYPE=oidc`, or in a no-auth install with `LOCAL_MODE_ADMIN=true`. Under `simple_jwt` and `session_jwt` nobody can be an admin, so nobody can open the admin dashboard, set quotas or read the audit log there.
+- An instance admin manages every team's members and settings, but sees a team's items and chats only as a member and gets no access to the team's connected accounts or custom models.
+- A team role covers the whole team workspace: a member can't hold a different role on one of its items.
+- Team membership is managed in DocsGPT only: OIDC groups and SCIM don't add, remove or change team members, and a person can be added by email only after they have signed in once.
+- The last instance admin can't be removed: revoking the admin role from the only admin is refused with `409`, and an admin can't deactivate their own account.
+- Revoking the admin role in DocsGPT removes only a manual grant; an admin who holds the role through `OIDC_ADMIN_GROUPS` stays admin until the IdP group changes (see [Admin dashboard](#admin-dashboard)).
+- A team always keeps at least one team admin and its owner, and a team that still owns items, connections or custom models can't be deleted (see [Managing a team](#managing-a-team)).
+- Force-logout revokes all of a user's live sessions and all of their personal access tokens; it doesn't stop agent API keys or public links the user set up.
+- The audit log records sign-ins and changes, not reads: opening a chat, running a search or downloading a file writes no audit event (a team chat export and revealing a monitor's webhook secret are the reads it records). Creating or editing a prompt or a tool isn't recorded either, apart from a tool action's permission.
+- An audit log export is CSV or NDJSON and holds at most 100,000 rows; a longer history needs a database dump.
+- DocsGPT never deletes `auth_events` or `device_audit_log` rows, but the guardrail events the audit log feed merges in are deleted after `GUARDRAILS_EVENTS_RETENTION_DAYS` (30) (see [Kept until deleted](/Deploying/Background-Jobs#kept-until-deleted)).
+- SCIM provisions user accounts only (create, deactivate, reactivate); it doesn't provision groups, team membership or roles (see [SSO with OIDC](/Deploying/OIDC-SSO#limits)).
 
 ## Related
 

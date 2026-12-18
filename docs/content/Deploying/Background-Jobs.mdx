@@ -54,6 +54,13 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 | `analytics-discover-topics` | `ANALYTICS_DISCOVERY_SECONDS` (1 hour) | Embeds the questions the sweep analyzed, regroups the agents due and names new [discovered topics](/Using/analytics-and-logs#discovered-topics). Loads granite (about 800 MB) on the worker for the run. Scheduled only while `DECISION_ANALYTICS_ENABLED` and `ANALYTICS_DISCOVERY_ENABLED` are on; does nothing without pgvector in the DocsGPT database. Runs on the `analytics` queue. | `ANALYTICS_DISCOVERY_ENABLED`. |
 | `cleanup-traces` | day | Deletes request traces (the trace viewer and per-agent logs). | `TRACES_RETENTION_DAYS` (`30`). |
 | `cleanup-orphan-memories` | day | Deletes memory entries whose tool was deleted. | None. |
+| `expire-person-requests` | 60 s | Expires [requests](/Using/activity#requests) nobody answered in time and carries their runs on, then deletes requests closed longer ago than the retention window. Without beat, requests never expire. | `PERSON_REQUESTS_RETENTION_DAYS` (`90`). |
+| `sweep-background-jobs` | `BACKGROUND_RECONCILE_INTERVAL_SECONDS` (60 s) | Marks background jobs whose process stopped reporting as lost and fails the ones past their deadline. | `BACKGROUND_RECONCILE_INTERVAL_SECONDS` (`60`, minimum 10 s). |
+| `cleanup-background-jobs` | day | Deletes finished background jobs and their results, and settled chat wakes, older than the retention window. | `BACKGROUND_RESULT_RETENTION_DAYS` (`7`). |
+| `cleanup-trigger-hits` | day | Deletes settled [trigger link](/Tools/monitors#trigger-links) deliveries and monitor events older than the retention window. | `BACKGROUND_RESULT_RETENTION_DAYS` (`7`). |
+| `cleanup-tool-results` | day | Deletes large tool results stored for `query_tool_result` once they are older than the retention window. | `TOOL_RESULT_REF_RETENTION_DAYS` (`30`). |
+| `cleanup-parsed-files` | day | Deletes stored parses of source files not used within the retention window, with their files. | `PARSE_CACHE_TTL_DAYS` (`90`). |
+| `cleanup-orphaned-graphs` | day | Deletes the [GraphRAG](/Sources/GraphRAG) rows of deleted sources and chunk tombstones older than 30 days. Does nothing without GraphRAG. | None. |
 | `sse-connections-gauge` | 60 s | Logs an `sse_gauge` line with the number of open live-update connections and, for each Celery queue, its depth, head-of-line wait and running tasks. See [Queue and connection gauge](/Deploying/Observability#queue-and-connection-gauge). | None. |
 | `reap-sandbox-sessions` | 60 s | Closes [sandbox](/Deploying/Sandbox) sessions in the worker that have been idle longer than their keep-alive time. | `SANDBOX_MAX_TTL` (`1200`) caps the keep-alive. |
 | `reap-stale-workflow-runs` | 5 min | Marks workflow runs still `running` after a disconnect or crash as failed. It never fails a run sooner than the longest run time limit plus 11 minutes, so raising a time limit past the setting doesn't cut long runs off. | `WORKFLOW_RUN_STALE_SECONDS` (`3600`); the longest of `SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT` and `CONTINUATION_RUN_TIMEOUT`. |
@@ -170,6 +177,18 @@ No task trims the following. They grow for as long as the instance runs, and the
 <Callout type="info">
   If you need a retention limit on any of these, for example for GDPR, delete old rows yourself on a schedule, such as `DELETE FROM stack_logs WHERE timestamp < now() - interval '180 days'`. Back up the database first, and keep `token_usage` as long as your quota periods need it.
 </Callout>
+
+## Limits
+
+- Scheduled work in DocsGPT runs only while a Celery beat scheduler runs somewhere: without beat, scheduled agent runs, source syncs, request expiry, the reconciliation of stuck work and every retention cleanup never happen. `docsgpt doctor` doesn't check for beat; the sign of a missing one is schedules marked **Overdue** or **Missed** in [Activity](/Using/activity) (see [Running beat](#running-beat)).
+- On Windows the worker can't embed beat (`-B`), so `docsgpt beat` must run as a process of its own.
+- DocsGPT trims only the data in the [periodic task table](#periodic-tasks). Conversations, token usage, request logs, the audit logs, tool call records, workflow runs, sources and agents are kept until someone deletes them, and no setting limits how long they are kept (see [Kept until deleted](#kept-until-deleted)).
+- The conversation-analytics sweep, the weekly Insights summary and topic discovery run only on a worker that consumes the `analytics` queue, and beat schedules them only while `DECISION_ANALYTICS_ENABLED` is on when it starts (see [The analytics queue](#the-analytics-queue)).
+- One `schedule-due-syncs` run queues at most `SYNC_MAX_PER_TICK` (20) source syncs; the rest wait for the next run, and a source that missed several slots syncs once.
+- An ingest over `INGEST_MAX_FILES` (10,000 files) or `INGEST_MAX_TOKENS` (20 million tokens) fails at once, without retries; a re-ingest that re-reads a source's stored files, such as an upload's, isn't checked (see [Large sources](#large-sources)).
+- One user runs at most `INGEST_MAX_CONCURRENT_PER_USER` (3) whole-source ingests at a time, and further ones wait on the queue; without Redis nothing is capped.
+- An ingest stopped by a restart is queued again at most `INGEST_RESUME_MAX_ATTEMPTS` (3) times. Connector ingests are not resumed and are marked failed, and on FAISS a resumed ingest starts again from the first chunk (see [Ingests stopped by a restart](#ingests-stopped-by-a-restart)).
+- The orphaned-vector cleanup deletes only vectors of ingests it has a record of; vectors with no ingest record, such as those older versions left, stay until you delete them.
 
 ## Related
 

@@ -336,3 +336,16 @@ Other issues:
 - **The API refuses to start** — settings validation fails before the app loads. `AUTH_TYPE=oidc requires settings: OIDC_ISSUER, ...` names the missing `OIDC_ISSUER`, `OIDC_CLIENT_ID` or `OIDC_FRONTEND_URL`. `SCIM_ENABLED requires settings: SCIM_TOKEN` means SCIM is on without a token.
 - **SCIM requests fail** — `404`: `SCIM_ENABLED` is not `true`. `401`: the presented bearer token doesn't match `SCIM_TOKEN`.
 - **Login endpoints return 503** — Redis is unreachable or the IdP discovery document can't be fetched from the API host.
+
+## Limits
+
+- SSO in DocsGPT is OpenID Connect only, through the Authorization Code flow with PKCE. SAML is not supported.
+- One DocsGPT deployment signs in through one identity provider, the one `OIDC_ISSUER` names. Users of several IdPs, or of several Entra tenants through the `common` or `organizations` authority, can't sign in to the same deployment.
+- OIDC sign-in accepts only ID tokens signed with an asymmetric algorithm (the RS, ES and PS families). An IdP that signs ID tokens with a shared secret, such as HS256, is refused.
+- OIDC groups do two things only: `OIDC_ALLOWED_GROUPS` decides who may sign in, and `OIDC_ADMIN_GROUPS` grants the global `admin` role. Groups don't map to teams or team roles, and group names must match exactly, case included.
+- DocsGPT reads groups from the ID token or the userinfo endpoint only. It never queries Microsoft Graph, so an Entra user in more than 200 groups arrives with no groups (see [Restrict access with app roles or groups](#entra-id-access)).
+- A group change, or a user disabled at the IdP, takes effect at the user's next sign-in or [silent renewal](#silent-session-renewal), up to `OIDC_SESSION_LIFETIME_SECONDS` (8 hours) later, unless the IdP sends a back-channel logout or the user is deactivated over SCIM.
+- DocsGPT supports OIDC back-channel logout but not front-channel logout, so with an IdP that offers only front-channel logout, such as Entra ID, signing out at the IdP doesn't end a DocsGPT session.
+- Changing `OIDC_USER_ID_CLAIM` after users have signed in gives every existing user a new, empty account.
+- SSO sign-in and session renewal need Redis: without it the login endpoints answer `503`.
+- SCIM provisioning covers users only: it creates, reads, deactivates and reactivates accounts and honors only `userName` and `active`. Groups, bulk operations, sorting and ETags are not supported, `DELETE` deactivates instead of removing data, and a list returns at most 200 users per page (see [What the endpoint supports](#what-the-endpoint-supports)).
