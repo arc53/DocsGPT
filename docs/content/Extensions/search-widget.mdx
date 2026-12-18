@@ -53,10 +53,10 @@ Now, you can embed the widget within your React component's JSX:
 To use the DocsGPT Search Bar Widget directly in HTML, include the widget script from a CDN in your HTML file:
 
 ```html title="html"
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 ```
 
-The bundle defines `renderSearchBar` (and `renderDocsGPTWidget`) on `window`. `0.13.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version.
+The bundle defines `renderSearchBar` (and `renderDocsGPTWidget`) on `window`. `0.15.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version.
 
 ### Usage
 
@@ -71,7 +71,7 @@ Then, in a `<script>` block after the widget script, use the `renderSearchBar` f
 ```html title="html"
 <!DOCTYPE html>
 <div id="search-bar-container"></div>
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 <script>
   window.onload = function() {
     renderSearchBar('search-bar-container', {
@@ -153,3 +153,13 @@ Both work the same way inside:
 The DocsGPT Search Bar Widget is fully open-source, allowing for deep customization and extension beyond the readily available props.
 
 The complete source code for the React-based widget is available in the `extensions/react-widget` directory within the main [DocsGPT GitHub Repository](https://github.com/arc53/DocsGPT). Feel free to explore the code, fork the repository, and tailor the widget to your exact requirements.
+
+## Limits
+
+- The search bar shows at most 5 results for a query, and no prop changes that.
+- The search bar runs a plain vector search over each of the agent's sources. A source's **Retriever** (**Hybrid** or **GraphRAG**), **Similarity threshold** and **Rephrase query before search** settings apply to the agent's answers, not to the search bar.
+- A result from an uploaded file is not a link in the search bar, and neither is a web page or synced file while its source's **Link to the original files** is off. See [Modal or dropdown](#modal-or-dropdown).
+- With a `policy` guardrail at `retrieval`, each search bar query costs a model call and counts against the agent's usage limits. See [Notes on Widget Properties](#notes-on-widget-properties).
+- The chat that the search bar's **Ask the AI** opens is not saved: it has no History, and it shows no suggested questions or agent starters.
+- The search bar's JavaScript API is `destroy()` only: it has no methods to open the search or ask a question, and `onEvent` hears only the chat it opens.
+- With **Allowed origins** on for the agent, the search bar works only on pages from the listed origins. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).

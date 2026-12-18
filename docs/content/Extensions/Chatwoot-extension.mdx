@@ -14,7 +14,7 @@ The extension must be reachable from Chatwoot, and it must be able to reach both
 ## Step 1: Prepare DocsGPT and get an agent API key
 
 - **Launch DocsGPT**: Follow the [Quickstart](/quickstart) to start DocsGPT, and [add your documentation](/Sources/adding-knowledge) as knowledge.
-- **Create an agent**: Create an agent that uses that knowledge, publish it, and copy its API key from the agent's **Access Details**. See [Agent API keys](/API/agent-keys). The extension sends this key as `api_key` to `/api/answer`, so it must be an agent key, not an OpenAI or other LLM provider key.
+- **Create an agent**: Create an agent that uses that knowledge, publish it, and copy its API key from the agent's **Access details**. See [Agent API keys](/API/agent-keys). The extension sends this key as `api_key` to `/api/answer`, so it must be an agent key, not an OpenAI or other LLM provider key.
 
 ## Step 2: Get an access token from Chatwoot
 
@@ -77,3 +77,16 @@ assignee_id=1
 ## Stopping Bot Responses for Specific User or Session
 
 - If you want the bot to stop responding to questions for a specific user or session, add a label `human-requested` in your conversation.
+
+## Limits
+
+- The Chatwoot extension is not part of the DocsGPT install or its Docker images: you run it yourself, next to DocsGPT, as its own Flask app.
+- One Chatwoot extension answers with one agent, the one whose key is in `docsgpt_key`. To answer with another agent, run a second extension with its own webhook.
+- The Chatwoot extension asks the agent about each message on its own, with no history, so the agent doesn't see the earlier messages of the Chatwoot conversation.
+- The Chatwoot extension sends only a message's text: files attached to a Chatwoot message are not sent to the agent.
+- The Chatwoot extension posts only the answer's text back to Chatwoot, without its sources.
+- The Chatwoot extension waits up to 120 seconds for an answer. Past that, or when DocsGPT returns an error, it posts nothing and answers the webhook with `502`.
+- The Chatwoot extension can't approve tool calls, so a tool action that needs approval doesn't run in its answers.
+- The Chatwoot extension filters by one account id and one assignee id at most, and can't filter by inbox. See [Step 6](#step-6-optional-limit-which-conversations-get-answers).
+- The Chatwoot extension refuses webhook deliveries without a valid signature, or signed more than five minutes ago, with `401`; with `chatwoot_allow_unsigned` on, it accepts a delivery that carries no signature headers at all. See [Step 3](#step-3-add-a-webhook-in-chatwoot).
+- The Chatwoot extension sends no `Origin` header, so it can't use an agent key restricted to **Allowed origins**. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).
