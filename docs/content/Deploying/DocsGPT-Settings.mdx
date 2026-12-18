@@ -660,6 +660,15 @@ DocsGPT still works with one in place — it raises `ivfflat.probes` to
 indexed search returns fewer rows than the source actually holds. You can pin
 probes explicitly with `PGVECTOR_IVFFLAT_PROBES`.
 
+A search narrowed to some documents of a source (such as an agent's search
+after it lists the files) never goes through a vector index. It ranks only
+those documents' chunks, exactly, and finds them through the
+`documents_source_doc_key_idx` index, so it reads little more than those
+chunks. On an existing table the first run of the `index-lexical` task, or of
+`docsgpt lexical-index`, builds that index. Until then, and for a document id
+that is not its chunks' document key (blank, or a number stored as JSON), the
+search reads the source's chunks to find them, never the whole table.
+
 Only add an index once a corpus is genuinely large, size it to the data you
 actually have (IVFFlat's `lists` guidance is roughly `rows / 1000`), and build
 it **after** the data is loaded — IVFFlat computes its cluster centroids at
