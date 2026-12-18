@@ -247,3 +247,35 @@ A snapshot can't change once it's built, so a new version of the contents comes 
   artifact.
 - `DAYTONA_API_KEY`, `DAYTONA_TARGET`, `DAYTONA_SNAPSHOT`: Daytona Cloud settings.
 - Per-user artifact quotas bound how many artifacts and how much storage each user can hold.
+
+## Limits
+
+- The Artifact tool and the Code Executor run through a sandbox runner (the self-hosted Jupyter runner or
+  Daytona). On a deployment without one, every call to them fails, so they are not in the shipped
+  `DEFAULT_CHAT_TOOLS` and an agent has them only once they are enabled in its tool picker.
+- The Artifact tool makes five kinds of file: presentation (.pptx), document (.docx), spreadsheet (.xlsx), pdf and
+  html. Its Word documents can't have footnotes.
+- On Daytona without the DocsGPT snapshot, presentation, document, spreadsheet and pdf artifacts fail to render;
+  only html artifacts work (see [Daytona snapshot](#daytona-snapshot)).
+- The Code Executor runs Python only.
+- A Code Executor session closes after `SANDBOX_MAX_TTL` (1200 seconds) idle, and the next run starts with no
+  files or variables from earlier runs. On Daytona each run is a new Python interpreter, so only files and
+  installed packages carry over between runs.
+- A Code Executor run is stopped after `SANDBOX_EXEC_TIMEOUT` (60 seconds), or after `BACKGROUND_JOB_MAX_SECONDS`
+  (1000 seconds) for a run started with `background=true`, unless the model passes its own `timeout`. A `timeout`
+  is capped at `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds); a larger one is cut to the cap.
+- The model gets a summary of each Code Executor run, never file bytes: the last 4,000 characters of output,
+  references to the saved files and at most four displayed charts.
+- The Code Executor saves only files written inside the workspace, none under `scratch/` or `tmp/` unless the
+  model names them as outputs, and at most `SANDBOX_MAX_FILE_BYTES` (10 MiB) each; a larger file is named in the
+  result and not saved. A file passed in as an input may be at most `SANDBOX_MAX_INPUT_BYTES` (25 MiB).
+- A stored artifact version may be at most `ARTIFACT_MAX_BYTES` (50 MiB), and a user may hold 5,000 artifacts
+  (`ARTIFACT_MAX_COUNT_PER_USER`) and 5 GiB of them (`ARTIFACT_MAX_TOTAL_BYTES_PER_USER`). A save over a cap is
+  refused.
+- In a scheduled or webhook run that has no conversation, the Code Executor saves no files and the Artifact tool
+  refuses to run, since there is nothing to attach the files to.
+- On the self-hosted runner, code runs without root, so it can't install system packages with `apt-get`.
+  Neither the runner image nor the Daytona snapshot includes PyMuPDF (`fitz`).
+- Code in the self-hosted runner can reach the public internet. It can also reach the local network unless the
+  operator adds the egress overlay or the Kubernetes NetworkPolicy, which block private addresses only. The
+  operator-side limits are in [Code Execution Sandbox](/Deploying/Sandbox#limits).

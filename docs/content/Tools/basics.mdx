@@ -123,7 +123,7 @@ Some built-in tools aren't in the catalog because DocsGPT attaches them itself:
 In a regular chat (no custom agent), DocsGPT can enable a small set of tools automatically so the assistant is useful out of the box. These are the **default chat tools**, controlled by the `DEFAULT_CHAT_TOOLS` setting:
 
 ```dotenv
-DEFAULT_CHAT_TOOLS=["memory","read_webpage","scheduler"]
+DEFAULT_CHAT_TOOLS=["memory","read_webpage","scheduler","monitor"]
 ```
 
 - Default tools are config-free and run with synthetic, deterministic tool IDs (no manual setup needed).
@@ -163,7 +163,7 @@ Interacting with tools in DocsGPT is designed to be intuitive:
 
 2.  **Configuration in UI:**
     * Tools are generally managed and configured within the DocsGPT application's settings, found under a "Tools" section in the GUI.
-    * Tools for external services (Brave Search, Telegram, ntfy, PostgreSQL, MCP servers, GitHub, and preset MCP services for Notion, Linear, Jira & Confluence, Sentry, Stripe, Resend and Cloudflare) are set up from **Settings > Connectors**. You connect the service once; its credentials stay encrypted on the server and never reach the browser, and the tools it provides are grouped under that service, with the account on each tool. Each action is marked **Read** or **Write** and can be set to **Always allow**, **Needs approval** or **Off**. See [Connectors](/Sources/Connectors).
+    * Tools for external services (Brave Search, Telegram, ntfy, PostgreSQL, MCP servers, GitHub, and preset MCP services for Notion, Linear, Jira & Confluence, Sentry, Stripe, Resend and Cloudflare) are set up from **Settings > Connectors**. You connect the service once; its credentials stay encrypted on the server and never reach the browser, and the tools it provides are grouped under that service, with the account on each tool. Each action is marked **Read** or **Write** and can be set to **Allow**, **Ask first** or **Off**. See [Connectors](/Sources/Connectors).
     * When a tool's connection is missing or expired, the chat shows a **Connect** prompt and continues once you connect.
 
 3.  **Prompt Engineering for Tools:** While the LLM aims to intelligently use tools, for more complex or reliable agent-like behaviors, you might need to customize the system prompts. Modifying the prompt can guide the LLM on when and how to prioritize or chain tools to achieve specific outcomes, especially if you're building an agent designed to perform a certain sequence of actions every time. For more on this, see [Prompts](/Agents/prompts).
@@ -178,3 +178,13 @@ Understanding the basics of DocsGPT Tools opens up many possibilities:
 * **Build AI Agents:** Tools are the fundamental building blocks for creating sophisticated AI agents within DocsGPT. See [Agents Basics](/Agents/basics) for how to combine them in an agent.
 
 By harnessing the power of Tools, you can transform DocsGPT into a more versatile and proactive assistant tailored to your unique workflows.
+
+## Limits
+
+- DocsGPT tools work only with a model that supports tool calling. With a model that doesn't, DocsGPT sends no tools and the model answers without them.
+- An agent's tool calls in one turn are capped at 25 rounds by default (`MAX_TOOL_ITERATIONS`), after which the model answers without tools. See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+- The default chat tools (`DEFAULT_CHAT_TOOLS`) apply only to chats without an agent. An agent gets the tools picked for it and the ones DocsGPT attaches itself, not the default chat tools. `monitor` is a default chat tool only while `MONITORS_ENABLED` is on.
+- Scheduled and webhook runs never get the **Scheduler** tool, and they can't ask the user clarifying questions.
+- A tool that calls a URL you enter, such as the API Tool or an MCP server, reaches only public hosts unless the operator allows a private one. See [Outbound network access](/Deploying/Security#outbound-network-access).
+- Code Executor and Artifact work only once a code execution sandbox is set up. See [Code Execution Sandbox](/Deploying/Sandbox).
+- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for an approval or for an account to be connected. A tool call that needs either stops the run with an error, except in a scheduled or webhook run, where the call is refused and the step goes on without it.

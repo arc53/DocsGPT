@@ -254,3 +254,13 @@ If you develop a custom tool that you believe could be valuable to the broader D
 3. Consider opening a Pull Request to the [DocsGPT GitHub repository](https://github.com/arc53/DocsGPT) with your new tool, including any necessary documentation updates.
 
 By following this guide, you can create powerful custom tools that extend DocsGPT's capabilities to your specific operational environment.
+
+## Limits
+
+- A custom tool is a Python module in `docsgpt/agents/tools/` that DocsGPT loads when the API and the Celery worker start. It can't be added from the UI or while DocsGPT runs, and a change takes effect only after both restart. See [Tool Registration and Discovery](#tool-registration-and-discovery).
+- A custom tool module holds one tool: DocsGPT loads one `Tool` subclass the module defines (the first by class name, in alphabetical order), under the module's filename as the tool's key.
+- A custom tool's actions are read from an instance built with an empty `config` when a user adds the tool, so the list of actions can't depend on that user's configuration values.
+- A custom tool gets the calling user's id only when its module name is listed in the two sets in `tool_manager.py`.
+- A custom tool action without an `access` field in its metadata counts as a write unless its name has a read verb and no write verb, so the approval and API-key rules for writes apply to it.
+- A [tool script](/Tools/large-toolsets#tool-scripts) can call a custom tool action only when the tool's code declares it read-only. See [Describing results and read-only actions](#describing-results-and-read-only-actions).
+- A custom tool's result enters the model's context under the same cap as any tool result, `TOOL_RESULT_MAX_TOKENS` (20,000 tokens). See [Large tool results](/Tools/large-toolsets#large-tool-results).

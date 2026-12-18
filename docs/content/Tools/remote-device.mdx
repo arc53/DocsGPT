@@ -79,7 +79,7 @@ Remove the service with `docsgpt-cli host uninstall-service`.
 
 The approval mode is set per device, either in the pairing form or later on the device's page under **Settings -> Tools**. There are two modes:
 
-- **Ask** (default): every command pauses for your approval before it runs. You approve it from the chat. You can also choose "approve and don't ask again" to auto-approve that command pattern in the future.
+- **Ask** (default): every command pauses for your approval before it runs. You approve it from the chat. You can also choose **Approve, don't ask again** to auto-approve that command pattern in the future.
 - **Full access**: commands run without asking.
 
 <Callout type="warning">
@@ -111,7 +111,7 @@ line and a **Cancel** button.
 - **Approvals are unchanged.** The approval mode, the auto-approved patterns and the denylist are applied before
   the command starts, and an approved command's clock starts after the approval.
 - **When the device goes offline.** A device not heard from for 90 seconds counts as offline: the card says
-  **Waiting for the device**, and the job picks up the output again when the device reconnects. A client that keeps
+  **Waiting for device**, and the job picks up the output again when the device reconnects. A client that keeps
   its report (`outbox`) gets ten minutes past the command's timeout to send it, instead of two.
 - **When the result never arrives.** The job ends **interrupted** (lost), with a note that the command may or may
   not have run and should be verified before retrying, when the device is revoked, when it is connected but
@@ -179,3 +179,29 @@ Revoking a device stops its daemon: the next time it checks in it sees the revoc
 - Each device has its own token, stored hashed on the server and revocable at any time.
 - Prefer **Ask** mode for any machine with sensitive data on it. Use **Full access** only on machines you are comfortable letting an agent drive unattended, and remember that the denylist is the only automatic guard in that mode.
 - Every command is logged on the server and visible in the device's activity log.
+
+## Limits
+
+- The Remote Device tool has one action, `run_command`, which runs a shell command on the paired machine. It has
+  no separate actions for reading or writing files.
+- A device is paired by running `docsgpt-cli host pair` on it, with a one-time code that lasts 10 minutes
+  (`REMOTE_DEVICE_PAIRING_TTL_SECONDS`). Pairing needs Redis: without it, creating or redeeming a code fails with
+  `503 redis_unavailable`.
+- A paired device belongs to one person's Personal workspace. It can't be added in a team workspace or moved to
+  one.
+- A device has two approval modes, **Ask** and **Full access**. Commands on the built-in safety denylist (such
+  as `rm -rf /`, `mkfs`, `shutdown` or `git push --force`) always pause for approval, in **Full access** and over
+  saved **Approve, don't ask again** patterns alike (see [Approval modes](#approval-modes)). The denylist is fixed
+  and can't be changed per device.
+- In a scheduled or webhook run, a command on the denylist never runs unattended, even when the schedule lets the
+  device run without approval.
+- A command in the foreground runs for 30 seconds unless the agent passes a longer `timeout_ms`, which is capped at
+  600 seconds. A command started with `background=true` may run up to `DEVICE_JOB_MAX_SECONDS` (3600 seconds).
+  Scheduled runs and monitor checks always run commands in the foreground.
+- A foreground command whose device doesn't report back within its timeout fails with "device did not respond
+  (timed out)". In a background job, a device not heard from for 90 seconds counts as offline (see
+  [Long commands as background jobs](#long-commands-as-background-jobs)).
+- Cancelling a running command and keeping a report through a network drop need a `docsgpt-cli` that sends
+  `X-Device-Capabilities: cancel,outbox`. An older client can't stop a running command.
+- The device's activity log records each command with its approval mode, decision, exit code, duration and the
+  size and SHA-256 hash of its output. It doesn't store the output itself.

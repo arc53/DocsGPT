@@ -25,7 +25,7 @@ If not set, it is derived from the host of `CONNECTOR_REDIRECT_BASE_URI`, then f
 
 ### Step 2: Add an MCP Server
 
-Go to **Settings** > **Connectors** and pick a preset (the [MCP presets](/Sources/Connectors#mcp-presets) table lists them). OAuth presets open the service's sign-in: **Sign in to ClickUp**, for example, opens ClickUp's sign-in, and its tools are ready when you return. draw.io, CoinGecko and Excalidraw need no sign-in: click **Connect** and their tools are ready. For any other server, choose **Add custom connector** > **MCP server** and enter its URL and authentication; scopes and the timeout are under **Show advanced**. Click **Test Connection** to verify, then **Save**.
+Go to **Settings** > **Connectors** and pick a preset (the [MCP presets](/Sources/Connectors#mcp-presets) table lists them). OAuth presets open the service's sign-in: **Sign in to ClickUp**, for example, opens ClickUp's sign-in, and its tools are ready when you return. draw.io, CoinGecko and Excalidraw need no sign-in: click **Connect** and their tools are ready. For any other server, choose **Add custom connector** > **MCP server** and enter its URL and authentication; scopes and the timeout are under **Advanced settings**. Click **Test** to verify, then **Save**.
 
 Alpha Vantage's sign-in works on DocsGPT cloud and on `localhost` only. On a self-hosted instance with its own domain, add it as a custom MCP server with your API key in the URL, `https://mcp.alphavantage.co/mcp?apikey=<KEY>`, and choose no authentication.
 
@@ -43,13 +43,13 @@ A server's tool descriptions reach the model verbatim, so a hostile server can p
 
 ## Read and write actions
 
-Each action of an MCP server is a **Read** or a **Write**, and writes start as **Needs approval**. DocsGPT decides from the server's tool annotations, then from the name:
+Each action of an MCP server is a **Read** or a **Write**, and writes start as **Ask first**. DocsGPT decides from the server's tool annotations, then from the name:
 
 - `destructiveHint: true` or `readOnlyHint: false` makes a write.
 - `readOnlyHint: true` makes a read only when the action's name has no write verb (`create`, `update`, `delete`, `send`, `run`, `mark`, and so on). A server can mark anything read-only, so the name has to agree: `mark_all_notifications_read` is a write whatever its hint says.
 - Without either hint, an action is a read when its name has a read verb (`get`, `list`, `search`, `read`, `fetch`, ...) and no write verb.
 
-You can change any action's permission in the tool's settings. [Tool scripts](/Tools/large-toolsets#tool-scripts) can call an action only when the server marks it `readOnlyHint: true` and the name check above agrees, unless it is set to **Needs approval**. A read decided from the name alone, or set to **Read** in the tool's settings, is not enough: the model has to call it directly. The exception is a built-in connector's read-only endpoint, such as GitHub's: the server itself refuses writes there, so its actions can be called from a script unless they are set to **Needs approval**.
+You can change any action's permission in the tool's settings. [Tool scripts](/Tools/large-toolsets#tool-scripts) can call an action only when the server marks it `readOnlyHint: true` and the name check above agrees, unless it is set to **Ask first**. A read decided from the name alone, or set to **Read** in the tool's settings, is not enough: the model has to call it directly. The exception is a built-in connector's read-only endpoint, such as GitHub's: the server itself refuses writes there, so its actions can be called from a script unless they are set to **Ask first**.
 
 When a server declares a tool's `outputSchema`, DocsGPT keeps it as what the action returns. It is not sent to the model with the tool: [tool search](/Tools/large-toolsets#tool-search) shows it in a match, and tool scripts type the action's function from it. A script gets the call's `structuredContent` as data. What the model reads from a direct call is unchanged.
 
@@ -70,7 +70,7 @@ A team sign-in follows the rules of any [account connected for the team](/Using/
 
 1. Follow **Step 2** above to add a custom MCP server, and name it **Parallel Search**.
 2. Enter `https://search.parallel.ai/mcp` as the server URL and select **No authentication**. DocsGPT automatically uses Streamable HTTP for this URL.
-3. Click **Test Connection**. The discovered tools should include `web_search` and `web_fetch`. Click **Save**.
+3. Click **Test**. The discovered tools should include `web_search` and `web_fetch`. Click **Save**.
 4. Enable the saved MCP tool in your agent configuration. Start a conversation and ask, for example: "Search the web for the official Python documentation on virtual environments and fetch the relevant page."
 
 `web_search` returns web results with source URLs and excerpts. `web_fetch` extracts text from public URLs. To stop an agent from using these tools, remove the MCP tool from that agent's configuration.
@@ -106,7 +106,7 @@ For OAuth in production, `MCP_OAUTH_REDIRECT_URI` must be a publicly accessible 
 </Callout>
 
 <Callout type="warning">
-OAuth servers, including the OAuth presets, also need `ENABLE_SSE_PUSH=true` (the default) and the API served through the ASGI app. The sign-in link and its result reach the web app only as `mcp.oauth.*` events on the [realtime events](/API/realtime-events) stream; with the publisher off, adding an OAuth server never gets past **Test Connection**.
+OAuth servers, including the OAuth presets, also need `ENABLE_SSE_PUSH=true` (the default) and the API served through the ASGI app. The sign-in link and its result reach the web app only as `mcp.oauth.*` events on the [realtime events](/API/realtime-events) stream; with the publisher off, adding an OAuth server never gets past **Test**.
 </Callout>
 
 ## API Endpoints
@@ -124,7 +124,7 @@ In a team workspace, send `owner: "team"` beside `config` to both calls to sign 
 
 ## MCP Apps
 
-Some MCP servers ship an interactive view with a tool, an [MCP App](https://modelcontextprotocol.io/extensions/apps/overview): Excalidraw's `create_view` draws a live canvas. DocsGPT renders the view inline in the answer, in a sandboxed frame that reaches only the domains the server declares, and renders it again when you reopen the conversation. A tool the server marks as the view's own (`visibility: ["app"]`) is not offered to the agent; the view calls it through DocsGPT under the tool's permission, so a tool set to **Needs approval** asks on the card first.
+Some MCP servers ship an interactive view with a tool, an [MCP App](https://modelcontextprotocol.io/extensions/apps/overview): Excalidraw's `create_view` draws a live canvas. DocsGPT renders the view inline in the answer, in a sandboxed frame that reaches only the domains the server declares, and renders it again when you reopen the conversation. A tool the server marks as the view's own (`visibility: ["app"]`) is not offered to the agent; the view calls it through DocsGPT under the tool's permission, so a tool set to **Ask first** asks on the card first.
 
 The view runs on a sandbox origin, which must differ from the app's. On a local install with `API_URL` on `localhost` or `127.0.0.1`, DocsGPT uses the other loopback name and needs no setup. On your own domain, point a second hostname (for example `sandbox.docs.example.com`) at the API and set `MCP_APPS_SANDBOX_URL=https://sandbox.docs.example.com/api/mcp_apps/sandbox`. Without a sandbox origin, or with `MCP_APPS_ENABLED=false`, tools show as ordinary steps and the agent keeps every tool. A connection made before this release shows its view once you open it in **Settings** > **Connectors** and click **Refresh tools**.
 
@@ -135,3 +135,19 @@ The view runs on a sandbox origin, which must differ from the app's. On a local 
 - **403 Forbidden** — Check credentials and permissions.
 - **Timed out** — Default is 30s; increase timeout in tool config (max 300s).
 - **OAuth "needs_auth" persists** — Verify `MCP_OAUTH_REDIRECT_URI` is correct and Redis is running.
+
+## Limits
+
+- DocsGPT connects to remote MCP servers over Streamable HTTP or SSE. It doesn't run local servers over stdio. Unless the API sets the transport, it uses SSE when the server URL contains `sse`, and Streamable HTTP otherwise.
+- DocsGPT authenticates to an MCP server with a bearer token, an API key in one header, basic authentication (through the API only; the app's form doesn't offer it) or OAuth, or with none. See [Authentication Types](#authentication-types).
+- DocsGPT connects only to MCP servers on the public internet, unless the operator lists the host in `SAFE_URL_ALLOWED_HOSTS`. See [Outbound network access](/Deploying/Security#outbound-network-access).
+- An MCP server's timeout is 30 seconds by default, and the app's server form takes 1 to 300 seconds.
+- An MCP OAuth sign-in needs Redis, `ENABLE_SSE_PUSH` and the API served through the ASGI app. It waits 5 minutes for the provider to send the user back, then fails and has to be started again.
+- DocsGPT reads an MCP server's tools when the server is saved and when you click **Refresh tools**. A tool the server adds or changes later is not offered until then.
+- DocsGPT uses an MCP server's tools only. It reads the server's resources only to show an [MCP App](#mcp-apps), and it doesn't use the server's prompts or answer its sampling or elicitation requests.
+- When an MCP tool returns audio, or a binary resource that isn't an image, the model gets a note that it is there, not the content. Images past `ATTACHMENT_MAX_NATIVE_PARTS` (40) in one turn are left out with a note.
+- MCP tool-description warnings only mark an action; DocsGPT never turns a flagged action off. Descriptions are scored only when the server is saved or refreshed, and only while the admin switch and the decision model are both on. See [MCP tool descriptions](/Agents/guardrails#mcp-tool-descriptions).
+- MCP Apps render only with a sandbox origin other than the app's (`MCP_APPS_SANDBOX_URL`, automatic when `API_URL` is on `localhost` or `127.0.0.1`) and `MCP_APPS_ENABLED` on; otherwise their tools show as ordinary steps. See [MCP Apps](#mcp-apps).
+- MCP App views render in the DocsGPT web app's chat. The chat widget doesn't render them.
+- An MCP App view's HTML can be up to 5 MB; a larger view isn't shown. The tool result handed to a view is limited to 200,000 characters: past that, its content blocks are dropped, then its structured content.
+- An MCP App view can't run a write action on a tool that runs on another person's account. On a team's tool, the view asks first.
