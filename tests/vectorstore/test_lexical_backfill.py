@@ -10,6 +10,14 @@ from docsgpt.vectorstore import lexical_backfill
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture
+def no_counts():
+    """The task's count phase finds nothing: on a pgvector store it would read the database (a test that wants
+    counts patches them itself)."""
+    with patch("docsgpt.vectorstore.lexical_backfill.chunk_counts_for_sweep", return_value=None) as counts:
+        yield counts
+
+
 class _Store:
     def __init__(self, batches):
         self.batches = list(batches)
@@ -85,7 +93,7 @@ def test_the_beat_entry_and_its_queue():
     assert task_routes["docsgpt.api.user.tasks.index_lexical"] == {"queue": settings.INGEST_QUEUE}
 
 
-def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
+def test_the_task_builds_the_lookup_index_then_runs_the_sweep(no_counts):
     from docsgpt.api.user import tasks
 
     calls = MagicMock()
@@ -98,7 +106,7 @@ def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
     sweep.assert_called_once_with()
 
 
-def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
+def test_the_sweep_runs_even_when_the_lookup_index_build_fails(no_counts):
     from docsgpt.api.user import tasks
 
     with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
@@ -110,7 +118,7 @@ def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
     sweep.assert_called_once_with()
 
 
-def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes():
+def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes(no_counts):
     from docsgpt.api.user import tasks
 
     calls = MagicMock()
@@ -131,7 +139,7 @@ def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes()
     }
 
 
-def test_a_failed_phase_is_reported_and_the_next_one_still_runs():
+def test_a_failed_phase_is_reported_and_the_next_one_still_runs(no_counts):
     from docsgpt.api.user import tasks
 
     with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
@@ -283,7 +291,7 @@ def test_chunks_held_by_an_edit_end_the_visit_unfinished():
     assert report["indexed"] == 3 and report["locked"] and not report["done"]
 
 
-def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run():
+def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run(no_counts):
     from docsgpt.api.user import tasks
 
     with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \

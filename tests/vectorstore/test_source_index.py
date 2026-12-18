@@ -1,5 +1,6 @@
 """Per-source HNSW indexes and the sweep phases that keep the side tables, on mocked connections."""
 
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -70,6 +71,7 @@ def _rules(indexes=(), counts=(), building=False, memory_mb=64.0, search=("200",
         ("FROM pg_index i JOIN pg_class c", list(indexes)),
         ("GROUP BY source_id", list(counts)),
         ("pg_stat_progress_create_index", [(building,)]),
+        ("SELECT NOT indisvalid FROM pg_index", [(True,)]),
         ("pg_size_bytes", [(memory_mb,)]),
     ]
 
@@ -81,13 +83,62 @@ def run(monkeypatch):
     monkeypatch.setattr(pgvector.settings, "PGVECTOR_CONNECTION_STRING", DSN)
     monkeypatch.setattr(source_index.settings, "PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB", 512)
 
-    def _run(rules, min_rows=10, dimension=8, chunk_counts=None, builder_fails=False):
+    def _run(rules, min_rows=10, dimension=8, chunk_counts=None, builder_fails=False, now=None, db_lock=True,
+             collide=False):
+        """``now``: each source's vector count at the recount (the sweep's otherwise); ``db_lock``: whether the
+        database lock is granted; ``collide``: another relation has the built index's name (nothing is made)."""
         psycopg, conn, cursor = _connect(rules)
         from psycopg import sql as real_sql
 
         psycopg.sql = real_sql
+        # The catalog as the statements change it: a drop takes an index away, a build adds one.
+        catalog = list(next((answer for needle, answer in rules if needle == "FROM pg_index i JOIN pg_class c"), []))
+        counted = {**dict(next((a for needle, a in rules if needle == "GROUP BY source_id"), [])),
+                   **(chunk_counts or {}), **(now or {})}
+        _run.recounted = []
+
+        def changed(text):
+            dropped = re.match(r'DROP INDEX CONCURRENTLY IF EXISTS "([^"]+)";', text)
+            if dropped:
+                catalog[:] = [index for index in catalog if index[0] != dropped.group(1)]
+            built = re.match(r'(?:\[builder\] )?CREATE INDEX CONCURRENTLY IF NOT EXISTS "([^"]+)" .* '
+                             r"WHERE source_id = '([^']*)';", text)
+            if built and not collide:
+                catalog.append((built.group(1), "hnsw", f"(source_id = '{built.group(2)}'::text)", True))
+
+        original = cursor.execute
+
+        def execute(sql, params=None):
+            text = _render(sql)
+            if text.startswith('SELECT count("embedding") FROM "documents" WHERE source_id = %s'):
+                cursor.executed.append(text)
+                _run.recounted.append(params[0])
+                cursor._last = [(counted.get(params[0], 0),)]
+                return
+            if "FROM pg_index i JOIN pg_class c" in text:
+                cursor.executed.append(text)
+                cursor._last = list(catalog)
+                return
+            original(sql, params)
+            changed(text)
+
+        cursor.execute = execute
         builder = MagicMock()
-        builder.execute.side_effect = lambda statement: cursor.executed.append(f"[builder] {_render(statement)}")
+
+        def build(statement):
+            cursor.executed.append(f"[builder] {_render(statement)}")
+            changed(cursor.executed[-1])
+
+        builder.execute.side_effect = build
+        holder = MagicMock()
+
+        def hold(statement, params=None):
+            assert params is None, "sent without parameters: no snapshot kept while it holds the lock"
+            cursor.executed.append(f"[holder] {_render(statement)}")
+            return MagicMock(fetchone=MagicMock(return_value=(db_lock,)))
+
+        holder.execute.side_effect = hold
+        _run.holder = holder
 
         def connect(*args, **kwargs):
             if args and "maintenance_work_mem" in str(args[0]):
@@ -95,6 +146,8 @@ def run(monkeypatch):
                     raise ConnectionError("unsupported startup parameter: options")
                 builder.dsn = args[0]
                 return builder
+            if not kwargs.get("autocommit"):
+                return holder
             return psycopg.connect.return_value
 
         psycopg.connect.side_effect = connect
@@ -160,10 +213,12 @@ class TestReconcile:
         assert report == {"built": [name], "dropped": [], "skipped": []}
         # On a connection of its own that starts with the memory raised: never a SET, which a transaction
         # pooler would leave on a server connection for other clients.
-        assert executed[-1] == (
+        assert executed[-2] == (
             f'[builder] CREATE INDEX CONCURRENTLY IF NOT EXISTS "{name}" ON "documents" USING hnsw ("embedding" '
             "vector_cosine_ops) WITH (m = 16, ef_construction = 128) WHERE source_id = 'big';"
         )
+        # Then read back: this source's valid index under that name, or the build failed.
+        assert "FROM pg_index i JOIN pg_class c" in executed[-1]
         assert "maintenance_work_mem=165MB" in run.builder.dsn and run.builder.close.called
         assert not any("SET maintenance_work_mem" in sql for sql in executed)
 
@@ -178,11 +233,11 @@ class TestReconcile:
 
     def test_a_pooler_refusing_the_option_builds_with_the_servers_setting(self, run):
         report, executed = run(_rules(counts=[("big", 40_000)]), dimension=768, builder_fails=True)
-        assert report["built"] and executed[-1].startswith("CREATE INDEX CONCURRENTLY")
+        assert report["built"] and executed[-2].startswith("CREATE INDEX CONCURRENTLY")
 
     def test_enough_memory_already_needs_no_connection_of_its_own(self, run):
         _, executed = run(_rules(counts=[("big", 40)], memory_mb=4096))
-        assert executed[-1].startswith("CREATE INDEX CONCURRENTLY")
+        assert executed[-2].startswith("CREATE INDEX CONCURRENTLY")
 
     def test_rows_without_a_vector_do_not_count(self, run):
         """A source whose rows have no vector would get an empty index."""
@@ -235,6 +290,15 @@ class TestReconcile:
         report, _ = run(_rules(indexes=indexes, counts=[("big", 40)], building=True))
         assert report["dropped"] == [] and report["built"] == []
 
+    def test_a_failed_build_that_finished_since_the_catalog_read_is_kept(self, run):
+        """Read invalid, then valid by the time no build runs: another sweep's build had just ended."""
+        name = source_index.source_index_name("big")
+        indexes = [(name, "hnsw", "(source_id = 'big'::text)", False)]
+        rules = _rules(indexes=indexes, counts=[("big", 40)])
+        rules.insert(0, ("SELECT NOT indisvalid FROM pg_index", [(False,)]))
+        report, executed = run(rules)
+        assert report["dropped"] == [] and not any(sql.startswith("DROP") for sql in executed)
+
     def test_an_id_that_cant_be_a_literal_is_never_built(self, run):
         report, executed = run(_rules(counts=[("it's", 40)]))
         assert report["built"] == [] and "1 source ids" in report["skipped"][0]
@@ -271,6 +335,65 @@ class TestReconcile:
         assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
         assert not any(sql.startswith("DROP") or "pg_index" in sql for sql in executed)
 
+    def test_without_the_database_lock_it_waits_its_turn_redis_or_not(self, run, monkeypatch):
+        """Held by another sweep (Redis down, say): nothing read, dropped or built; the lock never waited for."""
+        name = source_index.source_index_name("big")
+        indexes = [(name, "hnsw", "(source_id = 'big'::text)", False)]
+        report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]), db_lock=False)
+        assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
+        assert not any(sql.startswith("DROP") or "pg_index" in sql or "CREATE INDEX" in sql for sql in executed)
+        assert "[holder] SELECT pg_try_advisory_xact_lock(hashtext('docsgpt:source_index:documents'));" in executed
+        run.holder.close.assert_called()
+
+    def test_the_database_lock_is_held_from_the_catalog_read_through_the_build(self, run):
+        name = source_index.source_index_name("big")
+        indexes = [(name, "hnsw", "(source_id = 'big'::text)", False)]
+        report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
+        assert report["dropped"] == [name] and report["built"] == [name]
+        lock = executed.index("[holder] SELECT pg_try_advisory_xact_lock(hashtext('docsgpt:source_index:documents'));")
+        assert lock < min(i for i, sql in enumerate(executed) if "pg_index" in sql)
+        run.holder.close.assert_called_once()
+
+    def test_a_source_purged_since_the_sweeps_count_is_not_built_the_next_is(self, run):
+        """Counted at the tick's start, emptied during the side-table phase: an empty index would take the slot."""
+        report, _ = run(_rules(counts=[("purged", 150), ("next", 120)]), min_rows=100, now={"purged": 0})
+        assert report["built"] == [source_index.source_index_name("next")]
+        assert run.recounted == ["purged", "next"]
+
+    def test_none_left_after_the_recount_builds_nothing(self, run):
+        report, executed = run(_rules(counts=[("purged", 150)]), min_rows=100, now={"purged": 3})
+        assert report == {"built": [], "dropped": [], "skipped": []}
+        assert not any("CREATE INDEX" in sql for sql in executed)
+
+    def test_an_index_whose_source_grew_back_since_the_count_is_kept(self, run):
+        own = source_index.source_index_name("refilled")
+        indexes = [(own, "hnsw", "(source_id = 'refilled'::text)", True)]
+        report, executed = run(_rules(indexes=indexes, counts=[("refilled", 1)]), now={"refilled": 40})
+        assert report["dropped"] == [] and not any(sql.startswith("DROP") for sql in executed)
+        assert run.recounted == ["refilled"]
+
+    def test_an_invalid_index_made_by_hand_is_no_index_of_its_source(self, run):
+        """A failed manual build no search can use: kept (not this sweep's), and the source gets its own."""
+        indexes = [("hand_made_failed", "hnsw", "(source_id = 'big'::text)", False)]
+        report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
+        assert report["built"] == [source_index.source_index_name("big")] and report["dropped"] == []
+        assert not any(sql.startswith("DROP") for sql in executed)
+
+    def test_a_valid_index_made_by_hand_counts_over_its_own_failed_one(self, run):
+        own = source_index.source_index_name("big")
+        indexes = [(own, "hnsw", "(source_id = 'big'::text)", False),
+                   ("hand_made", "hnsw", "(source_id = 'big'::text)", True)]
+        report, executed = run(_rules(indexes=indexes, counts=[("big", 40)]))
+        assert report["built"] == [] and not any("CREATE INDEX" in sql for sql in executed)
+
+    def test_a_name_taken_by_another_relation_is_a_failed_build(self, run, caplog):
+        """``IF NOT EXISTS`` then makes nothing: reported failed (and backed off), not built."""
+        caplog.set_level("WARNING")
+        report, _ = run(_rules(counts=[("big", 40), ("next", 30)]), collide=True)
+        name = source_index.source_index_name("big")
+        assert report["built"] == [] and report["failed"] == [name]
+        assert "the build failed (RuntimeError" in caplog.text
+
     def test_no_table_or_no_hnsw(self, run):
         rules = _rules(counts=[("big", 40)])
         rules[1] = ("to_regclass(%s) IS NOT NULL, EXISTS", [(True, False)])
@@ -286,6 +409,30 @@ class TestSweepPhases:
                 patch("docsgpt.vectorstore.pgvector.ensure_source_order_index", return_value="present"), \
                 patch("docsgpt.vectorstore.pgvector.side_backfill_allowed", return_value=(True, True)) as allowed:
             yield allowed
+
+    @pytest.mark.parametrize("repaired", [False, RuntimeError("permission denied for table documents")])
+    def test_no_pass_while_the_side_schema_upkeep_has_not_completed(self, repaired):
+        """Held by another process, or failed: a trigger function another build replaced is not certified."""
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.repair_side_schema",
+                      **({"side_effect": repaired} if isinstance(repaired, Exception) else {"return_value": repaired})), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a", "b"]), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create:
+            assert lexical_backfill.backfill_side_tables(chunk_counts={"a": 3, "b": 4}) == {
+                "sources": [], "pending": 2, "skipped": "side schema not repaired",
+            }
+        create.assert_not_called()
+
+    def test_a_schema_already_right_passes_and_the_pass_runs(self):
+        """The upkeep's check writes nothing then, and returns True: the gate opens."""
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["a"]), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes", return_value={}), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore") as create:
+            create.return_value.backfill_side_rows.return_value = {"layout": 0, "dense": 0, "ready": True}
+            report = lexical_backfill.backfill_side_tables(chunk_counts={"a": 3})
+        assert "skipped" not in report and create.called
 
     @pytest.mark.parametrize("outcome", ["locked", "no_table"])
     def test_no_pass_while_the_source_order_index_is_not_there(self, outcome):
@@ -561,6 +708,19 @@ class TestFailedBuildBackoff:
             assert source_index._backed_off("documents", ["big"], 10) == set()
         report, _ = run(_rules(counts=[("big", 40)]))
         assert report["built"] == [name]
+
+    @pytest.mark.parametrize("value", [b"junk", b"x|y|z", b"2|soon"])
+    def test_a_record_that_does_not_parse_is_replaced_at_the_next_failure(self, run, redis, monkeypatch, value):
+        """Not left as it is (which would let every tick try again): counted from this failure."""
+        clock = [1_000_000.0]
+        monkeypatch.setattr(source_index.time, "time", lambda: clock[0])
+        key = source_index._failed_key("documents", "big")
+        redis.data = {key: value}
+        with patch.object(source_index, "_build", side_effect=RuntimeError("out of memory")) as build:
+            run(_rules(counts=[("big", 40)]))
+            assert redis.data[key].decode().startswith(f"1|{clock[0] + 3600}|")
+            report, _ = run(_rules(counts=[("big", 40)]))
+        assert build.call_count == 1 and report["skipped"] == ["1 sources waiting after a failed build"]
 
     def test_without_redis_it_is_tried_again(self, run, monkeypatch):
         monkeypatch.setattr(source_index, "_redis", lambda: None)

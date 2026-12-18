@@ -776,7 +776,8 @@ def _ensure_triggers(
     """Make each side-row trigger that is missing, and make again one an earlier build made otherwise.
 
     A trigger takes its table's ``SHARE ROW EXCLUSIVE`` lock, so one already
-    right is left alone. One disabled, set to fire in replica mode only, or
+    right is left alone; one with a ``WHEN`` condition (which could skip
+    writes) is made again without it. One disabled, set to fire in replica mode only, or
     set to ``ALWAYS`` (which a logical-replication subscriber's apply worker
     would fire too), is made an ordinary trigger again (origin mode); since
     that moves its catalog row, every source is checked again before it
@@ -791,8 +792,8 @@ def _ensure_triggers(
         ),
     }
     cursor.execute(
-        "SELECT t.tgname, t.tgtype, t.tgfoid = to_regprocedure(CASE t.tgname WHEN %s THEN %s ELSE %s END), "
-        "t.tgenabled, "
+        "SELECT t.tgname, t.tgtype, t.tgfoid = to_regprocedure(CASE t.tgname WHEN %s THEN %s ELSE %s END) "
+        "AND t.tgqual IS NULL, t.tgenabled, "
         "coalesce((SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a "
         "WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr::int2[])), '{}') "
         "FROM pg_trigger t WHERE NOT t.tgisinternal AND ((t.tgname = %s AND t.tgrelid = to_regclass(%s)) "
@@ -886,7 +887,8 @@ def side_generation_sql(table_name: str = "documents") -> str:
 
     The file nodes of the side tables; for each side-row trigger, while it is
     enabled for ordinary writers (origin mode or ``ALWAYS``, not replica mode
-    only), its OID and the transaction that last wrote its catalog
+    only) and unconditional (no ``WHEN``, which could skip a write), its OID
+    and the transaction that last wrote its catalog
     row and its function's; and that transaction for the copy function. A
     side table made again or emptied (``TRUNCATE``, also by ``CASCADE``) gets
     a new file node; a trigger dropped, disabled or set to fire only in
@@ -912,7 +914,7 @@ def side_generation_sql(table_name: str = "documents") -> str:
     trigger = (
         "coalesce((SELECT t.oid::text || ':' || t.xmin::text || ':' || p.xmin::text FROM pg_trigger t "
         "JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = to_regclass({}) AND t.tgname = {} "
-        "AND t.tgenabled IN ('O', 'A')), '-')"
+        "AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL), '-')"
     )
     copy = (
         "coalesce((SELECT string_agg(p.oid::text || ':' || p.xmin::text, ',' ORDER BY p.oid) FROM pg_proc p "
@@ -2023,7 +2025,9 @@ class PGVectorStore(BaseVectorStore):
             lean: Return :class:`LeanDocument` hits, ranked on the index table
                 alone with the chunks read for the top ``k`` only: ``"meta"``
                 with their metadata without ``parent_text`` (no text), ``"key"``
-                with their document key alone (no read of the chunks at all).
+                with their document key alone (the top ``k`` chunks' key now,
+                as the full read's metadata gives it; the index rows' key only
+                picks the candidates).
 
         Returns:
             list: ``(Document, score)``, best first; the Document's ``doc_id`` is the chunk's row id.
@@ -2042,17 +2046,18 @@ class PGVectorStore(BaseVectorStore):
             f"%s::float8 * r.s{index} * {BM25_K1 + 1} / (r.s{index} + {norm})" for index in range(len(terms))
         )
         scope, scope_values = self._lexical_scope(doc_keys, doc_ids)
+        # A lean hit's document is its chunk's key now, by Python's rule (as the full read's metadata gives it);
+        # the index row's key, written at indexing, only picks the candidates.
+        key_now = f"jsonb_build_object('doc_id', {document_key_exact_sql('d.' + self._metadata_column)})"
         if lean and doc_ids is None:
-            # Ranked on the index rows alone; the chunks are read for the top k only, or not at all.
+            # Ranked on the index rows alone; the chunks are read for the top k only.
             outer = (
-                "SELECT ranked.id, '' AS text, jsonb_build_object('doc_id', ranked.doc_key), ranked.score "
-                "FROM ranked "
+                f"SELECT ranked.id, '' AS text, {key_now}, ranked.score "
                 if lean == "key" else
                 f"SELECT ranked.id, '' AS text, {without_parent_text('d.' + self._metadata_column)}, ranked.score "
-                f"FROM ranked JOIN {self._table_name} d ON d.id = ranked.id "
-            )
+            ) + f"FROM ranked JOIN {self._table_name} d ON d.id = ranked.id "
             sql = (
-                f"WITH ranked AS (SELECT l.id, l.doc_key, {score} AS score "  # nosec B608
+                f"WITH ranked AS (SELECT l.id, {score} AS score "  # nosec B608
                 f"FROM {self._lexical_table} l CROSS JOIN LATERAL (SELECT {ranks}) r "
                 "WHERE l.source_id = %s AND l.version = %s AND l.terms @@ %s::tsquery "
                 f"{scope}"
@@ -2062,7 +2067,7 @@ class PGVectorStore(BaseVectorStore):
             )
         else:
             if lean == "key":
-                columns = "d.id, '' AS text, jsonb_build_object('doc_id', l.doc_key)"
+                columns = f"d.id, '' AS text, {key_now}"
             elif lean:
                 columns = f"d.id, '' AS text, {without_parent_text('d.' + self._metadata_column)}"
             else:
@@ -2121,8 +2126,9 @@ class PGVectorStore(BaseVectorStore):
                 return half
         scope, scope_values = self._lexical_scope(doc_keys, doc_ids)
         columns = (
-            "d.id, '' AS text, jsonb_build_object('doc_id', l.doc_key)" if lean
-            else f"d.id, d.{self._text_column}, d.{self._metadata_column}"
+            # The chunk's key now, as the full read's metadata gives it; the index row's only picks the candidates.
+            f"d.id, '' AS text, jsonb_build_object('doc_id', {document_key_exact_sql('d.' + self._metadata_column)})"
+            if lean else f"d.id, d.{self._text_column}, d.{self._metadata_column}"
         )
         rows = self._run_statement(
             f"SELECT {columns}, "  # nosec B608
@@ -2189,8 +2195,10 @@ class PGVectorStore(BaseVectorStore):
             # OFFSET 0 keeps each band row a primary-key read: joined, the planner may walk the whole table instead.
             # The index row of each band row is the source's, as the full read's join has it: a guard, which the
             # sweep's check keeps from ever dropping a row.
-            f"SELECT ok.ok, b.id, b.doc_hash, x.distance FROM ok LEFT JOIN (b CROSS JOIN LATERAL (SELECT "
-            f"(d.{self._vector_column} <=> %s::vector) AS distance FROM {self._table_name} d "
+            # Each hit's document is its chunk's key now (as the full read's), read with its vector.
+            f"SELECT ok.ok, b.id, b.doc_hash, x.distance, x.doc_key FROM ok LEFT JOIN (b CROSS JOIN LATERAL (SELECT "
+            f"(d.{self._vector_column} <=> %s::vector) AS distance, "
+            f"{document_key_exact_sql('d.' + self._metadata_column)} AS doc_key FROM {self._table_name} d "
             f"JOIN {self._lexical_table} l ON l.id = d.id WHERE d.id = b.id AND l.source_id = %s OFFSET 0) x) "
             "ON ok.ok ORDER BY x.distance, b.id LIMIT %s;",
             (self._source_id, query_vector, self._source_id, sorted(by_hash), int(k) - 1, DENSE_BAND, query_vector,
@@ -2199,12 +2207,11 @@ class PGVectorStore(BaseVectorStore):
         if rows is None:
             return None
         hits = []
-        for row_id, doc_hash, distance in rows:
-            key = by_hash.get(getattr(doc_hash, "hex", str(doc_hash).replace("-", "")))
-            if key is None:
+        for row_id, doc_hash, distance, doc_key in rows:
+            if by_hash.get(getattr(doc_hash, "hex", str(doc_hash).replace("-", ""))) is None:
                 continue
             hits.append((
-                LeanDocument(page_content="", metadata={"doc_id": key}, doc_id=str(row_id)),
+                LeanDocument(page_content="", metadata={"doc_id": doc_key or ""}, doc_id=str(row_id)),
                 0.0 if distance is None else 1.0 - float(distance),
             ))
         return hits
@@ -2632,38 +2639,48 @@ class PGVectorStore(BaseVectorStore):
             f"SELECT scan_generation, scan_next FROM {ready} WHERE source_id = %s;",  # nosec B608
             (self._source_id,), fetch=True,
         )
-        scan_generation, cursor = state[0] if state else (None, None)
-        if scan_generation != begun or cursor is None:
-            cursor = -1
+        # Where the pass goes on: after the chunk id ``scan_next``, or from the source's first chunk while it is
+        # NULL (any id, a negative one too, as the plain reads see every chunk).
+        scan_generation, after = state[0] if state else (None, None)
+        if scan_generation != begun:
+            after = None
             self._run_statement(
-                f"INSERT INTO {ready} AS r (source_id, scan_generation, scan_next) VALUES (%s, %s, %s) "  # nosec B608
+                f"INSERT INTO {ready} AS r (source_id, scan_generation, scan_next) VALUES (%s, %s, NULL) "  # nosec
                 "ON CONFLICT (source_id) DO UPDATE SET scan_generation = EXCLUDED.scan_generation, "
-                "scan_next = EXCLUDED.scan_next;",
-                (self._source_id, begun, cursor),
+                "scan_next = NULL;",
+                (self._source_id, begun),
             )
         left_budget = None if budget is None else max(0, int(budget))
+        finished = False
         while done["layout"] + done["dense"] < limit and (left_budget is None or left_budget > 0):
-            ids = [row[0] for row in self._run_statement(
-                f"SELECT id FROM {self._table_name} WHERE source_id = %s AND id > %s "  # nosec B608
-                "ORDER BY id LIMIT %s;",
-                (self._source_id, cursor, SIDE_SCAN_WINDOW), fetch=True,
-            )]
+            if after is None:
+                rows = self._run_statement(
+                    f"SELECT id FROM {self._table_name} WHERE source_id = %s ORDER BY id LIMIT %s;",  # nosec B608
+                    (self._source_id, SIDE_SCAN_WINDOW), fetch=True,
+                )
+            else:
+                rows = self._run_statement(
+                    f"SELECT id FROM {self._table_name} WHERE source_id = %s AND id > %s "  # nosec B608
+                    "ORDER BY id LIMIT %s;",
+                    (self._source_id, after, SIDE_SCAN_WINDOW), fetch=True,
+                )
+            ids = [row[0] for row in rows]
             if not ids:
-                cursor = None
+                finished = True
                 break
             self._write_side_rows(dense, batch_size, done, ids, ids)
             done["scanned"] += len(ids)
             if left_budget is not None:
                 left_budget -= len(ids)
-            cursor = ids[-1]
+            after = ids[-1]
             self._run_statement(
                 f"UPDATE {ready} SET scan_next = %s WHERE source_id = %s AND scan_generation = %s;",  # nosec B608
-                (cursor, self._source_id, begun),
+                (after, self._source_id, begun),
             )
             if len(ids) < SIDE_SCAN_WINDOW:
-                cursor = None
+                finished = True
                 break
-        if cursor is not None:
+        if not finished:
             return False
         # Through the side tables' own indexes: rows tagged with this source that are another's, and the
         # half-precision rows of this source's index rows whose chunk is another's (not among its chunks).

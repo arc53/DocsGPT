@@ -213,7 +213,9 @@ def backfill_side_tables(
         dict | None: ``sources`` (``{"source_id", "layout", "dense", "ready"}``,
         or ``error``) and ``pending`` (sources not ready at the start), with
         ``skipped: "privileges"`` when this role may not write them, or
-        ``skipped: "source order index ..."`` while that index is not there, and
+        ``skipped: "source order index ..."`` while that index is not there,
+        or ``skipped: "side schema not repaired"`` while the upkeep has not
+        completed (:func:`repair_side_schema`), and
         ``compacted`` when the indexes were rebuilt; None on a store without
         the keyword index.
     """
@@ -230,9 +232,12 @@ def backfill_side_tables(
     )
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    # Whatever a boot could not make (a lock not granted in time, a role that may not): made now.
+    # Whatever a boot could not make (a lock not granted in time, a role that may not): made now. Its check of a
+    # schema already right writes nothing; until it has passed, no source is gone through (nor marked ready under
+    # a trigger function another build replaced, say).
+    repaired = False
     try:
-        repair_side_schema()
+        repaired = repair_side_schema() is True
     except Exception:
         logger.warning("Making the side tables failed; searches read without them", exc_info=True)
     counts = dict(chunk_counts) if chunk_counts is not None else chunk_counts_by_source()
@@ -244,6 +249,10 @@ def backfill_side_tables(
         return {"sources": [], "pending": 0}
     if pending and not layout_ok:
         return {"sources": [], "pending": len(pending), "skipped": "privileges"}
+    if pending and not repaired:
+        logger.info("The side tables' upkeep did not complete (another process holds it, or it failed); "
+                    "no source is gone through this tick")
+        return {"sources": [], "pending": len(pending), "skipped": "side schema not repaired"}
     # The index a pass goes through a source's chunks by, so it costs the source's own rows (built concurrently,
     # once). Without it a slice would read the whole source, or walk the table: no pass until it is there.
     if pending:

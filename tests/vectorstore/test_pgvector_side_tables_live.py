@@ -457,6 +457,26 @@ class TestReadyFlags:
         _same_dense(postgresql, s)
         assert side_sources_pending([s._source_id], connection_string=s._connection_string) == []
 
+    def test_no_source_is_certified_while_the_upkeep_cannot_run(self, store, postgresql):
+        """A trigger function replaced by a no-op while another process holds the schema lock: nothing marked."""
+        from docsgpt.vectorstore.lexical_backfill import backfill_side_tables
+
+        s = _filled(store, 2, 6, ready=False)
+        _run(postgresql, "CREATE OR REPLACE FUNCTION public.documents_side_rows_v1() RETURNS trigger LANGUAGE plpgsql "
+                         "SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$BEGIN RETURN NULL; END$f$")
+        _run(postgresql, "SELECT pg_advisory_lock(hashtext(%s))", (pgvector_module.SCHEMA_LOCK_KEY,))
+        try:
+            report = backfill_side_tables()
+            assert report["skipped"] == "side schema not repaired" and report["pending"] == 1
+            assert not _reads_through(s)
+        finally:
+            _run(postgresql, "SELECT pg_advisory_unlock(hashtext(%s))", (pgvector_module.SCHEMA_LOCK_KEY,))
+        report = backfill_side_tables()
+        assert report["sources"][0]["ready"] is True and _reads_through(s)
+        s.add_texts(["late chunk impact"], [{"doc_id": "doc-0", "ordinal": -1}])
+        _assert_in_sync(postgresql, s._source_id)
+        _same_reads(postgresql, s)
+
     def test_missing_and_wrong_rows_are_written_in_document_order_then_marked(self, store, postgresql):
         """What an install from before the side tables (or a missing trigger) left: rows absent, or stale."""
         s = _filled(store, 4, 25, ready=False)
@@ -469,7 +489,7 @@ class TestReadyFlags:
                          "source_id, md5('stale')::uuid, md5('stale')::uuid, 999 FROM documents WHERE source_id = %s "
                          "ORDER BY id LIMIT 1", (source,))
         assert len(_out_of_sync(postgresql, source)[0]) == 100
-        assert not s.mark_side_ready() and not _reads_through(s), "a check finds them"
+        assert not s.mark_side_ready(dense=dense) and not _reads_through(s), "a check finds them"
         done = s.backfill_side_rows(limit=1000, batch_size=7)
         assert {k: done[k] for k in ("layout", "dense", "ready")} == {
             "layout": 100, "dense": 100 if dense else 0, "ready": True,
@@ -533,6 +553,28 @@ class TestReadyFlags:
         assert _reads_through(s)
         _same_reads(postgresql, s)
 
+    @pytest.mark.parametrize("name, relation, function", [
+        ("documents_side_rows_v1", "documents", "documents_side_rows_v1"),
+        ("documents_lexical_side_rows_v1", "documents_lexical", "documents_lexical_side_rows_v1"),
+    ])
+    def test_a_trigger_with_a_when_condition_counts_as_gone_and_is_made_again(
+        self, store, postgresql, live_dsn, name, relation, function,  # noqa: F811
+    ):
+        """Same events, columns and function, but a condition that skips every write."""
+        s = _filled(store, 2, 6)
+        events = "INSERT OR UPDATE OF source_id, metadata, embedding" if relation == "documents" else \
+            "INSERT OR UPDATE"
+        _run(postgresql, f"DROP TRIGGER {name} ON {relation}")
+        _run(postgresql, f"CREATE TRIGGER {name} AFTER {events} ON {relation} FOR EACH ROW WHEN (false) "
+                         f"EXECUTE FUNCTION {function}()")
+        assert not _reads_through(s) and not s.mark_side_ready(dense=_has_halfvec(postgresql))
+        assert pgvector_module.repair_side_schema(connection_string=live_dsn) is True
+        assert _rows(postgresql, "SELECT tgqual IS NULL FROM pg_trigger WHERE tgname = %s", (name,)) == [(True,)]
+        assert s.backfill_side_rows()["ready"] is True
+        s.add_texts(["late chunk impact"], [{"doc_id": "doc-0", "ordinal": -1}])
+        _assert_in_sync(postgresql, s._source_id)
+        _same_reads(postgresql, s)
+
     def test_a_trigger_dropped_stops_the_side_reads_at_once_even_in_a_warm_process(
         self, store, postgresql, live_dsn,  # noqa: F811
     ):
@@ -565,7 +607,7 @@ class TestReadyFlags:
         chunk = _rows(postgresql, "SELECT min(id) FROM documents WHERE source_id = %s", (s._source_id,))[0][0]
         _run(postgresql, "ALTER TABLE documents DISABLE TRIGGER documents_side_rows_v1")
         assert not _reads_through(s)
-        assert not s.mark_side_ready(), "nothing is marked ready while it is off"
+        assert not s.mark_side_ready(dense=_has_halfvec(postgresql)), "nothing is marked ready while it is off"
         _run(postgresql, "UPDATE documents SET metadata = jsonb_set(metadata, '{doc_id}', '\"doc-1\"') WHERE id = %s",
              (chunk,))
         _run(postgresql, "ALTER TABLE documents ENABLE TRIGGER documents_side_rows_v1")
@@ -583,7 +625,7 @@ class TestReadyFlags:
         _run(postgresql, f"ALTER TABLE documents {mode} documents_side_rows_v1")
         assert not _reads_through(s)
         # Nor is a source marked ready while it is so (its catalog row unchanged after: still not ready).
-        assert not s.mark_side_ready() and not _reads_through(s)
+        assert not s.mark_side_ready(dense=_has_halfvec(postgresql)) and not _reads_through(s)
         s.add_texts(["late chunk"], [{"doc_id": "doc-0", "ordinal": -1}])
         _same_reads(postgresql, s)
         # Upkeep makes it ordinary again; the sweep checks and writes what it missed.
@@ -687,7 +729,7 @@ class TestCompaction:
         sources = [ready._source_id, waiting._source_id]
         assert pgvector_module.compact_side_indexes(sources, connection_string=live_dsn) is None
         assert _rows(postgresql, "SELECT count(*) FROM docsgpt_vector_meta")[0][0] == 0
-        assert waiting.mark_side_ready()
+        assert waiting.mark_side_ready(dense=_has_halfvec(postgresql))
         _run(postgresql, "TRUNCATE documents_layout_v1")  # between the sweep's look and the claim
         assert pgvector_module.compact_side_indexes(sources, connection_string=live_dsn) is None
 
@@ -902,6 +944,36 @@ class TestSourceIndexes:
         report = reconcile_source_indexes(min_rows=10, connection_string=live_dsn)
         assert name in report["dropped"]
         assert _rows(postgresql, "SELECT to_regclass(%s)", (name,))[0][0] is None
+
+    def test_a_sweep_holding_the_database_lock_keeps_another_out_and_its_own_build_runs(
+        self, store, postgresql, live_dsn,  # noqa: F811
+    ):
+        """Redis or not: the second sweep skips at once; the holder's idle transaction keeps no snapshot, which
+        the concurrent build would wait for to its end."""
+        import psycopg
+
+        from docsgpt.vectorstore import source_index as source_index_module
+
+        big = _filled(store, 1, 12)
+        holder = source_index_module._database_lock(live_dsn, "documents")
+        try:
+            assert holder is not None
+            assert _rows(postgresql, "SELECT backend_xmin IS NULL, state FROM pg_stat_activity WHERE pid = %s",
+                         (holder.info.backend_pid,)) == [(True, "idle in transaction")]
+            report = reconcile_source_indexes(min_rows=10, connection_string=live_dsn)
+            assert report == {"built": [], "dropped": [], "skipped": ["another process is building one"]}
+            # A build while it is held (as the holder's own sweep runs it) does not wait for it.
+            with psycopg.connect(live_dsn, autocommit=True) as conn:
+                conn.execute("SET statement_timeout = '20s'")
+                conn.execute("CREATE INDEX CONCURRENTLY probe_idx ON documents USING hnsw (embedding vector_cosine_ops) "
+                             f"WHERE source_id = '{big._source_id}'")
+                conn.execute("DROP INDEX CONCURRENTLY probe_idx")
+        finally:
+            if holder is not None:
+                holder.close()
+        assert reconcile_source_indexes(min_rows=10, connection_string=live_dsn)["built"] == [
+            source_index_name(big._source_id)
+        ]
 
     def test_an_index_over_every_source_stops_it(self, store, postgresql, live_dsn):  # noqa: F811
         _filled(store, 1, 12)
@@ -1378,6 +1450,23 @@ class TestPassesThatMeetWrites:
         half = s.lexical_dense(query, 1, ["doc-0", "doc-1"], lean=True)
         assert [(h.doc_id, score) for h, score in half] == _reference(postgresql, s, query, 1, ["doc-0", "doc-1"])
 
+    @pytest.mark.parametrize("chunk_id", [-1, -5, -2147483648])
+    def test_a_chunk_of_a_negative_id_is_gone_through_too(self, store, postgresql, monkeypatch, chunk_id):
+        """A serial key takes an explicit id below zero; the plain reads see it, so the pass does."""
+        monkeypatch.setattr(pgvector_module, "SIDE_SCAN_WINDOW", 4)
+        s = _filled(store, 1, 6, ready=False)
+        _run(postgresql, "ALTER TABLE documents DISABLE TRIGGER documents_side_rows_v1")
+        _run(postgresql, "INSERT INTO documents (id, source_id, text, metadata, embedding) SELECT %s, source_id, "
+                         "'early chunk', metadata || '{\"ordinal\": -1}', embedding FROM documents "
+                         "WHERE source_id = %s ORDER BY id LIMIT 1", (chunk_id, s._source_id))
+        _run(postgresql, "ALTER TABLE documents ENABLE TRIGGER documents_side_rows_v1")
+        assert _rows(postgresql, "SELECT count(*) FROM documents_layout_v1 WHERE id = %s", (chunk_id,))[0][0] == 0
+        done = s.backfill_side_rows()
+        assert done["ready"] is True and done["scanned"] == 7
+        assert _rows(postgresql, "SELECT count(*) FROM documents_layout_v1 WHERE id = %s", (chunk_id,))[0][0] == 1
+        _assert_in_sync(postgresql, s._source_id)
+        _same_reads(postgresql, s, ["doc-0"])
+
     def test_a_pass_begun_without_the_half_precision_rows_begins_again_with_them(
         self, store, postgresql, monkeypatch,
     ):
@@ -1458,6 +1547,38 @@ class TestSameAsOriginOnAReadySource:
         assert not s.mark_side_ready(dense=_has_halfvec(postgresql))
         assert s.backfill_side_rows()["layout"] == 1
         _same_reads(postgresql, s, ["d"])
+
+    @pytest.mark.parametrize("rewrite", [
+        "jsonb_set(metadata, '{doc_id}', '\"doc-9\"')",  # renamed: a key no index row has
+        "jsonb_set(metadata, '{doc_id}', '\"doc-1\"')",  # moved into another document
+        "jsonb_set(metadata, '{doc_id}', '\" \"')",  # blank: falls back to its source, or ''
+    ])
+    def test_a_lean_read_gives_a_raw_rewrites_document_key_as_the_full_read_does(self, store, postgresql, rewrite):
+        """The index row keeps the key it was written with; the hit's key is the chunk's now, as origin's."""
+        s = _filled(store, 2, 6)
+        moved = _rows(postgresql, "SELECT id FROM documents WHERE source_id = %s AND metadata->>'doc_id' = 'doc-0' "
+                                  "ORDER BY id LIMIT 2", (s._source_id,))
+        for (row_id,) in moved:
+            _run(postgresql, f"UPDATE documents SET metadata = {rewrite} WHERE id = %s", (row_id,))
+        assert _rows(postgresql, "SELECT count(*) FROM documents_lexical WHERE doc_key = 'doc-0' AND id = ANY(%s)",
+                     ([row_id for (row_id,) in moved],))[0][0] == 2, "the index rows keep the old key"
+        keys = ["doc-0", "doc-1"]
+
+        def hits(found):
+            return [(doc.doc_id, document_key(doc.metadata), round(score, 6)) for doc, score in found]
+
+        full = hits(s.lexical_rank({"impact": 1.0}, ["impact"], 50, 5.0, doc_keys=keys))
+        assert any(doc_id == str(row_id) for (row_id,) in moved for doc_id, _, _ in full)
+        for lean in ("key", "meta"):
+            assert hits(s.lexical_rank({"impact": 1.0}, ["impact"], 50, 5.0, doc_keys=keys, lean=lean)) == full
+            assert hits(s.lexical_rank({"impact": 1.0}, ["impact"], 50, 5.0, lean=lean)) == \
+                hits(s.lexical_rank({"impact": 1.0}, ["impact"], 50, 5.0))
+        vector = s._embedding.embed_query("impact energy")
+        full = hits(s.lexical_dense(vector, 50, keys, lean=False))
+        assert _reads_through(s, "dense") is _has_halfvec(postgresql)
+        assert hits(s.lexical_dense(vector, 50, keys, lean=True)) == full
+        _run(postgresql, "UPDATE documents_side_ready_v1 SET dense = false WHERE source_id = %s", (s._source_id,))
+        assert hits(s.lexical_dense(vector, 50, keys, lean=True)) == full, "and through the full vectors"
 
     def test_a_raw_rewrite_of_equal_numbers_as_floats_is_written(self, store, postgresql):
         """The review's repro: ordinal and offsets rewritten as ``3.0``/``0.0``, by a writer that knows nothing."""
