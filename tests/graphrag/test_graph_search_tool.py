@@ -635,8 +635,10 @@ class TestCitationDocLinks:
     def _links(monkeypatch, show):
         from docsgpt.connectors import attribution
 
-        monkeypatch.setattr(attribution, "connector_labels", lambda ids: {i: {"show_links": show} for i in ids})
-        monkeypatch.setattr(attribution, "source_names", lambda ids: {i: "Docs site" for i in ids})
+        monkeypatch.setattr(
+            attribution, "connector_labels_and_names",
+            lambda ids: ({i: {"show_links": show} for i in ids}, {i: "Docs site" for i in ids}),
+        )
         return attribution.ConnectorLabelCache()
 
     @staticmethod

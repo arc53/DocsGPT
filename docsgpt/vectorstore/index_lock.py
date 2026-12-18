@@ -94,6 +94,11 @@ def document_key_index_lock_key(table_name: str) -> str:
     return f"docsgpt:vectors:doc_key_index_lock:{table_name}"
 
 
+def source_vector_index_lock_key(table_name: str) -> str:
+    """The Redis key of the lock on a vectors table's per-source vector index builds."""
+    return f"docsgpt:vectors:source_index_lock:{table_name}"
+
+
 _SOURCE_BUSY = "Another change to this source is still running; try again when it finishes"
 
 
@@ -295,4 +300,22 @@ def document_key_index_lock(table_name: str) -> AbstractContextManager[None]:
     return _redis_lock(
         document_key_index_lock_key(table_name), 0, 0,
         busy_message=f"Another process is building the document-key index of {table_name}",
+    )
+
+
+def source_vector_index_lock(table_name: str) -> AbstractContextManager[None]:
+    """Hold the lock on a vectors table's per-source vector index builds for the block, without waiting.
+
+    One build at a time per table, across processes; held and released as
+    :func:`document_key_index_lock` is.
+
+    Args:
+        table_name: The vectors table.
+
+    Raises:
+        SourceBusy: Another process holds the lock.
+    """
+    return _redis_lock(
+        source_vector_index_lock_key(table_name), 0, 0,
+        busy_message=f"Another process is building a per-source vector index of {table_name}",
     )

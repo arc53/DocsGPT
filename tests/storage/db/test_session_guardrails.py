@@ -96,6 +96,37 @@ class TestDbReadonlyEnforcement:
                 )
         assert "read-only transaction" in str(exc_info.value).lower()
 
+    def test_the_transaction_begins_read_only_with_no_statement_of_its_own(self, wired_engine):
+        from sqlalchemy import event
+
+        statements = []
+
+        def record(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(wired_engine, "before_cursor_execute", record)
+        try:
+            with db_readonly() as conn:
+                assert conn.execute(text("SHOW transaction_read_only")).scalar() == "on"
+        finally:
+            event.remove(wired_engine, "before_cursor_execute", record)
+        assert statements == ["SHOW transaction_read_only"]
+
+    def test_a_write_on_the_same_pooled_connection_right_after_succeeds(self, wired_engine):
+        """The read-only option goes when the connection returns to the pool."""
+        with db_readonly() as conn:
+            reader = conn.execute(text("SELECT pg_backend_pid()")).scalar()
+        with db_session() as conn:
+            assert conn.execute(text("SELECT pg_backend_pid()")).scalar() == reader
+            assert conn.execute(text("SHOW transaction_read_only")).scalar() == "off"
+            conn.execute(
+                text("INSERT INTO users (user_id, agent_preferences) VALUES (:uid, '{}'::jsonb)"),
+                {"uid": "after-a-read-only-one"},
+            )
+        with db_session() as conn:
+            assert conn.execute(text("DELETE FROM users WHERE user_id = :uid"),
+                                {"uid": "after-a-read-only-one"}).rowcount == 1
+
     def test_db_session_still_allows_writes(self, wired_engine):
         """Regression: tightening db_readonly must not leak into db_session."""
         with db_session() as conn:

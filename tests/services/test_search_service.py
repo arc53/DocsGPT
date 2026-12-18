@@ -769,9 +769,7 @@ LINKED_HITS = [
 @contextmanager
 def _links(found):
     """Patch the sources' link switch lookup to answer ``found`` (``{source_id: {"show_links": ...}}``)."""
-    with patch("docsgpt.connectors.attribution.connector_labels", return_value=found) as lookup, patch(
-        "docsgpt.connectors.attribution.source_names", return_value={}
-    ):
+    with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=(found, {})) as lookup:
         yield lookup
 
 
