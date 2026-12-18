@@ -36,6 +36,10 @@ test('a page that ends with a Limits list passes', () => {
 test('a closing section of links may follow', () => {
   assert.deepEqual(limitsProblems(page(`${LIMITS}\n\n## Related\n\n- [Other](/other)`)), []);
   assert.deepEqual(limitsProblems(page(`${LIMITS}\n\n## Next steps\n\n- [Other](/other)`)), []);
+  const two =
+    `${LIMITS}\n\n## Related\n\n- [One](/one) — the first.\n* [Two](/two): the second.\n\n` +
+    '## See also\n\n- [Three](/three)';
+  assert.deepEqual(limitsProblems(page(two)), []);
 });
 
 test('a missing section is reported', () => {
@@ -71,6 +75,27 @@ test('a section after Limits that is not a closing list of links is reported', (
 
 test('a section with no list is reported', () => {
   assert.match(limitsProblems(page('## Limits\n\nNone worth naming.'))[0], /has no list/);
+});
+
+test('a bullet inside a code block is not a list', () => {
+  const fenced = limitsProblems(page('## Limits\n\n```text\n- Example.\n```'));
+  assert.match(fenced[0], /has no list/);
+  assert.deepEqual(limitsProblems(page('## Limits\n\n```text\n- Example.\n```\n\n- A real limit.')), []);
+});
+
+test('a closing section that is not a list of links is reported', () => {
+  const prose = limitsProblems(page(`${LIMITS}\n\n## Next steps\n\nRun the installer, then sign in.`));
+  assert.match(prose[0], /"Next steps" after Limits is not a list of links/);
+  const plain = limitsProblems(page(`${LIMITS}\n\n## Related\n\n- The installer.`));
+  assert.match(plain[0], /"Related" after Limits is not a list of links/);
+  const fenced = limitsProblems(page(`${LIMITS}\n\n## Related\n\n- [One](/one)\n\n\`\`\`text\n- [Two](/two)\n\`\`\``));
+  assert.match(fenced[0], /"Related" after Limits is not a list of links/);
+  const empty = limitsProblems(page(`${LIMITS}\n\n## See also`));
+  assert.match(empty[0], /"See also" after Limits is not a list of links/);
+});
+
+test('a page in a feature folder without the section is told how to exempt it', () => {
+  assert.match(limitsProblems(page('## Pages\n\n- [One](/Tools/one)'))[0], /`EXEMPT`/);
 });
 
 test('headings inside code blocks are ignored', () => {

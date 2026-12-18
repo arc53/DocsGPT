@@ -38,7 +38,8 @@ export const FEATURE_PAGES = [
   'Deploying/Vector-Stores',
 ];
 
-// Pages in a feature folder that describe no feature of DocsGPT itself.
+// Pages in a feature folder that describe no feature of DocsGPT itself, such as
+// a folder index that only lists its pages.
 export const EXEMPT = ['Extensions/community'];
 
 // Names the section has had. Each gave the page a different anchor.
@@ -60,22 +61,35 @@ export function needsLimits(page) {
 }
 
 /**
- * Lists a page's headings, leaving out the ones inside code blocks.
+ * Marks the lines that belong to a fenced code block, its fences included.
  *
- * @param {string} text The page's source.
- * @returns {{ level: number, title: string, anchor: string | undefined, line: number }[]} The headings in order.
+ * @param {string[]} lines The page's lines.
+ * @returns {boolean[]} True for each line inside a code block.
  */
-function headings(text) {
-  const found = [];
+function codeLines(lines) {
   let fence;
-  text.split('\n').forEach((line, index) => {
+  return lines.map((line) => {
     const mark = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
     if (mark) {
       if (!fence) fence = mark;
       else if (mark[0] === fence[0] && mark.length >= fence.length) fence = undefined;
-      return;
+      return true;
     }
-    if (fence) return;
+    return Boolean(fence);
+  });
+}
+
+/**
+ * Lists a page's headings, leaving out the ones inside code blocks.
+ *
+ * @param {string[]} lines The page's lines.
+ * @param {boolean[]} code Which lines are inside code blocks.
+ * @returns {{ level: number, title: string, anchor: string | undefined, line: number }[]} The headings in order.
+ */
+function headings(lines, code) {
+  const found = [];
+  lines.forEach((line, index) => {
+    if (code[index]) return;
     const heading = line.match(/^(#{1,6})\s+(.*?)\s*$/);
     if (!heading) return;
     const anchor = heading[2].match(/\s*\[#([^\]]+)\]$/);
@@ -96,13 +110,21 @@ function headings(text) {
  * @returns {string[]} The problems, empty when the section is in order.
  */
 export function limitsProblems(text) {
-  const all = headings(text);
+  const lines = text.split('\n');
+  const code = codeLines(lines);
+  const all = headings(lines, code);
   const problems = all
     .filter((heading) => OTHER_NAMES.test(heading.title))
     .map((heading) => `calls a section "${heading.title}"; the section is \`## Limits\` on every page`);
 
   const named = all.filter((heading) => heading.title === 'Limits');
-  if (named.length === 0) return [...problems, 'has no `## Limits` section'];
+  if (named.length === 0) {
+    return [
+      ...problems,
+      'has no `## Limits` section; a page that describes no feature, such as a folder index that only lists its ' +
+        'pages, goes in `EXEMPT` in docs/scripts/check-limits.mjs',
+    ];
+  }
   if (named.length > 1) problems.push('has more than one Limits heading; a page has one, at level 2');
   for (const heading of named) {
     if (heading.level !== 2) problems.push('has its Limits heading at another level; make it level 2 (`## Limits`)');
@@ -111,17 +133,29 @@ export function limitsProblems(text) {
 
   const section = named.find((heading) => heading.level === 2 && !heading.anchor);
   if (!section) return problems;
-  const lines = text.split('\n');
   const after = all.filter((heading) => heading.level === 2 && heading.line > section.line);
+  // The non-blank lines from `start` up to the next level-2 heading, with whether each is code.
+  const body = (start) => {
+    const end = after.find((heading) => heading.line > start)?.line ?? lines.length;
+    return lines
+      .slice(start + 1, end)
+      .map((line, offset) => ({ line, inCode: code[start + 1 + offset] }))
+      .filter(({ line }) => line.trim());
+  };
   for (const heading of after) {
     if (!CLOSING.test(heading.title)) {
       problems.push(
         `"${heading.title}" comes after Limits; only a closing section of links (Related, Next steps, See also) may`,
       );
+      continue;
+    }
+    const items = body(heading.line);
+    const isLink = ({ line, inCode }) => !inCode && /^\s*[-*]\s+.*\[[^\]]+\]\([^)]+\)/.test(line);
+    if (items.length === 0 || !items.every(isLink)) {
+      problems.push(`"${heading.title}" after Limits is not a list of links; write one \`- [Page](/path)\` per line`);
     }
   }
-  const end = after[0]?.line ?? lines.length;
-  if (!lines.slice(section.line + 1, end).some((line) => /^\s*[-*]\s+\S/.test(line))) {
+  if (!body(section.line).some(({ line, inCode }) => !inCode && /^\s*[-*]\s+\S/.test(line))) {
     problems.push('has no list under `## Limits`; write one limit per bullet');
   }
   return problems;
