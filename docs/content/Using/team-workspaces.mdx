@@ -138,7 +138,7 @@ A team's account pauses when the person who connected it can no longer stand beh
 | Their DocsGPT account is deactivated | The whole account | The account is reactivated, or another Admin reconnects it |
 | They're out of allowance | Scheduled syncs only. **Sync now** still runs, paid by whoever chooses it | The allowance resets or is raised, or another Admin reconnects it |
 
-The account, its sources and the team's [Usage](#usage) tab say why it is paused, for example "Paused: Lena left the team." A tool on a paused account doesn't run, and the agents that use it show it as stopped. Removing someone, or demoting them below Admin, says how many connections will pause, and the team's Owner and Admins get the same notice as for [schedules](#when-someone-leaves-a-team). When a service rejects a team account's sign-in, the account shows **Reconnect needed**, and the team's Owner and Admins are notified.
+The account, its sources and the team's [Usage](#usage) tab say why it is paused, for example "Paused: Lena left the team." A tool on a paused account doesn't run, and the agents that use it show it as stopped. Removing someone, or demoting them below Admin, says how many connections will pause, and the team's Owner and Admins get the same notice as for [schedules](#when-someone-leaves-a-team). When a service rejects a team account's sign-in, the account shows **Needs reconnecting**, and the team's Owner and Admins are notified.
 
 Until it is reconnected, the account is also a row under **Needs you** in the team's [Activity](/Using/activity#now), for the Owner and Admins only: "Google Drive needs reconnecting", with "Team connection", how many sources it feeds and since when it is broken. It lights the dot on **Activity** in the team. **Reconnect** on the row reconnects it as on **Connectors**. A member's own broken accounts count only in Personal.
 
@@ -393,7 +393,7 @@ Whoever starts a run pays for it, from their own allowance: the [usage quota](/D
 
 An agent's own limit (tokens or requests per 24 hours) applies on top, whoever pays. One run has one payer, fixed when it starts, and the limits are checked again before each of its model calls; see [Usage Quotas](/Deploying/Usage-Quotas#windows-and-enforcement).
 
-A chat never names its payer, because it is always the person chatting. A schedule says who pays for it: "Paid by Dana", or "Paid by you". On a team agent, the share dialog and the agent's Access Details name who pays for its outside access to the team's Owner and Admins; other members see only what is on.
+A chat never names its payer, because it is always the person chatting. A schedule says who pays for it: "Paid by Dana", or "Paid by you". On a team agent, the share dialog and the agent's Access details name who pays for its outside access to the team's Owner and Admins; other members see only what is on.
 
 ### What pauses, and when it resumes
 

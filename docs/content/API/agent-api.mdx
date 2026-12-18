@@ -388,7 +388,7 @@ A question call takes only `answer` or `skipped`, and an approval or client-side
 
 Nobody can approve for the agent's owner through an API key, the chat widget or a public link. So when one of these callers makes the agent take a **write action** that uses the owner's connected account or saved credentials (an API tool action that sends a header or query value the owner saved, an MCP server the owner signed in to, a connector in the owner's account), DocsGPT refuses it unless the owner has allowed that action. Reads are not limited, and neither are tools where each person connects their own account.
 
-The owner allows actions in the agent's **Access Details > Changes others can make as you**, or through the API in `config.api_write_allowlist`:
+The owner allows actions in the agent's **Access details > Changes others can make as you**, or through the API in `config.api_write_allowlist`:
 
 - Each entry is `"<tool_id>:<action_name>"`. `GET /api/get_agent?id=<agent_id>` lists the candidates: each tool entry in its `resource_states` list (`"type": "tool"`) carries the tool's `id` and an `owner_credential_writes` list of its write actions on the owner's credentials.
 - At most 200 entries. Entries are trimmed, deduplicated and sorted when saved.
