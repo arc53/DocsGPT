@@ -167,6 +167,8 @@ The schema is not sent to the model with the tool. [Tool search](/Tools/large-to
     * **Data Privacy:** Consider the data privacy implications of sending user query data to third-party APIs.
 -   **Idempotency:** For tools that modify data (POST, PUT, DELETE), be aware of whether the API operations are idempotent to avoid unintended consequences from repeated calls if the LLM retries an action.
 
+<a id="limitations"></a>
+
 ## Limits
 
 - The API Tool calls only hosts on the public internet. It refuses loopback, private and other reserved addresses unless the operator allows them in `SAFE_URL_ALLOWED_HOSTS` (loopback only through an IP entry), and it refuses cloud metadata and link-local addresses whatever is listed. See [Outbound network access](/Deploying/Security#outbound-network-access).

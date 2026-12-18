@@ -546,6 +546,8 @@ GuardrailCreator.register(TicketIdCheck.name, TicketIdCheck)
 
 Override `validate_settings` to strictly validate and normalise per-control settings on write, set `remote = True` for anything that makes a network call (so it runs under the stage deadline), and set `requires_complete_text = True` if the verdict is only meaningful over a finished answer. `max_match_chars` must cover the longest span the check can report, or the streaming guard may release the tail of a match before scanning it. Once registered, the check appears in the catalog and the builder automatically.
 
+<a id="scope-and-limitations"></a>
+
 ## Limits
 
 - A workflow agent's own guardrail controls run only at the `input` stage. The AI Agent nodes inside the workflow run only the [instance floor](#the-instance-floor), so the agent's own controls don't scan the workflow's retrieval, tool results or answer.

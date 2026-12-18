@@ -378,6 +378,8 @@ Each vendor publishes a single-line `OTEL_EXPORTER_OTLP_ENDPOINT` plus
 `OTEL_EXPORTER_OTLP_HEADERS` recipe — drop them in alongside the
 service-name override.
 
+<a id="caveats"></a>
+
 ## Limits
 
 - OpenTelemetry export is off by default: DocsGPT sends spans, metrics and logs to a backend only when the API and worker run under `opentelemetry-instrument` with the OTLP variables set. `docsgpt up`, `docsgpt restart` and `docsgpt upgrade` start a stack without it (see [Enabling](#enabling)).
