@@ -161,10 +161,6 @@ class RstParser(BaseParser):
         #         (key, re.sub("\n", "", value)) for key, value in rst_tups
         #     ]
 
-        if current_header is None:
-            rst_tups = [
-                (key, re.sub("\n", "", value)) for key, value in rst_tups
-            ]
         return rst_tups, paths
 
     def chunk_by_token_count(self, text: str, max_tokens: int = 100) -> List[str]:
