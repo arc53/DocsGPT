@@ -629,6 +629,64 @@ class TestSweepPhases:
             report = lexical_backfill.backfill_side_tables(chunk_counts={"big": 50_000}, time_budget=60)
         assert report["out_of_time"] is True and report["sources"][0]["ready"] is False
 
+    def test_a_source_whose_pass_failed_or_met_a_held_row_goes_behind_the_others(self, monkeypatch):
+        """Under a time budget, blocked small sources must not hold the head of every tick's order."""
+        class _Redis(dict):
+            def mget(self, keys):
+                return [self.get(key) for key in keys]
+
+            def set(self, key, value, ex=None):
+                self[key] = value
+
+            def delete(self, key):
+                self.pop(key, None)
+
+        redis = _Redis()
+        monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
+        outcome = {"busy": {"layout": 0, "dense": 0, "scanned": 0, "ready": False, "busy": True},
+                   "broken": RuntimeError("lock timeout"),
+                   "healthy": {"layout": 1, "dense": 0, "scanned": 1, "ready": True}}
+        visited = []
+
+        def create(store_name, source_id, key):
+            store = MagicMock()
+
+            def backfill(**_):
+                visited.append(source_id)
+                result = outcome[source_id]
+                if isinstance(result, Exception):
+                    raise result
+                return dict(result)
+
+            store.backfill_side_rows.side_effect = backfill
+            return store
+
+        counts = {"busy": 1, "broken": 2, "healthy": 3}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending",
+                      side_effect=lambda *a, **k: [s for s in ("busy", "broken", "healthy") if s not in done]), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", side_effect=create):
+            done = set()
+            lexical_backfill.backfill_side_tables(chunk_counts=counts)
+            assert visited == ["busy", "broken", "healthy"], "smallest first while none is held back"
+            done.add("healthy")
+            visited.clear()
+            # Both held back now: a healthy newcomer would come first; here they keep their own order behind.
+            counts["fresh"] = 9
+            outcome["fresh"] = {"layout": 1, "dense": 0, "scanned": 1, "ready": True}
+            with patch("docsgpt.vectorstore.pgvector.side_sources_pending",
+                       return_value=["busy", "broken", "fresh"]):
+                lexical_backfill.backfill_side_tables(chunk_counts=counts)
+            assert visited == ["fresh", "busy", "broken"]
+            # One that then goes through cleanly is no longer held back.
+            outcome["busy"] = {"layout": 1, "dense": 0, "scanned": 1, "ready": False}
+            visited.clear()
+            with patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["busy", "broken"]):
+                lexical_backfill.backfill_side_tables(chunk_counts=counts)
+        assert "docsgpt:lexical:side_failed:busy" not in redis and "docsgpt:lexical:side_failed:broken" in redis
+
     def test_the_default_time_budget_is_well_under_the_beat_interval(self):
         from docsgpt.periodic_tasks import LEXICAL_TICK_SECONDS
 

@@ -41,9 +41,12 @@ LEXICAL_INDEX = "lexical_index"
 #: How long a source whose visit failed waits behind the others, in seconds.
 FAILED_BACKOFF_SECONDS = 6 * 3600
 _FAILED_KEY = "docsgpt:lexical:failed:"
+#: The same for the side tables' pass: a source whose pass failed or met a held row goes behind the others, so a
+#: few blocked sources can't spend every tick's time budget ahead of the healthy ones.
+_SIDE_FAILED_KEY = "docsgpt:lexical:side_failed:"
 
 
-def _failed_recently(source_ids) -> set:
+def _failed_recently(source_ids, prefix: str = _FAILED_KEY) -> set:
     """The sources whose last visit failed within ``FAILED_BACKOFF_SECONDS`` (none without Redis)."""
     try:
         from docsgpt.cache import get_redis_instance
@@ -51,22 +54,34 @@ def _failed_recently(source_ids) -> set:
         client = get_redis_instance()
         if client is None or not source_ids:
             return set()
-        values = client.mget([_FAILED_KEY + source_id for source_id in source_ids])
+        values = client.mget([prefix + source_id for source_id in source_ids])
     except Exception:
         return set()
     return {source_id for source_id, value in zip(source_ids, values) if value}
 
 
-def _mark_failed(source_id: str) -> None:
+def _mark_failed(source_id: str, prefix: str = _FAILED_KEY) -> None:
     """Remember for ``FAILED_BACKOFF_SECONDS`` that a source's visit failed; a Redis failure is ignored."""
     try:
         from docsgpt.cache import get_redis_instance
 
         client = get_redis_instance()
         if client is not None:
-            client.set(_FAILED_KEY + source_id, "1", ex=FAILED_BACKOFF_SECONDS)
+            client.set(prefix + source_id, "1", ex=FAILED_BACKOFF_SECONDS)
     except Exception:
-        logger.debug("could not record the failed keyword index visit of %s", source_id, exc_info=True)
+        logger.debug("could not record the failed visit of %s", source_id, exc_info=True)
+
+
+def _clear_failed(source_id: str, prefix: str) -> None:
+    """Forget a source's failed visit once one goes through cleanly; a Redis failure is ignored."""
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        client = get_redis_instance()
+        if client is not None:
+            client.delete(prefix + source_id)
+    except Exception:
+        logger.debug("could not clear the failed visit of %s", source_id, exc_info=True)
 
 
 def store_has_index() -> bool:
@@ -268,7 +283,9 @@ def backfill_side_tables(
         order_index = _source_order_index(ensure_source_order_index)
         if order_index not in ("present", "built", "rebuilt"):
             return {"sources": [], "pending": len(pending), "skipped": f"source order index {order_index}"}
-    order = sorted(pending, key=lambda source_id: (counts.get(source_id, 0), source_id))
+    # A source whose last pass failed or met a held row goes behind the others (smallest first within each).
+    held_back = _failed_recently(list(pending), _SIDE_FAILED_KEY)
+    order = sorted(pending, key=lambda source_id: (source_id in held_back, counts.get(source_id, 0), source_id))
     reports = []
     left, checks = max(0, int(row_budget)), max(0, int(check_budget))
     out_of_time = False
@@ -291,6 +308,10 @@ def backfill_side_tables(
             if callable(close):
                 close()
         reports.append(report)
+        if report.get("error") or report.get("busy"):
+            _mark_failed(source_id, _SIDE_FAILED_KEY)
+        elif source_id in held_back:
+            _clear_failed(source_id, _SIDE_FAILED_KEY)
         left -= report.get("layout", 0) + report.get("dense", 0)
         checks -= report.get("scanned", 0)
     if any(report.get("layout") or report.get("dense") for report in reports):
