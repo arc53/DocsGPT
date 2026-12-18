@@ -2610,7 +2610,7 @@ class PGVectorStore(BaseVectorStore):
         Returns:
             dict: ``{"layout": rows written, "dense": rows written, "scanned":
             chunks gone through, "ready": marked ready}``, with ``"busy": True``
-            when a write held a row, the rows of the batches committed before a
+            when a write held a row, ``"out_of_time": True`` when ``deadline`` ended it, the rows of the batches committed before a
             batch failed included, and ``error`` (the exception's name) when one
             did.
         """
@@ -2659,6 +2659,7 @@ class PGVectorStore(BaseVectorStore):
         while done["layout"] + done["dense"] < limit and (left_budget is None or left_budget > 0):
             # Out of time: stopped before a slice, so the next call goes on after the last one gone through.
             if deadline is not None and time.monotonic() >= deadline:
+                done["out_of_time"] = True
                 break
             if after is None:
                 rows = self._run_statement(

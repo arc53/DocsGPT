@@ -310,18 +310,17 @@ def backfill_side_tables(
         reports.append(report)
         if report.get("error") or report.get("busy"):
             _mark_failed(source_id, _SIDE_FAILED_KEY)
-        elif source_id in held_back:
+        elif source_id in held_back and report.get("ready"):
             _clear_failed(source_id, _SIDE_FAILED_KEY)
         left -= report.get("layout", 0) + report.get("dense", 0)
         checks -= report.get("scanned", 0)
+        # Or within its pass: it stopped between slices at the deadline, to go on at the next tick.
+        out_of_time = out_of_time or bool(report.get("out_of_time"))
     if any(report.get("layout") or report.get("dense") for report in reports):
         vacuum_side_tables()
         logger.info(
             "index-lexical: side rows written for %d sources (%d sources were pending)", len(reports), len(pending),
         )
-    # Or within the last source's pass: it stopped between slices, to go on at the next tick.
-    if deadline is not None and reports and not reports[-1].get("ready") and time.monotonic() >= deadline:
-        out_of_time = True
     result: Dict[str, Any] = {"sources": reports, "pending": len(pending)}
     if out_of_time:
         result["out_of_time"] = True

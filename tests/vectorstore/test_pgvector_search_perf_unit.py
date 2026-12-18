@@ -873,7 +873,7 @@ class TestBackfill:
 
         cursor.execute.side_effect = execute
         done = store.backfill_side_rows(deadline=102.0)
-        assert done["scanned"] == 2 and done["ready"] is False
+        assert done["scanned"] == 2 and done["ready"] is False and done["out_of_time"] is True
         recorded = [params[0] for sql, params in run.statements
                     if sql.startswith("UPDATE documents_side_ready_v1 SET scan_next")]
         assert recorded == [1, 2], "goes on after chunk 2 at the next tick"

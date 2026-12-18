@@ -619,7 +619,7 @@ class TestSweepPhases:
 
         def backfill(limit, budget, dense, deadline):
             clock[0] = deadline  # stopped between slices at the deadline: not marked, goes on next tick
-            return {"layout": 10_000, "dense": 0, "scanned": 10_000, "ready": False}
+            return {"layout": 10_000, "dense": 0, "scanned": 10_000, "ready": False, "out_of_time": True}
 
         big.backfill_side_rows.side_effect = backfill
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \
@@ -628,6 +628,20 @@ class TestSweepPhases:
                 patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=big):
             report = lexical_backfill.backfill_side_tables(chunk_counts={"big": 50_000}, time_budget=60)
         assert report["out_of_time"] is True and report["sources"][0]["ready"] is False
+
+    def test_a_pass_stopped_by_its_row_budget_is_not_reported_out_of_time(self, monkeypatch):
+        """Even when the tick's vacuum then runs past the deadline: the reason is the pass's own."""
+        clock = [0.0]
+        monkeypatch.setattr(lexical_backfill.time, "monotonic", lambda: clock[0])
+        big = MagicMock()
+        big.backfill_side_rows.return_value = {"layout": 5, "dense": 0, "scanned": 5, "ready": False}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["big"]), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables",
+                      side_effect=lambda: clock.__setitem__(0, 1000.0)), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=big):
+            report = lexical_backfill.backfill_side_tables(row_budget=5, chunk_counts={"big": 50}, time_budget=60)
+        assert "out_of_time" not in report
 
     def test_a_source_whose_pass_failed_or_met_a_held_row_goes_behind_the_others(self, monkeypatch):
         """Under a time budget, blocked small sources must not hold the head of every tick's order."""
@@ -680,9 +694,12 @@ class TestSweepPhases:
                        return_value=["busy", "broken", "fresh"]):
                 lexical_backfill.backfill_side_tables(chunk_counts=counts)
             assert visited == ["fresh", "busy", "broken"]
-            # One that then goes through cleanly is no longer held back.
-            outcome["busy"] = {"layout": 1, "dense": 0, "scanned": 1, "ready": False}
-            visited.clear()
+            # One not finished yet (stopped at the deadline, say) stays held back; one marked ready no longer is.
+            outcome["busy"] = {"layout": 1, "dense": 0, "scanned": 1, "ready": False, "out_of_time": True}
+            with patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["busy", "broken"]):
+                lexical_backfill.backfill_side_tables(chunk_counts=counts)
+            assert "docsgpt:lexical:side_failed:busy" in redis
+            outcome["busy"] = {"layout": 1, "dense": 0, "scanned": 1, "ready": True}
             with patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["busy", "broken"]):
                 lexical_backfill.backfill_side_tables(chunk_counts=counts)
         assert "docsgpt:lexical:side_failed:busy" not in redis and "docsgpt:lexical:side_failed:broken" in redis
