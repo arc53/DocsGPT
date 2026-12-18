@@ -111,6 +111,53 @@ Give a code block a caption with `title="file.yaml"` after the language. Keep he
 in a page where you can: a repeated heading gets `-1`, `-2` added to its anchor. `## Heading
 [#custom-id]` sets an anchor explicitly.
 
+## The Limits section
+
+Every page that describes something DocsGPT does ends with one section headed exactly
+`## Limits`. It is where a reader, a support answer or the website checks what a feature
+does not do, so it has the same name and the same anchor (`#limits`) on every page. Don't
+call it Limitations, Caveats, Known limitations or Scope, and don't add a second one
+elsewhere in the page. Only a closing section of links (Related, Next steps, See also) may
+come after it.
+
+**Which pages.** Feature pages: the ones under `Agents/`, `Sources/`, `Tools/`, `Using/`,
+`Models/` and `Extensions/`, the API pages that describe an interface (`agent-api`,
+`openai-compatible`, `mcp-server`, `personal-access-tokens`, `realtime-events`, `webhooks`),
+and the `Deploying/` pages about a feature an operator turns on (`Access-Control`,
+`Usage-Quotas`, `OIDC-SSO`, `Observability`, `Sandbox`, `Vector-Stores`, `Air-Gapped`,
+`Background-Jobs`). Pages that don't get one: install and setup guides, reference pages
+(settings, CLI, REST), folder indexes, `Concepts/`, the quickstart, the changelog, the
+upgrade notes and troubleshooting runbooks.
+
+**What goes in it.** A list, one limit per bullet, each a full sentence that still makes
+sense when quoted alone (name the feature, not "it"):
+
+- **What the feature does not do** that a reader could expect it to: "A monitor checks one
+  call; it doesn't run a sequence of steps or an agent turn on each check."
+- **Where it works and where it doesn't**: which vector stores, agent types (Classic,
+  Agentic, Research, workflow), clients (web app, widget, chat bots, API) and kinds of
+  install. Name both sides: "on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or
+  MongoDB".
+- **Caps and defaults**: the number, the setting that changes it in backticks, and what
+  happens at the cap (rejected, cut short, skipped, handed to a fallback). When a feature
+  has several operator settings, use a table with the columns `Setting`, `Default`,
+  `Effect` under the list.
+
+On a page that covers several features, group the bullets under a bold lead-in or a `###`
+heading named after the feature (never a second "Limits").
+
+**What stays out.** Advice and best practice (they belong in the body), security guidance
+(`Deploying/Security`), bugs (file an issue), and plans: write what the product does today,
+not "not yet" or "coming soon".
+
+**Say each limit once.** When the body already explains a limit, the bullet states it in a
+line and links to that section. When another page owns it, link to that page's `#limits`.
+
+**Check it against the code.** Write a limit only after reading the code or the setting
+that enforces it, and give the default the code has, not the one another page quotes. A
+pull request that changes a cap, a default or what a feature supports updates the page's
+Limits section in the same change.
+
 ## Page metadata
 
 `page-meta.js` builds each page's canonical URL, Open Graph and Twitter card, and JSON-LD
