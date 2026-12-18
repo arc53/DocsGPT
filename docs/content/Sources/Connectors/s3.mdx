@@ -43,3 +43,12 @@ In **Settings > Connectors**, pick **Amazon S3** and fill in:
 Keep **Sync content now** selected and enter the **Bucket** name and an optional **Path prefix** to sync only part of it. DocsGPT reads the files it can parse under that prefix and syncs them on the schedule you choose. Choose **Just connect** to only save the account; **Sync content** on the connection's page adds a bucket later.
 
 Some S3-compatible services end a bucket listing early: its last page says more objects follow but not where. A sync then keeps the files it did not reach rather than removing them, reports them as files it could not fetch, and the next sync tries them again.
+
+## Limits
+
+- An Amazon S3 connection signs in with an access key ID and a secret access key only. It takes no session token, so temporary credentials don't work, and it doesn't use an instance or task role.
+- An Amazon S3 source reads one bucket, optionally under one path prefix.
+- An Amazon S3 source reads text and code files and document formats (PDF, Word, Excel, PowerPoint, EPUB, HTML, Markdown, RTF, OpenDocument and older Office formats), chosen by file extension. Images, audio and other objects in the bucket are skipped.
+- An Amazon S3 custom endpoint URL must be on the public internet unless the operator lists its host in `SAFE_URL_ALLOWED_HOSTS`; a loopback endpoint must be entered and listed by IP address (such as `127.0.0.1`), since `localhost` is always refused. DocsGPT addresses a custom endpoint path-style.
+- When an S3-compatible service ends a bucket listing early, the sync keeps the files it did not reach and tries them again next time (see [Sync into Knowledge](#sync-into-knowledge)).
+- The limits every connector shares, such as sync schedules and source size caps, are in [Connectors](/Sources/Connectors#limits).

@@ -41,3 +41,16 @@ If GitHub rate-limits the account anyway, the sync fails instead of skipping fil
 ## Public repositories
 
 The **GitHub** tile in **Add knowledge** ingests a public repository from its URL without a connection. `GITHUB_ACCESS_TOKEN`, if set, only raises GitHub's rate limit there. For a private repository, use a GitHub connection.
+
+## Limits
+
+- A GitHub source reads repositories on github.com only; GitHub Enterprise Server and other Git hosts are not supported.
+- A GitHub source is one repository, read at its default branch. Another branch, a tag or a single folder can't be picked.
+- A GitHub source reads text and code files only, by their extension (Markdown, reStructuredText, source code, configuration, HTML, JSON, CSV and similar). PDFs, Office documents and images in a repository are not read.
+- A GitHub sync skips files over `GITHUB_INGEST_MAX_FILE_BYTES` (1 MiB by default), dependency, build and cache folders (such as `node_modules`, `vendor`, `dist` and `build`), folders whose name starts with a dot other than `.github`, lockfiles, and minified or compiled files.
+- A push to the repository doesn't start a sync: a GitHub source syncs on its schedule or with **Sync now**.
+- A GitHub sync that hits GitHub's hourly rate limit fails instead of skipping files (see [Rate limits](#rate-limits)).
+- The GitHub repository picker lists up to 1,000 of the repositories a connection can read.
+- GitHub's agent tools only read unless the connection turns on **Also let agents make changes (issues, comments, pull requests)** and an admin leaves changes through GitHub on (see [Letting agents make changes](/Sources/Connectors#letting-agents-make-changes)).
+- `GITHUB_ACCESS_TOKEN` is used only for public repositories added from their URL (see [Public repositories](#public-repositories)).
+- The limits every connector shares, such as sync schedules and tool permissions, are in [Connectors](/Sources/Connectors#limits).

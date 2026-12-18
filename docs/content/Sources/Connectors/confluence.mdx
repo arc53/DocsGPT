@@ -68,3 +68,14 @@ Restart your application, then go to **Settings > Connectors** and pick **Conflu
 - **Authentication failed** — Check that the callback URL matches exactly and equals `CONNECTOR_REDIRECT_BASE_URI`, with no query parameters.
 - **No accessible sites** — Ensure the authenticating user has access to at least one Confluence Cloud site.
 - **Permission denied, or Atlassian refuses the sign-in** — Verify that the three Confluence API scopes and the User identity API `read:me` scope are enabled in your Atlassian app settings.
+
+## Limits
+
+- The Confluence connector works with Confluence Cloud only, not Confluence Server or Data Center.
+- A Confluence connection reads one site: the first one Atlassian lists for the signed-in account. Other sites that account can open are not offered.
+- A Confluence source reads pages and the attachments on them, from picked pages or whole spaces. Blog posts, comments, whiteboards and databases are not read.
+- A Confluence page is read from its stored body, so content a macro pulls in from elsewhere, such as an included page or a Jira issue list, is not read.
+- A Confluence source reads attachments of these types: PDF, Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, JSON, EPUB, JPEG and PNG. Other attachments are skipped.
+- A Confluence source keeps no page tree: its pages and attachments sit side by side, and two with the same name each get their ID added to the name.
+- The Confluence connector gives agents no tools. Agents search and update Confluence through the **Jira & Confluence** preset, a separate sign-in (see [Connectors](/Sources/Connectors#using-connectors)).
+- The limits every connector shares, such as sync schedules and the attachment size cap, are in [Connectors](/Sources/Connectors#limits).

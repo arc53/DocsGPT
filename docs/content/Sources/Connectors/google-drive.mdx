@@ -145,3 +145,14 @@ If another Admin later chooses **Reconnect** and signs in with their own Google 
 <Callout type="idea">
 For production deployments, add your actual domain to the OAuth consent screen and authorized origins/redirect URIs.
 </Callout>
+
+## Limits
+
+- With `GOOGLE_DRIVE_ACCESS=file` (the default), Google Drive gives DocsGPT only the files and folders a member picks in Google's file picker, not the rest of the Drive (see [Picked files or the whole Drive](#picked-files-or-the-whole-drive)).
+- With `GOOGLE_DRIVE_ACCESS=file`, a picked folder's contents are read only through a service account the folder is shared with. Without `GOOGLE_SERVICE_ACCOUNT_KEY` the picker offers files only, and a folder not shared with the service account is skipped (see [Sync whole folders with a service account](#sync-whole-folders-with-a-service-account)).
+- When the service account reads a folder, items whose sharing is restricted apart from the folder are left out, and so are shortcuts to anything the member can't open.
+- `GOOGLE_DRIVE_ACCESS=readonly` asks for Google's restricted `drive.readonly` scope, which an **External** app can use freely only after Google's verification.
+- A Google Drive connection keeps the access it signed in with: after the operator switches `GOOGLE_DRIVE_ACCESS`, it reads as before until the member reconnects.
+- A Google Drive source reads PDF, Google Docs, Sheets and Slides (exported as `.docx`, `.xlsx` and `.pptx`), Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, reStructuredText, JSON, EPUB, RTF, JPEG and PNG. Forms, Drawings and every other type are skipped.
+- A Google Drive file that Google refuses to export or download, such as a Doc over Google's export size limit, is skipped until the file is edited (see [Sync](#sync)).
+- The limits every connector shares, such as sync schedules, skipped folders and the file size cap, are in [Connectors](/Sources/Connectors#limits).

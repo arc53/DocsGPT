@@ -15,7 +15,7 @@ Members connect this service from **Settings > Connectors**. See [Connectors](/S
 
 ## Connect
 
-In **Settings > Connectors**, pick **Linear** and sign in with your Linear account. Tokens are renewed automatically. If renewing fails, the connection is marked **Reconnect needed** and its sources pause until you sign in again.
+In **Settings > Connectors**, pick **Linear** and sign in with your Linear account. Tokens are renewed automatically. If renewing fails, the connection is marked **Needs reconnecting** and its sources pause until you sign in again.
 
 ## Sync into Knowledge
 
@@ -26,3 +26,12 @@ After signing in, turn on **Sync into Knowledge** and choose what to sync, or le
 - **Include project documents** syncs the Linear documents of the picked projects.
 
 Each issue becomes one document with its identifier, title, state, assignee, priority, labels, description and comments, filed under its team's key (`ENG/ENG-123.md`). Archived issues are left out. Each sync reads up to 500 issues and 100 documents, most recently updated first, so for a large workspace pick teams or projects rather than everything.
+
+## Limits
+
+- A Linear sync reads up to 500 issues and 100 project documents; the rest of a larger selection is left out (see [Sync into Knowledge](#sync-into-knowledge)).
+- A Linear sync adds up to 100 comments to each issue.
+- A Linear sync reads the whole selection again each time, rather than only what changed.
+- Archived Linear issues are not synced.
+- The Linear picker offers up to 250 teams and 250 projects, and leaves archived projects out.
+- The limits every connector shares, such as sync schedules and tool permissions, are in [Connectors](/Sources/Connectors#limits).
