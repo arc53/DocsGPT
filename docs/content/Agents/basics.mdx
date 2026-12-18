@@ -2,6 +2,7 @@
 title: Agent Basics
 sidebarTitle: 🤖 Agent Basics
 description: Learn about DocsGPT Agents, their types, how to create and manage them, and how they can enhance your interaction with documents and tools.
+website: /product/agents
 lastUpdated: 2026-12-08
 ---
 
@@ -47,7 +48,7 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
-**When a tool needs approval and nobody is in the chat:** The last row of **Advanced settings** decides what a scheduled run, a [webhook](/API/webhooks) run or a team agent's API key does when the agent calls a tool action marked **Needs approval**, with nobody in a chat to approve it. It applies to Classic and Agentic agents.
+**When a tool needs approval and nobody is in the chat:** The last row of **Advanced settings** decides what a scheduled run, a [webhook](/API/webhooks) run or a team agent's API key does when the agent calls a tool action set to **Ask first**, with nobody in a chat to approve it. It applies to Classic and Agentic agents.
 
 - **Deny the action** (the default) refuses the call. The agent is told it can't run it and carries on without it.
 - **Ask in Activity and wait** stops the run at the call and asks in **Activity → Now → Needs you**, with the tool, the action and what it would send (values fixed in the tool's own settings stay masked, as on the approval card in a chat). **Approve** runs the action and the run goes on; **Deny** refuses it and the run goes on without it. Whoever answers first decides, and the decision is recorded under their name. **Who is asked** is **Whoever set the schedule, else Admins** (a webhook or API run has no one who set it, so the team's Admins are asked), **Admins**, or **Specific people** from the team; in Personal the agent's owner is always asked. **Wait up to** is 1 hour, 1 day, 3 days (the default), 7 days or 30 days: with no answer by then, or if whoever set the schedule cancels the request, the action is denied and the run goes on.
@@ -90,7 +91,7 @@ Research steps can't stop to ask you anything, so a tool action that needs appro
 
 ### 4. Workflow Agent
 
-Executes predefined workflows composed of connected nodes: AI Agent, Set State, If / Else (Condition), Code and Note, between a Start node and one or more End nodes. See the [Workflow Nodes](/Agents/nodes) page for details on building workflows.
+Executes predefined workflows composed of connected nodes: AI Agent, Set State, If / Else (Condition), Ask a Person, Code, Loop and Note, between a Start node and one or more End nodes. See the [Workflow Nodes](/Agents/nodes) page for details on building workflows.
 
 **Best for:** Structured, multi-step processes with branching logic and shared state between steps.
 
@@ -151,7 +152,7 @@ You can easily access and manage your agents through the DocsGPT user interface.
   <source src="/create-agent.mp4" type="video/mp4" />
 </video>
 
-*The recording clicks **New Agent** on the Agents page and chooses **Classic Agent**. It names the agent "Contract Terms Helper" and adds a description. In **Knowledge** it picks the "Policies & Contracts Library" source, in **Tools** the **Read Webpage (browser)** tool, and in **Prompt** the included **strict** prompt, each row with a line saying what it is. It then clicks **Publish**. Publishing opens **Access Details** with the agent's new API key; the same dialog is under the **⋯** menu later. Finally it opens **Preview** and asks what credit applies when an Assured Plus shipment is late, and the agent answers from the library's SLA schedule with its sources listed.*
+*The recording clicks **New Agent** on the Agents page and chooses **Classic Agent**. It names the agent "Contract Terms Helper" and adds a description. In **Knowledge** it picks the "Policies & Contracts Library" source, in **Tools** the **Read Webpage (browser)** tool, and in **Prompt** the included **strict** prompt, each row with a line saying what it is. It then clicks **Publish**. Publishing opens **Access details** with the agent's new API key; the same dialog is under the **⋯** menu later. Finally it opens **Preview** and asks what credit applies when an Assured Plus shipment is late, and the agent answers from the library's SLA schedule with its sources listed.*
 
 1.  Navigate to the "Agents" page.
 2.  Click the **"New Agent"** button. The **Create New Agent** dialog asks which kind of agent you want:
@@ -180,12 +181,12 @@ Once an agent is created, you can:
 * **View Logs:** Access usage statistics, monitor token consumption per interaction, and review user message feedbacks. This is crucial for understanding how your agent is being used and performing. See [Analytics and Logs](/Using/analytics-and-logs).
 * **Edit an Agent:**
     * Modify any of its configuration settings (name, description, starters, source, prompt, tools, type). **Improve** in the toolbar asks [Draft with DocsGPT](/Agents/draft-with-docsgpt) to make a change you describe, and the toolbar's **⋯** menu holds **Preview** (and **Save Draft** on a draft).
-    * **Open Access Details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access Details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog.
+    * **Open Access details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog.
     * **Public Link:** Anyone with the link can open the agent and chat with it; it then appears under **Discovered** on their Agents page. They use your agent as it is; they don't get a copy.
     * **Webhook URL:** Lets external applications or services trigger the agent and receive responses programmatically. See [Webhooks](/API/webhooks).
-    * On a team-shared agent, only the owner manages Access Details unless the owner turns on **Editors can manage access details** (off by default). In a team workspace, Admins manage a team agent's Access Details.
+    * On a team-shared agent, only the owner manages Access details unless the owner turns on **Editors can manage access details** (off by default). In a team workspace, Admins manage a team agent's Access details.
 * **Share it with a team:** Viewers chat with it; editors can also change it. The share dialog lists what the agent uses and whose access each item runs with. See [Sharing agents and what they use](/Deploying/Access-Control#sharing-agents-and-what-they-use).
-* **Use it via API:** Every published agent has an API key (in **Access Details**) that can be used with the native [Agent API](/API/agent-api) or the [OpenAI-Compatible API](/API/openai-compatible) so you can drop DocsGPT Agents into any tool that already speaks the chat completions protocol.
+* **Use it via API:** Every published agent has an API key (in **Access details**) that can be used with the native [Agent API](/API/agent-api) or the [OpenAI-Compatible API](/API/openai-compatible) so you can drop DocsGPT Agents into any tool that already speaks the chat completions protocol.
 
 ## Seeding Premade Agents from YAML
 
@@ -196,3 +197,15 @@ You can bootstrap a fresh DocsGPT deployment with a curated set of agents by see
 3. **Execute the seeder** – run `python -m docsgpt.seed.commands init`. Add `--force` when you need to reseed an existing environment.
 
 The seeded agents are owned by the `__system__` user. The web app doesn't list them; `GET /api/template_agents` returns them, and `POST /api/adopt_agent?id=<id>` copies one into the current workspace: the caller's agents in Personal, or the team's agents in a team, which takes the Editor role or higher. A team's copy keeps only the team's own sources and prompts: the template's sources and stored prompt are left off, so attach the team's own before using it. Environment variable placeholders such as `${MY_TOKEN}` inside tool configs are resolved during the seeding process.
+
+## Limits
+
+- The agent form offers the **Classic** and **Research** types, and a workflow agent is chosen when you create the agent. The Agentic type and an agent's chunk count (default 6) are set only through the [Agents API](/API/agent-api) or an imported agent YAML file.
+- A Classic or Agentic agent's turn runs at most 25 tool-call rounds (`MAX_TOOL_ITERATIONS`) and 20 `internal_search` calls (`INTERNAL_SEARCH_MAX_CALLS`) by default, then the model answers with what it has. See [Limits on a turn's tool calls](#tool-call-limits).
+- A Research agent plans at most 6 research steps (2 for a simple question, 4 for a moderate one) and runs at most 5 rounds of tool calls in each step. It stops researching after 5 minutes or 100,000 tokens and writes its report from what it found. No setting changes these budgets.
+- A Research agent's steps don't run a tool action that needs approval; the step is told why and carries on. See [Research Agent](#3-research-agent).
+- The **When a tool needs approval and nobody is in the chat** setting applies to Classic and Agentic agents only, not to Research or workflow agents.
+- At most 10 of an agent's tool approval requests wait in Activity at once. Past that, a call that needs approval is refused, as with **Deny the action**.
+- An agent has at most four starters, each up to 200 characters. A save with more is refused with an error.
+- Premade agents seeded from YAML don't appear in the web app. Only `GET /api/template_agents` lists them, and `POST /api/adopt_agent` copies one into a workspace.
+- An agent's **Context limit** and **History limit** have bounds of their own; see [Context Compression](/Agents/context-compression#limits). Workflow agents have their own limits too; see [Workflow Nodes](/Agents/nodes#limits).

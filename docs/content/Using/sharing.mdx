@@ -46,7 +46,7 @@ There is no button or endpoint that revokes a single share link. Use these inste
 | Stop people asking questions | Delete the `(shared)` agent (or the agent whose key the link uses) | The page still shows the conversation, but new questions fail with an invalid-key error. Its key stops working everywhere, including for anyone who copied it. |
 | Both | Delete the conversation and the agent | The page and the key are gone. |
 
-**Reset key** in the agent's **Access Details** does **not** stop a promptable link: DocsGPT moves existing links to the new key, so they keep working. Switching the agent back to a draft doesn't stop the link either.
+**Reset key** in the agent's **Access details** does **not** stop a promptable link: DocsGPT moves existing links to the new key, so they keep working. Switching the agent back to a draft doesn't stop the link either.
 
 A `(shared)` agent can back several links, for example links from different conversations that use the same source and prompt. Deleting it stops all of them.
 
@@ -58,6 +58,18 @@ A `(shared)` agent can back several links, for example links from different conv
 | `GET` | `/api/shared_conversation/<id>` | None | Read a shared conversation: `title`, `timestamp`, `queries`, and `api_key` for a promptable link. |
 
 The page for an identifier is `/share/<id>` on the web app.
+
+## Limits
+
+- A shared conversation link shows the messages that existed when it was created; messages added later never appear on it.
+- Anyone who has a shared conversation link can open it without signing in; a link can't be limited to certain people.
+- A shared conversation link has no expiry and can't be revoked on its own: deleting the conversation stops every link to it (see [Stop a link](#stop-a-link)).
+- A shared conversation page shows file names but not the files, leaves out interactive MCP App views, and shows of a run waiting for a person's answer only that it waits, never who was asked or the answer.
+- A chat in a team workspace can be shared only as a read-only link, only by the people the team's [setting for taking items outside](/Using/team-workspaces#who-can-take-items-outside) allows, and its links stop opening while the team is locked. The same lock stops links to chats with the locked team's agents.
+- A promptable link can't use a source someone else shared with you, because anyone who opens the link can search it.
+- A promptable link doesn't reuse the agent you chatted with: it runs on a `(shared)` agent with your chat prompt, the source you picked and 6 chunks per query, and the web app has no setting for the chunks (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
+- Questions asked on a promptable page aren't saved as conversations, and the page never asks [clarifying questions](/Using/web-app#clarifying-questions).
+- A share link is created only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't create one.
 
 ## Related
 

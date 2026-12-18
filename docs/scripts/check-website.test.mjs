@@ -1,0 +1,72 @@
+// Run with `npm test` in docs/ (node --test).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { readWebsite, sitemapLocations, sitemapRoutes, websiteProblems } from './check-website.mjs';
+
+const page = (fields) => `---\ntitle: Guide\n${fields}lastUpdated: 2026-03-01\n---\n\n# Guide\n\nwebsite: /not/frontmatter\n`;
+const CATALOGUE = { '/product/agents': 'Private AI agents', '/deploy': 'Deployment options' };
+const PAGES = [
+  { page: 'Agents/basics.mdx', website: '/product/agents' },
+  { page: 'Deploying/index.mdx', website: '/deploy' },
+];
+
+test('reads the website route from the frontmatter only', () => {
+  assert.equal(readWebsite(page('website: /product/agents\n')), '/product/agents');
+  assert.equal(readWebsite(page("website: '/deploy'\n")), '/deploy');
+  assert.equal(readWebsite(page('')), undefined);
+  assert.equal(readWebsite('# No frontmatter\n\nwebsite: /product/agents\n'), undefined);
+});
+
+test('reads the routes of a sitemap, the home page as "/"', () => {
+  const xml =
+    '<urlset><url><loc>https://www.docsgpt.cloud/</loc></url>' +
+    '<url><loc>https://www.docsgpt.cloud/product/agents</loc><lastmod>2026-12-01</lastmod></url>' +
+    '<url><loc>https://www.docsgpt.cloud/deploy/</loc></url></urlset>';
+  assert.deepEqual([...sitemapRoutes(xml)].sort(), ['/', '/deploy', '/product/agents']);
+});
+
+test('lists the sitemaps a sitemap index names', () => {
+  const xml = '<sitemapindex><sitemap><loc>https://www.docsgpt.cloud/sitemap-0.xml</loc></sitemap></sitemapindex>';
+  assert.deepEqual(sitemapLocations(xml), ['https://www.docsgpt.cloud/sitemap-0.xml']);
+});
+
+test('pages that link to listed routes pass', () => {
+  assert.deepEqual(websiteProblems({ pages: PAGES, catalogue: CATALOGUE }), []);
+  const live = new Set(['/', '/product/agents', '/deploy']);
+  assert.deepEqual(websiteProblems({ pages: PAGES, catalogue: CATALOGUE, live }), []);
+});
+
+test('a page without the field is left alone', () => {
+  const pages = [...PAGES, { page: 'changelog.mdx', website: undefined }];
+  assert.deepEqual(websiteProblems({ pages, catalogue: CATALOGUE }), []);
+});
+
+test('a route the list does not hold fails, naming the page', () => {
+  const pages = [...PAGES, { page: 'Tools/basics.mdx', website: '/product/tools' }];
+  const problems = websiteProblems({ pages, catalogue: CATALOGUE });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /Tools\/basics\.mdx/);
+  assert.match(problems[0], /\/product\/tools/);
+});
+
+test('a listed route must be a path with link text', () => {
+  const catalogue = { ...CATALOGUE, 'https://www.docsgpt.cloud/pricing': 'Pricing', '/security/': 'Security', '/pricing': ' ' };
+  const problems = websiteProblems({ pages: PAGES, catalogue });
+  assert.equal(problems.filter((problem) => /https:\/\/www\.docsgpt\.cloud\/pricing/.test(problem)).length, 1);
+  assert.equal(problems.filter((problem) => /"\/security\/"/.test(problem)).length, 1);
+  assert.equal(problems.filter((problem) => /"\/pricing" has no link text/.test(problem)).length, 1);
+});
+
+test('a listed route no page links to fails, so the list stays in use', () => {
+  const problems = websiteProblems({ pages: PAGES.slice(0, 1), catalogue: CATALOGUE });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /"\/deploy"/);
+});
+
+test('a listed route the website no longer serves fails', () => {
+  const problems = websiteProblems({ pages: PAGES, catalogue: CATALOGUE, live: new Set(['/', '/deploy']) });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /"\/product\/agents"/);
+  assert.match(problems[0], /sitemap/);
+});

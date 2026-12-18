@@ -326,11 +326,39 @@ failing is dropped.
 Keep `BACKGROUND_JOB_MAX_SECONDS` below `SANDBOX_MAX_TTL`, so an idle sandbox session is not closed under a
 running job. See the [Settings Reference](/Deploying/Settings-Reference) for every setting.
 
-### Limits
+## Limits
 
-- The tool-result guardrail stage runs on results inside a turn; a background result reaches the model in a
-  continuation turn, as event data, without that stage.
-- Images a tool shows the model (charts) are shown only in the turn the call ran in; a job's charts are saved as
-  artifacts instead.
-- MCP Tasks (an MCP server running a tool as an upstream task) are not used yet; such calls hand off like any
-  other.
+- Background jobs start only in chat turns and in the continuation turns that answer them. Calls in workflow
+  nodes, scheduled and webhook runs, and client-side tools never become jobs (see
+  [How a call becomes a job](#how-a-call-becomes-a-job)).
+- Some built-in tools are never handed off to a background job, however long they take: `check_job`,
+  `view_image`, `attachments`, `monitor`, `ask_user`, `report_cannot_complete`, `query_tool_result`,
+  `search_tools` and `run_tool_script`.
+- Auto-resume works only in a person's own chats in the app. Conversations through the `/v1` API, an agent API
+  key, the widget, a shared agent's public link, and team chats without an agent get poll-only jobs, whose
+  results wait for `check_job` or the next message (see [Auto-resume](#auto-resume)).
+- A conversation may have 2 running background jobs (`BACKGROUND_MAX_JOBS_PER_CONVERSATION`) and a user 5
+  (`BACKGROUND_MAX_JOBS_PER_USER`). Over either cap a slow call, `background=true` included, runs in the
+  foreground with the foreground limits instead of failing. A process whose `BACKGROUND_POOL_SIZE` (16) threads
+  are all busy also runs the call inline.
+- A background job lives at most `BACKGROUND_JOB_MAX_SECONDS` (1000 seconds), or `DEVICE_JOB_MAX_SECONDS`
+  (3600 seconds) for a command on a paired device. Past its lifetime the job is ended as failed or lost.
+- An in-process background job doesn't survive a restart of the process that runs it: it is marked lost (see
+  [Where a job runs](#where-a-job-runs)). Cancelling an in-process job can't interrupt the call; the job ends
+  cancelled when the call returns.
+- On the Jupyter runner, a `code_executor` run started with `background=true` is a separate Python process that
+  doesn't share the kernel's variables, only the workspace files.
+- At most `AUTO_RESUME_MAX_CONSECUTIVE` (5) continuation turns follow one another without a user message. Past
+  that, results wait for `check_job` or the user's next message.
+- A continuation turn answers at most eight job results at once and sees at most `AUTO_RESUME_MAX_RESULT_CHARS`
+  (16,000) characters of each result, keeping its head and tail.
+- A continuation turn can't use tools that need approval: such calls are denied.
+- Images a tool shows the model (charts) are shown only in the turn the call ran in. A background job's charts
+  are saved as artifacts instead.
+- MCP Tasks (an MCP server running a tool as an upstream task) are not used. An MCP tool call is handed off like
+  any other call.
+- `check_job` waits at most 30 seconds for a job to finish, and finished jobs and their results are deleted
+  after `BACKGROUND_RESULT_RETENTION_DAYS` (7 days).
+- Web Push needs a VAPID key pair, an HTTPS origin and the web UI at the origin's root. It is sent in English, and
+  on iOS and iPadOS it works only once DocsGPT is added to the Home Screen (see
+  [Setting up Web Push](#setting-up-web-push)).

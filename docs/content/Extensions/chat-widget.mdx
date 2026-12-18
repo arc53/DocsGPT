@@ -2,6 +2,7 @@
 title: Chat Widget
 sidebarTitle: 💬 Chat Widget
 description: Embed the DocsGPT Widget in your React, HTML, or Nextra projects to provide AI-powered chat functionality to your users.
+website: /product/integrations
 lastUpdated: 2026-12-11
 ---
 # Chat Widget
@@ -83,10 +84,10 @@ Now, you can embed the widget within your React component's JSX:
 To use the DocsGPT Widget directly in HTML, include the widget script from a CDN in your HTML file:
 
 ```html title="html"
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 ```
 
-The bundle defines `renderDocsGPTWidget` (and `renderSearchBar`) on `window`. `0.13.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version. `dist/modern/browser.js` is a smaller build for modern browsers only.
+The bundle defines `renderDocsGPTWidget` (and `renderSearchBar`) on `window`. `0.15.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version. `dist/modern/browser.js` is a smaller build for modern browsers only.
 
 ### Usage
 
@@ -101,7 +102,7 @@ Then, in a `<script>` block after the widget script, use the `renderDocsGPTWidge
 ```html title="html"
 <!DOCTYPE html>
 <div id="app"></div>
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 <script>
   window.onload = function() {
     renderDocsGPTWidget('app', {
@@ -361,7 +362,7 @@ function onLogout() {
 }
 ```
 
-The chat that the search bar opens with "Ask the AI" is a one-off: it isn't saved and doesn't show History.
+The chat that the search bar opens with "Ask the AI" is a one-off: it isn't saved in the browser and doesn't show History. The server keeps it like any widget conversation (see [the search bar's limits](/Extensions/search-widget#limits)).
 
 ---
 
@@ -404,7 +405,7 @@ With the script tag, `renderDocsGPTWidget` returns the controller:
 ```html title="html"
 <div id="app"></div>
 <button id="ask-pricing">Ask about pricing</button>
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 <script>
   window.onload = function () {
     const widget = renderDocsGPTWidget('app', { apiKey: 'your-agent-api-key' });
@@ -486,3 +487,17 @@ Each question ends in exactly one of `answer_completed`, `answer_failed` or `ans
 The DocsGPT Widget is fully open-source, allowing for deep customization and extension beyond the readily available props.
 
 The complete source code for the React-based widget is available in the `extensions/react-widget` directory within the main [DocsGPT GitHub Repository](https://github.com/arc53/DocsGPT).  Feel free to explore the code, fork the repository, and tailor the widget to your exact requirements.
+
+## Limits
+
+- The chat widget doesn't ask [clarifying questions](/Using/web-app#clarifying-questions): it doesn't tell the server it can show them, so the agent answers straight away.
+- The chat widget has no tool approval cards, so a visitor can't approve a tool call. A tool action that needs approval doesn't run in a widget answer.
+- In the chat widget, a write action on the owner's connected accounts or saved credentials is refused unless the owner allows it under **Changes others can make as you**. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes).
+- The chat widget shows an answer's text, its sources and the names of the tools it used. It doesn't show files the agent creates ([artifacts](/Tools/artifacts-and-code-execution#artifacts)), [MCP Apps](/Tools/mcp-tools#mcp-apps) views, or the card of a workflow waiting at an [Ask a Person](/Agents/nodes#ask-a-person-node) step.
+- The chat widget shows only what arrives while an answer streams. A turn added to the conversation later, such as a background job's result or the rest of a workflow run after its Ask a Person step is answered, doesn't appear in the widget.
+- The chat widget's History is kept only in the visitor's browser, up to 30 conversations or about 1 MB per agent, oldest dropped first. Another browser or device doesn't see them. See [Conversation history](#conversation-history).
+- The server keeps every chat widget conversation, whatever `persistConversations` is set to: it is not listed in the agent owner's sidebar, but its questions and answers show in the agent's [Logs](/Using/analytics-and-logs), and DocsGPT sets no time limit on keeping them.
+- The chat widget's own text comes in eight languages (`en`, `es`, `fr`, `ja`, `zh`, `zh-TW`, `ru`, `de`); any other browser language gets English unless you pass `translations`. See [Languages](#languages).
+- Chat widget attachments are off until you set `allowedFileExtensions`. Each file is capped at `UPLOAD_MAX_FILE_BYTES` (100 MB by default) and a larger one is refused with the reason under its chip. The widget gives up on an upload after 2 minutes and on a file still processing after 5 minutes.
+- Chat widget voice input uses the browser's Web Speech API: it needs HTTPS or localhost and doesn't work in Firefox, where the microphone is hidden. See [Attachments and Voice Input](#attachments-and-voice-input).
+- With **Allowed origins** on for the agent, the chat widget works only on pages from the listed origins. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).

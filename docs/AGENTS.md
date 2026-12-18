@@ -6,7 +6,8 @@ still apply; [README.md](README.md) explains the layout and how to run the site.
 
 ## Every page's frontmatter
 
-Each page under `content/` opens with three fields, plus an optional sidebar label:
+Each page under `content/` opens with three fields, plus an optional sidebar label and an
+optional [website link](#linking-to-the-website):
 
 ```yaml
 ---
@@ -76,6 +77,8 @@ From `docs/`:
 ```bash
 npm test               # the docs scripts' own tests
 npm run dates:check    # every page has a valid lastUpdated
+npm run limits:check   # every feature page has its Limits section
+npm run website:check  # every `website` link names a page www.docsgpt.cloud serves
 npm run build          # fails on broken MDX
 node scripts/check-links.mjs   # after the build: internal links and #anchors
 ```
@@ -110,6 +113,84 @@ Code blocks need a language Shiki knows (`dotenv`, not `env`); an unknown one fa
 Give a code block a caption with `title="file.yaml"` after the language. Keep headings unique
 in a page where you can: a repeated heading gets `-1`, `-2` added to its anchor. `## Heading
 [#custom-id]` sets an anchor explicitly.
+
+## The Limits section
+
+Every page that describes something DocsGPT does ends with one section headed exactly
+`## Limits`. It is where a reader, a support answer or the website checks what a feature
+does not do, so it has the same name and the same anchor (`#limits`) on every page. Don't
+call it Limitations, Caveats, Known limitations or Scope, and don't add a second one
+elsewhere in the page. Only a closing section of links (Related, Next steps, See also) may
+come after it.
+
+**Which pages.** Feature pages: the ones under `Agents/`, `Sources/`, `Tools/`, `Using/`,
+`Models/` and `Extensions/`, the API pages that describe an interface (`agent-api`,
+`openai-compatible`, `mcp-server`, `personal-access-tokens`, `realtime-events`, `webhooks`),
+and the `Deploying/` pages about a feature an operator turns on (`Access-Control`,
+`Usage-Quotas`, `OIDC-SSO`, `Observability`, `Sandbox`, `Vector-Stores`, `Air-Gapped`,
+`Background-Jobs`). Pages that don't get one: install and setup guides, reference pages
+(settings, CLI, REST), folder indexes that only list their pages, `Concepts/`, the
+quickstart, the changelog, the upgrade notes, troubleshooting runbooks and
+`Extensions/community`.
+`scripts/check-limits.mjs` holds the list, and `npm run limits:check` fails on a feature
+page with no such section, with one under another name, or with a section after it that is
+not a closing list of links. A new page in a feature folder is checked without being listed.
+
+**What goes in it.** A list, one limit per bullet, each a full sentence that still makes
+sense when quoted alone (name the feature, not "it"):
+
+- **What the feature does not do** that a reader could expect it to: "A monitor checks one
+  call; it doesn't run a sequence of steps or an agent turn on each check."
+- **Where it works and where it doesn't**: which vector stores, agent types (Classic,
+  Agentic, Research, workflow), clients (web app, widget, chat bots, API) and kinds of
+  install. Name both sides: "on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or
+  MongoDB".
+- **Caps and defaults**: the number, the setting that changes it in backticks, and what
+  happens at the cap (rejected, cut short, skipped, handed to a fallback). When a feature
+  has several operator settings, use a table with the columns `Setting`, `Default`,
+  `Effect` under the list.
+
+On a page that covers several features, group the bullets under a bold lead-in or a `###`
+heading named after the feature (never a second "Limits").
+
+**What stays out.** Advice and best practice (they belong in the body), security guidance
+(`Deploying/Security`), bugs (file an issue), and plans: write what the product does today,
+not "not yet" or "coming soon".
+
+**Say each limit once.** When the body already explains a limit, the bullet states it in a
+line and links to that section. When another page owns it, link to that page's `#limits`.
+
+**Check it against the code.** Write a limit only after reading the code or the setting
+that enforces it, and give the default the code has, not the one another page quotes. A
+pull request that changes a cap, a default or what a feature supports updates the page's
+Limits section in the same change.
+
+## Linking to the website
+
+A docs page may link to the page of [www.docsgpt.cloud](https://www.docsgpt.cloud) that
+presents the same feature, the way the website's pages link to the docs. The page names the
+route in its frontmatter and the layout shows the link under the text ("On the DocsGPT
+website: …", `components/WebsiteLink.jsx`):
+
+```yaml
+website: /product/agents
+```
+
+- **One link a page, and only to a real counterpart**: the website page on the feature the
+  docs page documents, which as a rule already links to that docs page. A page with no
+  counterpart (a reference, a runbook, the changelog) has no `website` field. Don't link to
+  the comparison, solutions, pricing or contact pages, and don't add other website links in
+  the body for the sake of search engines.
+- **The route comes from `lib/website-pages.json`**, which lists each website page a docs
+  page may name with the text of its link. To link to a website page that is not there, add
+  it with link text that describes that page (its headline, not "learn more"). The build
+  fails on a route the list does not hold.
+- **`npm run website:check`** fails on such a route, on a listed route no page uses, and on
+  a listed route missing from the website's sitemap, which is how a page renamed or removed
+  there is noticed (the internal link check never sees these links). It fetches
+  `https://www.docsgpt.cloud/sitemap.xml`; when the website cannot be reached it warns and
+  checks the rest, and `-- --offline` skips the fetch.
+- The field is frontmatter, so adding or changing it does not move the page's `lastUpdated`.
 
 ## Page metadata
 

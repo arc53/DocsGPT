@@ -2,6 +2,7 @@
 title: Fallback Models
 sidebarTitle: 🔁 Fallback Models
 description: Switch to another model automatically when the primary model fails, and keep each provider's API key with that provider.
+website: /product/models
 lastUpdated: 2026-10-06
 ---
 
@@ -11,9 +12,9 @@ DocsGPT can switch to a fallback model when the primary model fails, including a
 
 ## Fallback order
 
-1. **The agent's other models.** An agent can have several models selected; when the one answering fails, the others are tried in order.
-2. **The global fallback** set with the `FALLBACK_LLM_*` settings below.
-3. If none of them can answer, the error is returned.
+1. **The agent's other models.** An agent can have several models selected; when the one answering fails, the first of the others that DocsGPT can set up takes over.
+2. **The global fallback** set with the `FALLBACK_LLM_*` settings below, when none of the agent's other models can be set up (or there are none, as in a chat without an agent).
+3. If the fallback fails too, the error is returned.
 
 A fallback is skipped when the request is clearly too large for the fallback model's context window, since it would fail the same way.
 
@@ -50,3 +51,19 @@ For the most resilience, pick a fallback provider on a different cloud from your
 </Callout>
 
 See [Cloud Providers](/Models/cloud-providers) for provider names and model ids, and the [Settings Reference](/Deploying/Settings-Reference) for every `FALLBACK_LLM_*` setting.
+
+## Limits
+
+- A failed model call gets one fallback attempt. If the fallback model fails too, the error is returned, and no third model is tried, even when the agent has more models selected.
+- The fallback is skipped, and the primary model's error returned, when the request would not fit it: the primary failed on its context window and the fallback's window is no larger, the estimated prompt is more than 10% over the fallback's window, or an attached file has no text the fallback could read instead.
+- A streamed answer that stalls after its text has started is not handed to the fallback: the turn ends with the error, since a fallback would repeat what the user already has.
+- A stream that has already sent its finish signal is not handed to the fallback when only its closing frames (the usage chunk, `[DONE]`) fail.
+- In a streamed call, a transport error before the model sends anything is retried once on the same model before the fallback is tried.
+- A run that reaches its time limit or its payer's or agent's allowance stops; the fallback is not tried.
+- The time limits below apply to streamed calls only. A model's YAML can set its own `first_token_timeout`, `stall_timeout` and `answer_timeout`, which win over the settings.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `LLM_FIRST_TOKEN_TIMEOUT` | `300` | Seconds a stream may take to send its first chunk; past it the call hands off to the fallback. |
+| `LLM_STREAM_STALL_TIMEOUT` | `120` | Longest gap between chunks after the first; past it the call hands off, unless answer text has started. |
+| `LLM_ANSWER_TIMEOUT` | `600` | Seconds from the start of a stream for the answer to begin; a model still only reasoning then hands off. Raised to the first-token timeout when that is longer; `0` turns it off. |

@@ -2,6 +2,7 @@
 title: SharePoint / OneDrive Connector
 sidebarTitle: 🔗 SharePoint / OneDrive
 description: Connect your Microsoft SharePoint or OneDrive as an external knowledge base to upload and process files directly.
+website: /product/connectors
 lastUpdated: 2026-10-07
 ---
 
@@ -66,3 +67,11 @@ Restart your application, then go to **Settings > Connectors** and pick **ShareP
 - **Authentication failed** — Check that the redirect URI matches exactly and equals `CONNECTOR_REDIRECT_BASE_URI`, with no query parameters.
 - **Sign-in fails with "not an allowed origin"** — The frontend runs on an origin the sign-in may not return to. Add it to `CONNECTOR_ALLOWED_ORIGINS` in the backend `.env`.
 - **Permission denied** — Ensure admin consent is granted and the user has access to the target files.
+
+## Limits
+
+- The SharePoint picker has **My files**, the account's own OneDrive, and, for a work or school account, **Shared with me**. A personal Microsoft account sees only its own OneDrive.
+- **Shared with me** lists up to 500 files and folders that Microsoft Search finds outside the account's own OneDrive; searching narrows the list. The SharePoint picker does not browse sites and document libraries one by one.
+- A SharePoint or OneDrive source reads as the signed-in account, with the delegated permissions `Files.Read` and `Sites.Read.All`, so it syncs only what that account can open. App-only access is not used.
+- A SharePoint or OneDrive source reads these file types: PDF, Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, reStructuredText, JSON, EPUB, RTF, JPEG and PNG. Other files are skipped.
+- The limits every connector shares, such as sync schedules, skipped folders and the file size cap, are in [Connectors](/Sources/Connectors#limits).

@@ -2,6 +2,7 @@
 title: Workflow Nodes
 sidebarTitle: 🧩 Workflow Nodes
 description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, Ask a Person, Code and Loop - and the shared state they read and write.
+website: /product/workflows
 lastUpdated: 2026-12-15
 ---
 
@@ -121,11 +122,14 @@ a [remote device](/Tools/remote-device) shows whether it is online. See
 and [The Tools page](/Tools/basics#the-tools-page).
 
 <Callout type="warning">
-  A tool that requires approval fails the node, and with it the run: a
-  workflow can't pause for someone to approve a call. Turn approval off for
-  tools you use in workflow nodes. Nodes also run only the instance
+  A workflow step can't pause for someone to approve a tool call. In a run
+  started from a chat, a tool that requires approval fails a **Classic** node,
+  and with it the run; a **Research** node refuses the call and carries on
+  without it. In a scheduled or webhook run, the call is refused and the step
+  carries on without it, unless the schedule ticks the tool under **Tools that
+  need approval**. Turn approval off for tools you use in workflow nodes. Nodes also run only the instance
   guardrail floor, not the parent agent's guardrails; see
-  [Guardrails scope](/Agents/guardrails#scope-and-limitations).
+  [Guardrails limits](/Agents/guardrails#limits).
 </Callout>
 
 **Model**
@@ -793,3 +797,61 @@ runs. A draft holding an unfinished workflow gets no webhook URL, schedule or pu
 link (`400` with the broken rules) until its graph passes them. A request can send `workflow_graph` or `workflow`, not
 both. `POST /api/workflows` and `PUT /api/workflows/<id>` keep working for scripts
 that manage the graph on its own.
+
+## Limits
+
+**Runs**
+
+- A workflow run that is still going after 50 node steps stops with an error and is recorded as failed. A Loop node counts as one step of the run. See [Graph rules](#graph-rules).
+- A workflow step event larger than `WORKFLOW_STREAM_MAX_EVENT_BYTES` (32 KB) reaches the chat stream as a summary unless the node's **Step details in the chat stream** is **Always full**; the run keeps the full output. See [Step details in the stream](#step-details-in-the-stream).
+
+**AI Agent**
+
+- The workflow builder offers **Classic** and **Research** for an AI Agent step, not **Agentic**. **Start from an agent** on an Agentic agent sets the step to **Classic**.
+- An AI Agent step can't wait for a person. In a run started from a chat, a tool action that needs approval, a tool whose account isn't connected yet, or a tool that needs someone to act in the chat fails a **Classic** step, and the run stops (see [Settings](#settings)); a **Research** step refuses the call and carries on without it. In a scheduled or webhook run, a tool action that needs approval is refused and the step carries on without it, on either type. To wait for an answer, use an [Ask a Person](#ask-a-person-node) step.
+- An AI Agent step runs only the instance's guardrail floor, not the workflow agent's own guardrails. See [Guardrails](/Agents/guardrails#limits).
+- With **File passing** set to **Auto**, **Native** or **Extract**, an AI Agent step sends at most 5 documents natively (`WORKFLOW_NODE_NATIVE_MAX_FILES`) and extracts the rest to text. Past 5 documents that need the parser (`WORKFLOW_NODE_EXTRACT_MAX_FILES`), the step leaves the others out and tells the model so. A document larger than `SANDBOX_MAX_INPUT_BYTES` (25 MB) is skipped.
+- With **File passing** set to **Numbered lines**, an AI Agent step never cuts the text: when the documents don't fit the model's context window, the step fails. See [Line-numbered documents](#line-numbered-documents).
+
+**If / Else**
+
+- An If / Else case whose CEL expression fails to evaluate at run time is skipped, and the next case is tried. See [Condition Node](#condition-node).
+- An AI decision takes at most 15 branches, and no branch can be named `other`.
+- An AI decision has no fallback to a chat model. With the decision model off (`DECISION_MODE=none`) the step fails, and when the model doesn't answer within 30 seconds the step fails, or tries again when [retries](#retrying-a-failed-node) are on. See [AI decision](#ai-decision).
+
+**Ask a Person**
+
+- An Ask a Person step offers one to four answers and waits **1 hour**, **1 day**, **3 days** (the default), **7 days** or **30 days**, then follows **No answer**.
+- In a Personal workspace, an Ask a Person step always asks you. Move the workflow to a team to ask other people.
+- An Ask a Person request is answered in the app, signed in: a personal access token can't answer or cancel it. See [Activity](/Using/activity#limits).
+
+**Code**
+
+- A Code node runs Python only, in the run's sandbox session, so it needs a sandbox runner (the self-hosted Jupyter runner or Daytona). See [Sandbox](/Deploying/Sandbox#limits).
+- A Code node's **Timeout** can't exceed `SANDBOX_EXEC_TIMEOUT` (60 seconds by default); a longer value is lowered to it.
+- A Code node can't change the shared state. Only its output reaches later nodes.
+
+**Loop**
+
+- A Loop node runs at most `WORKFLOW_LOOP_MAX_CONCURRENCY` items at once (4 by default), whatever its **Items at once** says.
+- A Loop node takes at most 50 items by default, and never more than `WORKFLOW_LOOP_MAX_ITEMS` (100 by default). A longer list fails the node before any item runs.
+- A Loop node can hold only AI Agent, Code, Set State, If / Else and Note nodes: not Start, End, Ask a Person or another Loop.
+- A loop item that is still going after 50 node steps counts as failed.
+- AI Agent steps inside a Loop don't stream their text to the chat.
+- Nothing a loop item sets reaches the state after the loop, except the results list.
+
+**Retries**
+
+- A workflow node runs at most `WORKFLOW_RETRY_MAX_ATTEMPTS` times (5 by default). A node that already streamed text to the chat, or whose `Retry-After` is longer than `WORKFLOW_RETRY_MAX_DELAY_SECONDS` (300 by default), fails at once. See [Retrying a failed node](#retrying-a-failed-node).
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `WORKFLOW_LOOP_MAX_CONCURRENCY` | `4` | Most items a Loop node runs at once. |
+| `WORKFLOW_LOOP_MAX_ITEMS` | `100` | Most items a Loop node accepts; a longer list fails the node. |
+| `WORKFLOW_RETRY_MAX_ATTEMPTS` | `5` | Most attempts a node's retry settings can ask for. |
+| `WORKFLOW_RETRY_MAX_DELAY_SECONDS` | `300` | Longest `Retry-After` a node waits for; a longer one fails the node. |
+| `WORKFLOW_NODE_NATIVE_MAX_FILES` | `5` | Documents an AI Agent step sends natively; the rest are extracted to text. |
+| `WORKFLOW_NODE_EXTRACT_MAX_FILES` | `5` | Documents an AI Agent step sends to the parser; the rest are left out. |
+| `WORKFLOW_NODE_EXTRACT_BUDGET_SECONDS` | `900` | Time one AI Agent step may spend parsing documents, in all. |
+| `WORKFLOW_STREAM_MAX_EVENT_BYTES` | `32768` | Largest step event streamed in full; a larger one is a summary. |
+| `WORKFLOW_DOCUMENT_LINES_CACHE_TTL` | `86400` | Seconds a document's numbered text stays cached; `0` turns the cache off. |

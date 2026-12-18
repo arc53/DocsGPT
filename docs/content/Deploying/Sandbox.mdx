@@ -2,6 +2,7 @@
 title: Code Execution Sandbox
 sidebarTitle: 🧪 Code Execution Sandbox
 description: Run the sandbox that the Artifact and Code Executor tools need - the self-hosted Jupyter runner with Docker Compose, Kubernetes or pip, or Daytona Cloud - with the gateway token, kernel settings and network isolation.
+website: /product/artifacts
 lastUpdated: 2026-10-07
 ---
 
@@ -57,7 +58,7 @@ If you run the image without `/sandbox-home`, for example from an older copy of 
 
 ### Block private networks (egress overlay)
 
-By default the runner can reach the internet, which lets code `pip install` packages or call public APIs. It can also reach your LAN, the Docker host and cloud metadata addresses such as `169.254.169.254`. To cut that off, add the egress overlay. It removes the runner's own route out and sends its traffic through a forward proxy that refuses private destinations:
+By default the runner can reach the internet, which lets code `pip install` packages or call public APIs. It can also reach your LAN, the Docker host and cloud metadata addresses such as `169.254.169.254`. To cut those off, add the egress overlay. It removes the runner's own route out and sends its traffic through a forward proxy that refuses private destinations and lets the public internet through:
 
 ```bash
 docker compose --env-file .env \
@@ -166,3 +167,15 @@ Each long run holds one of the API worker's request threads and one kernel until
 When a run uses more memory than the runner allows, the kernel is killed. The model is told the run ran out of memory, with a hint to process the data in smaller pieces, and its next run starts a new session.
 
 The rest, including the output and file size caps and the Daytona settings, are in the [Settings Reference](/Deploying/Settings-Reference#sandbox). The [runner README](https://github.com/arc53/DocsGPT/tree/main/deployment/sandbox) covers the isolation model in more depth.
+
+## Limits
+
+- The code-execution sandbox has two backends only, set by `SANDBOX_BACKEND`: the self-hosted Jupyter runner (`jupyter`, the default) and Daytona Cloud (`daytona`). It runs Python only.
+- One Jupyter runner is one trust domain: every session runs as the same user in the same container, separated only by its working directory, so code in one session can read another session's files. Daytona gives each session a sandbox of its own.
+- The Jupyter runner can reach the public internet, your LAN, the Docker host and cloud metadata addresses. The [egress overlay](#block-private-networks-egress-overlay) (Compose) and the NetworkPolicy (Kubernetes) block only private, link-local and metadata addresses: with the overlay, code still reaches the public internet over HTTP(S) through its proxy, and with the NetworkPolicy over any protocol. A runner started with a plain `docker run` has no egress filtering.
+- On Docker Compose, neither sandbox overlay stops the runner from reaching the DocsGPT API and worker, which share its `sandbox-net` network.
+- The standalone install (`docsgpt up` and the one-line installer) has no sandbox option, and the Kubernetes manifests leave the runner out of `kustomization.yaml`, so `kubectl apply -k` doesn't start it.
+- Each API or worker process keeps at most `SANDBOX_MAX_SESSIONS` (32) live sandbox sessions. At the cap the least recently used idle session is closed, and when every session is busy, a new one is refused.
+- On Daytona each API or worker process keeps at most `DAYTONA_MAX_SANDBOXES` (50) live sandboxes, and creating another is refused. The count is checked before a sandbox is created, so new sessions opened at the same moment can pass it together.
+- A sandbox run that uses more memory than the runner allows (`SANDBOX_MEMORY`, `4g` by default on Compose) has its kernel killed, and the next run starts a new session.
+- The run timeouts, the idle session lifetime and the file size caps users meet are listed in [Artifacts and code execution](/Tools/artifacts-and-code-execution#limits).

@@ -2,6 +2,7 @@
 title: Air-Gapped Deployment
 sidebarTitle: 🔒 Air-Gapped Deployment
 description: Run DocsGPT on a network with no internet access.
+website: /deploy/air-gapped
 lastUpdated: 2026-12-08
 ---
 
@@ -219,5 +220,15 @@ On a pip install, run `docsgpt verify-offline` on the air-gapped host. Both chec
 Then use the app: upload a document and ask a question about it. Your firewall or proxy logs should show no connection attempts from DocsGPT to outside hosts. The web UI loads its fonts and scripts from the DocsGPT server only.
 
 <Callout type="info">
-  The [chat widget](/Extensions/chat-widget) loads its font from Google Fonts and, unless you pass `buttonIcon`, its launcher icon from a CDN. Set `apiHost` to your own DocsGPT API; the default is DocsGPT's cloud.
+  The [chat widget](/Extensions/chat-widget) loads its font from a CDN (jsDelivr) once a chat panel opens. Set `apiHost` to your own DocsGPT API; the default is DocsGPT's cloud.
 </Callout>
+
+## Limits
+
+- An air-gapped DocsGPT needs a model server inside the network. The default `LLM_PROVIDER=docsgpt` and every hosted model or embedding provider need the internet.
+- The Docker image bundles only the two default embedding models (granite and mpnet) with their tokenizers. On a pip install, or for another embedding model, run `docsgpt prefetch-models` on a connected machine and copy the models in, or build an image with `EMBEDDINGS_PREFETCH`.
+- The decision model is not in the image: an air-gapped install that turns on a decision feature needs `docsgpt decisions prefetch` on a connected machine and the copy brought in.
+- These features need the internet and don't work air-gapped: the Google Drive, SharePoint and Confluence connectors (they sign in with OAuth), every MCP preset (each is a hosted server), the Website, GitHub and Reddit sources against public sites, web search, hosted text-to-speech and speech-to-text, Web Push (it posts to the browsers' push services), and the version check.
+- DocsGPT refuses user-supplied URLs on private addresses (API and MCP tools, `read_webpage`, monitors, custom model base URLs) unless the host or range is listed in `SAFE_URL_ALLOWED_HOSTS`. Link-local and cloud metadata addresses are refused whatever is listed.
+- DocsGPT doesn't block outbound connections itself: keeping traffic in is the network's job (see [Block outbound traffic in the network](#4-block-outbound-traffic-in-the-network)).
+- `docsgpt verify-offline` checks token counting, each default embedding model's tokenizer and an embedding with each, and docling when it is installed. It doesn't check the model server, the decision model, the database or whether anything else connects out.

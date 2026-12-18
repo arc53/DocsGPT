@@ -79,7 +79,7 @@ For the same import over the API, see [Agent portability](/API/agent-api#agent-p
 - **Theme**: **Light** or **Dark**. Until you pick one, the app follows your system setting.
 - **Language**: the language of menus and labels: English, Deutsch, Español, Français, 日本語, 普通话, 繁體中文（臺灣） or Русский.
 - **Task model**, under **Models**: the model DocsGPT's own tasks run on for you. See [Task model](#task-model).
-- **Delete all conversations**: permanently deletes every conversation in your account.
+- **Delete all conversations**: permanently deletes every chat you started in the current workspace.
 
 Theme and language are saved in your browser, so set them again on another browser or device. The task model is saved to your account. The prompt for chats without an agent is picked on **Settings → Prompts** and saved to your account; see [Prompts](/Agents/prompts).
 
@@ -110,3 +110,24 @@ There's nothing to turn on: every chat and every agent with tools or sources can
 ## Default tools in chats without an agent
 
 Chats without an agent get a few built-in tools by default, such as memory, reading a web page and scheduling (your operator sets the list with `DEFAULT_CHAT_TOOLS`). To stop one of them being used in your chats, open **Settings → Tools** and turn off its switch; it's under **Included**. Tools you add yourself have the same switch. See [The Tools page](/Tools/basics#the-tools-page).
+
+## Limits
+
+**Clarifying questions**
+
+- Clarifying questions are asked only in the web app. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't get them, unless an API client sends `capabilities: ["forms"]` (see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API).
+- An assistant asks at most three clarifying questions, in one round per message; a second round in the same message is refused and the assistant answers with its best guess.
+- Clarifying questions need a turn with tools: a chat or agent with neither tools nor sources, a model that doesn't take tools, and an answer that must be structured output never ask.
+- Scheduled and webhook runs and a workflow's AI Agent steps never ask clarifying questions.
+- Clarifying questions wait 30 minutes for an answer, as a tool approval in a chat does, and are then kept as not answered.
+
+**Task model**
+
+- The task model doesn't run chats: a chat uses its agent's model, or the model picked in the chat box.
+- One task model runs all of a person's DocsGPT tasks. Only graph extraction and monitor checks take a model of their own first: a source's extraction model, `GRAPHRAG_EXTRACTION_MODEL` and `MONITOR_JUDGE_MODEL`.
+- A task model choice that can't run is skipped without an error, and the instance's task model runs instead (see [Task model](#task-model)).
+
+**Agent library and settings**
+
+- Agent folders nest at most three levels deep.
+- **Delete all conversations** deletes only the chats you started in the current workspace (see [General settings](#general-settings)).

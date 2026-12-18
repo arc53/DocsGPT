@@ -2,6 +2,7 @@
 title: Analytics and Logs
 sidebarTitle: 📈 Analytics and Logs
 description: Read the Analytics charts, the Insights figures and docs gaps, filter the Logs list by label and open an execution trace in the DocsGPT web app, for your whole account or for one agent.
+website: /product/insights
 lastUpdated: 2026-12-16
 ---
 
@@ -366,3 +367,43 @@ An agent can read these logs through an API tool, for example to report the most
 3. Add the tool to an agent, give it a [schedule](/Agents/schedules) such as "Read yesterday's disliked answers of the Support bot and list the three most common problems", and a tool to report through, such as Telegram or an MCP server for your issue tracker.
 
 The tool calls the API at the address this web app uses. Agent tools can't call `localhost` or private IP addresses, so on an instance reached at such an address the button reports that agents can't reach it and creates nothing. To avoid reporting the same problem twice, have the agent keep notes of what it reported with the memory tool.
+
+## Limits
+
+**Analytics**
+
+- Analytics charts and Insights cover the last 30 days at most: the periods are the last hour, 24 hours, 7, 15 or 30 days, in UTC.
+
+**Insights**
+
+- Insights are off until the operator sets `DECISION_ANALYTICS_ENABLED=true`; it is off by default.
+- Insights cover one agent or one account's own traffic. There is no Insights view across a team or the whole instance, and the admin dashboard has none.
+- Every Insights figure is an estimate summed from the decision model's probabilities, not a count, and a figure from fewer than 10 items is not shown (see [How to read the figures](#how-to-read-the-figures)).
+- The Insights sweep analyzes only the last 7 days of messages (`ANALYTICS_BACKFILL_DAYS`); older conversations are analyzed only when an operator runs [`docsgpt analytics backfill`](/Deploying/Background-Jobs#labelling-past-conversations).
+- Insights are worked out on the worker's `analytics` queue; without a worker that consumes that queue, no conversation is analyzed.
+- Insights leave out requests sent with `persist: false`, conversations of an agent whose **Collect insights** is off, and tool calls (see [What is analyzed](#what-is-analyzed)).
+- Insights topics are per agent: conversations without an agent and **Settings → Insights** have no topics.
+- An agent has at most 15 topics of the one-per-question kind (`ANALYTICS_MAX_TOPICS`, which can't go higher) and 20 that can overlap (`ANALYTICS_MAX_OVERLAPPING_TOPICS`); past either cap, no topic of that kind can be added.
+- A docs gap counts both docs that don't exist and a page the search didn't find: Insights can't tell the two apart (see [Docs gaps](#docs-gaps)).
+
+**Discovered topics**
+
+- Discovered topics need the pgvector extension in the DocsGPT database, conversation analytics on, and the agent's **Collect insights**; without pgvector the section says discovery is off on this server.
+- A discovered topic needs questions from at least 10 distinct conversations in the last 28 days (`ANALYTICS_DISCOVERY_MIN_CONVERSATIONS`, `ANALYTICS_DISCOVERY_WINDOW_DAYS`), and an agent's questions are regrouped once a week (`ANALYTICS_DISCOVERY_REGROUP_DAYS`).
+
+**Logs and retention**
+
+- Label chips and the label filter in Logs show a label at even odds or better (`ANALYTICS_FILTER_MIN_PROBABILITY`, 0.5), so they miss some conversations and mark others wrongly (see [Labels in Logs](#labels-in-logs)).
+- Insights labels and discovered-topic question vectors are deleted after 90 days (`ANALYTICS_RETENTION_DAYS`), and execution traces after 30 days (`TRACES_RETENTION_DAYS`).
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `DECISION_ANALYTICS_ENABLED` | `false` | Turns conversation analytics, and with it Insights, on for the instance. |
+| `ANALYTICS_BACKFILL_DAYS` | `7` | How many days back the sweep analyzes. |
+| `ANALYTICS_RETENTION_DAYS` | `90` | Days labels and discovered-topic question vectors are kept. |
+| `ANALYTICS_MAX_TOPICS` | `15` | Most one-per-question topics per agent (2 to 15). |
+| `ANALYTICS_MAX_OVERLAPPING_TOPICS` | `20` | Most topics that can overlap per agent (0 to 50); `0` turns them off. |
+| `ANALYTICS_FILTER_MIN_PROBABILITY` | `0.5` | The probability a label needs for the Logs chips and filter. |
+| `ANALYTICS_DISCOVERY_ENABLED` | `true` | Turns topic discovery off when `false`; it also needs analytics and pgvector. |
+| `ANALYTICS_DISCOVERY_MIN_CONVERSATIONS` | `10` | Distinct conversations a group of questions needs to be a discovered topic. |
+| `TRACES_RETENTION_DAYS` | `30` | Days execution traces are kept. |

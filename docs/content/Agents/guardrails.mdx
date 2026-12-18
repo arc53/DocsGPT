@@ -2,6 +2,7 @@
 title: Agent Guardrails
 sidebarTitle: 🛡️ Guardrails
 description: Scan user input, attached files, retrieved sources, tool results and answers with built-in checks — PII, secrets, banned terms, link policy, prompt injection (patterns, or a local model that withholds only the flagged document or file), groundedness and an LLM judge — and choose to flag, redact or block. Includes the audit journal, the rules every agent follows and the defaults for new agents (Admin), and the API reference.
+website: /product/guardrails
 lastUpdated: 2026-12-15
 ---
 
@@ -510,13 +511,6 @@ Under **Admin → Defaults**, **New agents** sets the guardrails a new agent sta
 
 With nothing saved, each returns the built-in defaults (guardrails off) and new agents start exactly as before. The same page sets the [retrieval settings new sources start with](/Sources/Per-source-configuration#defaults-for-new-sources).
 
-## Scope and limitations
-
-- **Workflow agents** run the `input` stage with their own controls, but the AI Agent nodes inside the workflow run only the [instance floor](#the-instance-floor), not the parent agent's controls. Aggregate output guarding across a workflow is not yet wired.
-- **Pattern checks match formats, not meaning.** `pii` does not find names; `injection` misses obfuscated payloads; `groundedness` measures word overlap, not truth. Use `policy` where you need a semantic judgement, and keep an eye on the *Not evaluated* count when you do.
-- **Redaction is best-effort against structured identifiers.** A value that does not match a known format passes through. Treat `redact` as a safety net, not as a data-loss-prevention guarantee.
-- **Latency.** Local checks add low single-digit milliseconds. An `injection_model` control on `input` adds about 0.2 s on CPU before the answer starts; at `retrieval` and `attachment` it mostly reads cached scores, and on a CPU it scores nothing during the turn by default, so a document's first retrieval goes unscored and it is scored in the background for the next turn. A `policy` control adds a model round trip per scanned segment, and on the `output` stage it holds the stream until each sentence boundary has been judged.
-
 ## Extending: writing your own check
 
 Checks are plain Python classes registered with a small registry, mirroring how chunkers and retrievers are pluggable. Subclass `GuardrailCheck` from `docsgpt.guardrails`, declare the stages you support, implement `scan`, and register it:
@@ -551,3 +545,22 @@ GuardrailCreator.register(TicketIdCheck.name, TicketIdCheck)
 ```
 
 Override `validate_settings` to strictly validate and normalise per-control settings on write, set `remote = True` for anything that makes a network call (so it runs under the stage deadline), and set `requires_complete_text = True` if the verdict is only meaningful over a finished answer. `max_match_chars` must cover the longest span the check can report, or the streaming guard may release the tail of a match before scanning it. Once registered, the check appears in the catalog and the builder automatically.
+
+<a id="scope-and-limitations"></a>
+
+## Limits
+
+- A workflow agent's own guardrail controls run only at the `input` stage. The AI Agent nodes inside the workflow run only the [instance floor](#the-instance-floor), so the agent's own controls don't scan the workflow's retrieval, tool results or answer.
+- A chat without an agent has no guardrails of its own; only the instance floor runs there.
+- The `pii` check finds six kinds of structured identifier: email addresses, phone numbers, US Social Security numbers, card numbers, IPv4 addresses and IBANs. It does not find names or free-text addresses, and it finds phone numbers only in the three, three and four digit shape, with an optional country code.
+- Guardrail pattern checks match formats, not meaning: the `injection` check matches known phrasings and misses obfuscated payloads, and the `groundedness` check measures the overlap of 4-word phrases with the sources, not whether the answer is true.
+- Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block.
+- The `attachment` stage runs only the `injection_model` check; no other guardrail check reads attached files.
+- The `injection_model` check runs only while the operator sets `DECISION_INJECTION_ENABLED=true`, and never with `DECISION_MODE=none`. Until then its controls report *not evaluated*. See [When it cannot score](#when-it-cannot-score).
+- The `injection_model` check scores a knowledge source's documents when an agent retrieves them, not when the source is ingested. On a CPU install it scores no retrieved document or attached file during the turn by default: one with no cached score is *not evaluated* that turn and scored in the background. See [Where a document's score comes from](#where-a-documents-score-comes-from).
+- The `injection_model` check reads at most `GUARDRAILS_INJECTION_MAX_WINDOWS` (24) windows of 512 tokens of one text during a turn. See [Long text](#long-text).
+- Remote guardrail checks (`policy` and `injection_model`) at one stage share the stage deadline, `timeout_ms` (default 2,000 ms, 100 to 60,000). A check still running at the deadline is *not evaluated*, and the agent's [failure policy](#when-a-check-cannot-run) applies.
+- The `policy` check sends only the first `max_chars` (default 8,000) characters of the content to the judge, and costs one model call per scanned segment. In `scan_all` mode, at the `output` stage it holds the stream back to sentence boundaries, about 400 characters at a time.
+- `POST /api/search` and the MCP server's `search_docs` tool run only the agent's `retrieval` controls, on the passages they return; the search query itself isn't scanned. See [How a turn is scanned](#how-a-turn-is-scanned).
+- An agent takes at most 50 guardrail controls, one per check and stage, and a block message of at most 500 characters. A save past these is refused with HTTP 400.
+- The guardrail journal records what matched, not the text, unless the operator sets `GUARDRAILS_STORE_SCANNED_TEXT=true`, and keeps rows for 30 days (`GUARDRAILS_EVENTS_RETENTION_DAYS`). See [What is stored, and for how long](#what-is-stored-and-for-how-long).

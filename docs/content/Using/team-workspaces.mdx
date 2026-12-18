@@ -2,6 +2,7 @@
 title: Team Workspaces
 sidebarTitle: 🏢 Team Workspaces
 description: How team workspaces work in DocsGPT, including the workspace switcher, Personal and team items, the four team roles, shared folders, accounts connected for the team, the team's custom models, moving work into a team and back, what stays personal, who pays for runs, the team Usage tab and chat export.
+website: /product/admin
 lastUpdated: 2026-12-16
 ---
 
@@ -73,7 +74,7 @@ Your role is the same on everything in the workspace. A team item's tile names w
 
 Taking items outside the team, to another team or through an agent's API key, widget, public link or webhook, follows the team's own setting; see [Taking items outside the team](#taking-items-outside-the-team). Viewers never can.
 
-New members join as Viewers. A team always keeps at least one Admin, and the Owner can't be demoted or removed: to step down, transfer ownership first, under the team's **Settings**.
+New members join as Viewers unless whoever adds them picks Editor or Admin. A team always keeps at least one Admin, and the Owner can't be demoted or removed: to step down, transfer ownership first, with **Transfer ownership** in the team page's **⋯** menu.
 
 <Callout type="info">
   After upgrading to this release, a team's former members are Viewers and its admins are Admins. Give Editor to the people who should create and change the team's items.
@@ -138,7 +139,7 @@ A team's account pauses when the person who connected it can no longer stand beh
 | Their DocsGPT account is deactivated | The whole account | The account is reactivated, or another Admin reconnects it |
 | They're out of allowance | Scheduled syncs only. **Sync now** still runs, paid by whoever chooses it | The allowance resets or is raised, or another Admin reconnects it |
 
-The account, its sources and the team's [Usage](#usage) tab say why it is paused, for example "Paused: Lena left the team." A tool on a paused account doesn't run, and the agents that use it show it as stopped. Removing someone, or demoting them below Admin, says how many connections will pause, and the team's Owner and Admins get the same notice as for [schedules](#when-someone-leaves-a-team). When a service rejects a team account's sign-in, the account shows **Reconnect needed**, and the team's Owner and Admins are notified.
+The account, its sources and the team's [Usage](#usage) tab say why it is paused, for example "Paused: Lena left the team." A tool on a paused account doesn't run, and the agents that use it show it as stopped. Removing someone, or demoting them below Admin, says how many connections will pause, and the team's Owner and Admins get the same notice as for [schedules](#when-someone-leaves-a-team). When a service rejects a team account's sign-in, the account shows **Needs reconnecting**, and the team's Owner and Admins are notified.
 
 Until it is reconnected, the account is also a row under **Needs you** in the team's [Activity](/Using/activity#now), for the Owner and Admins only: "Google Drive needs reconnecting", with "Team connection", how many sources it feeds and since when it is broken. It lights the dot on **Activity** in the team. **Reconnect** on the row reconnects it as on **Connectors**. A member's own broken accounts count only in Personal.
 
@@ -211,7 +212,7 @@ Nothing pauses. The model keeps running on the key they entered, also after they
 
 Deleting a team model asks you to confirm and names the team's agents and workflows that use it. An agent set to it runs on the instance's default model instead. A workflow node set to it stops with *Model '…' is not available* until someone picks another model for the node; see [Where the model appears](/Models/custom-models#where-the-model-appears).
 
-While the team has a custom model, the team can't be deleted: a team Admin removes them on the team's **Custom models** page first. The team's **Settings** names them and offers **Open Custom models**.
+While the team has a custom model, the team can't be deleted: a team Admin removes them on the team's **Custom models** page first. **Delete team** names them and offers **Open Custom models**.
 
 ### Outside the team
 
@@ -368,7 +369,7 @@ When a share stops, the receiving team's agents run without the item and show it
 
 The same pause follows a role change: schedules a member set pause when they drop to Viewer, accounts they connected for the team pause when they drop below Admin, and outside access they pay for pauses when they drop below the role the team's [setting for taking items outside](#who-can-take-items-outside) asks for, Admin by default. When a removal or a demotion pauses anything, the team's Owner and Admins get one notification that names it, for example "Dana left Operations: 2 schedules and outside access on 1 agent are paused until someone takes over." Whoever made the change isn't notified, and the person who left isn't either. Its link opens the team's [Usage](#usage) tab, which lists everything paused.
 
-A team that still owns items, connections or custom models can't be deleted. Move its items to Personal or delete them, and remove its connections and custom models, first; the team's **Settings** names what is left.
+A team that still owns items, connections or custom models can't be deleted. Move its items to Personal or delete them, and remove its connections and custom models, first; **Delete team** names what is left.
 
 ## What stays personal
 
@@ -378,7 +379,7 @@ A team that still owns items, connections or custom models can't be deleted. Mov
 - **Access tokens.** A token acts as you; see [Over the API](#over-the-api).
 - **Your chats.** A chat belongs to the workspace you started it in and can use only that workspace's items. In a team, the composer says "Operations · Only you can see this chat". Other members, Admins included, can't open your chats. If the instance allows it, the team's Owner and Admins can [export the team's chats](#export-the-teams-chats) to a file, and the composer then names only the team. As with any agent, a team agent's **Logs** and **Insights**, which Editors and up see, record each run, the question included.
 
-A team chat can be shared only as a read-only link, and only by those the team's [setting for taking items outside](#who-can-take-items-outside) allows: Admins, or Editors too. While the team is locked, nobody can, and its existing chat links stop opening. **Delete all chats** in **Settings → General** deletes your chats in the current workspace only.
+A team chat can be shared only as a read-only link, and only by those the team's [setting for taking items outside](#who-can-take-items-outside) allows: Admins, or Editors too. While the team is locked, nobody can, and its existing chat links stop opening. **Delete all conversations** in **Settings → General** deletes your chats in the current workspace only.
 
 ## Who pays
 
@@ -393,7 +394,7 @@ Whoever starts a run pays for it, from their own allowance: the [usage quota](/D
 
 An agent's own limit (tokens or requests per 24 hours) applies on top, whoever pays. One run has one payer, fixed when it starts, and the limits are checked again before each of its model calls; see [Usage Quotas](/Deploying/Usage-Quotas#windows-and-enforcement).
 
-A chat never names its payer, because it is always the person chatting. A schedule says who pays for it: "Paid by Dana", or "Paid by you". On a team agent, the share dialog and the agent's Access Details name who pays for its outside access to the team's Owner and Admins; other members see only what is on.
+A chat never names its payer, because it is always the person chatting. A schedule says who pays for it: "Paid by Dana", or "Paid by you". On a team agent, the share dialog and the agent's Access details name who pays for its outside access to the team's Owner and Admins; other members see only what is on.
 
 ### What pauses, and when it resumes
 
@@ -449,7 +450,7 @@ Team chats are private to the person who started them. An operator can let a tea
 
 With the setting on:
 
-- The team's **Settings** tab has an export row for its Owner and Admins. It downloads one NDJSON file, `docsgpt-<team>-chats-<date>.ndjson`, with every chat started in that team workspace, including chats of people who have since left and chats through the team's agents from outside (API key, widget, public link).
+- The team page's **⋯** menu has **Export chats** for its Owner and Admins. It downloads one NDJSON file, `docsgpt-<team>-chats-<date>.ndjson`, with every chat started in that team workspace, including chats of people who have since left and chats through the team's agents from outside (API key, widget, public link).
 - Each chat keeps its name, who started it, its agent, and each message's prompt and answer, time, model, source titles, tool names, attachment file names and feedback.
 - The file never holds personal chats, other teams' chats, tool arguments or results, reasoning, or attachment contents.
 - The line under the composer names only the team, without "Only you can see this chat".
@@ -458,6 +459,40 @@ With the setting on:
 ## Over the API
 
 Requests work in Personal unless they name a team. Send the `X-DocsGPT-Workspace` header with a team id, or `personal`. Where a client can't set headers, send the `workspace` query parameter instead. Only lists, creates and new chats read it; a request about one item goes by that item's own workspace. `GET /api/workspaces` lists your workspaces and your role in each. See [Work in a team workspace](/API#work-in-a-team-workspace).
+
+## Limits
+
+**Roles**
+
+- A team role covers the whole team workspace: a member has one role on every team item, and a team item has no per-person access of its own.
+- A new member joins a team as a Viewer unless whoever adds them picks Editor or Admin. The team's Owner can't be demoted or removed, and a team always keeps at least one Admin (see [Team roles](#team-roles)).
+- An instance admin manages any team's members and settings but can't open the team's chats, and gets no access to its connected accounts or custom models.
+
+**Moving items**
+
+- Items move only between Personal and a team: a team's item can't move straight to another team.
+- Connections, sources synced from your connected service, tools signed in with your account or running on a paired device, someone else's items and personal custom models never move into a team (see [What can't move](#what-cant-move)).
+- Nothing moves out of a locked team, and an agent with outside access can't move into one.
+- One move request names at most 500 items; a longer list is refused.
+
+**Who pays and Usage**
+
+- A team has no budget of its own: every run is paid from one person's allowance (see [Who pays](#who-pays)).
+- The team **Usage** tab is a report, not a limit (see [Usage](#usage)), and lists at most 200 people and 200 agents.
+- **Take over** works only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't take over a schedule or outside access.
+
+**Chats**
+
+- A team chat is private to the person who started it: other members, Admins included, can't open it (see [What stays personal](#what-stays-personal)).
+- Exporting a team's chats is off unless the operator sets `TEAM_CHAT_EXPORT_ENABLED=true` (see [Export the team's chats](#export-the-teams-chats)).
+- A team chat can be shared only as a read-only link (see [Sharing conversations](/Using/sharing#limits)).
+
+**Taking items outside**
+
+- Viewers never take a team's items outside, and while a team is locked nobody can, its Owner included.
+- A tool on an account connected for the team runs only for the team's members in the app: an agent that uses one can't get an API key, widget, public link or webhook, or be shared with another team.
+- A team that receives a shared item can only use it: it can't change, file, move, export or share the item.
+- Only the Owner, or an instance admin, can delete a team, and only once the team owns no items, connections or custom models.
 
 ## Related
 
