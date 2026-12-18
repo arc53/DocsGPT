@@ -546,7 +546,7 @@ class TestSweepPhases:
 
         def create(store_name, source_id, key):
             store = MagicMock()
-            store.backfill_side_rows.side_effect = lambda limit, budget, dense: {
+            store.backfill_side_rows.side_effect = lambda limit, budget, dense, deadline: {
                 "layout": min(limit, 3), "dense": 0, "scanned": min(budget, counts[source_id]), "ready": True,
             }
             stores[source_id] = store
@@ -561,9 +561,10 @@ class TestSweepPhases:
             report = lexical_backfill.backfill_side_tables(row_budget=5, chunk_counts=counts)
             pending.assert_called_once_with(["a", "b", "c", "ready"], dense=True)
             assert [entry["source_id"] for entry in report["sources"]] == ["b", "c"]
-            assert stores["b"].backfill_side_rows.call_args.kwargs == {
-                "limit": 5, "budget": lexical_backfill.SIDE_CHECKS_PER_TICK, "dense": True,
-            }
+            kwargs = stores["b"].backfill_side_rows.call_args.kwargs
+            # The tick's deadline goes down to the pass, which stops between slices once it is past.
+            assert kwargs.pop("deadline") > 0
+            assert kwargs == {"limit": 5, "budget": lexical_backfill.SIDE_CHECKS_PER_TICK, "dense": True}
             assert stores["c"].backfill_side_rows.call_args.kwargs["limit"] == 2
             # The ids a pass goes through are charged as it goes: past the budget, the rest waits for the next tick.
             report = lexical_backfill.backfill_side_tables(row_budget=100, chunk_counts=counts, check_budget=3)
@@ -572,6 +573,58 @@ class TestSweepPhases:
         assert all(store.close.called for store in stores.values())
         assert vacuum.call_count == 2 and report["pending"] == 3
         compact.assert_not_called()  # "a" left behind
+
+    def test_the_phase_stops_at_its_time_budget_and_the_rest_waits_for_the_next_tick(self, monkeypatch):
+        """Many small sources (a first fill): the tick ends after its time budget, wherever its budgets stand."""
+        clock = [1000.0]
+        monkeypatch.setattr(lexical_backfill.time, "monotonic", lambda: clock[0])
+        visited, deadlines = [], []
+
+        def create(store_name, source_id, key):
+            store = MagicMock()
+
+            def backfill(limit, budget, dense, deadline):
+                visited.append(source_id)
+                deadlines.append(deadline)
+                clock[0] += 4.0  # each source takes 4 s
+                return {"layout": 1, "dense": 1, "scanned": 1, "ready": True}
+
+            store.backfill_side_rows.side_effect = backfill
+            return store
+
+        counts = {f"s{index}": 1 for index in range(10)}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=sorted(counts)), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.pgvector.compact_side_indexes") as compact, \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", side_effect=create):
+            report = lexical_backfill.backfill_side_tables(chunk_counts=counts, time_budget=10)
+        # Begun at 1000 s: sources at 1000, 1004 and 1008 s; none begun at 1012 s, past the 1010 s deadline.
+        assert visited == ["s0", "s1", "s2"] and set(deadlines) == {1010.0}
+        assert report["out_of_time"] is True and report["pending"] == 10 and len(report["sources"]) == 3
+        compact.assert_not_called()
+
+    def test_a_pass_cut_by_the_deadline_is_reported_out_of_time(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(lexical_backfill.time, "monotonic", lambda: clock[0])
+        big = MagicMock()
+
+        def backfill(limit, budget, dense, deadline):
+            clock[0] = deadline  # stopped between slices at the deadline: not marked, goes on next tick
+            return {"layout": 10_000, "dense": 0, "scanned": 10_000, "ready": False}
+
+        big.backfill_side_rows.side_effect = backfill
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), \
+                patch("docsgpt.vectorstore.pgvector.side_sources_pending", return_value=["big"]), \
+                patch("docsgpt.vectorstore.pgvector.vacuum_side_tables"), \
+                patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=big):
+            report = lexical_backfill.backfill_side_tables(chunk_counts={"big": 50_000}, time_budget=60)
+        assert report["out_of_time"] is True and report["sources"][0]["ready"] is False
+
+    def test_the_default_time_budget_is_well_under_the_beat_interval(self):
+        from docsgpt.periodic_tasks import LEXICAL_TICK_SECONDS
+
+        assert 0 < lexical_backfill.SIDE_SECONDS_PER_TICK <= LEXICAL_TICK_SECONDS * 0.6
 
     def test_with_every_source_ready_the_indexes_are_rebuilt_once(self):
         with patch.object(lexical_backfill, "store_has_index", return_value=True), \

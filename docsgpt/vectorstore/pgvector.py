@@ -2570,6 +2570,7 @@ class PGVectorStore(BaseVectorStore):
 
     def backfill_side_rows(
         self, limit: int = 10_000, batch_size: int = 1000, budget: Optional[int] = None, dense: bool = True,
+        deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Check this source's side rows and write those missing or wrong, a slice of its chunks at a time.
 
@@ -2581,7 +2582,8 @@ class PGVectorStore(BaseVectorStore):
         a time, each read once for their layout rows and once for their index
         rows' half-precision rows, so it costs the source's own rows wherever
         in the table they are. It stops when ``limit`` rows were written,
-        ``budget`` chunks gone through, or a row to write is held by a write
+        ``budget`` chunks gone through, ``deadline`` passed (after a slice), or
+        a row to write is held by a write
         longer than :data:`SIDE_LOCK_TIMEOUT` (that slice is gone through again
         next time, never left behind); it goes on from there at the next call
         while the side tables' generation, and whether it keeps the
@@ -2603,6 +2605,7 @@ class PGVectorStore(BaseVectorStore):
             batch_size: Rows per transaction.
             budget: Most chunks gone through (unbounded when None).
             dense: Whether to keep the half-precision rows too (this role may).
+            deadline: A ``time.monotonic()`` after which no further slice is begun (None: no time limit).
 
         Returns:
             dict: ``{"layout": rows written, "dense": rows written, "scanned":
@@ -2619,7 +2622,7 @@ class PGVectorStore(BaseVectorStore):
         if not layout_ok:
             return done
         try:
-            done["ready"] = self._side_pass(dense_ok, max(0, int(limit)), batch_size, budget, done)
+            done["ready"] = self._side_pass(dense_ok, max(0, int(limit)), batch_size, budget, done, deadline)
         except _SideRowsBusy:
             done["busy"] = True
         except Exception as exc:
@@ -2629,6 +2632,7 @@ class PGVectorStore(BaseVectorStore):
 
     def _side_pass(
         self, dense: bool, limit: int, batch_size: int, budget: Optional[int], done: Dict[str, Any],
+        deadline: Optional[float] = None,
     ) -> bool:
         """:meth:`backfill_side_rows`' pass; whether it ended with the source marked ready."""
         ready = side_ready_table_name(self._table_name)
@@ -2653,6 +2657,9 @@ class PGVectorStore(BaseVectorStore):
         left_budget = None if budget is None else max(0, int(budget))
         finished = False
         while done["layout"] + done["dense"] < limit and (left_budget is None or left_budget > 0):
+            # Out of time: stopped before a slice, so the next call goes on after the last one gone through.
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             if after is None:
                 rows = self._run_statement(
                     f"SELECT id FROM {self._table_name} WHERE source_id = %s ORDER BY id LIMIT %s;",  # nosec B608

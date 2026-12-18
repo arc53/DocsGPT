@@ -30,6 +30,10 @@ SIDE_ROWS_PER_TICK = 100_000
 #: Most chunk ids the side tables' check goes through a tick, across sources: a source's pass goes through its ids
 #: once, in windows, and goes on at the next tick where it stopped.
 SIDE_CHECKS_PER_TICK = 2_000_000
+#: Most seconds the side-table phase runs a tick: well under the 900 s beat interval (``LEXICAL_TICK_SECONDS``), so
+#: a first fill of many sources holds an ingest slot for part of each tick, never into the next. A source's pass
+#: stops between slices and goes on from its recorded place at the next tick.
+SIDE_SECONDS_PER_TICK = 480
 
 #: The store capability this needs.
 LEXICAL_INDEX = "lexical_index"
@@ -193,6 +197,7 @@ def backfill_side_tables(
     row_budget: int = SIDE_ROWS_PER_TICK,
     chunk_counts: Optional[Dict[str, int]] = None,
     check_budget: int = SIDE_CHECKS_PER_TICK,
+    time_budget: Optional[float] = SIDE_SECONDS_PER_TICK,
 ) -> Optional[Dict[str, Any]]:
     """Check the side rows of the sources not marked ready, write those missing or wrong, smallest source first.
 
@@ -208,6 +213,8 @@ def backfill_side_tables(
         row_budget: Most rows written across sources.
         chunk_counts: Every source's chunks, when the sweep has counted them already.
         check_budget: Most chunk ids gone through across sources (each source's pass goes on at the next tick).
+        time_budget: Most seconds, counted from the call; no source (or slice of one) is begun after it.
+            None has no time limit.
 
     Returns:
         dict | None: ``sources`` (``{"source_id", "layout", "dense", "ready"}``,
@@ -217,8 +224,10 @@ def backfill_side_tables(
         or ``skipped: "side schema not repaired"`` while the upkeep has not
         completed (:func:`repair_side_schema`), and
         ``compacted`` when the indexes were rebuilt; None on a store without
-        the keyword index.
+        the keyword index. ``out_of_time`` is set when the time budget ended
+        the tick before every pending source was gone through.
     """
+    deadline = None if time_budget is None else time.monotonic() + max(0.0, float(time_budget))
     if not store_has_index():
         return None
     from docsgpt.vectorstore.pgvector import (
@@ -262,14 +271,18 @@ def backfill_side_tables(
     order = sorted(pending, key=lambda source_id: (counts.get(source_id, 0), source_id))
     reports = []
     left, checks = max(0, int(row_budget)), max(0, int(check_budget))
+    out_of_time = False
     for source_id in order:
         if left <= 0 or checks <= 0:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            out_of_time = True
             break
         report: Dict[str, Any] = {"source_id": source_id}
         store = None
         try:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
-            report.update(store.backfill_side_rows(limit=left, budget=checks, dense=dense_ok))
+            report.update(store.backfill_side_rows(limit=left, budget=checks, dense=dense_ok, deadline=deadline))
         except Exception as exc:
             logger.warning("Writing the side rows of source %s failed", source_id, exc_info=True)
             report["error"] = type(exc).__name__
@@ -285,7 +298,14 @@ def backfill_side_tables(
         logger.info(
             "index-lexical: side rows written for %d sources (%d sources were pending)", len(reports), len(pending),
         )
+    # Or within the last source's pass: it stopped between slices, to go on at the next tick.
+    if deadline is not None and reports and not reports[-1].get("ready") and time.monotonic() >= deadline:
+        out_of_time = True
     result: Dict[str, Any] = {"sources": reports, "pending": len(pending)}
+    if out_of_time:
+        result["out_of_time"] = True
+        logger.info("index-lexical: the side-table phase used its %s s; %d of %d pending sources gone through",
+                    time_budget, len(reports), len(pending))
     if len(reports) == len(pending) and all(report.get("ready") for report in reports):
         # Every source ready: rebuild the indexes the backfill left half full, once per generation. The claim
         # checks again, in its own statement, that every source is ready under the generation it is for.

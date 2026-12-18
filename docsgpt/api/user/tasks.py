@@ -1,4 +1,5 @@
 import logging
+from contextlib import ExitStack
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
@@ -1395,14 +1396,30 @@ def index_lexical(self):
     """Write the word-rarity index of a few sources' older chunks (``lexical_backfill.index_pending_sources``).
 
     Bounded: ``SOURCES_PER_TICK`` sources and ``CHUNKS_PER_TICK`` chunks a
-    tick, nothing at all on a store that keeps no such index. Routed to the
+    tick (the side tables' phase by rows, chunk ids and ``SIDE_SECONDS_PER_TICK``
+    seconds), nothing at all on a store that keeps no such index. Routed to the
     ingest queue with the other whole-source jobs. First builds the index that
     reads a document's chunks by key, concurrently, if it is missing. Then
     writes the side rows the index rows lack (``backfill_side_tables``) and
     builds or drops one per-source vector index (``reconcile_vector_indexes``);
     a phase that fails (the keyword index's included) is logged, reported
-    under ``error`` (its own) or its name, and the next one runs.
+    under ``error`` (its own) or its name, and the next one runs. One sweep
+    runs at a time (``lexical_sweep_lock``): a tick that finds another still
+    running returns ``{"skipped": "another sweep running"}`` at once.
     """
+    from docsgpt.vectorstore.index_lock import SourceBusy, lexical_sweep_lock
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(lexical_sweep_lock())
+        except SourceBusy:
+            logger.info("index-lexical: another sweep is still running; this tick gives way")
+            return {"skipped": "another sweep running"}
+        return _index_lexical_phases()
+
+
+def _index_lexical_phases() -> Dict[str, Any]:
+    """:func:`index_lexical`'s phases, run under its lock."""
     from docsgpt.vectorstore.lexical_backfill import (
         backfill_side_tables,
         chunk_counts_for_sweep,

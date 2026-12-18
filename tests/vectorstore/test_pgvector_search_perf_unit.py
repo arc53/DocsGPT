@@ -856,6 +856,38 @@ class TestBackfill:
         assert done["scanned"] == 2 and done["ready"] is False
         assert not any(sql.startswith("UPDATE documents_side_ready_v1 SET layout = true") for sql in run.sql)
 
+    def test_a_deadline_passed_stops_the_pass_between_slices_and_marks_nothing(self, monkeypatch):
+        """The tick's time budget: the slice under way ends, its place is recorded, and the rest waits."""
+        monkeypatch.setattr(pgvector_module, "SIDE_SCAN_WINDOW", 1)
+        clock = [100.0]
+        monkeypatch.setattr(pgvector_module.time, "monotonic", lambda: clock[0])
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn, dense=False)
+        run = _Pass(store, conn, cursor, chunks=(1, 2, 3, 4, 5))
+        scripted = cursor.execute.side_effect
+
+        def execute(sql, params=None, **kwargs):
+            scripted(sql, params, **kwargs)
+            if str(sql).startswith("UPDATE documents_side_ready_v1 SET scan_next"):
+                clock[0] += 1.0  # each slice takes a second
+
+        cursor.execute.side_effect = execute
+        done = store.backfill_side_rows(deadline=102.0)
+        assert done["scanned"] == 2 and done["ready"] is False
+        recorded = [params[0] for sql, params in run.statements
+                    if sql.startswith("UPDATE documents_side_ready_v1 SET scan_next")]
+        assert recorded == [1, 2], "goes on after chunk 2 at the next tick"
+        assert not any(sql.startswith("UPDATE documents_side_ready_v1 SET layout = true") for sql in run.sql)
+
+    def test_a_deadline_already_passed_begins_no_slice(self, monkeypatch):
+        monkeypatch.setattr(pgvector_module.time, "monotonic", lambda: 500.0)
+        store, conn, cursor, _ = _make_store(source_id="s")
+        _with_side_tables(conn, dense=False)
+        run = _Pass(store, conn, cursor)
+        done = store.backfill_side_rows(deadline=499.0)
+        assert done["scanned"] == 0 and done["ready"] is False
+        assert not any(sql.startswith("SELECT id FROM documents WHERE") for sql in run.sql)
+
     def test_a_row_held_by_a_write_stops_the_pass_without_going_past_it(self):
         store, conn, cursor, _ = _make_store(source_id="s")
         _with_side_tables(conn, dense=False)
