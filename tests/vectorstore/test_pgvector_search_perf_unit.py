@@ -123,7 +123,7 @@ class TestDenseSearch:
         exact = cursor.execute.call_args_list[-1]
         assert exact.args[0].startswith("WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance "
                                         "FROM documents WHERE source_id = %s), ")
-        assert "SELECT d.id, '' AS text, CASE WHEN jsonb_typeof(d.metadata) = 'object'" in exact.args[0], \
+        assert "SELECT '' AS t, CASE WHEN jsonb_typeof(d.metadata) = 'object'" in exact.args[0], \
             "the exact rerun reads lean rows too"
         assert exact.args[1] == ([0.1], "s", 80) and exact.kwargs == {"prepare": False}
         assert isinstance(hits[0][0], LeanDocument)
@@ -145,8 +145,8 @@ class TestFilteredSearch:
             "WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance FROM documents "
             f"WHERE source_id = %s AND md5({KEY}) = ANY(%s) AND metadata->>'doc_id' = ANY(%s)), "
             "nearest AS (SELECT id, distance FROM scoped ORDER BY distance, id LIMIT %s) "
-            "SELECT d.id, d.text, d.metadata, n.distance FROM nearest n JOIN documents d ON d.id = n.id "
-            "ORDER BY n.distance, n.id;"
+            "SELECT n.id, x.t, x.m, n.distance FROM nearest n CROSS JOIN LATERAL (SELECT d.text AS t, d.metadata AS m "
+            "FROM documents d WHERE d.id = n.id OFFSET 0) x ORDER BY n.distance, n.id;"
         )
         assert call.args[1] == ([0.1], "s", sorted([_md5("a"), _md5("b")]), ["a", "b"], 3)
         assert call.kwargs == {"prepare": False}
@@ -160,7 +160,7 @@ class TestFilteredSearch:
         assert not any("count(*)" in call.args[0] for call in cursor.execute.call_args_list)
 
     @pytest.mark.parametrize("doc_id", ["", " ", "   ", "123", "-1.5", "true", "false", "null", "[1]", '{"a": 1}',
-                                        "[" * 100000])
+                                        "[" * 100000, "9" * 5000, "-" + "9" * 5000, "1e999", "NaN", "Infinity"])
     def test_an_id_its_chunks_are_not_keyed_by_is_found_among_the_sources_chunks(self, doc_id):
         store, _, cursor, _ = _make_store(source_id="s")
         cursor.fetchall.return_value = []
@@ -183,8 +183,8 @@ class TestFilteredSearch:
         store.search_with_scores("q", k=3, query_vector=[0.1], doc_ids=[42], lean=True)
         sql, params = cursor.execute.call_args.args
         assert "md5(" not in sql and "WHERE source_id = %s AND metadata->>'doc_id' = ANY(%s)), " in sql
-        assert "SELECT d.id, '' AS text, CASE WHEN jsonb_typeof(d.metadata) = 'object' THEN d.metadata - " \
-               "'parent_text' ELSE d.metadata END, n.distance" in sql
+        assert "(SELECT '' AS t, CASE WHEN jsonb_typeof(d.metadata) = 'object' THEN d.metadata - " \
+               "'parent_text' ELSE d.metadata END AS m FROM documents d WHERE d.id = n.id OFFSET 0)" in sql
         assert params == ([0.1], "s", ["42"], 3)
 
     def test_the_threshold_drops_far_rows_and_keeps_rows_without_a_vector(self):

@@ -186,8 +186,10 @@ class TestFallbackNeverPoisonsTheConnection:
         cursor.fetchall.return_value = [("a", {}, 0.1)] * 5
         _store()._exact_search(cursor, [0.0], k=5, ann_results=[("a", {}, 0.1)])
 
-        executed = " ".join(str(c) for c in cursor.execute.call_args_list)
-        assert "enable_" not in executed and "SET " not in executed
+        statements = [c.args[0] for c in cursor.execute.call_args_list]
+        executed = " ".join(statements)
+        assert "enable_" not in executed
+        assert not [sql for sql in statements if sql.lstrip().upper().startswith(("SET", "RESET"))]
         assert "WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance FROM documents " \
                "WHERE source_id = %s)" in executed
 

@@ -1043,7 +1043,8 @@ def doc_id_is_its_key(doc_id: str) -> bool:
     non-string JSON value (``->>`` reads ``123`` as ``'123'``, ``true`` as
     ``'true'``). Text that parses as such a value is taken for one, whatever
     the stored type: a JSON string ``"123"`` is then found the slower way,
-    never missed.
+    never missed. Numbers are parsed by shape alone, so one of any length is
+    told apart (Python's ``int`` refuses past 4300 digits).
 
     Args:
         doc_id: A document id, as a search's filter holds it.
@@ -1054,7 +1055,7 @@ def doc_id_is_its_key(doc_id: str) -> bool:
     if not doc_id.strip(" "):
         return False
     try:
-        value = json.loads(doc_id)
+        value = json.loads(doc_id, parse_int=lambda _: 0, parse_float=lambda _: 0.0, parse_constant=lambda _: 0.0)
     except RecursionError:  # nested too deep to parse: an array or object, not a string
         return False
     except ValueError:
@@ -1597,7 +1598,9 @@ class PGVectorStore(BaseVectorStore):
         HNSW index is never used, and nothing outside the source is read. The
         top ``k`` are ordered by distance, ties by row id, chunks with no
         vector (a NULL distance) last, as an exact ``ORDER BY ... LIMIT`` puts
-        them; only those ``k`` rows' text and metadata are read.
+        them; only those ``k`` rows' text and metadata are read, each by its
+        primary key (a lateral read, ``OFFSET 0``: joined, the planner could
+        walk the whole table for them).
 
         Args:
             query_vector: The embedded query.
@@ -1615,14 +1618,15 @@ class PGVectorStore(BaseVectorStore):
             for where, _ in arms
         )
         columns = (
-            f"'' AS {self._text_column}, {without_parent_text('d.' + self._metadata_column)}" if lean
-            else f"d.{self._text_column}, d.{self._metadata_column}"
+            f"'' AS t, {without_parent_text('d.' + self._metadata_column)} AS m" if lean
+            else f"d.{self._text_column} AS t, d.{self._metadata_column} AS m"
         )
         values = [value for _, arm in arms for value in (query_vector, *arm)]
         return (
             f"WITH scoped AS MATERIALIZED ({picked}), "  # nosec B608
             "nearest AS (SELECT id, distance FROM scoped ORDER BY distance, id LIMIT %s) "
-            f"SELECT d.id, {columns}, n.distance FROM nearest n JOIN {self._table_name} d ON d.id = n.id "
+            f"SELECT n.id, x.t, x.m, n.distance FROM nearest n CROSS JOIN LATERAL (SELECT {columns} "
+            f"FROM {self._table_name} d WHERE d.id = n.id OFFSET 0) x "
             "ORDER BY n.distance, n.id;",
             (*values, int(k)),
         )
