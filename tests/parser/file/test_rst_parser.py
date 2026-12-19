@@ -99,6 +99,14 @@ def test_remove_interpreters():
     assert result == "Text with  role and  another role"
 
 
+def test_remove_interpreters_keeps_times_and_ratios():
+    """A colon between digits or letters is not a role and must survive."""
+    parser = RstParser()
+    content = "Doors open at 10:30:45, mix in a 1:2:3 ratio, see :doc: here"
+    result = parser.remove_interpreters(content)
+    assert result == "Doors open at 10:30:45, mix in a 1:2:3 ratio, see  here"
+
+
 def test_remove_table_excess():
     """Test table separator removal functionality."""
     parser = RstParser()
