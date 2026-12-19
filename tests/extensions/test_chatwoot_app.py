@@ -30,6 +30,12 @@ def _load_app() -> ModuleType:
     return module
 
 
+@pytest.fixture(autouse=True)
+def _no_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's extensions/chatwoot/.env out of the tests and out of ``os.environ``."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+
+
 @pytest.fixture
 def bridge(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """Return the bridge module configured with test settings."""
