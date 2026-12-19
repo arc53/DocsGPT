@@ -326,6 +326,20 @@ class TestChecks:
         check = commands._check_provider({"LLM_PROVIDER": "openai_compatible"})
         assert check.level == "fail"
 
+    def test_openai_compatible_with_a_keyless_catalog_needs_no_key(self, tmp_path):
+        """A model YAML without api_key_env describes a server that takes no key; its models always load."""
+        (tmp_path / "local.yaml").write_text(
+            "provider: openai_compatible\n"
+            "display_provider: local\n"
+            "base_url: http://localhost:8000/v1\n"
+            "models:\n"
+            "  - id: local-model\n"
+            "    display_name: Local model\n"
+        )
+        env = {"LLM_PROVIDER": "openai_compatible", "MODELS_CONFIG_DIR": str(tmp_path)}
+        check = commands._check_provider(env)
+        assert check.level == "ok"
+
     def test_openai_compatible_with_a_local_endpoint_needs_no_catalog_key(self):
         """OPENAI_BASE_URL plus LLM_NAME registers the server's models without any model YAML."""
         env = {"LLM_PROVIDER": "openai_compatible", "OPENAI_BASE_URL": "http://localhost:11434/v1", "LLM_NAME": "llama3"}
