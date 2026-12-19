@@ -291,7 +291,9 @@ def run_agent_headless(
         QuotaExceededError: If the payer's allowance is used up.
         NoPayerError: If nobody but a team principal could be billed.
         TemplateRenderError: If the agent's prompt fails to render; the run
-            then never starts, rather than sending the template's source.
+            then never starts, rather than sending the template's source. The
+            rest of a paused turn (``tool_resume``) is not rendered, so never
+            raises it.
     """
     payer = payer or published_access_payer(agent_config)
     if is_principal_id(payer) or (not payer and is_principal_id(_resolve_owner(agent_config))):
@@ -555,17 +557,21 @@ def _run_agent_headless(
     # A prompt that fails to render fails the run (``TemplateRenderError``), as
     # it fails a chat turn: sent as is, the model would read the template's
     # source (for a plain-text prompt, the preset skeleton without the persona).
-    prompt = PromptRenderer().render_prompt(
-        prompt_content=raw_prompt,
-        user_id=owner,
-        docs=retrieved_docs or None,
-        docs_together=format_docs_for_prompt(retrieved_docs),
-        artifact_parent={"conversation_id": conversation_id},
-        enabled_tools=tool_executor.get_enabled_tool_names(),
-        persona=persona,
-        sources_attached=bool(source_active),
-        local_timezone=local_timezone,
-    )
+    # The rest of a paused turn is not rendered: it goes on from its saved
+    # messages, which hold the system prompt it started with, so a prompt
+    # broken since then does not stop an approved call from carrying on.
+    if resumed_state is None:
+        prompt = PromptRenderer().render_prompt(
+            prompt_content=raw_prompt,
+            user_id=owner,
+            docs=retrieved_docs or None,
+            docs_together=format_docs_for_prompt(retrieved_docs),
+            artifact_parent={"conversation_id": conversation_id},
+            enabled_tools=tool_executor.get_enabled_tool_names(),
+            persona=persona,
+            sources_attached=bool(source_active),
+            local_timezone=local_timezone,
+        )
 
     agent_kwargs: Dict[str, Any] = {
         "endpoint": endpoint,

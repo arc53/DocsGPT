@@ -61,7 +61,8 @@ def _run_with_prompt(monkeypatch, content: str, endpoint: str, agents: list | No
 
 @pytest.mark.unit
 class TestHeadlessRunnerPromptRenderFailure:
-    @pytest.mark.parametrize("endpoint", ["schedule", "webhook"])
+    # A background-job continuation sends the freshly rendered prompt too, so it fails like a scheduled run.
+    @pytest.mark.parametrize("endpoint", ["schedule", "webhook", "continuation"])
     def test_a_prompt_that_fails_to_render_fails_the_run(self, monkeypatch, endpoint):
         from docsgpt.templates.template_engine import TemplateRenderError
 
@@ -74,6 +75,32 @@ class TestHeadlessRunnerPromptRenderFailure:
     def test_a_prompt_that_renders_reaches_the_agent(self, monkeypatch):
         built = _run_with_prompt(monkeypatch, "Hello {{ 'world' }}", "schedule")
         assert built[0]["prompt"] == "Hello world"
+
+    def test_an_approved_call_carries_on_after_the_prompt_stopped_rendering(self, monkeypatch):
+        # The rest of a paused turn goes on from its saved messages, which hold the system prompt it started
+        # with, so a prompt that has since become a broken template does not stop it.
+        saved = [{"role": "system", "content": "The prompt the turn started with"}, {"role": "user", "content": "q"}]
+        pending = [{"call_id": "c1", "name": "act", "arguments": {}}]
+        tool_resume = {
+            "state": {"messages": saved, "pending_tool_calls": pending, "trigger": "schedule"},
+            "pause_id": "pause-1",
+            "actions": [{"call_id": "c1", "decision": "approved"}],
+            "deciders": {},
+            "denials": {},
+        }
+        agents: list = []
+        built = _run_with_prompt(
+            monkeypatch,
+            "Docs: {{ source.summaries | no_such_filter }}",
+            "schedule",
+            agents=agents,
+            tool_resume=tool_resume,
+        )
+        assert len(built) == 1
+        agent = agents[0]
+        agent.gen.assert_not_called()
+        agent.gen_continuation.assert_called_once()
+        assert agent.gen_continuation.call_args.args[0][:2] == saved
 
 
 @pytest.mark.unit
