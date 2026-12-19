@@ -233,6 +233,31 @@ def _website_config_error(err: ValueError) -> Response:
     return error_response(str(err), code=getattr(err, "code", None) or "invalid_config", **details)
 
 
+def _github_branch_or_folder(repo_url: Any) -> Optional[Response]:
+    """The 400 for a GitHub address that names a branch, a folder or a file.
+
+    A GitHub source reads the whole repository at its default branch, so the
+    ``/tree/…`` or ``/blob/…`` part of an address would be dropped without a
+    word. It is refused instead, with the repository to paste.
+
+    Args:
+        repo_url: The ``repo_url`` the request sent.
+
+    Returns:
+        Optional[Response]: ``{"success": false, "error", "code": "github_branch_or_folder", "repo"}``,
+        or None for any other address.
+    """
+    if not isinstance(repo_url, str) or not GitHubLoader.names_branch_or_path(repo_url):
+        return None
+    repo = GitHubLoader.normalize_repo(repo_url)
+    return error_response(
+        "Only a whole repository can be added, read at its default branch, not a branch or folder. "
+        f"Paste https://github.com/{repo} instead.",
+        code="github_branch_or_folder",
+        repo=repo,
+    )
+
+
 def _read_idempotency_key():
     """Return (key, error_response). Empty header → (None, None); oversized → (None, 400)."""
     key = request.headers.get("Idempotency-Key")
@@ -1738,7 +1763,10 @@ class UploadRemote(Resource):
             "refused with 409, code duplicate_source and source: {id, name, type} of that source: the same "
             "connector account, files, folders and subfolder setting; the same repository; the same bucket "
             "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
-            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true."
+            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true. "
+            "A GitHub address that names a branch, a folder or a file (/tree/... or /blob/...) is refused with "
+            "400, code github_branch_or_folder and repo (owner/name): a repository is read whole, at its default "
+            "branch."
         ),
     )
     def post(self):
@@ -1817,6 +1845,11 @@ class UploadRemote(Resource):
 
             if data["source"] == "github":
                 source_data = config.get("repo_url")
+                refusal = _github_branch_or_folder(source_data)
+                if refusal is not None:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    return refusal
             elif data["source"] == "website":
                 # Stored as remote_data and repeated by every sync, so it is
                 # validated here rather than failing later in the worker.

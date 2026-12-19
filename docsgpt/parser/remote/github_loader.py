@@ -398,31 +398,7 @@ class GitHubLoader(BaseRemote):
         Returns:
             The ``owner/name`` segment.
         """
-        repo = (repo_url or "").strip()
-        if not repo:
-            return ""
-
-        if repo.startswith("git@"):
-            # git@github.com:owner/name.git
-            host, _, path = repo[len("git@"):].partition(":")
-            if host.lower() != "github.com":
-                return ""
-            repo = path
-        elif "://" in repo:
-            remainder = repo.split("://", 1)[1]
-            host, _, path = remainder.partition("/")
-            # Anything not hosted on github.com is not a repo. Previously such
-            # a URL was pasted straight into the contents path and 404-looped.
-            if host.lower() not in {"github.com", "www.github.com"}:
-                return ""
-            repo = path
-        elif repo.lower().startswith(("github.com/", "www.github.com/")):
-            repo = repo.split("/", 1)[1]
-
-        repo = repo.strip("/")
-        if repo.lower().endswith(".git"):
-            repo = repo[: -len(".git")]
-        parts = [p for p in repo.split("/") if p]
+        parts = GitHubLoader._path_parts(repo_url)
         if len(parts) < 2:
             return ""
         owner, name = parts[0], parts[1]
@@ -433,6 +409,65 @@ class GitHubLoader(BaseRemote):
         if not owner or not name or ":" in owner or ":" in name:
             return ""
         return f"{owner}/{name}"
+
+    @staticmethod
+    def names_branch_or_path(repo_url: str) -> bool:
+        """Whether a pasted repo URL names a branch, a folder or a file.
+
+        GitHub writes those as ``owner/name/tree/<ref>/<path>`` and
+        ``owner/name/blob/<ref>/<path>``. ``normalize_repo`` reduces such an
+        address to ``owner/name``, read whole at its default branch, so a
+        caller that takes a new address refuses it instead.
+
+        Args:
+            repo_url: The address as pasted.
+
+        Returns:
+            True when the address is a GitHub repository's and goes on past
+            ``owner/name`` with ``/tree/`` or ``/blob/``.
+        """
+        if not GitHubLoader.normalize_repo(repo_url):
+            return False
+        parts = GitHubLoader._path_parts(repo_url)
+        return len(parts) > 2 and parts[2].lower() in {"tree", "blob"}
+
+    @staticmethod
+    def _path_parts(repo_url: str) -> List[str]:
+        """Split a pasted GitHub address into its path segments after the host.
+
+        Args:
+            repo_url: Anything from ``owner/name`` to
+                ``https://github.com/owner/name/tree/main/docs``.
+
+        Returns:
+            The non-empty segments, a trailing ``.git`` dropped; empty for an
+            address on another host.
+        """
+        repo = (repo_url or "").strip()
+        if not repo:
+            return []
+
+        if repo.startswith("git@"):
+            # git@github.com:owner/name.git
+            host, _, path = repo[len("git@"):].partition(":")
+            if host.lower() != "github.com":
+                return []
+            repo = path
+        elif "://" in repo:
+            remainder = repo.split("://", 1)[1]
+            host, _, path = remainder.partition("/")
+            # Anything not hosted on github.com is not a repo. Previously such
+            # a URL was pasted straight into the contents path and 404-looped.
+            if host.lower() not in {"github.com", "www.github.com"}:
+                return []
+            repo = path
+        elif repo.lower().startswith(("github.com/", "www.github.com/")):
+            repo = repo.split("/", 1)[1]
+
+        repo = repo.strip("/")
+        if repo.lower().endswith(".git"):
+            repo = repo[: -len(".git")]
+        return [p for p in repo.split("/") if p]
 
     def get_default_branch(self, repo_name: str) -> str:
         """Return the repo's default branch, falling back to ``main``.

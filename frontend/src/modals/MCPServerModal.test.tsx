@@ -506,4 +506,108 @@ describe('MCPServerModal', () => {
       expect(icon.getAttribute('class') ?? '').not.toMatch(/\bsize-/);
     }
   });
+
+  describe('Basic authentication', () => {
+    const authTrigger = () =>
+      Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="combobox"]'),
+      ).find((el) =>
+        el.textContent?.startsWith('settings.tools.mcp.authTypes.'),
+      ) ?? document.body.querySelector<HTMLElement>('[role="combobox"]')!;
+    const usernameInput = () =>
+      document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.tools.mcp.placeholders.username"]',
+      )!;
+    const passwordInput = () =>
+      document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.tools.mcp.placeholders.password"]',
+      )!;
+
+    it('offers Basic after Bearer token, with OAuth last', async () => {
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <MCPServerModal
+              modalState="ACTIVE"
+              setModalState={() => {}}
+              onServerSaved={() => {}}
+            />
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        authTrigger().dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+        );
+      });
+      const options = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).map((el) => el.textContent);
+      expect(options).toEqual([
+        'settings.tools.mcp.authTypes.none',
+        'settings.tools.mcp.authTypes.apiKey',
+        'settings.tools.mcp.authTypes.bearer',
+        'settings.tools.mcp.authTypes.basic',
+        'settings.tools.mcp.authTypes.oauth',
+      ]);
+    });
+
+    it('reopens a saved Basic server on Basic, both fields empty with the saved hints', async () => {
+      await render({ auth_type: 'basic' });
+      expect(authTrigger().textContent).toBe(
+        'settings.tools.mcp.authTypes.basic',
+      );
+      // The username is saved with the password and never comes back.
+      expect(usernameInput().value).toBe('');
+      expect(passwordInput().value).toBe('');
+      expect(passwordInput().type).toBe('password');
+      expect(text()).toContain('settings.tools.mcp.savedUsernameHint');
+      expect(text()).toContain('settings.tools.mcp.savedPasswordHint');
+      expect(text()).not.toContain('settings.tools.mcp.savedKeyHint');
+    });
+
+    it('tests a saved Basic server with its saved username and password', async () => {
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      await render({ auth_type: 'basic' });
+      await act(async () => button('settings.tools.mcp.test').click());
+      expect(text()).not.toContain(
+        'settings.tools.mcp.errors.usernameRequired',
+      );
+      expect(testMCPConnection).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'tool-1',
+          config: expect.objectContaining({
+            auth_type: 'basic',
+            username: '',
+            password: '',
+          }),
+        }),
+        'token',
+      );
+    });
+
+    it('asks for both again once the server changes', async () => {
+      await render({ auth_type: 'basic' });
+      await typeInto(urlInput(), 'https://evil.example.com/sse');
+      // The server clears the username with the password, so the notice
+      // names both.
+      expect(text()).toContain('settings.tools.mcp.serverChangedNoticeBasic');
+      expect(text()).not.toContain('settings.tools.mcp.serverChangedNotice:');
+      expect(text()).not.toContain('settings.tools.mcp.savedUsernameHint');
+      expect(text()).not.toContain('settings.tools.mcp.savedPasswordHint');
+      await act(async () => button('settings.tools.mcp.test').click());
+      expect(testMCPConnection).not.toHaveBeenCalled();
+      expect(text()).toContain('settings.tools.mcp.errors.usernameRequired');
+      expect(text()).toContain('settings.tools.mcp.errors.passwordRequired');
+    });
+
+    it('asks for both on a new Basic server', async () => {
+      await render({ auth_type: 'basic', has_encrypted_credentials: false });
+      expect(text()).not.toContain('settings.tools.mcp.savedUsernameHint');
+      await act(async () => button('settings.tools.mcp.test').click());
+      expect(testMCPConnection).not.toHaveBeenCalled();
+      expect(text()).toContain('settings.tools.mcp.errors.usernameRequired');
+      expect(text()).toContain('settings.tools.mcp.errors.passwordRequired');
+    });
+  });
 });

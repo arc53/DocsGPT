@@ -70,7 +70,7 @@ The upload dialog accepts these types:
 - **Archives:** `.zip`
 
 <Callout type="info">
-The upload dialog takes files **up to 25 MB each**. It lists larger files, and files of other types, as not added. Uploads through the API are capped by the server instead: `UPLOAD_MAX_FILE_BYTES` (100 MB per file by default), `UPLOAD_MAX_REQUEST_BYTES` (256 MB per request) and, for audio, `STT_MAX_FILE_SIZE_MB` (50 MB).
+The upload dialog takes files up to the server's cap, `UPLOAD_MAX_FILE_BYTES` (**100 MB per file** by default, or `UPLOAD_MAX_REQUEST_BYTES` if that is lower), and audio files up to `STT_MAX_FILE_SIZE_MB` (50 MB), and shows those caps in whole megabytes. It lists larger files, and files of other types, as not added. The server also caps one upload request at `UPLOAD_MAX_REQUEST_BYTES` (256 MB), so several large files sent together can be refused. An audio file over its cap inside a zip archive is found only on the server, which then refuses the whole upload. Uploads through the API meet the same server caps.
 </Callout>
 
 **Zip archives** are extracted on the server, and every supported file inside is indexed, including archives nested up to three levels deep. Files of other types are skipped. This is also how to upload `.mdx` files, which the dialog doesn't list. The server rejects an upload whose archives expand past `UPLOAD_MAX_ARCHIVE_BYTES` (250 MB), hold more than `UPLOAD_MAX_ARCHIVE_FILES` (10,000) files, or nest deeper than `UPLOAD_MAX_ARCHIVE_DEPTH` (3). The size and file-count limits apply to all the archives in one upload combined. Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and similar) are zip containers internally, but DocsGPT parses them as documents and does not unpack them.
@@ -148,7 +148,7 @@ Sources added with the earlier **Link**, **Crawler** and sitemap options open an
 
 ## Add a GitHub repository
 
-Paste a public repository URL, such as `https://github.com/arc53/DocsGPT`. An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
+Paste a public repository URL, such as `https://github.com/arc53/DocsGPT`. The repository is read whole, at its default branch, so an address that names a branch, a folder or a file (one with `/tree/` or `/blob/` after the repository) is refused, and the error gives the repository's own address to paste instead. An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
 
 For a private repository, use **Connect GitHub** in the form, or **Pick a repository** if you are already connected. These buttons appear when the GitHub connector is set up on the instance. They hand over to the GitHub connection, which lists your account's repositories. See [GitHub](/Sources/Connectors/github).
 

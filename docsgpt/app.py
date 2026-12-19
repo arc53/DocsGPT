@@ -259,6 +259,14 @@ def get_config():
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
+    # Every file goes in one request, so the request cap bounds a file too.
+    upload_max_file_bytes = min(int(settings.UPLOAD_MAX_FILE_BYTES), int(settings.UPLOAD_MAX_REQUEST_BYTES))
+    # An audio file is also held to the transcription cap (0 turns it off),
+    # which refuses the whole upload (stt/upload_limits.py).
+    stt_max_file_bytes = max(0, int(settings.STT_MAX_FILE_SIZE_MB)) * 1024 * 1024
+    upload_max_audio_bytes = (
+        min(stt_max_file_bytes, upload_max_file_bytes) if stt_max_file_bytes else upload_max_file_bytes
+    )
     store = str(settings.VECTOR_STORE or "").lower()
     store_capabilities = VectorCreator.capabilities(store)
     response = {
@@ -308,6 +316,10 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # The upload dialog refuses a file, or an audio file, over the cap
+        # the server enforces.
+        "upload_max_file_bytes": upload_max_file_bytes,
+        "upload_max_audio_bytes": upload_max_audio_bytes,
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {

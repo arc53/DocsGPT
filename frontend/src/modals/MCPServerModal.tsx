@@ -95,11 +95,14 @@ function originOf(url: string): string {
 }
 
 // The saved secret each auth type keeps, named for the host-change notice.
-const SECRET_FIELDS: Record<string, { field: string; nameKey: string }> = {
-  api_key: { field: 'api_key', nameKey: 'apiKey' },
-  bearer: { field: 'bearer_token', nameKey: 'bearer' },
-  basic: { field: 'password', nameKey: 'password' },
-};
+// Basic has no name: the server clears its username with the password, so
+// its notice names both.
+const SECRET_FIELDS: Record<string, { field: string; nameKey: string | null }> =
+  {
+    api_key: { field: 'api_key', nameKey: 'apiKey' },
+    bearer: { field: 'bearer_token', nameKey: 'bearer' },
+    basic: { field: 'password', nameKey: null },
+  };
 
 export default function MCPServerModal({
   modalState,
@@ -136,10 +139,10 @@ export default function MCPServerModal({
     { label: t('settings.tools.mcp.authTypes.none'), value: 'none' },
     { label: t('settings.tools.mcp.authTypes.apiKey'), value: 'api_key' },
     { label: t('settings.tools.mcp.authTypes.bearer'), value: 'bearer' },
+    { label: t('settings.tools.mcp.authTypes.basic'), value: 'basic' },
     ...(offerOAuth
       ? [{ label: t('settings.tools.mcp.authTypes.oauth'), value: 'oauth' }]
       : []),
-    // { label: t('settings.tools.mcp.authTypes.basic'), value: 'basic' },
   ];
 
   const [formData, setFormData] = useState({
@@ -287,8 +290,10 @@ export default function MCPServerModal({
         if (!formData.bearer_token.trim() && !keepSavedSecret)
           newErrors.bearer_token = t('settings.tools.mcp.errors.tokenRequired');
       },
+      // The username is saved with the password and never sent back: an
+      // empty one keeps the saved one, as the password does.
       basic: () => {
-        if (!formData.username.trim())
+        if (!formData.username.trim() && !keepSavedSecret)
           newErrors.username = t('settings.tools.mcp.errors.usernameRequired');
         if (!formData.password.trim() && !keepSavedSecret)
           newErrors.password = t('settings.tools.mcp.errors.passwordRequired');
@@ -614,6 +619,11 @@ export default function MCPServerModal({
               label={t('settings.tools.mcp.username')}
               required
               error={errors.username}
+              hint={
+                keepSavedSecret
+                  ? t('settings.tools.mcp.savedUsernameHint')
+                  : undefined
+              }
             >
               <Input
                 type="text"
@@ -628,7 +638,7 @@ export default function MCPServerModal({
               error={errors.password}
               hint={
                 keepSavedSecret
-                  ? t('settings.tools.mcp.savedKeyHint')
+                  ? t('settings.tools.mcp.savedPasswordHint')
                   : undefined
               }
             >
@@ -777,12 +787,14 @@ export default function MCPServerModal({
         {serverChanged && (
           <Alert variant="warning">
             <AlertDescription>
-              {t('settings.tools.mcp.serverChangedNotice', {
-                interpolation: { escapeValue: false },
-                credential: t(
-                  `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
-                ),
-              })}
+              {savedSecret.nameKey
+                ? t('settings.tools.mcp.serverChangedNotice', {
+                    interpolation: { escapeValue: false },
+                    credential: t(
+                      `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
+                    ),
+                  })
+                : t('settings.tools.mcp.serverChangedNoticeBasic')}
             </AlertDescription>
           </Alert>
         )}

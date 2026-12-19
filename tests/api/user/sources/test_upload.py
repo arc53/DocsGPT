@@ -796,6 +796,63 @@ class TestUploadRemote:
         # The route picks the task id up front, so a second submit can join it.
         assert response.json["task_id"] == apply.call_args.kwargs["task_id"]
 
+    def _post_github(self, app, repo_url, headers=None):
+        from docsgpt.api.user.sources.upload import UploadRemote
+
+        with patch(
+            "docsgpt.api.user.sources.upload.ingest_remote.apply_async",
+            return_value=MagicMock(id="gh-task"),
+        ) as apply_async, app.test_request_context(
+            "/api/remote", method="POST", headers=headers or {},
+            data={"user": "u", "source": "github", "name": "gh", "data": json.dumps({"repo_url": repo_url})},
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u"}
+            response = UploadRemote().post()
+        return response, apply_async
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://github.com/Acme/handbook/tree/release-2026/docs",
+        "https://github.com/acme/handbook/tree/dev",
+        "https://github.com/acme/handbook/blob/main/README.md",
+        "github.com/acme/handbook/tree/main/",
+        "acme/handbook/blob/main/docs/intro.md",
+    ])
+    def test_a_github_address_naming_a_branch_folder_or_file_is_refused(self, app, repo_url):
+        """Only a whole repository is read, at its default branch: the rest of such an address would be dropped."""
+        response, apply_async = self._post_github(app, repo_url)
+
+        assert response.status_code == 400
+        body = response.json
+        assert body["success"] is False
+        assert body["code"] == "github_branch_or_folder"
+        # The repository it would have read, to paste instead.
+        assert body["repo"].lower() == "acme/handbook"
+        assert f"https://github.com/{body['repo']}" in body["error"]
+        apply_async.assert_not_called()
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://github.com/acme/handbook",
+        "https://github.com/acme/handbook.git/",
+        "acme/handbook",
+        # A repository named "tree" is still a repository.
+        "https://github.com/acme/tree",
+    ])
+    def test_a_whole_repository_address_is_taken(self, app, repo_url):
+        response, apply_async = self._post_github(app, repo_url)
+
+        assert response.status_code == 200
+        apply_async.assert_called_once()
+
+    def test_a_refused_github_address_leaves_its_idempotency_key_free(self, app):
+        headers = {"Idempotency-Key": "paste-again"}
+        refused, _ = self._post_github(app, "https://github.com/acme/handbook/tree/dev", headers=headers)
+        taken, apply_async = self._post_github(app, "https://github.com/acme/handbook", headers=headers)
+
+        assert refused.status_code == 400 and taken.status_code == 200
+        apply_async.assert_called_once()
+
     def test_uploads_url_source(self, app):
         from docsgpt.api.user.sources.upload import UploadRemote
 

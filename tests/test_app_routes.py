@@ -101,6 +101,54 @@ class TestConfigRoute:
         assert data["web_max_pages"] == 800
 
     @pytest.mark.unit
+    def test_exposes_the_upload_file_cap(self, client):
+        # The upload dialog refuses a file over the cap the server enforces.
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.UPLOAD_MAX_FILE_BYTES = 20 * 1024 * 1024
+            mock_settings.UPLOAD_MAX_REQUEST_BYTES = 256 * 1024 * 1024
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["upload_max_file_bytes"] == 20 * 1024 * 1024
+
+    @pytest.mark.unit
+    def test_upload_file_cap_never_passes_the_request_cap(self, client):
+        # Every file goes in one request, so no file can be larger than the
+        # request cap, whatever UPLOAD_MAX_FILE_BYTES says.
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.UPLOAD_MAX_FILE_BYTES = 500 * 1024 * 1024
+            mock_settings.UPLOAD_MAX_REQUEST_BYTES = 256 * 1024 * 1024
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["upload_max_file_bytes"] == 256 * 1024 * 1024
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("stt_mb", "file_mb", "expected_mb"),
+        [
+            # The transcription cap, under the file cap.
+            (50, 100, 50),
+            # The file cap still bounds an audio file.
+            (200, 100, 100),
+            # STT_MAX_FILE_SIZE_MB at 0 turns the audio cap off.
+            (0, 100, 100),
+        ],
+    )
+    def test_exposes_the_upload_audio_cap(self, client, stt_mb, file_mb, expected_mb):
+        # The server refuses the whole upload over one audio file past
+        # STT_MAX_FILE_SIZE_MB, so the dialog turns that file away first.
+        mb = 1024 * 1024
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.STT_MAX_FILE_SIZE_MB = stt_mb
+            mock_settings.UPLOAD_MAX_FILE_BYTES = file_mb * mb
+            mock_settings.UPLOAD_MAX_REQUEST_BYTES = 256 * mb
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["upload_max_audio_bytes"] == expected_mb * mb
+
+    @pytest.mark.unit
     def test_exposes_graphrag_available(self, client):
         with patch("docsgpt.app.settings") as mock_settings, patch(
             "docsgpt.graphrag.graphrag_available", return_value=True

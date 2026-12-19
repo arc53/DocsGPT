@@ -437,6 +437,25 @@ class TestGitHubLoaderNormalizeRepo:
     def test_normalizes(self, raw, expected):
         assert GitHubLoader.normalize_repo(raw) == expected
 
+    @pytest.mark.parametrize("raw,expected", [
+        ("https://github.com/owner/repo/tree/main/sub", True),
+        ("https://github.com/owner/repo/tree/dev", True),
+        ("https://github.com/owner/repo/blob/main/README.md", True),
+        ("www.github.com/owner/repo/TREE/main", True),
+        ("owner/repo/blob/main/a.md", True),
+        ("https://github.com/owner/repo", False),
+        ("https://github.com/owner/repo.git/", False),
+        ("owner/repo", False),
+        # A repository called "tree" or "blob" names nothing more.
+        ("https://github.com/owner/tree", False),
+        ("https://github.com/owner/repo/issues/1", False),
+        ("https://gitlab.com/owner/repo/tree/main", False),
+        ("", False),
+    ])
+    def test_names_branch_or_path(self, raw, expected):
+        """``normalize_repo`` keeps reducing such an address; the add route refuses it on this answer."""
+        assert GitHubLoader.names_branch_or_path(raw) is expected
+
     def test_rejects_non_repo_url(self):
         """Regression: a pasted website URL used to be concatenated straight
         into the contents path and 404-loop."""
