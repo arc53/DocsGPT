@@ -77,6 +77,17 @@ const PAUSED_ICONS: Record<TeamUsagePausedItem['type'], LucideIcon> = {
 
 type Amount = { tokens: number; cost: number };
 type Period = 'current' | 'previous';
+type UsageList = 'by_person' | 'by_agent';
+/**
+ * Where a list's next page starts: the rows the server has sent, repeats
+ * included; `done` once a page came back empty.
+ */
+type ListPaging = { fetched: number; done: boolean };
+
+const pagingOf = (rows: unknown[] | undefined): ListPaging => ({
+  fetched: rows?.length ?? 0,
+  done: false,
+});
 
 type UsageTabProps = {
   team: Team;
@@ -100,13 +111,14 @@ function AmountCell({ value, sub }: { value: string; sub?: string }) {
  * A titled list that shows its first rows and the rest on "Show all". The
  * server sends a page of a longer list: `total` counts every row, "Show all"
  * opens the rows loaded, and "Show more" beside "Show fewer" loads the next
- * page until there is none.
+ * page while `hasMore`.
  */
 function ReportList<T>({
   testId,
   title,
   rows,
   total = rows.length,
+  hasMore = false,
   onMore,
   renderRow,
   empty,
@@ -116,6 +128,8 @@ function ReportList<T>({
   title: string;
   rows: T[];
   total?: number;
+  /** The server has rows not yet sent. */
+  hasMore?: boolean;
   /** Loads and appends the next page; resolves once it is in. */
   onMore?: () => Promise<void>;
   renderRow: (row: T) => ReactNode;
@@ -147,7 +161,7 @@ function ReportList<T>({
       )}
       {rows.length > PREVIEW_ROWS && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {expanded && onMore && rows.length < total && (
+          {expanded && onMore && hasMore && (
             <Button
               variant="link"
               size="inline"
@@ -200,6 +214,10 @@ export default function UsageTab({ team, role }: UsageTabProps) {
     'loading',
   );
   const [reload, setReload] = useState(0);
+  const [paging, setPaging] = useState<Record<UsageList, ListPaging>>({
+    by_person: pagingOf([]),
+    by_agent: pagingOf([]),
+  });
   // Bumped by each report load, so a page asked for before it is dropped.
   const loadId = useRef(0);
   const allowed = canManageTeam(role);
@@ -214,6 +232,10 @@ export default function UsageTab({ team, role }: UsageTabProps) {
       .then((body) => {
         if (cancelled) return;
         setReport(body);
+        setPaging({
+          by_person: pagingOf(body?.by_person),
+          by_agent: pagingOf(body?.by_agent),
+        });
         setKind(usagePeriodOf(body?.period?.kind));
         setStatus('ready');
       })
@@ -228,14 +250,17 @@ export default function UsageTab({ team, role }: UsageTabProps) {
   if (!allowed) return null;
 
   // The next page of one list, appended to the rows loaded; a row the page
-  // repeats (a live period can reorder) is kept once.
-  const loadMore = async (list: 'by_person' | 'by_agent') => {
+  // repeats (a live period can reorder) is kept once. Pages start at the rows
+  // the server has sent, repeats included, so a page of repeats still moves
+  // on; the list ends once all are sent or a page comes back empty.
+  const loadMore = async (list: UsageList) => {
     if (!report) return;
     const asked = loadId.current;
+    const offset = paging[list].fetched;
     const offsets: TeamUsageOffsets =
       list === 'by_person'
-        ? { by_person_offset: report.by_person.length }
-        : { by_agent_offset: report.by_agent.length };
+        ? { by_person_offset: offset }
+        : { by_agent_offset: offset };
     try {
       const page = await payerService.getTeamUsage(
         team.id,
@@ -244,6 +269,11 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         offsets,
       );
       if (asked !== loadId.current) return;
+      const sent = page[list]?.length ?? 0;
+      setPaging((prev) => ({
+        ...prev,
+        [list]: { fetched: offset + sent, done: sent === 0 },
+      }));
       setReport((prev) => {
         if (!prev) return prev;
         if (list === 'by_person') {
@@ -276,6 +306,14 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           }),
         );
     }
+  };
+
+  // More to load until the server has sent the list's full count (absent
+  // from an older server: nothing more) or a page came back empty.
+  const hasMore = (list: UsageList): boolean => {
+    const total =
+      list === 'by_person' ? report?.by_person_total : report?.by_agent_total;
+    return !paging[list].done && paging[list].fetched < (total ?? 0);
   };
 
   // Dollars when any model used here has rates, tokens otherwise, as quotas
@@ -623,6 +661,7 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           title={t('payer.team.byPerson.title')}
           rows={report.by_person}
           total={report.by_person_total}
+          hasMore={hasMore('by_person')}
           onMore={() => loadMore('by_person')}
           renderRow={personRow}
           empty={t('payer.team.empty')}
@@ -632,6 +671,7 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           title={t('payer.team.byAgent.title')}
           rows={report.by_agent}
           total={report.by_agent_total}
+          hasMore={hasMore('by_agent')}
           onMore={() => loadMore('by_agent')}
           renderRow={agentRow}
           empty={t('payer.team.byAgent.empty')}

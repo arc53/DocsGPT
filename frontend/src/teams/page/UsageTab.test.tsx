@@ -443,6 +443,78 @@ describe('UsageTab', () => {
     expect(rows('usage-by-agent')).toHaveLength(4);
   });
 
+  // L55: a live period can reorder rows, so a page may bring only rows
+  // already listed. The next page starts where the server's rows ended, not
+  // at the rows kept, so Show more never asks for the same page twice.
+  it('pages from the rows the server sent, even when a page repeats them all', async () => {
+    const people = (ids: string[], from: number) =>
+      ids.map((id, i) => person(id, 'viewer', 100 - from - i));
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_person: people(['a', 'b', 'c', 'd', 'e', 'f'], 0),
+        by_person_total: 10,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=10)',
+        section('usage-by-person'),
+      )!.click(),
+    );
+    const showMore = () =>
+      button('payer.team.showMore', section('usage-by-person'));
+    getTeamUsage.mockResolvedValueOnce(
+      usage({ by_person: people(['e', 'f'], 4), by_person_total: 10 }),
+    );
+    act(() => showMore()!.click());
+    await flush();
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      by_person_offset: 6,
+    });
+    expect(rows('usage-by-person')).toHaveLength(6);
+    getTeamUsage.mockResolvedValueOnce(
+      usage({ by_person: people(['g', 'h'], 6), by_person_total: 10 }),
+    );
+    act(() => showMore()!.click());
+    await flush();
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      by_person_offset: 8,
+    });
+    expect(rows('usage-by-person')).toHaveLength(8);
+    // Ten rows sent of ten: the list is done, though two were repeats.
+    expect(showMore()).toBeUndefined();
+  });
+
+  it('ends Show more when a page comes back empty', async () => {
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_person: ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) =>
+          person(id, 'viewer', 10 - i),
+        ),
+        by_person_total: 10,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=10)',
+        section('usage-by-person'),
+      )!.click(),
+    );
+    getTeamUsage.mockResolvedValueOnce(
+      usage({ by_person: [], by_person_total: 10 }),
+    );
+    act(() =>
+      button('payer.team.showMore', section('usage-by-person'))!.click(),
+    );
+    await flush();
+    expect(rows('usage-by-person')).toHaveLength(6);
+    expect(
+      button('payer.team.showMore', section('usage-by-person')),
+    ).toBeUndefined();
+  });
+
   it('says in a toast when the next page fails, keeping the rows', async () => {
     getTeamUsage.mockResolvedValueOnce(
       usage({
