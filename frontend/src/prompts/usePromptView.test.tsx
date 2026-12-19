@@ -23,6 +23,7 @@ import preferenceReducer, {
   setPrompts,
   setToken,
 } from '../preferences/preferenceSlice';
+import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import {
   type PromptViewOptions,
   type PromptViewRenderOptions,
@@ -111,6 +112,7 @@ describe('usePromptView', () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    setRequestWorkspace('personal', 0);
     container.remove();
     document.body.innerHTML = '';
   });
@@ -494,6 +496,36 @@ describe('usePromptView', () => {
     expect(dialogShown()).toBe(true);
     expect(onSaved).not.toHaveBeenCalled();
     expect(service.getPrompts).toHaveBeenCalledTimes(1);
+  });
+
+  // A save sent in Personal lands after a switch to a team: the list it
+  // would write is Personal's, and the team's list (and through it the
+  // team's chat prompt) must stay.
+  it("keeps another workspace's list when a save lands after a switch", async () => {
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    service.getPrompts.mockImplementation(() => new Promise(() => undefined));
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    let saving!: Promise<unknown>;
+    await act(async () => {
+      saving = view().detail.save();
+    });
+    const teamPrompt: Prompt = {
+      id: 't1-p',
+      name: 'Team reply',
+      type: 'private',
+    };
+    setRequestWorkspace('t1', 1);
+    await act(async () => {
+      store.dispatch(setPrompts([teamPrompt]));
+    });
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+      await saving;
+    });
+    expect(store.getState().preference.prompts).toEqual([teamPrompt]);
   });
 
   // Save and leave runs to its end: staying (Cancel, Escape) or leaving

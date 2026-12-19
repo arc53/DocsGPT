@@ -301,28 +301,32 @@ export function usePromptView({
    * A save went through: the pickers' list has it at once (and is read
    * again), the host hears of it, and the view closes. A save that lands
    * after its prompt was left (another may be open now) only updates the
-   * list.
+   * list. After a workspace switch the list on hand is the old workspace's:
+   * it isn't written, only read again for the workspace now open.
    */
   const handleSaved = ({
     id,
     name,
     current,
+    sameWorkspace,
   }: {
     id: string;
     name: string;
     current: boolean;
+    sameWorkspace: boolean;
   }) => {
     const target = detail.target;
     const listed = prompts.find((prompt) => prompt.id === id);
-    dispatch(
-      setPrompts(
-        listed
-          ? prompts.map((prompt) =>
-              prompt.id === id ? { ...prompt, name } : prompt,
-            )
-          : [...prompts, { id, name, type: 'private' }],
-      ),
-    );
+    if (sameWorkspace)
+      dispatch(
+        setPrompts(
+          listed
+            ? prompts.map((prompt) =>
+                prompt.id === id ? { ...prompt, name } : prompt,
+              )
+            : [...prompts, { id, name, type: 'private' }],
+        ),
+      );
     void reloadPrompts();
     if (!current) return;
     const created =
