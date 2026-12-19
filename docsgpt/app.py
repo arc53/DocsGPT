@@ -309,7 +309,8 @@ def get_config():
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
         # The upload dialog refuses a file over the cap the server enforces.
-        "upload_max_file_bytes": int(settings.UPLOAD_MAX_FILE_BYTES),
+        # Every file goes in one request, so the request cap bounds it too.
+        "upload_max_file_bytes": min(int(settings.UPLOAD_MAX_FILE_BYTES), int(settings.UPLOAD_MAX_REQUEST_BYTES)),
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {
