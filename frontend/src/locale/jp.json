@@ -409,7 +409,7 @@
         "tokenLimit": "トークン上限",
         "tokenLimiting": "トークン制限",
         "tokenLimitingDescription": "このエージェントが使用できる1日の合計トークン数を制限します",
-        "toolRounds": "ツール呼び出しの回数",
+        "toolRounds": "ツールラウンド",
         "toolRoundsCount": "1回の回答あたりのツールラウンド数",
         "toolRoundsDescription": "1回の回答で行うツール呼び出しのラウンド数の上限です。超えると、エージェントはツールを使わずに回答します。オフにするとこのインスタンスの設定を使います。",
         "toolRoundsRange": "{{min, number}}～{{max, number}} ラウンドの範囲で入力してください。",
