@@ -466,7 +466,11 @@ export type DocsGapRow = {
   rate: number;
   low: number;
   high: number;
-  previous_expected: number;
+  /**
+   * Expected gaps in the period of the same length before; null once that
+   * period starts before the labels the server keeps (`retention_days`).
+   */
+  previous_expected: number | null;
   examples: DocsGapExample[];
 };
 

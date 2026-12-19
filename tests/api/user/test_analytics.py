@@ -1708,6 +1708,30 @@ class TestDocsGaps:
         # the window before holds the 9-day-old conversation's two labelled turns
         assert data["previous_labelled"] == 2
 
+    @pytest.mark.parametrize(("retention", "kept"), [(14, True), (13, False)])
+    def test_no_previous_figures_once_the_period_before_starts_before_retention(
+        self, app, pg_conn, analytics_on, monkeypatch, retention, kept
+    ):
+        """7 days compares with the 7 before, from midnight 13 days back: kept at 14 days of retention, partly
+        purged at 13, where a change over what is left would mislead, so the previous figures are null (L54)."""
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", retention)
+        install = [{"title": "Install", "source": "docs/install.md", "text": "x"}]
+        sure = {"docs missing": 0.9, "none": 0.1}
+        _labelled_conversation(pg_conn, "u-gap-kept", sources=install, gap=sure)
+        _labelled_conversation(pg_conn, "u-gap-kept", sources=install, gap=sure, ago_minutes=60 * 24 * 9)
+        data = _gaps(app, pg_conn, "u-gap-kept", {"filter_option": "last_7_days", "group_by": "page"}).json
+        assert data["success"] and data["enabled"]
+        [row] = data["rows"]
+        assert row["key"] == "docs/install.md" and row["expected_gaps"] == pytest.approx(1.8)
+        if kept:
+            assert data["previous_labelled"] == 2
+            assert row["previous_expected"] == pytest.approx(1.8)
+        else:
+            assert data["previous_labelled"] is None
+            assert row["previous_expected"] is None
+
     def test_page_groups_name_their_majority_source(self, app, pg_conn, analytics_on):
         import uuid
 

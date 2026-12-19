@@ -61,7 +61,8 @@ export function docsGapsCsv(
       plain(row.rate),
       plain(row.low),
       plain(row.high),
-      plain(row.previous_expected),
+      // Empty once the period before is no longer kept: no figure, not 0.
+      row.previous_expected === null ? '' : plain(row.previous_expected),
       row.examples.map((example) => example.prompt).join(' | '),
     ]),
   ];

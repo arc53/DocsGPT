@@ -1158,7 +1158,9 @@ class GetDocsGaps(Resource):
             "trend, and up to five example questions (gaps at even odds or better). Groups with "
             "under half an expected gap are left out; key null means no source was retrieved. "
             "previous_labelled counts the labelled answers in the window before, so a group with no "
-            "earlier gaps can be told from a window that was never labelled; by page, each row's "
+            "earlier gaps can be told from a window that was never labelled. previous_labelled and every row's "
+            "previous_expected are null when the window before starts more than ANALYTICS_RETENTION_DAYS ago, "
+            "since its labels are no longer all kept. By page, each row's "
             "source names the source most of its answers retrieved the page from (null if unknown)."
         )
     )
@@ -1197,13 +1199,16 @@ class GetDocsGaps(Resource):
                 repo = ConversationLabelsRepository(conn)
                 schema_hash = analytics_schema.SCHEMA_HASH
                 previous_start = _previous_start(start_date, end_date)
+                # As the headline figures: no trend once the window before reaches past the retained
+                # labels, as a partly purged period would mislead. An empty window before reads nothing.
+                previous_kept = previous_start >= _retention_cutoff()
                 groups = repo.gap_groups(
                     group_by, scope, schema_hash, start_date, end_date,
-                    previous_start, limit, MIN_GROUP_GAPS,
+                    previous_start if previous_kept else start_date, limit, MIN_GROUP_GAPS,
                 )
                 result["previous_labelled"] = repo.gap_labelled(
                     scope, schema_hash, previous_start, start_date
-                )
+                ) if previous_kept else None
                 examples = repo.gap_examples(
                     group_by, scope, schema_hash, start_date, end_date,
                     [group["key"] for group in groups],
@@ -1232,6 +1237,7 @@ class GetDocsGaps(Resource):
                     by_key.get(group["key"], []),
                     names.get(group["key"], group["key"]) if group_by == "source" else group["name"],
                     names.get(group["source_id"]) if group_by == "page" else None,
+                    compared=previous_kept,
                 )
                 for group in groups
             ]
