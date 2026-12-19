@@ -728,9 +728,12 @@ class DeviceBroker:
                 return False
             ttl = self._ttl_of({"ttl": _as_str(stored_ttl) if stored_ttl is not None else ""})
             now = time.time()
-            # The first answer stands, as in the audit log; a later one changes nothing.
+            # The first answer stands, as in the audit log; a different later one changes
+            # nothing. The same answer again (a device retrying after a 503) re-applies the
+            # writes below, so one that failed part way is finished; each is safe to repeat.
             if not redis.hsetnx(key, "decision", decision):
-                return True
+                if _as_str(redis.hget(key, "decision")) != decision:
+                    return True
             if reason:
                 redis.hset(key, mapping={"decision_reason": reason})
             redis.hsetnx(key, "started_at", repr(now))
