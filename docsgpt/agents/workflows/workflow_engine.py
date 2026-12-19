@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
 from celery.exceptions import SoftTimeLimitExceeded
+from jinja2.exceptions import SecurityError, TemplateSyntaxError, UndefinedError
 from pydantic import ValidationError
 
 from docsgpt import tracing
@@ -178,6 +179,27 @@ class WorkflowAskPersonError(ValueError):
 
 class WorkflowPromptError(ValueError):
     """A step's system prompt failed to render; the message is safe to show."""
+
+
+def _prompt_render_error_text(error: TemplateRenderError) -> str:
+    """What a step's error says about its system prompt failing to render.
+
+    A syntax error, an undefined name or a refused access names the template's
+    own text, so its detail stays for the author. Any other error comes from an
+    expression meeting a run value, and its text can carry that value (Python's
+    ``list.index`` puts the missing item in its message), so only its type is
+    named. The full text is in the server log.
+
+    Args:
+        error: The render error, raised from the Jinja error that caused it.
+
+    Returns:
+        The message for the step's error.
+    """
+    cause = error.__cause__
+    if cause is None or isinstance(cause, (TemplateSyntaxError, UndefinedError, SecurityError)):
+        return f"The system prompt could not be rendered: {error}"
+    return f"The system prompt could not be rendered: an expression in it raised {type(cause).__name__}."
 
 
 
@@ -2920,7 +2942,7 @@ class WorkflowEngine:
         try:
             return self._template_engine.render(prompt, context)
         except TemplateRenderError as e:
-            raise WorkflowPromptError(f"The system prompt could not be rendered: {e}") from e
+            raise WorkflowPromptError(_prompt_render_error_text(e)) from e
 
     def _build_template_context(
         self,

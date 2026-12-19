@@ -136,6 +136,23 @@ class TestInlineText:
         assert "no_such_filter" in error["error"]
         assert not any("answer" in e for e in events)
 
+    def test_a_failing_expression_names_its_error_type_without_the_run_value(self, monkeypatch):
+        engine, built = _engine(monkeypatch)
+        engine.state["query"] = "private-caller-text"
+        text = "Pick: {{ ['a', 'b'].index(agent.query) }}"
+        with pytest.raises(WorkflowPromptError) as raised:
+            _run(engine, _node(system_prompt=text))
+        message = str(raised.value)
+        assert "private-caller-text" not in message
+        assert "system prompt" in message
+        assert "ValueError" in message
+        assert built[0].queries == []
+
+    def test_an_undefined_variable_keeps_the_template_detail(self, monkeypatch):
+        engine, _built = _engine(monkeypatch)
+        with pytest.raises(WorkflowPromptError, match="no_such_name"):
+            _run(engine, _node(system_prompt="Hi {{ no_such_name() }}"))
+
     def test_the_backend_default_stays_for_a_graph_without_the_key(self, monkeypatch):
         engine, built = _engine(monkeypatch)
         _run(engine, _node())
