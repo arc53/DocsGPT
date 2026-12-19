@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import teamsService from '../api/services/teamsService';
 import { Combobox } from '../components/ui/combobox';
 import { useDebouncedValue } from '../hooks';
+import type { QuotaBucket } from './quotaUtils';
 
 /** Matches per search; the admin types to narrow a long team list. */
 const TEAM_SEARCH_LIMIT = 20;
@@ -13,10 +14,12 @@ type TeamPickerProps = {
   value: PickedTeam | null;
   onChange: (team: PickedTeam) => void;
   token: string | null;
+  /** The quota bucket a listed team has no allowance in. */
+  bucket?: QuotaBucket;
 };
 
 /**
- * A searchable picker of teams that have no allowance yet (a Combobox,
+ * A searchable picker of teams that have no allowance in ``bucket`` yet (a Combobox,
  * like the timezone picker). The server does the search, so it
  * works however many teams the instance has.
  */
@@ -24,6 +27,7 @@ export default function TeamPicker({
   value,
   onChange,
   token,
+  bucket = 'all',
 }: TeamPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -39,6 +43,7 @@ export default function TeamPicker({
       .searchAdminTeams(token, {
         q: debounced,
         withoutQuota: true,
+        bucket,
         limit: TEAM_SEARCH_LIMIT,
       })
       .then((res) => {
@@ -59,7 +64,7 @@ export default function TeamPicker({
     return () => {
       cancelled = true;
     };
-  }, [open, debounced, token]);
+  }, [open, debounced, token, bucket]);
 
   return (
     <Combobox

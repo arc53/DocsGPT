@@ -58,6 +58,7 @@ const quotas = (teamsTotal: number, usersTotal: number) => ({
     unpriced_models: [],
     teams_total: teamsTotal,
     users_total: usersTotal,
+    bucket_counts: { all: teamsTotal + usersTotal, direct: 2, agent: 0 },
   }),
 });
 
@@ -126,6 +127,7 @@ describe('Quotas paging', () => {
       pageSize: 25,
       teamsQ: '',
       usersQ: '',
+      bucket: 'all',
     });
     // Small tables: no search and no pager, as before.
     expect(
@@ -193,6 +195,7 @@ describe('Quotas paging', () => {
     expect(searchTeams).toHaveBeenCalledWith(null, {
       q: '',
       withoutQuota: true,
+      bucket: 'all',
       limit: 20,
     });
   });
@@ -345,5 +348,145 @@ describe('Quotas paging', () => {
       'team-0',
       'all',
     ]);
+  });
+  describe('bucket picker', () => {
+    const COMBINE =
+      'Every request counts toward All traffic and toward its own bucket: Direct is chat without an agent, Agent is anything that runs through an agent. A request must fit both.';
+    const directInstance = {
+      ...policy(0, 'team'),
+      scope: 'instance',
+      subject_id: null,
+      bucket: 'direct',
+      token_limit: 250,
+    };
+    const directTeam = { ...policy(7, 'team'), bucket: 'direct' };
+    // The server answers with the bucket it was asked for.
+    const byBucket = () =>
+      getQuotas.mockImplementation(
+        async (_token: unknown, opts: { bucket: string }) => {
+          const body = await quotas(1, 0).json();
+          if (opts.bucket !== 'direct') return { json: async () => body };
+          return {
+            json: async () => ({
+              ...body,
+              instance: [directInstance],
+              teams: [directTeam],
+              teams_total: 1,
+            }),
+          };
+        },
+      );
+    const radio = (label: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+      ).find((b) => b.textContent?.startsWith(label))!;
+    const pick = async (label: string) => {
+      await act(async () => radio(label).click());
+      for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
+    };
+    const click = async (label: string, parent: ParentNode = document) => {
+      await act(async () =>
+        Array.from(parent.querySelectorAll('button'))
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+      for (let i = 0; i < 3; i += 1) await act(async () => Promise.resolve());
+    };
+
+    it('offers the three buckets with their counts and says how they combine', async () => {
+      getQuotas.mockResolvedValue(quotas(2, 1));
+      await render();
+      expect(
+        Array.from(container.querySelectorAll('[role="radio"]')).map(
+          (b) => b.textContent,
+        ),
+      ).toEqual(['All traffic3', 'Direct traffic2', 'Agent traffic0']);
+      expect(radio('All traffic').getAttribute('aria-checked')).toBe('true');
+      expect(container.textContent).toContain(COMBINE);
+    });
+
+    it('asks the server for the picked bucket from the first page', async () => {
+      getQuotas.mockResolvedValue(quotas(57, 64));
+      await render();
+      await act(async () =>
+        pagers()[1]
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="pagination.goToPage"]:not([aria-current])',
+          )!
+          .click(),
+      );
+      for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
+      await pick('Agent traffic');
+      expect(getQuotas.mock.lastCall![1]).toMatchObject({
+        bucket: 'agent',
+        teamsPage: 1,
+        usersPage: 1,
+      });
+    });
+
+    it("shows the picked bucket's instance default and edits that bucket", async () => {
+      byBucket();
+      setQuota.mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true }),
+      });
+      await render();
+      expect(container.textContent).not.toContain('250 tokens');
+      await pick('Direct traffic');
+      expect(container.textContent).toContain('Tokens: 250 tokens');
+      expect(container.textContent).not.toContain('direct traffic');
+      // Every row of the bucket can be edited, the instance default first.
+      const edits = Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent === 'Edit',
+      );
+      expect(edits).toHaveLength(2);
+      await act(async () => edits[0].click());
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Instance default · Direct traffic',
+      );
+      await click('Save');
+      expect(setQuota.mock.lastCall!.slice(0, 2)).toEqual(['instance', null]);
+      expect(setQuota.mock.lastCall![2]).toMatchObject({
+        bucket: 'direct',
+        token_limit: 250,
+      });
+    });
+
+    it("removes the picked bucket's team allowance only", async () => {
+      byBucket();
+      await render();
+      await pick('Direct traffic');
+      const edits = Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent === 'Edit',
+      );
+      await act(async () => edits[1].click());
+      await click('Remove');
+      const confirm = Array.from(
+        document.querySelectorAll('[role="dialog"]'),
+      ).find((d) => d.textContent?.includes('Remove this quota?'))!;
+      await click('Remove', confirm);
+      for (let i = 0; i < 3; i += 1) await act(async () => Promise.resolve());
+      expect(deleteQuota.mock.calls[0].slice(0, 3)).toEqual([
+        'team',
+        'team-7',
+        'direct',
+      ]);
+    });
+
+    it('looks for teams without an allowance in the picked bucket', async () => {
+      byBucket();
+      await render();
+      await pick('Direct traffic');
+      const picker =
+        container.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+      await act(async () => picker.click());
+      for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
+      expect(searchTeams).toHaveBeenLastCalledWith(null, {
+        q: '',
+        withoutQuota: true,
+        bucket: 'direct',
+        limit: 20,
+      });
+    });
   });
 });
