@@ -193,7 +193,8 @@ an agent's conversations as well has to delete those one at a time with `POST /a
 
 With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
 from DocsGPT's model list instead of asking the server. If your server answers another width under that name, set
-`EMBEDDINGS_NAME` to the name the server uses and run `python -m docsgpt.scripts.reembed`; see
+`EMBEDDINGS_NAME` to another name the server answers to (its own id for the model, or a new alias you add on the
+server) and run `python -m docsgpt.scripts.reembed`; see
 [Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
 
 ### Upgrading to 1.3.0
