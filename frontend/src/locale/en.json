@@ -2856,6 +2856,8 @@
       "searchPlaceholder": "Search conversations"
     },
     "shareConv": {
+      "chunks": "Chunks to retrieve (top-k)",
+      "chunksHint": "Used unless the source sets its own.",
       "create": "Create",
       "label": "Create a public page to share",
       "note": "Source document, personal information and further conversation will remain private",

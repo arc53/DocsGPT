@@ -2944,6 +2944,8 @@
       "searchPlaceholder": "Rechercher des conversations"
     },
     "shareConv": {
+      "chunks": "Fragments à récupérer (top-k)",
+      "chunksHint": "Utilisé sauf si la source définit le sien.",
       "create": "Créer",
       "label": "Créer une page publique à partager",
       "note": "Le document source, les informations personnelles et la suite de la conversation resteront privés",

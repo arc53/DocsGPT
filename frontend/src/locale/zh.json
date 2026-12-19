@@ -2800,6 +2800,8 @@
       "searchPlaceholder": "搜索对话"
     },
     "shareConv": {
+      "chunks": "检索的文本块数（top-k）",
+      "chunksHint": "除非来源设置了自己的值，否则使用此值。",
       "create": "创建",
       "label": "创建用于分享的公共页面",
       "note": "源文档、个人信息和后续对话将保持私密",

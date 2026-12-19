@@ -8,6 +8,7 @@ import CopyButton from '../components/CopyButton';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { FormField } from '../components/ui/form-field';
+import { Input } from '../components/ui/input';
 import { Modal } from '../components/ui/modal';
 import {
   Select,
@@ -28,6 +29,11 @@ import {
 
 type StatusType = 'loading' | 'idle' | 'fetched' | 'failed';
 
+// A promptable link's chunk count: its default and bounds, as a source's own
+// "Chunks to retrieve" and the server (`/api/share`) hold it.
+const DEFAULT_SHARE_CHUNKS = 6;
+const MAX_SHARE_CHUNKS = 500;
+
 export const ShareConversationModal = ({
   close,
   conversationId,
@@ -45,6 +51,7 @@ export const ShareConversationModal = ({
   // The server's reason for a refused link (someone else's source, say).
   const [error, setError] = useState<string | null>(null);
   const [allowPrompt, setAllowPrompt] = useState<boolean>(false);
+  const [chunks, setChunks] = useState<number>(DEFAULT_SHARE_CHUNKS);
   const promptSwitchId = useId();
 
   const sourceDocs = useSelector(selectSourceDocs);
@@ -64,11 +71,17 @@ export const ShareConversationModal = ({
     value: string;
   } | null>(preSelectedDoc ? extractDocPaths(preSelectedDoc)[0] : null);
 
-  const togglePromptPermission = () => {
-    setAllowPrompt(!allowPrompt);
+  // A made link is for the settings it was made with: changing one drops it,
+  // so the link shown is always the one for what the dialog shows.
+  const resetLink = () => {
     setStatus('idle');
     setIdentifier(null);
     setError(null);
+  };
+
+  const togglePromptPermission = () => {
+    setAllowPrompt(!allowPrompt);
+    resetLink();
   };
 
   const shareCoversationPublicly: (isPromptable: boolean) => void = (
@@ -80,9 +93,11 @@ export const ShareConversationModal = ({
       conversation_id: string;
       prompt_id?: string;
       source?: string;
+      chunks?: number;
     } = { conversation_id: conversationId };
     if (isPromptable) {
       payload.prompt_id = selectedPrompt.id;
+      payload.chunks = chunks;
       sourcePath && (payload.source = sourcePath.value);
     }
     conversationService
@@ -157,7 +172,7 @@ export const ShareConversationModal = ({
         {allowPrompt && (
           <FormField
             label={t('modals.createAPIKey.sourceDoc')}
-            className="my-4"
+            className="mt-4"
           >
             <Select
               value={sourcePath?.value}
@@ -165,7 +180,9 @@ export const ShareConversationModal = ({
                 const opt = extractDocPaths(sourceDocs ?? []).find(
                   (o) => o.value === value,
                 );
-                if (opt) setSourcePath(opt);
+                if (!opt) return;
+                setSourcePath(opt);
+                resetLink();
               }}
             >
               <SelectTrigger className="w-full" size="field">
@@ -180,6 +197,32 @@ export const ShareConversationModal = ({
               </SelectContent>
             </Select>
           </FormField>
+        )}
+        {allowPrompt && (
+          // A source's own "Chunks to retrieve" control; a source with
+          // retrieval settings of its own keeps its own count.
+          <SettingRow
+            label={t('modals.shareConv.chunks')}
+            description={t('modals.shareConv.chunksHint')}
+            className="mb-4"
+          >
+            <Input
+              type="number"
+              min={1}
+              max={MAX_SHARE_CHUNKS}
+              className="w-24 text-right"
+              value={String(chunks)}
+              onChange={(e) => {
+                setChunks(
+                  Math.min(
+                    MAX_SHARE_CHUNKS,
+                    Math.max(1, Number(e.target.value) || 1),
+                  ),
+                );
+                resetLink();
+              }}
+            />
+          </SettingRow>
         )}
         <span className="no-scrollbar border-border text-foreground w-full overflow-x-auto rounded-full border-2 px-4 py-3 whitespace-nowrap">
           {`${domain}/share/${identifier ?? '....'}`}

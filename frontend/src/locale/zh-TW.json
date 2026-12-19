@@ -2801,6 +2801,8 @@
       "searchPlaceholder": "搜尋對話"
     },
     "shareConv": {
+      "chunks": "檢索區塊數（top-k）",
+      "chunksHint": "除非來源設定了自己的值，否則使用此值。",
       "create": "建立",
       "label": "建立公開頁面以分享",
       "note": "來源文件、個人資訊和後續對話將保持私密",

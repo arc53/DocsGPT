@@ -2944,6 +2944,8 @@
       "searchPlaceholder": "Buscar conversaciones"
     },
     "shareConv": {
+      "chunks": "Fragmentos a recuperar (top-k)",
+      "chunksHint": "Se usa salvo que la fuente fije el suyo.",
       "create": "Crear",
       "label": "Crear una página pública para compartir",
       "note": "El documento fuente, información personal y conversaciones posteriores permanecerán privadas",

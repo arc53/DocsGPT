@@ -226,8 +226,27 @@ class TestShareConversation:
         agent = AgentsRepository(pg_conn).find_by_key(share["api_key"])
         assert agent["agent_type"] == "classic"
 
-    def test_promptable_with_invalid_chunks_coerces_none(self, app, pg_conn):
+    @pytest.mark.parametrize(
+        ("sent", "stored"),
+        [
+            (-5, 1),
+            (0, 1),
+            (10_000, 500),
+            ("notanumber", 6),
+            (None, 6),
+            (True, 6),
+            ("12", 12),
+            (500, 500),
+        ],
+    )
+    def test_promptable_share_clamps_chunks_to_1_through_500(self, app, pg_conn, sent, stored):
+        # The link's agent runs on 1 to 500 chunks, as a source's own setting
+        # does; a value it can't read uses the default 6.
         from docsgpt.api.user.sharing.routes import ShareConversation
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.shared_conversations import (
+            SharedConversationsRepository,
+        )
 
         user = "user-bad-chunks"
         conv_id = _seed_conversation(pg_conn, user, message_count=1)
@@ -235,7 +254,7 @@ class TestShareConversation:
         with _patch_sharing_db(pg_conn), app.test_request_context(
             "/api/share?isPromptable=true",
             method="POST",
-            json={"conversation_id": conv_id, "chunks": "notanumber"},
+            json={"conversation_id": conv_id, "chunks": sent},
         ):
             from flask import request
 
@@ -243,6 +262,9 @@ class TestShareConversation:
             response = ShareConversation().post()
 
         assert response.status_code == 201
+        share = SharedConversationsRepository(pg_conn).find_by_uuid(response.json["identifier"])
+        assert share["chunks"] == stored
+        assert AgentsRepository(pg_conn).find_by_key(share["api_key"])["chunks"] == stored
 
     def test_db_error_returns_400(self, app):
         from docsgpt.api.user.sharing.routes import ShareConversation

@@ -2835,6 +2835,8 @@
       "searchPlaceholder": "Konversationen durchsuchen"
     },
     "shareConv": {
+      "chunks": "Abzurufende Chunks (Top-k)",
+      "chunksHint": "Gilt, sofern die Quelle keinen eigenen Wert festlegt.",
       "create": "Erstellen",
       "label": "Öffentliche Seite zum Teilen erstellen",
       "note": "Quelldokument, persönliche Informationen und weitere Konversationen bleiben privat",
