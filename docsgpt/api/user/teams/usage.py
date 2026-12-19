@@ -342,11 +342,25 @@ def team_usage_body(conn, team_id: str, period: str, *, person_offset: int = 0, 
     }
 
 
+#: The largest list offset accepted: far past any list, and inside Postgres' bigint OFFSET.
+MAX_OFFSET = 2**31 - 1
+
+
 def _offset(raw: Optional[str]) -> Optional[int]:
-    """A list offset from the query string: 0 when absent, None when not a whole number from 0."""
+    """A list offset from the query string.
+
+    Args:
+        raw: The query value, if any.
+
+    Returns:
+        0 when absent, None when not a whole number from 0 to ``MAX_OFFSET``.
+    """
     if raw is None or raw == "":
         return 0
-    return int(raw) if raw.isascii() and raw.isdigit() else None
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    value = int(raw)
+    return value if value <= MAX_OFFSET else None
 
 
 @teams_ns.route("/teams/<string:team_id>/usage")
@@ -380,7 +394,8 @@ class TeamUsage(Resource):
                             {
                                 "success": False,
                                 "error": "invalid_offset",
-                                "message": "by_person_offset and by_agent_offset are whole numbers from 0",
+                                "message": f"by_person_offset and by_agent_offset are whole numbers from 0 to "
+                                           f"{MAX_OFFSET}",
                             }
                         ),
                         400,
