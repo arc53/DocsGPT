@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 SPEC_SCHEMA_NODES = 250_000
 # Response codes and media types looked at per operation.
 MAX_RESPONSE_CODES = 50
+# ``$ref`` hops followed from one node before it counts as unresolvable.
+MAX_REF_HOPS = 16
 
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -116,9 +118,6 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
     actions = []
     paths = spec.get("paths", {})
     base_url = _get_base_url(spec, is_swagger)
-
-    components = spec.get("components", {})
-    definitions = spec.get("definitions", {})
     schema_budget = [SPEC_SCHEMA_NODES]
 
     for path, path_item in paths.items():
@@ -137,8 +136,7 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
                     operation=operation,
                     path_params=path_params,
                     base_url=base_url,
-                    components=components,
-                    definitions=definitions,
+                    spec=spec,
                     is_swagger=is_swagger,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
@@ -159,8 +157,7 @@ def _build_action(
     operation: Dict[str, Any],
     path_params: List[Dict],
     base_url: str,
-    components: Dict[str, Any],
-    definitions: Dict[str, Any],
+    spec: Dict[str, Any],
     is_swagger: bool,
 ) -> Dict[str, Any]:
     """Build a single action from an API operation."""
@@ -168,11 +165,9 @@ def _build_action(
     full_url = f"{base_url}{path}" if base_url else path
 
     all_params = path_params + operation.get("parameters", [])
-    query_params, headers = _categorize_parameters(all_params, components, definitions)
+    query_params, headers = _categorize_parameters(all_params, spec)
 
-    body, body_content_type = _extract_request_body(
-        operation, components, definitions, is_swagger
-    )
+    body, body_content_type = _extract_request_body(operation, spec, is_swagger)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
@@ -200,11 +195,8 @@ def _success_response(responses: Any, spec: Dict[str, Any]) -> Optional[Dict[str
         response = responses.get(code)
         if response is None:
             response = responses.get(int(code)) if code.isdigit() else None
-        for _ in range(5):
-            if not (isinstance(response, dict) and isinstance(response.get("$ref"), str)):
-                break
-            response = resolve_pointer(spec, response["$ref"])
-        if isinstance(response, dict):
+        response = _resolve_ref(response, spec)
+        if response is not None:
             return response
     return None
 
@@ -258,17 +250,13 @@ def _generate_action_name(operation: Dict[str, Any], method: str, path: str) -> 
     return name[:64]
 
 
-def _categorize_parameters(
-    parameters: List[Dict],
-    components: Dict[str, Any],
-    definitions: Dict[str, Any],
-) -> Tuple[Dict, Dict]:
+def _categorize_parameters(parameters: List[Dict], spec: Dict[str, Any]) -> Tuple[Dict, Dict]:
     """Categorize parameters into query params and headers."""
     query_params = {}
     headers = {}
 
     for param in parameters:
-        resolved = _resolve_ref(param, components, definitions)
+        resolved = _resolve_ref(param, spec)
         if not resolved or "name" not in resolved:
             continue
         location = resolved.get("in", "query")
@@ -299,8 +287,7 @@ def _param_to_property(param: Dict) -> Dict[str, Any]:
 
 def _extract_request_body(
     operation: Dict[str, Any],
-    components: Dict[str, Any],
-    definitions: Dict[str, Any],
+    spec: Dict[str, Any],
     is_swagger: bool,
 ) -> Tuple[Dict, str]:
     """Extract request body schema and content type."""
@@ -314,9 +301,8 @@ def _extract_request_body(
 
     if is_swagger:
         consumes = operation.get("consumes", [])
-        body_param = next(
-            (p for p in operation.get("parameters", []) if p.get("in") == "body"), None
-        )
+        params = (_resolve_ref(p, spec) for p in operation.get("parameters", []))
+        body_param = next((p for p in params if p and p.get("in") == "body"), None)
         if not body_param:
             return {}, "application/json"
         selected_type = consumes[0] if consumes else "application/json"
@@ -325,7 +311,7 @@ def _extract_request_body(
         request_body = operation.get("requestBody", {})
         if not request_body:
             return {}, "application/json"
-        request_body = _resolve_ref(request_body, components, definitions)
+        request_body = _resolve_ref(request_body, spec) or {}
         content = request_body.get("content", {})
 
         selected_type = "application/json"
@@ -340,20 +326,15 @@ def _extract_request_body(
             first_type = next(iter(content))
             selected_type = first_type
             schema = content[first_type].get("schema", {})
-    properties = _schema_to_properties(schema, components, definitions)
+    properties = _schema_to_properties(schema, spec)
     return properties, selected_type
 
 
-def _schema_to_properties(
-    schema: Dict,
-    components: Dict[str, Any],
-    definitions: Dict[str, Any],
-    depth: int = 0,
-) -> Dict[str, Any]:
+def _schema_to_properties(schema: Dict, spec: Dict[str, Any], depth: int = 0) -> Dict[str, Any]:
     """Convert schema to action body properties (limited depth to prevent recursion)."""
     if depth > 3:
         return {}
-    schema = _resolve_ref(schema, components, definitions)
+    schema = _resolve_ref(schema, spec)
     if not schema or not isinstance(schema, dict):
         return {}
     properties = {}
@@ -362,7 +343,7 @@ def _schema_to_properties(
     if schema_type == "object":
         required_fields = set(schema.get("required", []))
         for prop_name, prop_schema in schema.get("properties", {}).items():
-            resolved = _resolve_ref(prop_schema, components, definitions)
+            resolved = _resolve_ref(prop_schema, spec)
             if not isinstance(resolved, dict):
                 continue
             prop_type = resolved.get("type", "string")
@@ -378,33 +359,29 @@ def _schema_to_properties(
     return properties
 
 
-def _resolve_ref(
-    obj: Any,
-    components: Dict[str, Any],
-    definitions: Dict[str, Any],
-) -> Optional[Dict]:
-    """Resolve $ref references in the specification."""
-    if not isinstance(obj, dict):
-        return obj if isinstance(obj, dict) else None
-    if "$ref" not in obj:
-        return obj
-    ref_path = obj["$ref"]
+def _resolve_ref(obj: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Follow ``obj``'s local ``$ref`` chain in ``spec`` to the object it names.
 
-    if ref_path.startswith("#/components/"):
-        parts = ref_path.replace("#/components/", "").split("/")
-        return _traverse_path(components, parts)
-    elif ref_path.startswith("#/definitions/"):
-        parts = ref_path.replace("#/definitions/", "").split("/")
-        return _traverse_path(definitions, parts)
-    logger.debug(f"Unsupported ref path: {ref_path}")
-    return None
+    Every place the parser meets a ``$ref`` goes through here. JSON-pointer escapes
+    (``~1`` for ``/``, ``~0`` for ``~``) are decoded, a ref to a ref is followed, and a
+    cycle or a chain longer than ``MAX_REF_HOPS`` counts as unresolvable. External refs
+    (another file or a URL) are never fetched.
 
+    Args:
+        obj: A spec node, possibly ``{"$ref": "#/..."}``.
+        spec: The whole specification, the root local pointers are read from.
 
-def _traverse_path(obj: Dict, parts: List[str]) -> Optional[Dict]:
-    """Traverse a nested dictionary using path parts."""
-    try:
-        for part in parts:
-            obj = obj[part]
-        return obj if isinstance(obj, dict) else None
-    except (KeyError, TypeError):
-        return None
+    Returns:
+        The dict the chain ends at, or None when it ends at no dict.
+    """
+    seen = set()
+    while isinstance(obj, dict) and "$ref" in obj:
+        ref = obj["$ref"]
+        if not isinstance(ref, str) or ref in seen or len(seen) >= MAX_REF_HOPS:
+            logger.debug(f"Unresolvable ref chain at: {ref!r}"[:300])
+            return None
+        seen.add(ref)
+        obj = resolve_pointer(spec, ref)
+        if obj is None:
+            logger.debug(f"Unsupported ref path: {ref}"[:300])
+    return obj if isinstance(obj, dict) else None

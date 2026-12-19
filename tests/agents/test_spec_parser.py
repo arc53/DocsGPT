@@ -212,27 +212,38 @@ class TestParamToProperty:
 class TestResolveRef:
     def test_no_ref(self):
         obj = {"type": "string"}
-        assert _resolve_ref(obj, {}, {}) == obj
+        assert _resolve_ref(obj, {}) == obj
 
     def test_components_ref(self):
-        components = {"schemas": {"User": {"type": "object", "properties": {"name": {"type": "string"}}}}}
+        spec = {"components": {"schemas": {"User": {"type": "object", "properties": {"name": {"type": "string"}}}}}}
         obj = {"$ref": "#/components/schemas/User"}
-        result = _resolve_ref(obj, components, {})
+        result = _resolve_ref(obj, spec)
         assert result["type"] == "object"
 
     def test_definitions_ref(self):
-        definitions = {"Pet": {"type": "object"}}
+        spec = {"definitions": {"Pet": {"type": "object"}}}
         obj = {"$ref": "#/definitions/Pet"}
-        result = _resolve_ref(obj, {}, definitions)
+        result = _resolve_ref(obj, spec)
         assert result["type"] == "object"
 
     def test_unsupported_ref(self):
         obj = {"$ref": "#/external/something"}
-        assert _resolve_ref(obj, {}, {}) is None
+        assert _resolve_ref(obj, {}) is None
 
     def test_non_dict_returns_none(self):
-        assert _resolve_ref("string", {}, {}) is None
-        assert _resolve_ref(42, {}, {}) is None
+        assert _resolve_ref("string", {}) is None
+        assert _resolve_ref(42, {}) is None
+
+    def test_a_ref_to_a_non_dict_returns_none(self):
+        assert _resolve_ref({"$ref": "#/a"}, {"a": "string_value"}) is None
+
+    def test_a_ref_chain_and_escapes_are_followed(self):
+        spec = {"x": {"$ref": "#/a~1b/c~0d"}, "a/b": {"c~d": {"type": "string"}}}
+        assert _resolve_ref({"$ref": "#/x"}, spec) == {"type": "string"}
+
+    def test_a_self_ref_returns_none(self):
+        spec = {"x": {"$ref": "#/x"}}
+        assert _resolve_ref({"$ref": "#/x"}, spec) is None
 
 
 @pytest.mark.unit
@@ -471,20 +482,6 @@ paths:
         assert "name" in actions[0]["body"]["properties"]
         assert actions[0]["body_content_type"] == "application/json"
 
-    def test_traverse_path_key_error(self):
-        """Cover lines 173-176: _traverse_path returns None on KeyError."""
-        from docsgpt.agents.tools.spec_parser import _traverse_path
-
-        result = _traverse_path({"a": {"b": 1}}, ["a", "c"])
-        assert result is None
-
-    def test_traverse_path_non_dict_result(self):
-        """Cover line 175-176: _traverse_path returns None for non-dict result."""
-        from docsgpt.agents.tools.spec_parser import _traverse_path
-
-        result = _traverse_path({"a": "string_value"}, ["a"])
-        assert result is None
-
     def test_openapi_request_body_form_urlencoded(self):
         """Cover lines 152-153: OpenAPI 3.x request body with form-urlencoded."""
         spec = json.dumps(
@@ -536,7 +533,7 @@ class TestSpecParserAdditionalCoverage:
             {"name": "X-Auth", "in": "header", "required": False, "description": "Auth header"},
             {"name": "id", "in": "path", "required": True, "description": "Path param"},
         ]
-        query_params, headers = _categorize_parameters(parameters, {}, {})
+        query_params, headers = _categorize_parameters(parameters, {})
         assert "q" in query_params
         assert "X-Auth" in headers
         assert "id" in query_params  # path params go to query_params
@@ -548,7 +545,7 @@ class TestSpecParserAdditionalCoverage:
         parameters = [
             {"in": "query"},  # no name
         ]
-        query_params, headers = _categorize_parameters(parameters, {}, {})
+        query_params, headers = _categorize_parameters(parameters, {})
         assert len(query_params) == 0
         assert len(headers) == 0
 
@@ -918,3 +915,80 @@ paths:
 
         assert is_read_only("api_tool", by_name["listPets"]) is True
         assert is_read_only("api_tool", by_name["addPet"]) is False
+
+
+def _params_spec(parameters, components, paths_extra=None):
+    paths = {"/pets": {"get": {"operationId": "listPets", "parameters": parameters,
+                               "responses": {"200": {"description": "OK"}}}}}
+    paths.update(paths_extra or {})
+    return json.dumps({
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}], "paths": paths, "components": components,
+    })
+
+
+@pytest.mark.unit
+class TestRefResolution:
+    def test_a_parameter_behind_a_ref_to_a_ref_is_imported(self):
+        components = {"parameters": {
+            "Limit": {"$ref": "#/components/parameters/PageLimit"},
+            "PageLimit": {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+        }}
+        _meta, actions = parse_spec(_params_spec([{"$ref": "#/components/parameters/Limit"}], components))
+
+        assert actions[0]["query_params"]["properties"]["limit"]["type"] == "integer"
+
+    def test_an_escaped_pointer_is_decoded(self):
+        shared = {"get": {"operationId": "other", "parameters": [
+            {"name": "X-Trace", "in": "header", "schema": {"type": "string"}},
+        ], "responses": {"200": {"description": "OK"}}}}
+        parameters = [{"$ref": "#/paths/~1shared~0v1/get/parameters/0"}]
+        _meta, actions = parse_spec(_params_spec(parameters, {}, {"/shared~v1": shared}))
+
+        pets = next(a for a in actions if a["name"] == "listPets")
+        assert "X-Trace" in pets["headers"]["properties"]
+
+    def test_a_ref_cycle_drops_only_that_parameter(self):
+        components = {"parameters": {
+            "A": {"$ref": "#/components/parameters/B"},
+            "B": {"$ref": "#/components/parameters/A"},
+        }}
+        parameters = [
+            {"$ref": "#/components/parameters/A"},
+            {"name": "q", "in": "query", "schema": {"type": "string"}},
+        ]
+        _meta, actions = parse_spec(_params_spec(parameters, components))
+
+        assert list(actions[0]["query_params"]["properties"]) == ["q"]
+
+    def test_an_external_ref_stays_unresolved(self):
+        parameters = [{"$ref": "https://example.com/common.yaml#/parameters/Limit"}]
+        _meta, actions = parse_spec(_params_spec(parameters, {}))
+
+        assert actions[0]["query_params"]["properties"] == {}
+
+    def test_a_request_body_schema_behind_a_ref_chain_is_imported(self):
+        components = {"schemas": {
+            "NewPet": {"$ref": "#/components/schemas/Pet"},
+            "Pet": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }}
+        spec = json.loads(_params_spec([], components))
+        spec["paths"]["/pets"]["post"] = {"operationId": "addPet", "requestBody": {"content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/NewPet"}}}},
+            "responses": {"200": {"description": "OK"}}}
+        _meta, actions = parse_spec(json.dumps(spec))
+
+        add = next(a for a in actions if a["name"] == "addPet")
+        assert "name" in add["body"]["properties"]
+
+    def test_a_swagger_body_parameter_behind_a_ref_is_imported(self):
+        spec = {
+            "swagger": "2.0", "info": {"title": "Pets", "version": "1"}, "host": "api.example.com",
+            "parameters": {"PetBody": {"name": "body", "in": "body", "schema": {"$ref": "#/definitions/Pet"}}},
+            "definitions": {"Pet": {"type": "object", "properties": {"name": {"type": "string"}}}},
+            "paths": {"/pets": {"post": {"operationId": "addPet", "parameters": [{"$ref": "#/parameters/PetBody"}],
+                                         "responses": {"200": {"description": "OK"}}}}},
+        }
+        _meta, actions = parse_spec(json.dumps(spec))
+
+        assert "name" in actions[0]["body"]["properties"]
