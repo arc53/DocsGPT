@@ -167,6 +167,22 @@ class AgentSettings(SettingsGroup):
         ge=16,
         description="Memory one script's sandbox may use, in megabytes, tool results it holds included.",
     )
+    API_TOOL_TIMEOUT_SECONDS: float = Field(
+        default=90,
+        gt=0,
+        description=(
+            "Seconds an API Tool request may take, from the connect to the last byte of the response. A request "
+            "past it fails with a timeout error."
+        ),
+    )
+    API_TOOL_MAX_RESPONSE_BYTES: int = Field(
+        default=8_000_000,
+        gt=0,
+        description=(
+            "Largest response body the API Tool reads, in bytes, counted after decompression. A successful response "
+            "over it fails the action with an error; an error response's body is cut at it."
+        ),
+    )
 
     # Chat attachments.
     ATTACHMENT_BUDGET_SHARE: float = Field(

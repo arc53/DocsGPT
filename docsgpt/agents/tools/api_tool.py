@@ -11,13 +11,10 @@ from docsgpt.agents.tools.api_body_serializer import (
     RequestBodySerializer,
 )
 from docsgpt.agents.tools.base import Tool
+from docsgpt.core.settings import settings
 from docsgpt.security.safe_url import ResponseTooLargeError, UnsafeUserUrlError, pinned_request
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_TIMEOUT = 90  # seconds, for the connect, each read, and the request as a whole
-# The most response body read, after Content-Encoding is undone: what a stored tool result can hold.
-MAX_RESPONSE_BYTES = 8_000_000
 
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
@@ -120,6 +117,9 @@ class APITool(Tool):
         request_url = url
         request_headers = headers.copy() if headers else {}
         response = None
+        # One timeout for the connect, each read, and the request as a whole.
+        timeout = settings.API_TOOL_TIMEOUT_SECONDS
+        max_bytes = settings.API_TOOL_MAX_RESPONSE_BYTES
 
         if method.upper() not in _VALID_METHODS:
             return {
@@ -179,9 +179,9 @@ class APITool(Tool):
                 request_url,
                 data=serialized_body,
                 headers=request_headers,
-                timeout=DEFAULT_TIMEOUT,
-                max_bytes=MAX_RESPONSE_BYTES,
-                total_timeout=DEFAULT_TIMEOUT,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                total_timeout=timeout,
             )
 
             if response.status_code in _REDIRECT_STATUS_CODES:
@@ -230,7 +230,10 @@ class APITool(Tool):
             return {
                 "status": "error",
                 "status_code": None,
-                "message": f"Response too large: the API's response is over the {MAX_RESPONSE_BYTES}-byte limit.",
+                "message": (
+                    f"Response too large: the API's response is over the {max_bytes}-byte limit "
+                    "(API_TOOL_MAX_RESPONSE_BYTES)."
+                ),
                 "data": None,
             }
         except requests.exceptions.Timeout:
@@ -240,7 +243,7 @@ class APITool(Tool):
             return {
                 "status": "error",
                 "status_code": None,
-                "message": f"Request timeout ({DEFAULT_TIMEOUT}s exceeded)",
+                "message": f"Request timeout ({timeout:g}s exceeded)",
                 "data": None,
             }
         except requests.exceptions.ConnectionError as e:

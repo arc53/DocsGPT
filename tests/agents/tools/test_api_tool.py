@@ -10,7 +10,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from docsgpt.agents.tools.api_tool import APITool, DEFAULT_TIMEOUT
+from docsgpt.agents.tools.api_tool import APITool
+from docsgpt.core.settings import settings
+from docsgpt.core.settings.agents import AgentSettings
 from docsgpt.security.safe_url import ResponseTooLargeError
 
 
@@ -70,8 +72,10 @@ class TestAPIToolInit:
         assert tool.query_params == {"page": "1"}
         assert tool.body_content_type == "application/xml"
 
-    def test_default_timeout_constant(self):
-        assert DEFAULT_TIMEOUT == 90
+    def test_timeout_and_response_cap_defaults(self):
+        fields = AgentSettings.model_fields
+        assert fields["API_TOOL_TIMEOUT_SECONDS"].default == 90
+        assert fields["API_TOOL_MAX_RESPONSE_BYTES"].default == 8_000_000
 
 
 # =====================================================================
@@ -285,17 +289,44 @@ class TestErrorHandling:
 
         kwargs = mock_pinned.call_args.kwargs
         assert kwargs["max_bytes"] == 8_000_000
-        assert kwargs["timeout"] == DEFAULT_TIMEOUT
-        assert kwargs["total_timeout"] == DEFAULT_TIMEOUT
+        assert kwargs["timeout"] == 90
+        assert kwargs["total_timeout"] == 90
 
     @patch("docsgpt.agents.tools.api_tool.pinned_request")
-    def test_response_over_the_cap_is_an_error_naming_it(self, mock_pinned, get_tool):
-        mock_pinned.side_effect = ResponseTooLargeError("response body exceeds the 8000000-byte limit")
+    def test_timeout_and_cap_are_read_from_settings(self, mock_pinned, get_tool, monkeypatch):
+        monkeypatch.setattr(settings, "API_TOOL_TIMEOUT_SECONDS", 5)
+        monkeypatch.setattr(settings, "API_TOOL_MAX_RESPONSE_BYTES", 1000)
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "application/json"}
+        mock_resp.json.return_value = {}
+        mock_resp.content = b"{}"
+        mock_pinned.return_value = mock_resp
+
+        get_tool.execute_action("any")
+
+        kwargs = mock_pinned.call_args.kwargs
+        assert kwargs["max_bytes"] == 1000
+        assert kwargs["timeout"] == 5
+        assert kwargs["total_timeout"] == 5
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_timeout_message_names_the_set_timeout(self, mock_pinned, get_tool, monkeypatch):
+        monkeypatch.setattr(settings, "API_TOOL_TIMEOUT_SECONDS", 5)
+        mock_pinned.side_effect = requests.exceptions.Timeout()
+        result = get_tool.execute_action("any")
+        assert result["message"] == "Request timeout (5s exceeded)"
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_response_over_the_cap_is_an_error_naming_it(self, mock_pinned, get_tool, monkeypatch):
+        monkeypatch.setattr(settings, "API_TOOL_MAX_RESPONSE_BYTES", 1000)
+        mock_pinned.side_effect = ResponseTooLargeError("response body exceeds the 1000-byte limit")
         result = get_tool.execute_action("any")
         assert result["status"] == "error"
         assert result["status_code"] is None
         assert result["data"] is None
-        assert "8000000-byte limit" in result["message"]
+        assert "1000-byte limit" in result["message"]
+        assert "API_TOOL_MAX_RESPONSE_BYTES" in result["message"]
         assert "Unexpected error" not in result["message"]
 
     @patch("docsgpt.agents.tools.api_tool.pinned_request")
