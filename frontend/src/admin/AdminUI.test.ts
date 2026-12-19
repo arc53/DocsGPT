@@ -36,6 +36,27 @@ describe('eventLabel', () => {
     );
   });
 
+  it('names the prompt and tool change events', () => {
+    expect(eventLabel('prompt.created')).toBe('Prompt created');
+    expect(eventLabel('prompt.updated')).toBe('Prompt updated');
+    expect(eventLabel('prompt.deleted')).toBe('Prompt deleted');
+    expect(eventLabel('tool.created')).toBe('Tool added');
+    expect(eventLabel('tool.updated')).toBe('Tool updated');
+    expect(eventLabel('tool.config_changed')).toBe('Tool settings changed');
+    expect(eventLabel('tool.actions_changed')).toBe('Tool actions changed');
+    expect(eventLabel('tool.deleted')).toBe('Tool deleted');
+  });
+
+  it('says which way a tool was switched', () => {
+    expect(eventLabel('tool.status_changed', { status: true })).toBe(
+      'Tool switched on',
+    );
+    expect(eventLabel('tool.status_changed', { status: false })).toBe(
+      'Tool switched off',
+    );
+    expect(eventLabel('tool.status_changed')).toBe('Tool switched on or off');
+  });
+
   it('names the team workspace events', () => {
     expect(eventLabel('team.member_role_changed')).toBe('Member role changed');
     // Rows written before the rename keep their label.
@@ -113,6 +134,13 @@ describe('eventTone', () => {
     expect(eventTone('team.connection_removed')).toBe('warning');
     expect(eventTone('team.connection_disconnected')).toBe('warning');
     expect(eventTone('team.connection_added')).toBe('neutral');
+  });
+
+  it('flags a deleted prompt or tool, not its other changes', () => {
+    expect(eventTone('prompt.deleted')).toBe('destructive');
+    expect(eventTone('tool.deleted')).toBe('destructive');
+    expect(eventTone('prompt.updated')).toBe('neutral');
+    expect(eventTone('tool.config_changed')).toBe('neutral');
   });
 
   it("flags a team model's removal", () => {
