@@ -91,10 +91,10 @@ def _spend(conn, user, team_id, tokens, *, kind="chat", agent_id=None, cost=0.0,
     )
 
 
-def _usage(client, tid, user="alice", period=None):
-    query = f"?period={period}" if period else ""
+def _usage(client, tid, user="alice", period=None, **params):
+    query = "&".join(f"{key}={value}" for key, value in {"period": period, **params}.items() if value is not None)
     with _as(user):
-        return client.get(f"/api/teams/{tid}/usage{query}")
+        return client.get(f"/api/teams/{tid}/usage{'?' + query if query else ''}")
 
 
 class TestTotals:
@@ -173,6 +173,47 @@ class TestTotals:
         (row,) = _body(_usage(client, tid))["by_agent"]
         assert row["limit_on"] is True
         assert row["published"] == {"paid_by": {"user_id": "adam", "label": "adam@x.io"}}
+
+
+class TestPaging:
+    """Each list holds LIST_LIMIT rows from its own offset, and says how many rows it has in all."""
+
+    @pytest.fixture
+    def three_each(self, db, monkeypatch):
+        monkeypatch.setattr("docsgpt.api.user.teams.usage.LIST_LIMIT", 2)
+        tid = _team(db)
+        agents = [str(AgentsRepository(db).create(principal_id(tid), f"A{i}", "published")["id"]) for i in range(3)]
+        # By cost, highest first: eddie, vera, adam; agents 0, 1, 2.
+        for user, agent, cost in (("eddie", agents[0], 0.3), ("vera", agents[1], 0.2), ("adam", agents[2], 0.1)):
+            _spend(db, user, tid, 10, agent_id=agent, cost=cost)
+        _spend(db, "alice", tid, 1)  # a fourth person, no agent
+        return tid, agents
+
+    def test_the_first_page_carries_the_true_totals(self, client, db, three_each):
+        tid, agents = three_each
+        body = _body(_usage(client, tid))
+        assert [row["user_id"] for row in body["by_person"]] == ["eddie", "vera"]
+        assert [row["agent_id"] for row in body["by_agent"]] == agents[:2]
+        assert body["by_person_total"] == 4 == body["totals"]["people"]
+        assert body["by_agent_total"] == 3
+
+    def test_an_offset_reads_the_next_rows_of_its_own_list(self, client, db, three_each):
+        tid, agents = three_each
+        people = _body(_usage(client, tid, by_person_offset=2))
+        assert [row["user_id"] for row in people["by_person"]] == ["adam", "alice"]
+        assert [row["agent_id"] for row in people["by_agent"]] == agents[:2]
+        agent_page = _body(_usage(client, tid, by_agent_offset=2))
+        assert [row["agent_id"] for row in agent_page["by_agent"]] == agents[2:]
+        assert agent_page["by_agent_total"] == 3
+        past_the_end = _body(_usage(client, tid, by_person_offset=9))
+        assert past_the_end["by_person"] == [] and past_the_end["by_person_total"] == 4
+
+    @pytest.mark.parametrize("offset", ["-1", "two", "1.5", "²"])
+    def test_a_bad_offset_is_400(self, client, db, offset):
+        tid = _team(db)
+        resp = _usage(client, tid, by_agent_offset=offset)
+        assert resp.status_code == 400
+        assert _body(resp)["error"] == "invalid_offset"
 
 
 class TestScope:
