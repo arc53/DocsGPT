@@ -515,6 +515,37 @@ paths:
         assert actions[0]["body_content_type"] == "application/x-www-form-urlencoded"
         assert "username" in actions[0]["body"]["properties"]
 
+    def test_ref_to_an_empty_property_name_resolves_to_that_property(self):
+        spec = json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "T", "version": "1"},
+                "components": {"schemas": {"X": {"properties": {"": {"type": "integer"}}}}},
+                "paths": {
+                    "/items": {
+                        "post": {
+                            "operationId": "createItem",
+                            "requestBody": {
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "count": {"$ref": "#/components/schemas/X/properties/"},
+                                            },
+                                        }
+                                    }
+                                }
+                            },
+                            "responses": {},
+                        }
+                    }
+                },
+            }
+        )
+        _, actions = parse_spec(spec)
+        assert actions[0]["body"]["properties"]["count"]["type"] == "integer"
+
 
 # ---------------------------------------------------------------------------
 # Coverage — additional uncovered lines: 205, 209, 213, 216-217, 222, 228
