@@ -56,12 +56,17 @@ class _Ctx:
 
 class _AuditSpy:
     calls: list = []
+    decisions: list = []
 
     def __init__(self, _conn):
         pass
 
     def record_result(self, invocation_id, **kwargs):
         _AuditSpy.calls.append((invocation_id, kwargs))
+
+    def record_decision(self, invocation_id, decision):
+        _AuditSpy.decisions.append((invocation_id, decision))
+        return True
 
 
 class _RaceBroker:
@@ -207,3 +212,18 @@ def test_auto_approved_ack_does_not_record_outcome(app):
     resp = _ack(app, _RaceBroker(None), "auto_approved")
     assert resp.status_code == 200
     assert _AuditSpy.calls == []
+
+
+@pytest.mark.parametrize("answer", ["accepted", "denied", "auto_approved"])
+def test_ack_records_the_device_answer_as_the_decision(app, answer):
+    _AuditSpy.decisions.clear()
+    resp = _ack(app, _RaceBroker(None), answer, reason="writes_only_passthrough")
+    assert resp.status_code == 200
+    assert _AuditSpy.decisions == [("inv_audit", answer)]
+
+
+def test_an_invalid_ack_records_no_decision(app):
+    _AuditSpy.decisions.clear()
+    resp = _ack(app, _RaceBroker(None), "maybe")
+    assert resp.status_code == 400
+    assert _AuditSpy.decisions == []

@@ -1,4 +1,4 @@
-"""Tests for ``DeviceAuditLogRepository.list_for_device`` paging against real Postgres."""
+"""Tests for ``DeviceAuditLogRepository`` (paging, the device's answer) against real Postgres."""
 
 from __future__ import annotations
 
@@ -63,3 +63,31 @@ def test_limit_and_offset_page_each_row_once(seeded):
 def test_scoped_to_device_and_user(seeded):
     assert seeded.list_for_device("dev-1", "someone-else") == []
     assert [r["invocation_id"] for r in seeded.list_for_device("dev-2", "u-dev")] == ["other"]
+
+
+@pytest.mark.parametrize(
+    ("approval_mode", "answer", "stored"),
+    [
+        ("ask", "accepted", "accepted"),
+        ("full", "accepted", "auto_approved"),
+        ("ask", "auto_approved", "auto_approved"),
+        ("ask", "denied", "denied"),
+        ("full", "denied", "denied"),
+    ],
+)
+def test_record_decision_writes_the_device_answer(seeded, approval_mode, answer, stored):
+    row = seeded.record_dispatch(
+        device_id="dev-1", user_id="u-dev", invocation_id="inv-ack", command="ls",
+        approval_mode=approval_mode, decision="dispatched", decision_reason="full_access_passthrough",
+        issued_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert row["decision"] == "dispatched"
+    assert seeded.record_decision("inv-ack", answer) is True
+    after = next(r for r in seeded.list_for_device("dev-1", "u-dev") if r["invocation_id"] == "inv-ack")
+    assert after["decision"] == stored
+    # The server's own reason for asking (or not) is kept.
+    assert after["decision_reason"] == "full_access_passthrough"
+
+
+def test_record_decision_for_an_unknown_invocation_updates_nothing(seeded):
+    assert seeded.record_decision("inv-missing", "accepted") is False
