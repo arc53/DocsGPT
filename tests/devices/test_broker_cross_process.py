@@ -81,3 +81,25 @@ def test_denied_ack_unblocks_drain(monkeypatch, fake_redis):
     )
     assert chunks and chunks[-1]["stream"] == "control"
     assert chunks[-1]["error"] == "denied"
+
+
+def test_a_denial_after_an_accept_does_not_end_the_invocation(monkeypatch, fake_redis):
+    # The first answer stands, as in the audit row: a later denial must not end the run.
+    monkeypatch.setattr(
+        "docsgpt.devices.broker.get_redis_instance", lambda: fake_redis
+    )
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    broker = DeviceBroker()
+    broker.dispatch_invocation(
+        "dev_3", "user_3", {"invocation_id": "inv_twice", "action": "run_command"}
+    )
+
+    assert broker.submit_ack("inv_twice", "accepted") is True
+    assert broker.submit_ack("inv_twice", "denied", reason="changed my mind") is True
+
+    inv = broker.get_invocation("inv_twice")
+    assert inv is not None
+    assert inv.decision == "accepted"
+    assert inv.completed is False
+    chunks = list(broker.drain_output("inv_twice", timeout=0.05, deadline=time.time()))
+    assert not [c for c in chunks if c.get("error") == "denied"]

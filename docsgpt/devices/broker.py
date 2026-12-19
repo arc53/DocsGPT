@@ -728,10 +728,11 @@ class DeviceBroker:
                 return False
             ttl = self._ttl_of({"ttl": _as_str(stored_ttl) if stored_ttl is not None else ""})
             now = time.time()
-            mapping = {"decision": decision}
+            # The first answer stands, as in the audit log; a later one changes nothing.
+            if not redis.hsetnx(key, "decision", decision):
+                return True
             if reason:
-                mapping["decision_reason"] = reason
-            redis.hset(key, mapping=mapping)
+                redis.hset(key, mapping={"decision_reason": reason})
             redis.hsetnx(key, "started_at", repr(now))
             redis.expire(key, ttl)
             if decision == "denied":
