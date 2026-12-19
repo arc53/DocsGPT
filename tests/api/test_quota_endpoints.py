@@ -319,7 +319,7 @@ class TestQuotaListing:
             body = _body(client.get("/api/admin/quotas"))
         assert set(body) == {
             "success", "period", "period_start", "resets_at", "instance", "teams", "users",
-            "unpriced_models", "teams_total", "users_total",
+            "unpriced_models", "teams_total", "users_total", "bucket_counts",
         }
         # Totals count teams and users; Engineering's two buckets are one team.
         assert (len(body["teams"]), body["teams_total"]) == (4, 3)
@@ -392,6 +392,51 @@ class TestQuotaListing:
         assert [[u["bucket"] for u in p["users"]] for p in user_pages] == [["all"], ["all", "agent"], ["all"]]
         assert {p["users_total"] for p in user_pages} == {3}
 
+    def test_bucket_keeps_only_that_bucket_in_every_layer(self, client, db):
+        teams = _seed_listing(db)
+        repo = QuotaPoliciesRepository(db)
+        repo.upsert(scope="instance", subject_id=None, token_limit=1000)
+        repo.upsert(scope="instance", subject_id=None, bucket="direct", token_limit=250)
+        repo.upsert(scope="user", subject_id="bob-sub", bucket="direct", token_limit=5)
+        with _admin():
+            direct = _body(client.get("/api/admin/quotas?bucket=direct"))
+            agent = _body(client.get("/api/admin/quotas?bucket=agent&teams_page=1&page_size=1"))
+            everything = _body(client.get("/api/admin/quotas?bucket=all"))
+        assert [(p["bucket"], p["token_limit"]) for p in direct["instance"]] == [("direct", 250)]
+        assert (direct["teams"], direct["teams_total"]) == ([], 0)
+        assert [(u["subject_id"], u["bucket"]) for u in direct["users"]] == [("bob-sub", "direct")]
+        assert direct["users_total"] == 1
+        # Paging and totals count the subjects that have a policy in that bucket.
+        assert [(t["subject_id"], t["bucket"]) for t in agent["teams"]] == [(teams["q-eng"], "agent")]
+        assert (agent["teams_total"], agent["instance"], agent["users"]) == (1, [], [])
+        assert {p["bucket"] for p in everything["instance"] + everything["teams"] + everything["users"]} == {"all"}
+        assert (everything["teams_total"], everything["users_total"]) == (3, 3)
+
+    def test_without_a_bucket_every_bucket_is_listed(self, client, db):
+        """Callers that predate the argument keep getting every row."""
+        _seed_listing(db)
+        QuotaPoliciesRepository(db).upsert(scope="instance", subject_id=None, bucket="direct", token_limit=250)
+        with _admin():
+            body = _body(client.get("/api/admin/quotas"))
+        assert [p["bucket"] for p in body["instance"]] == ["direct"]
+        assert sorted(t["bucket"] for t in body["teams"]) == ["agent", "all", "all", "all"]
+
+    def test_bucket_counts_count_every_layer_regardless_of_filters(self, client, db):
+        _seed_listing(db)
+        repo = QuotaPoliciesRepository(db)
+        repo.upsert(scope="instance", subject_id=None, bucket="direct", token_limit=250)
+        repo.upsert(scope="user", subject_id="bob-sub", bucket="direct", token_limit=5)
+        with _admin():
+            body = _body(client.get("/api/admin/quotas?bucket=agent&users_q=nobody&teams_page=9"))
+        assert body["bucket_counts"] == {"all": 6, "direct": 2, "agent": 1}
+
+    @pytest.mark.parametrize("bucket", ["everything", "", "ALL"])
+    def test_unknown_bucket_is_refused(self, client, db, bucket):
+        with _admin():
+            resp = client.get(f"/api/admin/quotas?bucket={bucket}")
+        assert resp.status_code == 400
+        assert _body(resp) == {"success": False, "message": "bucket must be one of: all, direct, agent"}
+
     @pytest.mark.parametrize(
         "query, expected",
         [
@@ -434,6 +479,18 @@ class TestAdminTeamsSearch:
         assert set(ids) == {bare, agent_only}
         assert not set(ids) & {*teams.values(), disabled}
         assert body["teams"][0]["member_count"] == 0
+
+    def test_without_quota_looks_at_the_bucket_given(self, client, db):
+        teams = _seed_listing(db)
+        with _admin():
+            agent = _body(client.get("/api/admin/teams?without_quota=1&bucket=agent"))
+            direct = _body(client.get("/api/admin/teams?without_quota=1&bucket=direct"))
+            refused = client.get("/api/admin/teams?without_quota=1&bucket=everything")
+        # Engineering has an agent allowance; the others only an ``all`` one.
+        assert {t["id"] for t in agent["teams"]} == {teams["q-ops"], teams["q-sales"]}
+        assert {t["id"] for t in direct["teams"]} == set(teams.values())
+        assert refused.status_code == 400
+        assert _body(refused)["message"] == "bucket must be one of: all, direct, agent"
 
     def test_q_filters_name_or_slug(self, client, db):
         _seed_listing(db)
