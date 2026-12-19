@@ -61,6 +61,7 @@ from docsgpt.guardrails.config import (
     turn_deadline_seconds_of,
 )
 from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import record_each_item as _record_each_item
 from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
@@ -2289,6 +2290,14 @@ class BaseAgent(ABC):
             + self._source_name_items(names)
             + list(fields.values())
         )
+        # Twins (one source, one text) share the first one's verdict; each still gets its own journal rows.
+        _record_each_item(engine, cache, [
+            (key(item), _chunk_ref(item))
+            for doc in docs
+            if isinstance(doc, dict)
+            for item in (doc if not doc.get("withheld") else {}, {**doc, "text": doc.get("matched_text")})
+            if isinstance(item.get("text"), str) and item["text"]
+        ])
         screened = []
         for doc in docs:
             text = doc.get("text") if isinstance(doc, dict) else None
