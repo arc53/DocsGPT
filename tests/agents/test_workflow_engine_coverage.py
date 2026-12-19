@@ -407,11 +407,37 @@ class TestConditionCaseErrors:
         engine.state["x"] = 2
         list(engine._execute_condition_node(node))
         assert engine._condition_result == "a"
-        assert engine.state["node_n1_output"] is None
+        assert "node_n1_output" not in engine.state
+
+    @pytest.mark.unit
+    def test_a_later_step_reads_no_output_after_a_clean_pass(self):
+        """A template's ``default`` applies after a clean revisit, as after a first clean pass."""
+        start = _make_node("s", NodeType.START)
+        cond = self._condition([{"name": "Big", "expression": "x > 1", "source_handle": "a"}])
+        set_x = _make_node(
+            "set", NodeType.STATE, config={"config": {"operations": [{"expression": "2", "target_variable": "x"}]}}
+        )
+        end = _make_node(
+            "e",
+            NodeType.END,
+            config={"config": {"output_template": "[{{ agent.node_n1_output | default('no output') }}]"}},
+        )
+        graph = _make_graph(
+            [start, cond, set_x, end],
+            [
+                _make_edge("e1", "s", "n1"),
+                _make_edge("e2", "n1", "e", source_handle="a"),
+                _make_edge("e3", "n1", "set", source_handle="else"),
+                _make_edge("e4", "set", "n1"),
+            ],
+        )
+        engine = WorkflowEngine(graph, _make_agent())
+        answer = "".join(event.get("answer", "") for event in engine.execute({}, "q"))
+        assert answer == "[no output]"
 
     @pytest.mark.unit
     def test_the_saved_steps_record_the_clear_of_an_earlier_output(self):
-        """Merging the steps' deltas in order gives the state: a later clean pass leaves no failed cases."""
+        """The clean pass's delta records the removed output as None, so merged deltas leave no failed cases."""
         start = _make_node("s", NodeType.START)
         cond = self._condition([{"name": "Big", "expression": "x > 1", "source_handle": "a"}])
         set_x = _make_node(
@@ -432,11 +458,12 @@ class TestConditionCaseErrors:
         condition_steps = [log for log in engine.execution_log if log["node_id"] == "n1"]
         assert len(condition_steps) == 2
         assert condition_steps[0]["state_delta"]["node_n1_output"]["failed_cases"][0]["case"] == "Big"
+        assert condition_steps[1]["state_delta"]["node_n1_output"] is None
         merged = {}
         for log in engine.execution_log:
             merged.update(log["state_delta"])
         assert merged["node_n1_output"] is None
-        assert engine.state["node_n1_output"] is None
+        assert "node_n1_output" not in engine.state
 
     @pytest.mark.unit
     def test_the_step_completes_and_its_event_carries_the_output(self):

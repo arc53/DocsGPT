@@ -872,16 +872,27 @@ class WorkflowEngine:
             ]
 
     def _state_delta(self, previous: Dict[str, Any]) -> Dict[str, Any]:
-        """Keys this node added or changed.
+        """Keys this node added, changed or removed.
 
-        Deleted keys are not tracked, so nothing deletes state: a node that
-        clears a key sets it to None, which the delta records.
+        A removed key is recorded as None, so merging the steps' deltas in
+        order still leaves no value for it; templates then see the key as
+        missing in live state, not as None.
+
+        Args:
+            previous: The state before the node ran.
+
+        Returns:
+            Each added or changed key with its snapshot value, and each removed key with None.
         """
-        return {
+        delta = {
             key: self._snapshot_value(key, value)
             for key, value in self.state.items()
             if key not in previous or previous[key] != value
         }
+        for key in previous:
+            if key not in self.state:
+                delta[key] = None
+        return delta
 
     def snapshot_state(self) -> Dict[str, Any]:
         """The state as the run record keeps it: the documents' text is left out.
@@ -2246,10 +2257,10 @@ class WorkflowEngine:
         output_key = f"node_{node.id}_output"
         if failed_cases:
             self.state[output_key] = {"branch": matched_label, "failed_cases": failed_cases}
-        elif output_key in self.state:
-            # A node visited again (a cycle) must not show an earlier pass's failures. The output is
-            # cleared to None, not removed, so the step's delta records the clear (``_state_delta``).
-            self.state[output_key] = None
+        else:
+            # A node visited again (a cycle) must not show an earlier pass's failures. The step's delta
+            # records the removal as None (``_state_delta``); live state has no output, as on a first clean pass.
+            self.state.pop(output_key, None)
         self._condition_result = matched_handle or "else"
         yield from ()
 
