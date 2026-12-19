@@ -171,6 +171,47 @@ class TestS3StorageSaveFile:
             s3_storage.save_file(file_data, path)
 
 
+class TestS3StorageSaveFileIfAbsent:
+    """A write that must not replace a stored object."""
+
+    @pytest.mark.unit
+    def test_puts_the_object_only_if_none_is_stored(self, s3_storage, mock_boto3_client):
+        file_data = io.BytesIO(b"test content")
+        s3_storage.save_file(file_data, "documents/test.txt", if_absent=True)
+
+        mock_boto3_client.put_object.assert_called_once_with(
+            Bucket="test-bucket",
+            Key="documents/test.txt",
+            Body=file_data,
+            StorageClass="INTELLIGENT_TIERING",
+            IfNoneMatch="*",
+        )
+        mock_boto3_client.upload_fileobj.assert_not_called()
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "code", ["PreconditionFailed", "412", "ConditionalRequestConflict", "409"]
+    )
+    def test_a_stored_object_raises_file_exists(self, s3_storage, mock_boto3_client, code):
+        mock_boto3_client.put_object.side_effect = ClientError(
+            {"Error": {"Code": code, "Message": "At least one of the pre-conditions failed"}},
+            "PutObject",
+        )
+
+        with pytest.raises(FileExistsError):
+            s3_storage.save_file(io.BytesIO(b"x"), "documents/test.txt", if_absent=True)
+
+    @pytest.mark.unit
+    def test_other_errors_propagate(self, s3_storage, mock_boto3_client):
+        mock_boto3_client.put_object.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "Access denied"}},
+            "PutObject",
+        )
+
+        with pytest.raises(ClientError):
+            s3_storage.save_file(io.BytesIO(b"x"), "documents/test.txt", if_absent=True)
+
+
 class TestS3StorageFileExists:
     """Test file existence checking."""
 
