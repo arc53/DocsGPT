@@ -391,7 +391,9 @@ class TestCrossFieldRules:
 
 @pytest.mark.unit
 class TestLinearSyncCaps:
-    def test_linear_sync_caps_keep_their_defaults(self):
+    def test_linear_sync_caps_keep_their_defaults(self, monkeypatch):
+        for name in ("LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"):
+            monkeypatch.delenv(name, raising=False)
         defaults = Settings.model_validate({})
         assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
             500, 100, 100,

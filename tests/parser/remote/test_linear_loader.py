@@ -59,6 +59,14 @@ class FakeLinear:
         return [args for tool, args in self.calls if tool == name]
 
 
+@pytest.fixture(autouse=True)
+def _default_linear_caps(monkeypatch):
+    """Run every test on the default caps, whatever LINEAR_MAX_* the process environment sets."""
+    monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 500)
+    monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 100)
+    monkeypatch.setattr(settings, "LINEAR_MAX_COMMENTS", 100)
+
+
 def _collect(session, **selection):
     selection = linear.normalize_selection({"teams": [], "projects": [], **selection})
     return asyncio.run(LinearLoader().collect(session, selection))
