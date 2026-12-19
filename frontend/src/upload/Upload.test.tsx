@@ -10,17 +10,20 @@ vi.mock('react-i18next', () => ({
         account?: string;
         address?: string;
         size?: number | string;
+        repo?: string;
       },
     ) =>
-      opts?.services
-        ? `${key}(${opts.services})`
-        : opts?.account
-          ? `${key}(${opts.account})`
-          : opts?.address
-            ? `${key}(${opts.address})`
-            : typeof opts?.size === 'number'
-              ? `${key}(${opts.size} MB)`
-              : key,
+      opts?.repo
+        ? `${key}(${opts.repo})`
+        : opts?.services
+          ? `${key}(${opts.services})`
+          : opts?.account
+            ? `${key}(${opts.account})`
+            : opts?.address
+              ? `${key}(${opts.address})`
+              : typeof opts?.size === 'number'
+                ? `${key}(${opts.size} MB)`
+                : key,
     i18n: { language: 'en' },
   }),
 }));
@@ -1276,6 +1279,16 @@ describe('Upload source-type tiles', () => {
         estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
       }),
       'modals.uploadDoc.progress.tooBigEstimated',
+    ],
+    [
+      'its own words for a GitHub address naming a branch or folder',
+      JSON.stringify({
+        success: false,
+        code: 'github_branch_or_folder',
+        repo: 'acme/handbook',
+        error: 'Only a whole repository can be added…',
+      }),
+      'modals.uploadDoc.github.branchOrFolder(acme/handbook)',
     ],
     [
       'a generic line otherwise',

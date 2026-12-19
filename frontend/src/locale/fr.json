@@ -2969,6 +2969,7 @@
       "filesRejected": "Non ajoutés (plus de {{size}} Mo ou type non pris en charge) : {{files}}",
       "fromService": "Depuis un service",
       "github": {
+        "branchOrFolder": "Seul un dépôt entier peut être ajouté, lu sur sa branche par défaut, pas une branche ni un dossier. Collez plutôt https://github.com/{{repo}}.",
         "connect": "Connecter GitHub",
         "privateHint": "Dépôt privé ? Connectez votre compte GitHub pour le synchroniser."
       },

@@ -2828,6 +2828,7 @@
       "filesRejected": "未新增（超過 {{size}} MB 或不支援的類型）：{{files}}",
       "fromService": "來自服務",
       "github": {
+        "branchOrFolder": "只能新增整個儲存庫，並依其預設分支讀取，不能指定分支或資料夾。請改為貼上 https://github.com/{{repo}}。",
         "connect": "連結 GitHub",
         "privateHint": "私人儲存庫？連結你的 GitHub 帳號即可同步。"
       },

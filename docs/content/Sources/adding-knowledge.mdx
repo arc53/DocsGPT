@@ -148,7 +148,7 @@ Sources added with the earlier **Link**, **Crawler** and sitemap options open an
 
 ## Add a GitHub repository
 
-Paste a public repository URL, such as `https://github.com/arc53/DocsGPT`. An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
+Paste a public repository URL, such as `https://github.com/arc53/DocsGPT`. The repository is read whole, at its default branch, so an address that names a branch, a folder or a file (one with `/tree/` or `/blob/` after the repository) is refused, and the error gives the repository's own address to paste instead. An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
 
 For a private repository, use **Connect GitHub** in the form, or **Pick a repository** if you are already connected. These buttons appear when the GitHub connector is set up on the instance. They hand over to the GitHub connection, which lists your account's repositories. See [GitHub](/Sources/Connectors/github).
 

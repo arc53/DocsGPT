@@ -131,10 +131,10 @@ function duplicateSourceIn(responseText: string): DuplicateSource | null {
 }
 
 /**
- * Why the server refused an upload or ingest: a Website, size cap or team
- * connection refusal `code` in the user's language, else its JSON `message` or `error`
- * sentence when it sent one, else a generic line (never the HTTP status
- * text, nor a bare code).
+ * Why the server refused an upload or ingest: a Website, GitHub address,
+ * size cap or team connection refusal `code` in the user's language, else
+ * its JSON `message` or `error` sentence when it sent one, else a generic
+ * line (never the HTTP status text, nor a bare code).
  *
  * @param t The translate function.
  * @param responseText The response body.
@@ -152,9 +152,20 @@ function refusalMessage(
     const data = JSON.parse(responseText) as {
       error?: unknown;
       message?: unknown;
+      code?: unknown;
+      repo?: unknown;
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
+    // A GitHub address naming a branch or folder: the repository to paste.
+    if (
+      data.code === 'github_branch_or_folder' &&
+      typeof data.repo === 'string'
+    )
+      return t('modals.uploadDoc.github.branchOrFolder', {
+        repo: data.repo,
+        interpolation: { escapeValue: false },
+      });
     // A site, repository or folder the workspace already has a source of.
     const copy = duplicateSourceOf(data);
     if (copy)

@@ -2828,6 +2828,7 @@
       "filesRejected": "追加されませんでした（{{size}} MB を超えているか、未対応の形式です）: {{files}}",
       "fromService": "サービスから",
       "github": {
+        "branchOrFolder": "追加できるのはリポジトリ全体のみで、デフォルトブランチの内容を読み込みます。ブランチやフォルダーは指定できません。代わりに https://github.com/{{repo}} を貼り付けてください。",
         "connect": "GitHub を接続",
         "privateHint": "プライベートリポジトリですか？同期するには GitHub アカウントを接続してください。"
       },
