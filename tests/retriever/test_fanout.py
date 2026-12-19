@@ -438,6 +438,63 @@ class TestRetrievalDegraded:
 
         assert seen == []
 
+    def test_on_degraded_fires_when_the_first_store_cannot_be_built(self):
+        import requests
+
+        error = requests.ConnectionError("refused")
+        failing = _failing_store(error)
+        built = []
+
+        def _build(item):
+            built.append(item)
+            if item == "a":
+                raise FileNotFoundError("no index")
+            return failing
+
+        seen = []
+        search = Mock(return_value=["hit"])
+        results = fetch_per_source(["a", "b", "c"], _build, search, lambda item: "q", on_degraded=seen.append)
+
+        assert results == [None, None, None]
+        assert seen == [error]
+        # The next store that builds embeds the query, once, for the rest.
+        assert built == ["a", "b"]
+        assert failing._embedding.embed_query.call_count == 1
+        search.assert_not_called()
+
+    def test_with_on_degraded_a_failed_first_store_hands_the_embed_to_the_next(self):
+        store = _fanout_store(vector=(5.0,))
+
+        def _build(item):
+            if item == "a":
+                raise FileNotFoundError("no index")
+            return store
+
+        seen = []
+        results = fetch_per_source(
+            ["a", "b", "c"],
+            _build,
+            lambda item, docsearch, vector: (item, docsearch, vector),
+            lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert results == [None, ("b", store, [5.0]), ("c", None, [5.0])]
+        assert store._embedding.embed_query.call_count == 1
+        assert seen == []
+
+    def test_with_on_degraded_no_store_that_builds_is_not_degraded(self):
+        build = Mock(side_effect=FileNotFoundError("no index"))
+        search = Mock()
+        seen = []
+
+        results = fetch_per_source(["a", "b"], build, search, lambda item: "q", on_degraded=seen.append)
+
+        assert results == [None, None]
+        assert seen == []
+        assert build.call_count == 2
+        search.assert_not_called()
+
     def test_marks_the_open_retrieval_span(self, monkeypatch):
         from docsgpt import tracing
         from docsgpt.core.settings import settings

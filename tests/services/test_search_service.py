@@ -732,6 +732,51 @@ class TestSearchWhenTheQueryCannotBeEmbedded:
         ):
             assert search("k", "q", 5) == []
 
+    def test_a_first_source_with_no_index_does_not_hide_a_failed_embed(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        indexed = _make_store(embedder, [{"text": "hit", "metadata": {}}])
+
+        def _create(_type, source_id, _key):
+            if source_id == "no-index":
+                raise FileNotFoundError("Index files not found in storage at indexes/no-index")
+            return indexed
+
+        from docsgpt.services import search_service
+
+        with patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore", side_effect=_create
+        ), pytest.raises(SearchFailed):
+            search_service._search_sources("q", ["no-index", "indexed"], 6)
+        indexed.search.assert_not_called()
+        assert embedder.embed_query.call_count == 1
+
+    def test_a_first_source_with_no_index_still_searches_the_next_with_one_embed(self):
+        embedder = _make_embedder()
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("b", "c")}
+
+        def _create(_type, source_id, _key):
+            if source_id == "no-index":
+                raise FileNotFoundError("Index files not found in storage at indexes/no-index")
+            return stores[source_id]
+
+        from docsgpt.services import search_service
+
+        with patch("docsgpt.services.search_service.VectorCreator.create_vectorstore", side_effect=_create):
+            results = search_service._search_sources("q", ["no-index", "b", "c"], 6)
+
+        assert sorted(r["text"] for r in results) == ["hit b", "hit c"]
+        assert embedder.embed_query.call_count == 1
+
+    def test_only_sources_with_no_index_still_return_an_empty_list(self):
+        from docsgpt.services import search_service
+
+        with patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=FileNotFoundError("Index files not found"),
+        ):
+            assert search_service._search_sources("q", ["a", "b"], 6) == []
+
     def test_search_raises_search_failed_when_no_worker_embeds_the_query(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
         embedder = MagicMock()
