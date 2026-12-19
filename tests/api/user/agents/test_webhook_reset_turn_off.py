@@ -298,6 +298,70 @@ class TestNothingWritten:
         assert _row(pg_conn, agent_id)["incoming_webhook_token"] == old
 
 
+def _call_raw(app, conn, method, path, *, token, query):
+    """Call a webhook route with any decoded token and query string, for the refusals before the access check."""
+    from docsgpt.api.user.agents.webhooks import AgentWebhook, RegenerateAgentWebhook
+
+    resource = RegenerateAgentWebhook if path.endswith("/regenerate") else AgentWebhook
+    with _patch_db(conn), app.test_request_context(path, method=method.upper(), query_string=query):
+        from flask import request
+
+        request.decoded_token = token
+        resp = getattr(resource(), method.lower())()
+    return resp.status_code, resp.get_json()
+
+
+_ROUTES = [
+    pytest.param("post", "/api/agent_webhook/regenerate", "agent.webhook_regenerated", id="reset"),
+    pytest.param("delete", "/api/agent_webhook", "agent.webhook_turned_off", id="turn_off"),
+]
+
+
+class TestRefusals:
+    """The answers before and around the write: no caller, no id, the agent gone, the database failing."""
+
+    @pytest.mark.parametrize("method,path,_event", _ROUTES)
+    def test_a_request_with_no_caller_is_refused(self, app, pg_conn, method, path, _event):
+        agent_id, old = _agent(pg_conn, OWNER)
+        status, body = _call_raw(app, pg_conn, method, path, token=None, query={"id": agent_id})
+        assert status == 401
+        assert body["success"] is False
+        assert _row(pg_conn, agent_id)["incoming_webhook_token"] == old
+
+    @pytest.mark.parametrize("method,path,_event", _ROUTES)
+    def test_a_request_without_an_id_is_refused(self, app, pg_conn, method, path, _event):
+        status, body = _call_raw(app, pg_conn, method, path, token={"sub": OWNER}, query={})
+        assert status == 400
+        assert body == {"success": False, "message": "ID is required"}
+
+    @pytest.mark.parametrize("method,path,event", _ROUTES)
+    def test_an_agent_deleted_after_the_access_check_is_not_found_and_not_audited(
+        self, app, pg_conn, method, path, event
+    ):
+        """The row lock finds no row when a delete commits between the access check and the lock."""
+        agent_id, _old = _agent(pg_conn, OWNER)
+        with patch.object(AgentsRepository, "get_for_update", return_value=None), \
+                patch.object(AgentsRepository, "update") as update:
+            status, body = _call(app, pg_conn, method, path, OWNER, agent_id)
+        assert status == 404
+        assert body == {"success": False, "message": "Agent not found"}
+        update.assert_not_called()
+        assert not _events(pg_conn, event)
+
+    @pytest.mark.parametrize("method,path,event", _ROUTES)
+    def test_a_database_error_is_a_500_that_names_nothing_internal(self, app, pg_conn, method, path, event):
+        agent_id, old = _agent(pg_conn, OWNER)
+        boom = RuntimeError("lock timeout on relation agents")
+        with patch.object(AgentsRepository, "get_for_update", side_effect=boom):
+            status, body = _call(app, pg_conn, method, path, OWNER, agent_id)
+        assert status == 500
+        assert body["success"] is False
+        assert "webhook_url" not in body
+        assert "lock timeout" not in body["message"]
+        assert not _events(pg_conn, event)
+        assert _row(pg_conn, agent_id)["incoming_webhook_token"] == old
+
+
 def _waiting_on_a_row_lock(engine) -> bool:
     with engine.connect() as conn:
         return bool(conn.execute(text(
