@@ -11,11 +11,13 @@ from docsgpt.agents.tools.api_body_serializer import (
     RequestBodySerializer,
 )
 from docsgpt.agents.tools.base import Tool
-from docsgpt.security.safe_url import UnsafeUserUrlError, pinned_request
+from docsgpt.security.safe_url import ResponseTooLargeError, UnsafeUserUrlError, pinned_request
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT = 90  # seconds
+DEFAULT_TIMEOUT = 90  # seconds, for the connect, each read, and the request as a whole
+# The most response body read, after Content-Encoding is undone: what a stored tool result can hold.
+MAX_RESPONSE_BYTES = 8_000_000
 
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
@@ -178,6 +180,8 @@ class APITool(Tool):
                 data=serialized_body,
                 headers=request_headers,
                 timeout=DEFAULT_TIMEOUT,
+                max_bytes=MAX_RESPONSE_BYTES,
+                total_timeout=DEFAULT_TIMEOUT,
             )
 
             if response.status_code in _REDIRECT_STATUS_CODES:
@@ -219,6 +223,14 @@ class APITool(Tool):
                 "status": "error",
                 "status_code": None,
                 "message": f"URL validation error: {e}",
+                "data": None,
+            }
+        except ResponseTooLargeError as e:
+            logger.warning(f"API response too large: {e}")
+            return {
+                "status": "error",
+                "status_code": None,
+                "message": f"Response too large: the API's response is over the {MAX_RESPONSE_BYTES}-byte limit.",
                 "data": None,
             }
         except requests.exceptions.Timeout:

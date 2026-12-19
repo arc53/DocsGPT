@@ -11,6 +11,7 @@ import pytest
 import requests
 
 from docsgpt.agents.tools.api_tool import APITool, DEFAULT_TIMEOUT
+from docsgpt.security.safe_url import ResponseTooLargeError
 
 
 @pytest.fixture
@@ -270,6 +271,32 @@ class TestErrorHandling:
         result = get_tool.execute_action("any")
         assert result["status_code"] == 404
         assert result["data"] == "Not Found"
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_request_is_capped_in_size_and_time(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "application/json"}
+        mock_resp.json.return_value = {}
+        mock_resp.content = b"{}"
+        mock_pinned.return_value = mock_resp
+
+        get_tool.execute_action("any")
+
+        kwargs = mock_pinned.call_args.kwargs
+        assert kwargs["max_bytes"] == 8_000_000
+        assert kwargs["timeout"] == DEFAULT_TIMEOUT
+        assert kwargs["total_timeout"] == DEFAULT_TIMEOUT
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_response_over_the_cap_is_an_error_naming_it(self, mock_pinned, get_tool):
+        mock_pinned.side_effect = ResponseTooLargeError("response body exceeds the 8000000-byte limit")
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] is None
+        assert result["data"] is None
+        assert "8000000-byte limit" in result["message"]
+        assert "Unexpected error" not in result["message"]
 
     @patch("docsgpt.agents.tools.api_tool.pinned_request")
     def test_request_exception(self, mock_pinned, get_tool):
