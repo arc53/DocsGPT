@@ -198,6 +198,9 @@ def context_data(req: DraftRequest, ws: Workspace) -> dict:
 
 VARIABLES = """\
   - {{ system.date }}, {{ system.time }}, {{ system.timestamp }}, {{ system.request_id }}, {{ system.user_id }}
+  - {{ system.local_date }}, {{ system.local_time }}, {{ system.timezone }}: the date and time in the run's time \
+zone (a schedule's, or the browser's in a web-app chat; UTC otherwise) and its name. \
+{{ system.date }} and {{ system.time }} are UTC
   - {{ source.content }} (the retrieved documents as text; {{ source.summaries }} and {{ source.docs_together }} \
 are the same), {{ source.documents }} (a list to loop over), {{ source.count }}, {{ source.attached }}
   - {{ source.citation_rules }}: the [n] citation rules, empty when no knowledge is attached

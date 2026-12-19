@@ -1,6 +1,24 @@
 import apiClient from '../client';
 import endpoints from '../endpoints';
 
+/** The browser's IANA time zone, or undefined when it names none. */
+const browserTimeZone = (): string | undefined => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * An answer request with the browser's time zone: the prompt's
+ * `{{ system.local_date }}` and `{{ system.local_time }}` read it.
+ */
+const withTimeZone = <T extends object>(data: T): T & { timezone?: string } => {
+  const timezone = browserTimeZone();
+  return timezone ? { ...data, timezone } : data;
+};
+
 const conversationService = {
   answer: (
     data: any,
@@ -8,7 +26,13 @@ const conversationService = {
     signal: AbortSignal,
     headers: Record<string, string> = {},
   ): Promise<any> =>
-    apiClient.post(endpoints.CONVERSATION.ANSWER, data, token, headers, signal),
+    apiClient.post(
+      endpoints.CONVERSATION.ANSWER,
+      withTimeZone(data),
+      token,
+      headers,
+      signal,
+    ),
   answerStream: (
     data: any,
     token: string | null,
@@ -17,7 +41,7 @@ const conversationService = {
   ): Promise<any> =>
     apiClient.post(
       endpoints.CONVERSATION.ANSWER_STREAMING,
-      data,
+      withTimeZone(data),
       token,
       headers,
       signal,

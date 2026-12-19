@@ -235,6 +235,30 @@ def redact_labels(
     return masked
 
 
+def record_each_item(engine: Any, cache: MutableMapping, items: List[Tuple[tuple, str]]) -> None:
+    """Give each item its own journal rows when its verdict was scored for another item with the same text.
+
+    Item verdicts are cached by source and text, so two documents of a
+    source with one text are scored once, under the first one's ref. Each
+    other ref gets the decision recorded again under its own (once per run:
+    a marker in ``cache`` remembers it), so the journal names every document
+    the verdict withheld or flagged.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run.
+        items: ``(cache key, ref)`` per item, the key as ``BaseAgent._screen_docs`` builds it.
+    """
+    for key, ref in items:
+        decision = cache.get(key)
+        marker = (Stage.RETRIEVAL, "item-ref", key, ref)
+        if decision is None or marker in cache:
+            continue
+        cache[marker] = True
+        if any(verdict.item_ref != ref for verdict in decision.verdicts):
+            engine.record_as(decision, ref)
+
+
 def screen_hits_items(
     engine: Any, cache: MutableMapping, hits: List[Any], *, whole_labels: bool = False
 ) -> List[Any]:

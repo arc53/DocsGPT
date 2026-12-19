@@ -442,6 +442,8 @@ class WorkflowAgent(BaseAgent):
             "query": engine.state.get("query"),
             "passthrough": self.passthrough,
             "model_id": getattr(self, "model_id", None),
+            # The zone the run's steps read ``system.local_*`` in, so the rest reads the same one.
+            "timezone": self.local_timezone,
             "caller": {
                 "external_caller": getattr(executor, "external_caller", False) is True,
                 "public_link_caller": getattr(executor, "public_link_caller", False) is True,

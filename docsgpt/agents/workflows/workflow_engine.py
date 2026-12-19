@@ -176,6 +176,10 @@ class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
 
 
+class WorkflowPromptError(ValueError):
+    """A step's system prompt failed to render; the message is safe to show."""
+
+
 
 def tool_pause_message(pending_calls: Any) -> str:
     """What to tell the person when a step's tool call waits for someone.
@@ -659,6 +663,7 @@ class WorkflowEngine:
                         DecisionUnavailableError,
                         WorkflowToolPauseError,
                         WorkflowAskPersonError,
+                        WorkflowPromptError,
                     ),
                 )
                 user_friendly_error = (
@@ -1295,13 +1300,8 @@ class WorkflowEngine:
                 self._node_enabled_tool_names(node_agent),
                 node_attachments,
             )
-            if rendered is not None:
-                node_prompt = _with_notes(rendered)
-                node_agent.prompt = node_prompt
-            else:
-                # Sent raw: it no longer carries the documents or the citation rule.
-                node_agent.prompt_embeds_documents = template_embeds_documents
-                node_agent.prompt_cites_sources = False
+            node_prompt = _with_notes(rendered)
+            node_agent.prompt = node_prompt
         if node_attachments:
             if node_config.file_passing == "lines":
                 self._check_documents_fit(
@@ -2175,17 +2175,29 @@ class WorkflowEngine:
         return None
 
     def _resolve_code_timeout(self, requested: Optional[int]) -> float:
-        """Return the stricter of the node's requested timeout and the sandbox cap."""
+        """Return the wall-clock cap a Code node's run gets.
+
+        The node takes the same bounds as the Code Executor tool: no timeout, or one that is not a positive
+        whole number, gets ``SANDBOX_EXEC_TIMEOUT``; an explicit one is honoured up to
+        ``SANDBOX_EXEC_MAX_TIMEOUT`` (never below the default).
+
+        Args:
+            requested: The node's ``timeout`` setting, or None.
+
+        Returns:
+            The cap in seconds.
+        """
         from docsgpt.core.settings import settings
 
-        cap = float(settings.SANDBOX_EXEC_TIMEOUT)
+        default = float(settings.SANDBOX_EXEC_TIMEOUT)
+        most = max(float(settings.SANDBOX_EXEC_MAX_TIMEOUT), default)
         if requested is None:
-            return cap
+            return default
         try:
             parsed = int(requested)
         except (TypeError, ValueError):
-            return cap
-        return float(min(parsed, cap)) if parsed > 0 else cap
+            return default
+        return float(min(parsed, most)) if parsed > 0 else default
 
     def _execute_state_node(
         self, node: WorkflowNode
@@ -2206,17 +2218,33 @@ class WorkflowEngine:
             self._condition_result = self._decide_branch(node, config)
             return
         matched_handle = None
+        matched_label = "else"
+        failed_cases: List[Dict[str, str]] = []
 
-        for case in config.cases:
+        for index, case in enumerate(config.cases):
             if not case.expression.strip():
                 continue
+            # The builder labels an unnamed case by its row: "Condition 2".
+            label = (case.name or "").strip() or f"Condition {index + 1}"
             try:
                 if evaluate_cel(case.expression, self.state):
                     matched_handle = case.source_handle
+                    matched_label = label
                     break
-            except CelEvaluationError:
-                continue
+            except CelEvaluationError as exc:
+                # Still treated as not matching ("missing variable means else"), but no longer silently.
+                logger.warning(
+                    'Workflow condition "%s" (%s): case "%s" failed and was skipped: %s',
+                    node.title, node.id, label, exc,
+                )
+                failed_cases.append({"case": label, "error": str(exc)})
 
+        output_key = f"node_{node.id}_output"
+        if failed_cases:
+            self.state[output_key] = {"branch": matched_label, "failed_cases": failed_cases}
+        else:
+            # A node visited again (a cycle) must not show an earlier pass's failures.
+            self.state.pop(output_key, None)
         self._condition_result = matched_handle or "else"
         yield from ()
 
@@ -2635,14 +2663,27 @@ class WorkflowEngine:
         return child
 
     def _loop_item_result(self, result_variable: Optional[str]) -> Any:
-        """An item's result: ``result_variable`` if set, else the last body node's output."""
+        """An item's result: ``result_variable`` if set, else the last body node's output.
+
+        A rule-based If / Else step's output only reports cases that failed, so it is never the result.
+        """
         if result_variable:
             return self.state.get(result_variable)
         for log in reversed(self.execution_log):
+            if log.get("node_type") == NodeType.CONDITION.value and not self._is_ai_condition(log["node_id"]):
+                continue
             key = f"node_{log['node_id']}_output"
             if key in self.state:
                 return self.state[key]
         return None
+
+    def _is_ai_condition(self, node_id: str) -> bool:
+        """Whether the If / Else step ``node_id`` runs in AI mode, where its output is the decision."""
+        node = self.graph.get_node_by_id(node_id)
+        if node is None:
+            return False
+        config = node.config.get("config", node.config)
+        return isinstance(config, dict) and config.get("mode") == "ai"
 
     def _loop_items(self, path: str, title: str) -> List[Any]:
         """Resolve a loop's ``items`` state path to its list.
@@ -2828,7 +2869,7 @@ class WorkflowEngine:
         node_docs: list,
         enabled_tools: Optional[set],
         attachments: Optional[list],
-    ) -> Optional[str]:
+    ) -> str:
         """Render a step's system prompt through the chat prompt namespaces.
 
         The context is a chat prompt's (``source.*`` from the step's own
@@ -2843,8 +2884,11 @@ class WorkflowEngine:
             attachments: The step's documents, as passed to its model.
 
         Returns:
-            The rendered prompt, or None when it fails to render (the caller
-            then sends the raw text, as :meth:`_format_template` does).
+            The rendered prompt.
+
+        Raises:
+            WorkflowPromptError: If it fails to render. The step fails, as a chat
+                turn does, rather than sending the author's template source.
         """
         from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
 
@@ -2860,8 +2904,7 @@ class WorkflowEngine:
         try:
             return self._template_engine.render(prompt, context)
         except TemplateRenderError as e:
-            logger.warning("Workflow step prompt rendering failed, using the raw prompt: %s", str(e))
-            return None
+            raise WorkflowPromptError(f"The system prompt could not be rendered: {e}") from e
 
     def _build_template_context(
         self,
@@ -2910,6 +2953,7 @@ class WorkflowEngine:
             enabled_tools=enabled_tools,
             sources_attached=sources_attached,
             attachments=attachments,
+            local_timezone=getattr(self.agent, "local_timezone", None),
         )
 
         agent_context: Dict[str, Any] = {}
