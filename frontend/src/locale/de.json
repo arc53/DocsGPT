@@ -6103,6 +6103,8 @@
       "loadError": "Deine Werkzeuge konnten nicht geladen werden.",
       "manageInConnectors": "In Konnektoren verwalten",
       "manageTools": "Zu den Werkzeugen",
+      "maxResultTokens": "Maximale Ergebnistokens",
+      "maxResultTokensDefault": "Globalen Grenzwert verwenden",
       "mcp": {
         "aTeammate": "einem Teammitglied",
         "addServer": "MCP-Server hinzufügen",

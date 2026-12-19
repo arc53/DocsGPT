@@ -1073,6 +1073,18 @@ def _stored_api_tool_config():
     }
 
 
+def test_api_tool_action_budget_travels_in_the_export():
+    """A per-action result budget is non-secret shape, so an exported tool keeps it."""
+    from docsgpt.api.user.agents.portability import _export_api_tool_actions
+
+    config = _stored_api_tool_config()
+    config["actions"]["get_pet"]["max_result_tokens"] = 500
+
+    exported = _export_api_tool_actions(config)
+
+    assert exported["get_pet"]["max_result_tokens"] == 500
+
+
 @pytest.mark.parametrize("sealed", [False, True])
 def test_api_tool_actions_round_trip_redacted(
     pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, sealed: bool

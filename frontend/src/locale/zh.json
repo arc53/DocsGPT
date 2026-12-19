@@ -6052,6 +6052,8 @@
       "loadError": "无法加载你的工具。",
       "manageInConnectors": "在连接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大结果令牌数",
+      "maxResultTokensDefault": "使用全局限制",
       "mcp": {
         "aTeammate": "一位队友",
         "addServer": "添加 MCP 服务器",

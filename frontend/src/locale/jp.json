@@ -6056,6 +6056,8 @@
       "loadError": "ツールを読み込めませんでした。",
       "manageInConnectors": "コネクタで管理",
       "manageTools": "ツールへ移動",
+      "maxResultTokens": "結果の最大トークン数",
+      "maxResultTokensDefault": "共通の上限を使用",
       "mcp": {
         "aTeammate": "チームメンバー",
         "addServer": "MCP サーバーを追加",

@@ -6349,6 +6349,8 @@
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
+      "maxResultTokens": "Nombre maximal de jetons du résultat",
+      "maxResultTokensDefault": "Utiliser la limite globale",
       "mcp": {
         "aTeammate": "un coéquipier",
         "addServer": "Ajouter un serveur MCP",
