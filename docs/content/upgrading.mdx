@@ -183,6 +183,14 @@ fails the same way, and the run ends there; before, it sent the step's prompt un
 `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them in a row; a webhook run ends `FAILURE`. Fix the prompt:
 the prompt page shows the syntax faults it can find.
 
+#### A webhook run that failed inside the agent reports `failed`
+
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
+needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
+result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
+`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
+one that read only `result.result.answer` gets the same answer as before.
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

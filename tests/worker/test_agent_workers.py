@@ -177,6 +177,46 @@ class TestAgentWebhookWorker:
         with pytest.raises(RuntimeError, match="LLM exploded"):
             worker.agent_webhook_worker(task_self, agent_id, {"event": "ping"})
 
+    @pytest.mark.parametrize(
+        "error_type,error,answer",
+        [
+            ("stream_error", "Fallback LLM also failed mid-stream", "half an ans"),
+            ("tool_not_allowed", "headless allowlist blocked required tool: send_message", ""),
+        ],
+    )
+    def test_a_run_that_returned_an_error_is_reported_failed(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, error_type, error, answer
+    ):
+        """The caller polls ``/api/task_status``: the task ends ``SUCCESS`` with this dict as its ``result``."""
+        import json
+
+        from docsgpt import worker
+        from docsgpt.agents import headless_runner
+
+        agent = AgentsRepository(pg_conn).create(
+            user_id="alice", name="hook-agent", status="active",
+            agent_type="classic", retriever="classic", chunks=2, key="sk-test-f",
+        )
+        monkeypatch.setattr(
+            headless_runner,
+            "run_agent_headless",
+            lambda *a, **k: {
+                "answer": answer, "sources": [], "tool_calls": [{"tool_name": "t"}], "thought": "",
+                "prompt_tokens": 9, "generated_tokens": 2, "error_type": error_type, "error": error,
+            },
+        )
+
+        result = worker.agent_webhook_worker(task_self, str(agent["id"]), {"event": "ping"})
+
+        # Round-tripped as the result backend stores it.
+        assert json.loads(json.dumps(result)) == result
+        assert result["status"] == "failed"
+        assert result["error_type"] == error_type
+        assert result["error"] == error
+        # What the run produced is kept.
+        assert result["result"]["answer"] == answer
+        assert result["result"]["tool_calls"] == [{"tool_name": "t"}]
+
     def test_quota_refusal_is_returned_not_retried(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
