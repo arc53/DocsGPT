@@ -205,6 +205,7 @@ def _clamp_chunks(value: int, *, cap: int = 500) -> int:
     Raises:
         ValueError: ``value`` is not a number.
         TypeError: ``value`` is of a type ``int()`` refuses.
+        OverflowError: ``value`` is an infinite float.
     """
     return max(0, min(int(value), cap))
 

@@ -144,6 +144,11 @@ class TestSearchChunksBound:
     def test_a_chunks_that_is_no_number_falls_back_to_the_default(self, value):
         assert self._asked(value) == 5
 
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+    def test_an_infinite_chunks_falls_back_to_the_default(self, value):
+        # JSON ``1e309`` reads as inf, which ``int()`` refuses with OverflowError.
+        assert self._asked(value) == 5
+
     def test_the_chat_path_keeps_its_own_cap(self):
         from docsgpt.api.answer.services.stream_processor import _clamp_chunks
 

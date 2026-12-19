@@ -479,7 +479,7 @@ def search(
             ``agents.key`` in Postgres).
         query: Free-text search query.
         chunks: Max number of hits to return, clamped to ``SEARCH_MAX_CHUNKS``;
-            one that is no number reads as ``SEARCH_DEFAULT_CHUNKS``.
+            one that is no finite number reads as ``SEARCH_DEFAULT_CHUNKS``.
         source: Trace source name: ``search`` for ``/api/search``, ``mcp``
             for the MCP ``search_docs`` tool.
 
@@ -498,7 +498,7 @@ def search(
 
     try:
         chunks = _clamp_chunks(chunks, cap=SEARCH_MAX_CHUNKS)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         logger.warning("Invalid search chunks value %r, using %d", chunks, SEARCH_DEFAULT_CHUNKS)
         chunks = SEARCH_DEFAULT_CHUNKS
     if chunks <= 0:
