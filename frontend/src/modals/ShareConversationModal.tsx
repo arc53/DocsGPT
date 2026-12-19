@@ -34,6 +34,14 @@ type StatusType = 'loading' | 'idle' | 'fetched' | 'failed';
 const DEFAULT_SHARE_CHUNKS = 6;
 const MAX_SHARE_CHUNKS = 500;
 
+// The count typed text stands for, held to 1 to 500; null while the text is
+// no number yet (an emptied field, a lone minus sign).
+const parseShareChunks = (text: string): number | null => {
+  const n = Number(text);
+  if (text.trim() === '' || !Number.isFinite(n)) return null;
+  return Math.min(MAX_SHARE_CHUNKS, Math.max(1, Math.trunc(n)));
+};
+
 export const ShareConversationModal = ({
   close,
   conversationId,
@@ -51,7 +59,13 @@ export const ShareConversationModal = ({
   // The server's reason for a refused link (someone else's source, say).
   const [error, setError] = useState<string | null>(null);
   const [allowPrompt, setAllowPrompt] = useState<boolean>(false);
+  // The count a link is made with, and the field's text: the text may be
+  // empty or out of range while typing, and is put right when the field is
+  // left or the link is made.
   const [chunks, setChunks] = useState<number>(DEFAULT_SHARE_CHUNKS);
+  const [chunksText, setChunksText] = useState<string>(
+    String(DEFAULT_SHARE_CHUNKS),
+  );
   const promptSwitchId = useId();
 
   const sourceDocs = useSelector(selectSourceDocs);
@@ -89,6 +103,7 @@ export const ShareConversationModal = ({
   ) => {
     setStatus('loading');
     setError(null);
+    setChunksText(String(chunks));
     const payload: {
       conversation_id: string;
       prompt_id?: string;
@@ -211,16 +226,16 @@ export const ShareConversationModal = ({
               min={1}
               max={MAX_SHARE_CHUNKS}
               className="w-24 text-right"
-              value={String(chunks)}
+              value={chunksText}
               onChange={(e) => {
-                setChunks(
-                  Math.min(
-                    MAX_SHARE_CHUNKS,
-                    Math.max(1, Number(e.target.value) || 1),
-                  ),
-                );
+                setChunksText(e.target.value);
+                const next = parseShareChunks(e.target.value);
+                // Only a new count drops the link made for the old one.
+                if (next === null || next === chunks) return;
+                setChunks(next);
                 resetLink();
               }}
+              onBlur={() => setChunksText(String(chunks))}
             />
           </SettingRow>
         )}

@@ -178,13 +178,60 @@ describe('ShareConversationModal', () => {
     expect(sent()).toMatchObject({ chunks: 12 });
   });
 
-  it('holds the chunk count to 1 to 500', async () => {
+  const blurChunks = async () => {
+    const input = chunksInput()!;
+    await act(async () => {
+      input.focus();
+      input.blur();
+    });
+  };
+
+  it('holds the chunk count to 1 to 500 once the field is left', async () => {
     await render();
     await allowPrompting();
     await typeChunks('9000');
+    expect(chunksInput()!.value).toBe('9000');
+    await blurChunks();
     expect(chunksInput()!.value).toBe('500');
     await typeChunks('0');
+    await blurChunks();
     expect(chunksInput()!.value).toBe('1');
+  });
+
+  it('sends a held count even when the field is not left first', async () => {
+    mocks.shareConversation.mockReturnValue(
+      respond({ success: true, identifier: 'share-1' }),
+    );
+    await render();
+    await allowPrompting();
+    await typeChunks('9000');
+    await act(async () => buttonByText('modals.shareConv.create').click());
+    expect(sent()).toMatchObject({ chunks: 500 });
+    expect(chunksInput()!.value).toBe('500');
+  });
+
+  it('lets the field be cleared and retyped', async () => {
+    mocks.shareConversation.mockReturnValue(
+      respond({ success: true, identifier: 'share-1' }),
+    );
+    await render();
+    await allowPrompting();
+    await typeChunks('');
+    expect(chunksInput()!.value).toBe('');
+    await typeChunks('2');
+    expect(chunksInput()!.value).toBe('2');
+    await typeChunks('20');
+    expect(chunksInput()!.value).toBe('20');
+    await act(async () => buttonByText('modals.shareConv.create').click());
+    expect(sent()).toMatchObject({ chunks: 20 });
+  });
+
+  it('puts back the last count when the field is left empty', async () => {
+    await render();
+    await allowPrompting();
+    await typeChunks('');
+    await blurChunks();
+    expect(chunksInput()!.value).toBe('6');
   });
 
   it('sends no chunk count for a read-only link', async () => {
@@ -223,6 +270,10 @@ describe('ShareConversationModal', () => {
     );
     await act(async () => buttonByText('modals.shareConv.create').click());
     expect(sent()).toMatchObject({ source: 'src-2' });
+    expect(document.body.textContent).toContain('/share/share-2');
+    // Clearing the field and typing the same count back keeps the link.
+    await typeChunks('');
+    await typeChunks('6');
     expect(document.body.textContent).toContain('/share/share-2');
     await typeChunks('8');
     expect(document.body.textContent).not.toContain('/share/share-2');
