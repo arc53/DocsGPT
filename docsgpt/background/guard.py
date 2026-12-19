@@ -18,9 +18,9 @@ the foreground, a control that raises during the scan lets the text through
 and logs. With ``GUARDRAILS_ENABLED`` off no row is read and nothing is
 scanned. The agent row is read again after a short pause when the read
 fails, so a database hiccup does not cost a job its result; an engine that
-still cannot be built for a job's texts withholds them (each becomes the
-"withheld" note) and logs: a failed build cannot tell whether the agent has
-controls at all, and a foreground turn fails there.
+still cannot be built for a job's texts or a wake's data withholds them (each
+becomes the "withheld" note) and logs: a failed build cannot tell whether the
+agent has controls at all, and a foreground turn fails there.
 
 A judge check calls a model. It bills the payer of the run the data belongs
 to: the run in progress when it set one, else the person the data belongs to,
@@ -363,7 +363,10 @@ def guard_payload(
     The payload is scanned once, as the JSON the model is shown. A redaction
     keeps the payload's shape when the scrubbed JSON still parses, else the
     payload becomes ``{"data": <scrubbed text>}``; a block replaces it with
-    ``{"withheld": <note>}``.
+    ``{"withheld": <note>}``. So does a scan that cannot be prepared (the
+    conversation's agent can't be read, or its engine can't be built), as a
+    job's texts are withheld then: a failed build cannot tell whether the agent
+    has controls at all.
 
     Args:
         user_id: The conversation's owner.
@@ -378,10 +381,11 @@ def guard_payload(
         return payload
     try:
         rendered = json.dumps(payload, ensure_ascii=False, default=str)
-        engine = engine_for(user_id=user_id, agent_id=conversation_agent(conversation_id))
+        agent_id = read_retried(lambda: conversation_agent(conversation_id), "the conversation's agent")
+        engine = engine_for(user_id=user_id, agent_id=agent_id)
     except Exception:
         logger.exception("wake: preparing the guardrail scan failed (%s)", conversation_id)
-        return payload
+        return {"withheld": TOOL_RESULT_BLOCKED_NOTE}
     if engine is None:
         return payload
     guarded = scan(engine, rendered, tool_name="background_event", action_name=source)

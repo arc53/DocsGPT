@@ -447,12 +447,41 @@ class TestGuardHelpers:
         out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": "b"})
         assert out == {"data": "[1]"}
 
-    def test_a_failing_lookup_lets_the_payload_through(self, monkeypatch):
+    def test_a_failing_lookup_withholds_the_payload(self, monkeypatch, caplog):
+        # A failed lookup cannot tell whether the agent has controls at all, so the data is not queued raw.
         def broken(cid):
             raise RuntimeError("db down")
 
         monkeypatch.setattr(guard, "conversation_agent", broken)
-        assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1}) == {"a": 1}
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"withheld": TOOL_RESULT_BLOCKED_NOTE}
+        assert "preparing the guardrail scan failed" in caplog.text
+
+    def test_a_failing_engine_build_withholds_the_payload(self, monkeypatch):
+        def broken(**kw):
+            raise RuntimeError("no config")
+
+        monkeypatch.setattr(guard, "conversation_agent", lambda cid: "a1")
+        monkeypatch.setattr(guard, "engine_for", broken)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"withheld": TOOL_RESULT_BLOCKED_NOTE}
+
+    def test_a_conversation_lookup_hiccup_is_read_again(self, monkeypatch):
+        reads = []
+
+        def flaky(cid):
+            reads.append(cid)
+            if len(reads) == 1:
+                raise RuntimeError("db hiccup")
+            return None
+
+        monkeypatch.setattr(guard, "conversation_agent", flaky)
+        monkeypatch.setattr(guard, "engine_for", lambda **kw: None)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"a": 1}
+        assert reads == ["c", "c"]
 
     def test_an_empty_payload_is_not_scanned(self):
         assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload=None) is None
