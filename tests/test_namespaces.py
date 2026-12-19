@@ -60,7 +60,7 @@ class TestSystemNamespace:
         fixed = datetime(2026, 1, 15, 10, 30, 45, tzinfo=timezone.utc)
         with patch("docsgpt.templates.namespaces.datetime") as mock_dt:
             mock_dt.now.return_value = fixed
-            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.side_effect = datetime
             result = ns.build()
         assert result["date"] == "2026-01-15"
         assert result["time"] == "10:30:45"
@@ -74,7 +74,7 @@ class TestSystemNamespace:
     def _build_at(fixed: datetime, **kwargs):
         with patch("docsgpt.templates.namespaces.datetime") as mock_dt:
             mock_dt.now.return_value = fixed
-            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.side_effect = datetime
             return SystemNamespace().build(**kwargs)
 
     def test_local_date_and_time_read_the_given_zone(self):
