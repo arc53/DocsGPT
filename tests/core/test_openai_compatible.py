@@ -194,6 +194,42 @@ class TestYAMLCompatibleProvider:
             with pytest.raises(ValueError, match="must set 'base_url'"):
                 ModelRegistry()
 
+    def test_blank_base_url_raises_like_a_missing_one(self, tmp_path):
+        # Keyless, so no missing key skips it first: a blank endpoint would
+        # publish a model OpenAILLM sends to the default endpoint instead.
+        (tmp_path / "blank.yaml").write_text(dedent("""
+            provider: openai_compatible
+            base_url: "   "
+            models:
+              - id: x
+                display_name: X
+        """))
+
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        with patch("docsgpt.core.settings.settings", s):
+            with pytest.raises(ValueError, match="must set 'base_url'"):
+                ModelRegistry()
+
+    def test_blank_model_base_url_keeps_the_catalog_endpoint(self, tmp_path):
+        (tmp_path / "ollama.yaml").write_text(dedent("""
+            provider: openai_compatible
+            base_url: http://localhost:11434/v1
+            models:
+              - id: llama3.2
+                display_name: Llama 3.2
+                base_url: "  "
+              - id: qwen3
+                display_name: Qwen 3
+                base_url: http://gpu-box:8000/v1
+        """))
+
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        with patch("docsgpt.core.settings.settings", s):
+            reg = ModelRegistry()
+
+        assert reg.get_model("llama3.2").base_url == "http://localhost:11434/v1"
+        assert reg.get_model("qwen3").base_url == "http://gpu-box:8000/v1"
+
     def test_omitted_api_key_env_means_keyless(self, tmp_path):
         # Was test_missing_api_key_env_raises: omitting api_key_env used to
         # fail boot; now it describes a server that takes no key.

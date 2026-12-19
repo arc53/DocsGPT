@@ -83,9 +83,9 @@ class OpenAICompatibleProvider(Provider):
             The catalog's models, each carrying its endpoint and key.
 
         Raises:
-            ValueError: The YAML has no ``base_url``.
+            ValueError: The YAML has no ``base_url``, or a blank one.
         """
-        if not catalog.base_url:
+        if not (catalog.base_url or "").strip():
             raise ValueError(
                 f"{catalog.source_path}: openai_compatible YAML must set "
                 "'base_url'."
@@ -143,7 +143,7 @@ class OpenAICompatibleProvider(Provider):
         """Return a copy of ``model`` carrying the catalog's endpoint config.
 
         The catalog-level ``base_url`` is the default; an explicit
-        per-model ``base_url`` in the YAML wins.
+        per-model ``base_url`` in the YAML wins unless it is blank.
         """
         return AvailableModel(
             id=model.id,
@@ -152,7 +152,7 @@ class OpenAICompatibleProvider(Provider):
             description=model.description,
             capabilities=model.capabilities,
             enabled=model.enabled,
-            base_url=model.base_url or base_url,
+            base_url=model.base_url if (model.base_url or "").strip() else base_url,
             display_provider=model.display_provider,
             upstream_model_id=model.upstream_model_id,
             source=model.source,
