@@ -52,7 +52,7 @@ The API Tool isn't in the Add Tool list of built-in tools. Start a new one from 
 
 There are two ways to fill in actions:
 
-- **Import Spec:** upload an OpenAPI 3.x or Swagger 2.0 specification (JSON or YAML), then pick which of its operations to import. DocsGPT fills in each action's URL, method, parameters and body from the spec.
+- **Import Spec:** upload an OpenAPI 3.x or Swagger 2.0 specification (JSON or YAML), then pick which of its operations to import. DocsGPT fills in each action's URL, method, parameters and body from the spec. API key, bearer and basic auth schemes come in as empty header or query entries for you to fill in, and an action marked "Needs a value" won't work until you do (OAuth isn't imported).
 - **By hand:** add each action and fill in the fields described below.
 
 <Callout type="info">
