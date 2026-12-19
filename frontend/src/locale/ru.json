@@ -3066,6 +3066,7 @@
         "title": "Перетащите вложения сюда"
       },
       "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, изображения, аудио, EPUB, JSON или ZIP, до {{size}} МБ каждый",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, изображения, аудио, EPUB, JSON или ZIP, до {{size}} МБ каждый (аудио — до {{audioSize}} МБ)",
       "dropzoneText": "Нажмите, чтобы загрузить, или перетащите сюда файлы или папку",
       "fields": {
         "initialContent": "Исходное содержимое",

@@ -89,7 +89,11 @@ import {
   WORKSPACE_HEADER,
 } from '../workspace/requestWorkspace';
 import WebsiteFields from './WebsiteFields';
-import useUploadMaxBytes, { wholeMegabytes } from './useUploadMaxBytes';
+import useUploadLimits, {
+  isAudioUpload,
+  uploadCapFor,
+  wholeMegabytes,
+} from './useUploadLimits';
 import useWebPageLimits, { useReseedMaxPages } from './useWebPageLimits';
 import {
   defaultWebsiteDraft,
@@ -251,9 +255,12 @@ function Upload({
   const [handedOver, setHandedOver] = useState(false);
 
   const [files, setfiles] = useState<File[]>(receivedFile);
-  // Names of the files the last drop turned away (over the size limit or of
-  // an unaccepted type), shown under the dropzone.
-  const [rejectedFiles, setRejectedFiles] = useState<string[]>([]);
+  // The files the last drop turned away (over the size limit or of an
+  // unaccepted type), shown under the dropzone by path. Audio is held to its
+  // own cap, so the refusal says which cap turned it away.
+  const [rejectedFiles, setRejectedFiles] = useState<
+    { path: string; audio: boolean }[]
+  >([]);
   // Hidden folder picker behind the "Or choose a whole folder" link.
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const setFolderInput = useCallback((input: HTMLInputElement | null) => {
@@ -279,9 +286,20 @@ function Upload({
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
   const webLimits = useWebPageLimits();
-  // The server's per-file cap: the dropzone and the folder picker turn a
-  // larger file away, and the hint and the refusal say it in whole MB.
-  const maxUploadBytes = useUploadMaxBytes();
+  // The server's per-file caps, one for audio: the dropzone and the folder
+  // picker turn a larger file away, and the hint and the refusal say them in
+  // whole MB. The audio cap is only told apart when it is the lower one.
+  const uploadLimits = useUploadLimits();
+  const { maxFileBytes, maxAudioBytes } = uploadLimits;
+  const audioCapApplies = maxAudioBytes < maxFileBytes;
+  // The dropzone's maxSize is the file cap; an audio file meets its own here.
+  const audioCapValidator = useCallback(
+    (file: File) =>
+      isAudioUpload(file) && file.size > maxAudioBytes
+        ? { code: 'audio-too-large', message: 'Over the audio cap' }
+        : null,
+    [maxAudioBytes],
+  );
   const [websiteDraft, setWebsiteDraft] = useState<WebsiteDraft>(() =>
     defaultWebsiteDraft(webLimits.defaultPages),
   );
@@ -408,20 +426,31 @@ function Upload({
               onDrop={onDrop}
               multiple
               accept={FILE_UPLOAD_ACCEPT}
-              maxSize={maxUploadBytes}
+              maxSize={maxFileBytes}
+              validator={audioCapValidator}
               title={t('modals.uploadDoc.dropzoneText')}
-              description={t('modals.uploadDoc.dropzoneHint', {
-                size: wholeMegabytes(maxUploadBytes),
-              })}
-              error={
-                rejectedFiles.length > 0
-                  ? t('modals.uploadDoc.filesRejected', {
-                      files: rejectedFiles.join(', '),
-                      size: wholeMegabytes(maxUploadBytes),
-                      // React escapes the text; i18next must not do it twice.
-                      interpolation: { escapeValue: false },
+              description={
+                audioCapApplies
+                  ? t('modals.uploadDoc.dropzoneHintAudioCap', {
+                      size: wholeMegabytes(maxFileBytes),
+                      audioSize: wholeMegabytes(maxAudioBytes),
                     })
-                  : undefined
+                  : t('modals.uploadDoc.dropzoneHint', {
+                      size: wholeMegabytes(maxFileBytes),
+                    })
+              }
+              error={
+                rejectionGroups.length > 1 ? (
+                  <>
+                    {rejectionGroups.map((group) => (
+                      <span key={group.cap} className="block">
+                        {rejectionLine(group)}
+                      </span>
+                    ))}
+                  </>
+                ) : rejectionGroups.length === 1 ? (
+                  rejectionLine(rejectionGroups[0])
+                ) : undefined
               }
             />
             {/* Dropping a folder works on the target itself; clicking it can
@@ -504,6 +533,24 @@ function Upload({
     wikiPageTooLarge(ingestor.config.initial_content);
 
   const { t } = useTranslation();
+  // The refused files, one line per cap that turned them away.
+  const rejectionGroups = [
+    {
+      cap: maxFileBytes,
+      files: rejectedFiles.filter((f) => !(audioCapApplies && f.audio)),
+    },
+    {
+      cap: maxAudioBytes,
+      files: rejectedFiles.filter((f) => audioCapApplies && f.audio),
+    },
+  ].filter((group) => group.files.length > 0);
+  const rejectionLine = (group: (typeof rejectionGroups)[number]) =>
+    t('modals.uploadDoc.filesRejected', {
+      files: group.files.map((f) => f.path).join(', '),
+      size: wholeMegabytes(group.cap),
+      // React escapes the text; i18next must not do it twice.
+      interpolation: { escapeValue: false },
+    });
   const dispatch = useDispatch<AppDispatch>();
   const store = useStore<RootState>();
 
@@ -754,7 +801,10 @@ function Upload({
       setRejectedFiles(
         rejections
           .filter((rejection) => !isHiddenUpload(rejection.file))
-          .map((rejection) => getUploadPath(rejection.file)),
+          .map((rejection) => ({
+            path: getUploadPath(rejection.file),
+            audio: isAudioUpload(rejection.file),
+          })),
       );
       // An untouched name follows the list's first file, not the latest pick.
       const firstFile = merged[0];
@@ -779,7 +829,7 @@ function Upload({
     picked.forEach((file) => {
       if (
         hasAcceptedExtension(file, FILE_UPLOAD_ACCEPT) &&
-        file.size <= maxUploadBytes
+        file.size <= uploadCapFor(file, uploadLimits)
       )
         accepted.push(file);
       else rejections.push({ file });

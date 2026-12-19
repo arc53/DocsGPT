@@ -2852,6 +2852,7 @@
         "title": "Anhänge hier ablegen"
       },
       "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB (Audio bis zu {{audioSize}} MB)",
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",

@@ -2959,6 +2959,7 @@
         "title": "Déposez les pièces jointes ici"
       },
       "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun (audio jusqu’à {{audioSize}} Mo)",
       "dropzoneText": "Cliquez pour importer, ou glissez ici des fichiers ou un dossier",
       "fields": {
         "initialContent": "Contenu initial",

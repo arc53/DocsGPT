@@ -2818,6 +2818,7 @@
         "title": "添付ファイルをここにドロップ"
       },
       "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで）",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで、音声は {{audioSize}} MB まで）",
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",

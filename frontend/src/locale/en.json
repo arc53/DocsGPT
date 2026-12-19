@@ -2873,6 +2873,7 @@
         "title": "Drop attachments here"
       },
       "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each (audio up to {{audioSize}} MB)",
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",

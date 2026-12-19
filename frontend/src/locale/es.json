@@ -2959,6 +2959,7 @@
         "title": "Suelta los archivos adjuntos aquí"
       },
       "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno (audio hasta {{audioSize}} MB)",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",

@@ -10,6 +10,8 @@ vi.mock('react-i18next', () => ({
         account?: string;
         address?: string;
         size?: number | string;
+        audioSize?: number;
+        files?: string;
         repo?: string;
       },
     ) =>
@@ -21,9 +23,11 @@ vi.mock('react-i18next', () => ({
             ? `${key}(${opts.account})`
             : opts?.address
               ? `${key}(${opts.address})`
-              : typeof opts?.size === 'number'
-                ? `${key}(${opts.size} MB)`
-                : key,
+              : typeof opts?.audioSize === 'number'
+                ? `${key}(${opts.size} MB, audio ${opts.audioSize} MB)`
+                : typeof opts?.size === 'number'
+                  ? `${key}(${opts.size} MB${opts.files ? `: ${opts.files}` : ''})`
+                  : key,
     i18n: { language: 'en' },
   }),
 }));
@@ -1523,9 +1527,9 @@ describe('Upload local file step', () => {
     expect(zone!.getAttribute('data-size')).toBe('default');
     expect(zone!.textContent).toContain('modals.uploadDoc.dropzoneText');
     expect(zone!.textContent).toContain('modals.uploadDoc.dropzoneHint');
-    // The server's cap, or its default until /api/config answers.
+    // The server's caps, or its defaults until /api/config answers.
     expect(zone!.textContent).toContain(
-      'modals.uploadDoc.dropzoneHint(100 MB)',
+      'modals.uploadDoc.dropzoneHintAudioCap(100 MB, audio 50 MB)',
     );
     expect(document.body.textContent).not.toContain('modals.uploadDoc.choose');
     expect(document.body.textContent).not.toContain(
@@ -1706,7 +1710,7 @@ describe('Upload local file step', () => {
     expect(rows[0].textContent).toContain('ok.pdf');
     const zone = document.body.querySelector('[data-slot="dropzone"]')!;
     expect(zone.parentElement!.querySelector('p')?.textContent).toBe(
-      'modals.uploadDoc.filesRejected(100 MB)',
+      'modals.uploadDoc.filesRejected(100 MB: huge.pdf, setup.exe)',
     );
     // A clean drop clears the message.
     await pick([makeFile('next.pdf', 'application/pdf')]);
@@ -1768,7 +1772,9 @@ describe('Upload local file step', () => {
       ]);
       expect(listed()).toHaveLength(1);
       expect(listed()[0]).toContain('rates.pdf');
-      expect(rejected()).toBe('modals.uploadDoc.filesRejected(20 MB)');
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(20 MB: scans.zip)',
+      );
     });
 
     it('checks a folder against the cap too', async () => {
@@ -1795,6 +1801,84 @@ describe('Upload local file step', () => {
       ]);
       expect(listed()).toHaveLength(1);
       expect(listed()[0]).toContain('small.pdf');
+    });
+
+    describe('the audio cap', () => {
+      it('turns away only the audio file over it, by its own cap', async () => {
+        await openLocalFile();
+        await pick([
+          sized(makeFile('call.mp3', 'audio/mpeg'), 70 * MB),
+          sized(makeFile('notes.m4a', 'audio/mp4'), 40 * MB),
+          sized(makeFile('report.pdf', 'application/pdf'), 70 * MB),
+          sized(makeFile('huge.pdf', 'application/pdf'), 101 * MB),
+        ]);
+        expect(listed()).toHaveLength(2);
+        expect(listed()[0]).toContain('notes.m4a');
+        expect(listed()[1]).toContain('report.pdf');
+        // Each refusal names the cap that turned the file away.
+        const lines = Array.from(
+          document.body
+            .querySelector('[data-slot="dropzone"]')!
+            .parentElement!.querySelectorAll('p > span'),
+        ).map((line) => line.textContent);
+        expect(lines).toEqual([
+          'modals.uploadDoc.filesRejected(100 MB: huge.pdf)',
+          'modals.uploadDoc.filesRejected(50 MB: call.mp3)',
+        ]);
+      });
+
+      it("says and applies the server's audio cap", async () => {
+        appConfig.value = {
+          upload_max_file_bytes: 100 * MB,
+          upload_max_audio_bytes: 20 * MB,
+        };
+        await openLocalFile();
+        expect(
+          document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+        ).toContain(
+          'modals.uploadDoc.dropzoneHintAudioCap(100 MB, audio 20 MB)',
+        );
+        await pick([sized(makeFile('call.wav', 'audio/wav'), 21 * MB)]);
+        expect(listed()).toHaveLength(0);
+        expect(rejected()).toBe(
+          'modals.uploadDoc.filesRejected(20 MB: call.wav)',
+        );
+      });
+
+      it('checks a folder against the audio cap too', async () => {
+        await openLocalFile();
+        await pickFolder([
+          sized(inFolder('Calls/monday.ogg', 'audio/ogg'), 51 * MB),
+          sized(inFolder('Calls/tuesday.ogg', 'audio/ogg'), 49 * MB),
+        ]);
+        expect(listed()).toHaveLength(1);
+        expect(listed()[0]).toContain('Calls/tuesday.ogg');
+        expect(rejected()).toBe(
+          'modals.uploadDoc.filesRejected(50 MB: Calls/monday.ogg)',
+        );
+      });
+
+      it('holds audio to the file cap alone when the audio cap is not lower', async () => {
+        // STT_MAX_FILE_SIZE_MB at 0, or above the file cap.
+        appConfig.value = {
+          upload_max_file_bytes: 100 * MB,
+          upload_max_audio_bytes: 100 * MB,
+        };
+        await openLocalFile();
+        const zone = document.body.querySelector('[data-slot="dropzone"]')!;
+        expect(zone.textContent).toContain(
+          'modals.uploadDoc.dropzoneHint(100 MB)',
+        );
+        await pick([
+          sized(makeFile('call.mp3', 'audio/mpeg'), 70 * MB),
+          sized(makeFile('long.mp3', 'audio/mpeg'), 101 * MB),
+        ]);
+        expect(listed()).toHaveLength(1);
+        expect(listed()[0]).toContain('call.mp3');
+        expect(rejected()).toBe(
+          'modals.uploadDoc.filesRejected(100 MB: long.mp3)',
+        );
+      });
     });
   });
 
@@ -1837,7 +1921,7 @@ describe('Upload local file step', () => {
     // The unsupported file is reported; the hidden one is left out quietly.
     const zone = document.body.querySelector('[data-slot="dropzone"]')!;
     expect(zone.parentElement!.querySelector('p')?.textContent).toBe(
-      'modals.uploadDoc.filesRejected(100 MB)',
+      'modals.uploadDoc.filesRejected(100 MB: Handbook/tool.exe)',
     );
   });
 

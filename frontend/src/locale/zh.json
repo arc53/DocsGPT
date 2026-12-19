@@ -2817,6 +2817,7 @@
         "title": "将附件拖放到此处"
       },
       "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB（音频最大 {{audioSize}} MB）",
       "dropzoneText": "点击上传，或将文件或文件夹拖到此处",
       "fields": {
         "initialContent": "初始内容",
