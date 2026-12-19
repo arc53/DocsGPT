@@ -611,6 +611,8 @@ Agents can be exported to a portable YAML file and imported into another DocsGPT
 
 Send the YAML as an uploaded `file`, as the raw body with a YAML content type, or inside a JSON body. Only the JSON form can carry a `resolution` (see below).
 
+By default an import refuses a file over 512 KB (`AGENT_IMPORT_MAX_BYTES`) or a request body over 2 MB (`AGENT_IMPORT_MAX_REQUEST_BYTES`), more than 100 sources, tools, models or step prompts (`AGENT_IMPORT_MAX_REFERENCES`, each list counted on its own), and an API tool it would create with more than 100 actions (`AGENT_IMPORT_MAX_API_ACTIONS`). Export refuses, with a `400` whose message names the bound, an agent whose file this instance's import would refuse.
+
 ```bash
 # Export
 curl -L "https://your-docsgpt/api/export_agent?id=<agent_id>" \
@@ -685,7 +687,7 @@ Ids you pass must belong to you; any other id is ignored with a warning. Prompts
 
 ### Workflow agents
 
-A workflow agent exports its graph under `spec.workflow`, and import checks its shape (up to 200 nodes and 400 edges) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A step's saved prompt travels in `spec.prompts` as `{key, name, content}`, and the step names it by its `key` (`prompt-0`, `prompt-1`, ...); a preset (`default`, `creative`, `strict`) travels by name, and a prompt the workflow's owner can't read is written as `default`, which is what the step ran. Import reuses your prompt with the same name and text, or creates one. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
+A workflow agent exports its graph under `spec.workflow`, and import checks its shape (by default up to 200 nodes and 400 edges, set by `AGENT_IMPORT_MAX_WORKFLOW_NODES` and `AGENT_IMPORT_MAX_WORKFLOW_EDGES`) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A step's saved prompt travels in `spec.prompts` as `{key, name, content}`, and the step names it by its `key` (`prompt-0`, `prompt-1`, ...); a preset (`default`, `creative`, `strict`) travels by name, and a prompt the workflow's owner can't read is written as `default`, which is what the step ran. Import reuses your prompt with the same name and text, or creates one. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
 
 Leaving `workflow` out of a file changes nothing. An explicit `workflow: null` imported over a draft workflow agent **deletes** its workflow, with its run history and artifacts; the plan's `workflow` block shows `"action": "delete"` first. A published workflow agent keeps its workflow.
 
