@@ -222,7 +222,8 @@ class RstParser(BaseParser):
 
     def remove_interpreters(self, content: str) -> str:
         """Removes reStructuredText Interpreted Text Roles"""
-        pattern = r":(\w+):"
+        # A role never follows a word character, so 10:30:45 and 1:2:3 keep their digits.
+        pattern = r"(?<!\w):(\w+):"
         content = re.sub(pattern, "", content)
         return content
 
