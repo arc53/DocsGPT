@@ -7249,6 +7249,9 @@ def agent_webhook_worker(self, agent_id, payload):
             "sources": outcome.get("sources", []),
             "tool_calls": outcome.get("tool_calls", []),
             "thought": outcome.get("thought", ""),
+            # What the run's model calls used, as ``/v1`` reports a chat's usage.
+            "prompt_tokens": int(outcome.get("prompt_tokens") or 0),
+            "generated_tokens": int(outcome.get("generated_tokens") or 0),
         }
         if outcome.get("error_type") in RUN_LIMIT_ERROR_TYPES:
             # Stopped mid-run by the payer's allowance or the agent's limit: what it did is kept.

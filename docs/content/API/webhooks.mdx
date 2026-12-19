@@ -119,7 +119,7 @@ Once you have the `task_id`, periodically send a `GET` request to the `/api/task
 - **`status`**: The current state of the task: `PENDING`, `PROGRESS`, `SUCCESS` or `FAILURE` (Celery can also report `STARTED` or `RETRY`).
 - **`result`**: `{"current": <percent>}` while the status is `PROGRESS`, the outcome when it is `SUCCESS`, and the error text when it is `FAILURE`.
 
-A successful run nests the agent's output under `result.result`:
+A successful run nests the agent's output under `result.result`, with the tokens the agent's model used as `prompt_tokens` and `generated_tokens` (for a workflow, summed over its steps):
 
 ```json
 {
@@ -130,7 +130,9 @@ A successful run nests the agent's output under `result.result`:
       "answer": "Order 4567 shipped on May 2...",
       "sources": [],
       "tool_calls": [],
-      "thought": ""
+      "thought": "",
+      "prompt_tokens": 1830,
+      "generated_tokens": 142
     }
   }
 }
@@ -171,7 +173,10 @@ Two more cases to handle:
       "status": "failed",
       "error_type": "stream_error",
       "error": "...",
-      "result": {"answer": "", "sources": [], "tool_calls": [], "thought": ""}
+      "result": {
+        "answer": "", "sources": [], "tool_calls": [], "thought": "",
+        "prompt_tokens": 512, "generated_tokens": 0
+      }
     }
   }
   ```

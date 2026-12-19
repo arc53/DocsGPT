@@ -50,8 +50,8 @@ class TestAgentWebhookWorker:
                 "sources": [],
                 "tool_calls": [],
                 "thought": "",
-                "prompt_tokens": 0,
-                "generated_tokens": 0,
+                "prompt_tokens": 120,
+                "generated_tokens": 30,
                 "denied": [],
                 "error_type": None,
                 "model_id": "fake",
@@ -67,7 +67,11 @@ class TestAgentWebhookWorker:
 
         assert result == {
             "status": "success",
-            "result": {"answer": "ok", "sources": [], "tool_calls": [], "thought": ""},
+            "result": {
+                "answer": "ok", "sources": [], "tool_calls": [], "thought": "",
+                # The run's token counts, as ``/v1`` reports usage.
+                "prompt_tokens": 120, "generated_tokens": 30,
+            },
         }
         # The row pulled from PG is the one we seeded.
         assert captured["config"]["name"] == "hook-agent"
@@ -216,6 +220,7 @@ class TestAgentWebhookWorker:
         # What the run produced is kept.
         assert result["result"]["answer"] == answer
         assert result["result"]["tool_calls"] == [{"tool_name": "t"}]
+        assert (result["result"]["prompt_tokens"], result["result"]["generated_tokens"]) == (9, 2)
 
     def test_quota_refusal_is_returned_not_retried(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
