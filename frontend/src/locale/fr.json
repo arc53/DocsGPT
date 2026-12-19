@@ -6366,8 +6366,7 @@
         "cancel": "Annuler",
         "credentialNames": {
           "apiKey": "clé API",
-          "bearer": "jeton",
-          "password": "mot de passe"
+          "bearer": "jeton"
         },
         "defaultServerName": "Mon serveur MCP",
         "discoveredTools_many": "{{formatted}} actions trouvées",
@@ -6405,6 +6404,7 @@
         "savedPasswordHint": "Un mot de passe est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
         "savedUsernameHint": "Un nom d’utilisateur est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
         "serverChangedNotice": "Le serveur a changé, la valeur enregistrée ({{credential}}) sera donc effacée. Saisissez-la pour le nouveau serveur afin de l’enregistrer.",
+        "serverChangedNoticeBasic": "Le serveur a changé, le nom d’utilisateur et le mot de passe enregistrés seront donc effacés. Saisissez-les pour le nouveau serveur afin de les enregistrer.",
         "serverName": "Nom du serveur",
         "serverUrl": "URL du serveur",
         "sharedByEditor": "Partagé par {{owner}} · vous êtes éditeur",

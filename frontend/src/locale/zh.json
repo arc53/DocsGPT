@@ -6069,8 +6069,7 @@
         "cancel": "取消",
         "credentialNames": {
           "apiKey": "API 密钥",
-          "bearer": "令牌",
-          "password": "密码"
+          "bearer": "令牌"
         },
         "defaultServerName": "我的 MCP 服务器",
         "discoveredTools_one": "发现 {{formatted}} 个操作",
@@ -6107,6 +6106,7 @@
         "savedPasswordHint": "已保存密码。留空即可保留（仅在服务器未更改时）。",
         "savedUsernameHint": "已保存用户名。留空即可保留（仅在服务器未更改时）。",
         "serverChangedNotice": "服务器已更改，因此已保存的{{credential}}将被清除。请为新服务器输入后再保存。",
+        "serverChangedNoticeBasic": "服务器已更改，因此已保存的用户名和密码将被清除。请为新服务器输入后再保存。",
         "serverName": "服务器名称",
         "serverUrl": "服务器 URL",
         "sharedByEditor": "由 {{owner}} 共享 · 你是编辑者",

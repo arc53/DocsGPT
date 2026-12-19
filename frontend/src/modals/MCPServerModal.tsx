@@ -95,11 +95,14 @@ function originOf(url: string): string {
 }
 
 // The saved secret each auth type keeps, named for the host-change notice.
-const SECRET_FIELDS: Record<string, { field: string; nameKey: string }> = {
-  api_key: { field: 'api_key', nameKey: 'apiKey' },
-  bearer: { field: 'bearer_token', nameKey: 'bearer' },
-  basic: { field: 'password', nameKey: 'password' },
-};
+// Basic has no name: the server clears its username with the password, so
+// its notice names both.
+const SECRET_FIELDS: Record<string, { field: string; nameKey: string | null }> =
+  {
+    api_key: { field: 'api_key', nameKey: 'apiKey' },
+    bearer: { field: 'bearer_token', nameKey: 'bearer' },
+    basic: { field: 'password', nameKey: null },
+  };
 
 export default function MCPServerModal({
   modalState,
@@ -784,12 +787,14 @@ export default function MCPServerModal({
         {serverChanged && (
           <Alert variant="warning">
             <AlertDescription>
-              {t('settings.tools.mcp.serverChangedNotice', {
-                interpolation: { escapeValue: false },
-                credential: t(
-                  `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
-                ),
-              })}
+              {savedSecret.nameKey
+                ? t('settings.tools.mcp.serverChangedNotice', {
+                    interpolation: { escapeValue: false },
+                    credential: t(
+                      `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
+                    ),
+                  })
+                : t('settings.tools.mcp.serverChangedNoticeBasic')}
             </AlertDescription>
           </Alert>
         )}

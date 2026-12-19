@@ -6120,8 +6120,7 @@
         "cancel": "Abbrechen",
         "credentialNames": {
           "apiKey": "API-Schlüssel",
-          "bearer": "Token",
-          "password": "Passwort"
+          "bearer": "Token"
         },
         "defaultServerName": "Mein MCP-Server",
         "discoveredTools_one": "{{formatted}} Aktion gefunden",
@@ -6158,6 +6157,7 @@
         "savedPasswordHint": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten (nur solange der Server unverändert ist).",
         "savedUsernameHint": "Ein Benutzername ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
         "serverChangedNotice": "Der Server hat sich geändert, daher werden die gespeicherten Zugangsdaten ({{credential}}) gelöscht. Gib sie für den neuen Server ein, um zu speichern.",
+        "serverChangedNoticeBasic": "Der Server hat sich geändert, daher werden der gespeicherte Benutzername und das Passwort gelöscht. Gib beide für den neuen Server ein, um zu speichern.",
         "serverName": "Servername",
         "serverUrl": "Server-URL",
         "sharedByEditor": "Geteilt von {{owner}} · du bist Bearbeiter",

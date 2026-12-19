@@ -6366,8 +6366,7 @@
         "cancel": "Cancelar",
         "credentialNames": {
           "apiKey": "clave de API",
-          "bearer": "token",
-          "password": "contraseña"
+          "bearer": "token"
         },
         "defaultServerName": "Mi servidor MCP",
         "discoveredTools_many": "{{formatted}} acciones encontradas",
@@ -6405,6 +6404,7 @@
         "savedPasswordHint": "Hay una contraseña guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
         "savedUsernameHint": "Hay un nombre de usuario guardado. Déjalo vacío para conservarlo (solo mientras el servidor no cambie).",
         "serverChangedNotice": "El servidor cambió, así que se borrarán las credenciales guardadas ({{credential}}). Introdúcelas para el nuevo servidor para guardar.",
+        "serverChangedNoticeBasic": "El servidor cambió, así que se borrarán el nombre de usuario y la contraseña guardados. Introdúcelos para el nuevo servidor para guardar.",
         "serverName": "Nombre del servidor",
         "serverUrl": "URL del servidor",
         "sharedByEditor": "Compartido por {{owner}} · eres editor",

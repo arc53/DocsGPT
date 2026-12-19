@@ -589,6 +589,10 @@ describe('MCPServerModal', () => {
     it('asks for both again once the server changes', async () => {
       await render({ auth_type: 'basic' });
       await typeInto(urlInput(), 'https://evil.example.com/sse');
+      // The server clears the username with the password, so the notice
+      // names both.
+      expect(text()).toContain('settings.tools.mcp.serverChangedNoticeBasic');
+      expect(text()).not.toContain('settings.tools.mcp.serverChangedNotice:');
       expect(text()).not.toContain('settings.tools.mcp.savedUsernameHint');
       expect(text()).not.toContain('settings.tools.mcp.savedPasswordHint');
       await act(async () => button('settings.tools.mcp.test').click());
