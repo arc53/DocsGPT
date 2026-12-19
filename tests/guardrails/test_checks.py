@@ -53,6 +53,8 @@ class TestPIICheck:
             ("ES91 2100 0418 4502 0005 1332 BANK X", "[IBAN] BANK X"),
             ("ES91 2100 0418 4502 0005 1332 DE89 3704 0044 0532 0130 00", "[IBAN] [IBAN]"),
             ("XX00 DE89 3704 0044 0532 0130 00", "XX00 [IBAN]"),
+            # The first IBAN plus the next one's header also passes mod 97: Spain's length stops it.
+            ("ES91 2100 0418 4502 0005 1332 DE76 3704 0044 0532 0100 33", "[IBAN] [IBAN]"),
         ],
     )
     def test_iban_printed_in_groups_or_unbroken(self, ctx, text, redacted):
@@ -67,10 +69,13 @@ class TestPIICheck:
             "ref DE89 3704 0044 0532 0130 01",
             "ref DE89370400440532013001",
             "sku AB12CDEFGHIJKLMNOP",
+            # Passes mod 97, but a German IBAN has 22 characters, not 21.
+            "ref DE51 3704 0044 0532 0130 0",
+            "ref DE5137040044053201300",
         ],
     )
     def test_iban_requires_its_checksum(self, ctx, text):
-        """A string of an IBAN's shape that fails mod 97 is not an IBAN."""
+        """A string of an IBAN's shape that fails mod 97, or its country's length, is not an IBAN."""
         assert PIICheck({"entities": ["IBAN"]}).scan(text, Stage.INPUT, ctx).triggered is False
 
     def test_clean_text_passes(self, ctx):
