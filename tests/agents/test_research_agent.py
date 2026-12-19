@@ -6,6 +6,7 @@ JSON parsing, tool setup, is_follow_up).
 """
 
 import json
+import os
 import time
 from unittest.mock import Mock, patch
 
@@ -320,6 +321,49 @@ class TestResearchBudgetSettings:
 
         assert complexity == "complex"
         assert len(steps) == 10
+
+    def test_planning_prompt_at_default_max_steps_is_the_prompt_file(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.research_agent import _PROMPTS_DIR
+
+        with open(os.path.join(_PROMPTS_DIR, "planning.txt"), "r") as f:
+            prompt_file = f.read()
+        mock_llm.gen = Mock(return_value=json.dumps({"complexity": "simple", "steps": []}))
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+
+        agent = ResearchAgent(**agent_base_params)
+        agent._planning_phase("Simple question")
+
+        sent = mock_llm.gen.call_args.kwargs["messages"][0]["content"]
+        assert sent == prompt_file
+
+    @pytest.mark.parametrize(
+        ("max_steps", "ranges"),
+        [
+            (12, ("1-4 focused searches", "5-8 searches", "9-12 searches")),
+            (9, ("1-3 focused searches", "4-6 searches", "7-9 searches")),
+            (3, ("1 focused searches", "2 searches", "3 searches")),
+            (1, ("1 focused searches", "1 searches", "1 searches")),
+        ],
+    )
+    def test_planning_prompt_ranges_follow_max_steps(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator, monkeypatch, max_steps, ranges
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEPS", max_steps, raising=False)
+        mock_llm.gen = Mock(return_value=json.dumps({"complexity": "simple", "steps": []}))
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+
+        agent = ResearchAgent(**agent_base_params)
+        agent._planning_phase("Complex analysis")
+
+        sent = mock_llm.gen.call_args.kwargs["messages"][0]["content"]
+        simple, moderate, complex_ = ranges
+        assert f'"simple": Can be answered with {simple}' in sent
+        assert f'"moderate": Needs {moderate} across' in sent
+        assert f'"complex": Requires {complex_} with' in sent
 
 
 # =====================================================================

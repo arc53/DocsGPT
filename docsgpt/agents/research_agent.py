@@ -53,6 +53,14 @@ PLANNING_PROMPT = _load_prompt("planning.txt")
 STEP_PROMPT = _load_prompt("step.txt")
 SYNTHESIS_PROMPT = _load_prompt("synthesis.txt")
 
+# The step ranges planning.txt gives per complexity at DEFAULT_MAX_STEPS; _planning_prompt rewrites them to the
+# agent's scaled caps, so the default sends the file unchanged
+_PLANNING_RANGES = {
+    "simple": ("with 1-2 focused searches", "1-2"),
+    "moderate": ("Needs 3-4 searches", "3-4"),
+    "complex": ("Requires 5-6 searches", "5-6"),
+}
+
 
 def _phase_span(phase: str, **attributes: Any) -> Any:
     """Open a trace span for one research phase (clarify, plan, a step, synthesis)."""
@@ -208,6 +216,27 @@ class ResearchAgent(BaseAgent):
             return self.max_steps
         scaled = round(base * self.max_steps / DEFAULT_MAX_STEPS)
         return max(1, min(scaled, self.max_steps))
+
+    def _planning_prompt(self) -> str:
+        """Return the planning prompt with each complexity's step range taken from the scaled caps.
+
+        A level's range runs from one above the previous level's cap to its own cap (simple starts at 1), so the
+        default ``max_steps`` sends ``planning.txt`` unchanged (1-2, 3-4, 5-6) and a higher setting asks the
+        planner for the steps it may now run. A range that collapses to one number is written as that number.
+
+        Returns:
+            The planning system prompt.
+        """
+        prompt = PLANNING_PROMPT
+        low = 1
+        for level in ("simple", "moderate", "complex"):
+            cap = self._complexity_cap(level)
+            low = min(low, cap)
+            span = f"{low}-{cap}" if low < cap else str(cap)
+            default_text, default_span = _PLANNING_RANGES[level]
+            prompt = prompt.replace(default_text, default_text.replace(default_span, span), 1)
+            low = cap + 1
+        return prompt
 
     def _is_timed_out(self) -> bool:
         return (time.monotonic() - self._start_time) >= self.timeout_seconds
@@ -477,7 +506,7 @@ class ResearchAgent(BaseAgent):
         Returns (steps, complexity) where complexity is simple/moderate/complex.
         """
         messages = [
-            {"role": "system", "content": PLANNING_PROMPT},
+            {"role": "system", "content": self._planning_prompt()},
             {"role": "user", "content": question},
         ]
 
