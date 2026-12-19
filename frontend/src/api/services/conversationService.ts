@@ -19,6 +19,15 @@ const withTimeZone = <T extends object>(data: T): T & { timezone?: string } => {
   return timezone ? { ...data, timezone } : data;
 };
 
+/**
+ * A /v1 chat completion with the browser's time zone, as `docsgpt.timezone`
+ * next to the request's other `docsgpt` fields.
+ */
+const withV1TimeZone = <T extends { docsgpt?: object }>(data: T): T => {
+  const timezone = browserTimeZone();
+  return timezone ? { ...data, docsgpt: { ...data.docsgpt, timezone } } : data;
+};
+
 const conversationService = {
   answer: (
     data: any,
@@ -107,7 +116,7 @@ const conversationService = {
   ): Promise<any> =>
     apiClient.post(
       endpoints.V1.CHAT_COMPLETIONS,
-      data,
+      withV1TimeZone(data),
       null,
       { Authorization: `Bearer ${agentApiKey}` },
       signal,

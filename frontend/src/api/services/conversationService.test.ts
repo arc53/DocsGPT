@@ -42,4 +42,32 @@ describe('conversationService sends the browser time zone', () => {
     await conversationService.answerStream({ question: 'Hi' }, 'tok', signal);
     expect(bodies[0]).toEqual({ question: 'Hi' });
   });
+
+  it('with a /v1 chat completion, next to its other docsgpt fields', async () => {
+    const messages = [{ role: 'user', content: 'Hi' }];
+    await conversationService.chatCompletions(
+      { messages, docsgpt: { attachments: ['a1'] } },
+      'key',
+      signal,
+    );
+    expect(bodies[0]).toEqual({
+      messages,
+      docsgpt: { attachments: ['a1'], timezone: zone },
+    });
+  });
+
+  it('with a /v1 chat completion that has no docsgpt fields', async () => {
+    const messages = [{ role: 'user', content: 'Hi' }];
+    await conversationService.chatCompletions({ messages }, 'key', signal);
+    expect(bodies[0]).toEqual({ messages, docsgpt: { timezone: zone } });
+  });
+
+  it('and leaves it out of a /v1 chat completion when the browser names none', async () => {
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(() => {
+      throw new RangeError('no zone');
+    });
+    const messages = [{ role: 'user', content: 'Hi' }];
+    await conversationService.chatCompletions({ messages }, 'key', signal);
+    expect(bodies[0]).toEqual({ messages });
+  });
 });
