@@ -1087,6 +1087,10 @@ class _PieceReader:
     def read(self, amt: int = -1) -> bytes:
         return self.read1(amt)
 
+    @property
+    def closed(self) -> bool:
+        return not self._pieces
+
     def close(self) -> None:
         pass
 
@@ -1878,3 +1882,58 @@ def test_pinned_request_head_is_not_refused_for_the_length_it_declares(monkeypat
         result = pinned_request("HEAD", "http://example.com/big", timeout=5, max_bytes=100, total_timeout=60)
     assert result.status_code == 200
     assert result.content == b""
+
+
+def _adapter_returning(monkeypatch, response: requests.Response) -> None:
+    """Replace ``HTTPAdapter.send`` with one handing back ``response``; ``Session.send`` still runs."""
+    from requests.adapters import HTTPAdapter
+
+    def _send(self, prepared, **kwargs):
+        response.request = prepared
+        response.url = prepared.url
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", _send)
+
+
+def _redirect_with_body(pieces: list[bytes]) -> requests.Response:
+    """A streamed 302 with a ``Location`` and ``pieces`` as its body."""
+    return _real_stream_response(pieces, status_code=302, headers={"Location": "/elsewhere"})
+
+
+def _unread_pieces(response: requests.Response) -> int:
+    """How many body pieces were never read off ``response``'s stream."""
+    return len(response.raw._fp._pieces)
+
+
+@pytest.mark.unit
+def test_pinned_request_reads_a_redirect_body_only_to_the_cap(monkeypatch):
+    redirect = _redirect_with_body([b"x" * 1000] * 50)
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.headers["Location"] == "/elsewhere"
+    assert result.content == b"x" * 1000
+    assert _unread_pieces(redirect) > 0
+
+
+@pytest.mark.unit
+def test_pinned_request_keeps_a_redirect_body_within_the_cap(monkeypatch):
+    _adapter_returning(monkeypatch, _redirect_with_body([b"moved ", b"here"]))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.content == b"moved here"
+
+
+@pytest.mark.unit
+def test_pinned_fetch_bytes_reads_a_redirect_body_only_to_the_cap(monkeypatch):
+    redirect = _redirect_with_body([b"x" * 1000] * 50)
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        content, response = pinned_fetch_bytes("http://example.com/moved", max_bytes=1000, truncate=True)
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/elsewhere"
+    assert content == b"x" * 1000
+    assert _unread_pieces(redirect) > 0

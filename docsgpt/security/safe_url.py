@@ -605,12 +605,31 @@ def _ip_to_url_host(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
     return str(ip)
 
 
+class _PinnedSession(requests.Session):
+    """A session that works out a redirect only when it is to follow it.
+
+    With ``allow_redirects`` off, ``requests`` still reads a 3xx body in full
+    to work out ``response.next``, before any byte cap is applied; off here,
+    the body is left for the capped read and the caller follows the redirect
+    as a new pinned request.
+    """
+
+    follow_redirects: bool = False
+
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
+        """The redirect target when redirects are followed, else ``None``, so no 3xx body is read here."""
+        if not self.follow_redirects:
+            return None
+        return super().get_redirect_target(resp)
+
+
 def _pinned_session(
     url: str,
     headers: dict[str, str] | None,
     *,
     url_credentials: bool = True,
     watchdog: _Watchdog | None = None,
+    allow_redirects: bool = False,
 ) -> tuple[requests.Session, str, dict[str, str]]:
     """Run the SSRF guard once and build a session pinned to the chosen IP.
 
@@ -625,6 +644,8 @@ def _pinned_session(
             off, it is dropped and never sent.
         watchdog: When given, every connection the session opens is
             reported to it, so it can cut them when time is up.
+        allow_redirects: Whether the session follows redirects; off, it
+            never reads a 3xx body to work one out.
 
     Returns:
         Tuple of the session (caller must close it), the IP-literal URL,
@@ -653,7 +674,8 @@ def _pinned_session(
     host_header = host if parts.port is None else f"{host}:{parts.port}"
     request_headers["Host"] = host_header
 
-    session = requests.Session()
+    session = _PinnedSession()
+    session.follow_redirects = allow_redirects
     # Off, or an env proxy would re-resolve the hostname and dial from its own
     # vantage point: the validated IP is dropped and the TOCTOU window reopens.
     session.trust_env = False
@@ -725,7 +747,7 @@ def pinned_request(
     """
 
     if max_bytes is None and total_timeout is None:
-        session, pinned_url, request_headers = _pinned_session(url, headers)
+        session, pinned_url, request_headers = _pinned_session(url, headers, allow_redirects=allow_redirects)
         try:
             return session.request(
                 method=method.upper(),
@@ -740,7 +762,9 @@ def pinned_request(
             session.close()
 
     watchdog = _Watchdog(total_timeout) if total_timeout is not None else None
-    session, pinned_url, request_headers = _pinned_session(url, headers, watchdog=watchdog)
+    session, pinned_url, request_headers = _pinned_session(
+        url, headers, watchdog=watchdog, allow_redirects=allow_redirects
+    )
     try:
         if watchdog is not None:
             watchdog.start()
@@ -913,7 +937,7 @@ def pinned_fetch_bytes(
     # A fetched page or image is public: credentials in its address are never
     # sent, here or on a redirect hop (no session auth to carry over).
     session, pinned_url, request_headers = _pinned_session(
-        url, headers, url_credentials=False, watchdog=watchdog
+        url, headers, url_credentials=False, watchdog=watchdog, allow_redirects=allow_redirects
     )
     try:
         watchdog.start()
