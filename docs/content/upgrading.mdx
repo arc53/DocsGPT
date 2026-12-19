@@ -181,6 +181,13 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### `openai_text-embedding-3-small` is a built-in model
+
+With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
+from DocsGPT's model list instead of asking the server. If your server answers another width under that name, set
+`EMBEDDINGS_NAME` to the name the server uses and run `python -m docsgpt.scripts.reembed`; see
+[Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

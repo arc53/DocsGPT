@@ -118,7 +118,10 @@ OPENAI_ADA_002 = EmbeddingModel(
 
 #: OpenAI's newer small model, the same 1536 dimensions as ada-002. Its larger
 #: sibling is left out: 3072 dimensions is over pgvector's 2,000-dimension
-#: limit for the per-source HNSW index.
+#: limit for the per-source HNSW index. No bare ``text-embedding-3-small``
+#: alias: with ``EMBEDDINGS_BASE_URL`` set the registry is consulted by the
+#: configured name, and remote servers and proxies commonly serve other models
+#: under that name, so a bare name keeps its width probed from the server.
 OPENAI_3_SMALL = EmbeddingModel(
     name="openai_text-embedding-3-small",
     dimension=1536,
@@ -128,7 +131,6 @@ OPENAI_3_SMALL = EmbeddingModel(
     provider="openai",
     repo=None,
     onnx_file=None,
-    aliases=("text-embedding-3-small",),
     api_model="text-embedding-3-small",
 )
 

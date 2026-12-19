@@ -76,11 +76,11 @@ EMBEDDINGS_NAME=openai_text-embedding-ada-002
 EMBEDDINGS_KEY=YOUR_OPENAI_API_KEY
 ```
 
-Only these two are built in. Any other name that DocsGPT does not know, such as `text-embedding-3-large`, is treated as a Hugging Face repository and fails to load. Use other OpenAI models through the [remote-embeddings mode](#remote-openai-compatible-embeddings) instead:
+Only these two are built in, and `text-embedding-3-small` only under its `openai_` name. Any other name that DocsGPT does not know, such as `text-embedding-3-large` or a bare `text-embedding-3-small`, is treated as a Hugging Face repository and fails to load. Use those through the [remote-embeddings mode](#remote-openai-compatible-embeddings) instead:
 
 ```
 EMBEDDINGS_BASE_URL=https://api.openai.com
-EMBEDDINGS_NAME=text-embedding-3-large
+EMBEDDINGS_NAME=text-embedding-3-small
 EMBEDDINGS_KEY=YOUR_OPENAI_API_KEY
 ```
 

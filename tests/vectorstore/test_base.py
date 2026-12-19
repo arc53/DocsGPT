@@ -32,6 +32,11 @@ class TestRemoteEmbeddings:
         emb = RemoteEmbeddings(api_url="http://host", model_name="m")
         assert "Authorization" not in emb.headers
 
+    def test_a_common_openai_name_is_probed_not_assumed(self):
+        """A remote server serving its own model as text-embedding-3-small gets its width probed."""
+        emb = RemoteEmbeddings(api_url="http://host", model_name="text-embedding-3-small")
+        assert emb.dimension is None
+
     @patch("docsgpt.vectorstore.base.requests.post")
     def test_embed_sends_correct_payload(self, mock_post):
         mock_resp = Mock()
@@ -261,7 +266,6 @@ class TestEmbeddingsSingleton:
         [
             ("openai_text-embedding-ada-002", "text-embedding-ada-002"),
             ("openai_text-embedding-3-small", "text-embedding-3-small"),
-            ("text-embedding-3-small", "text-embedding-3-small"),
         ],
     )
     @patch("docsgpt.vectorstore.base.OpenAIEmbeddings")
