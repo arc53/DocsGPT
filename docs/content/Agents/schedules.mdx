@@ -175,6 +175,8 @@ A workflow agent's schedule runs its saved graph, so creating, resuming or runni
 
 Fields for `POST`. `PUT` takes the same fields except `trigger_type`, which can't change; send only the fields to change.
 
+A `cron` whose runs come closer together than `SCHEDULE_MIN_INTERVAL` answers `400` with `error: "schedule_too_frequent"` and `min_interval_seconds`, the minimum in seconds, beside the `message`.
+
 | Field | Description |
 | --- | --- |
 | `instruction` | Required. What the agent does on each run. |
