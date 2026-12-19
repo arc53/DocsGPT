@@ -226,14 +226,14 @@ class TestRuns:
         agent = AgentsRepository(pg_conn).create(LENA, "Helper", "published", key="ml-agent-key")
         _share(pg_conn, team, "agent", str(agent["id"]))
         with _patch_stream_db(pg_conn):
-            key, _, _ = StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
+            key, _ = StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
         assert key == "ml-agent-key"
         _leave(pg_conn, team)
         with _patch_stream_db(pg_conn), pytest.raises(Exception, match="Unauthorized"):
             StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
         _rejoin(pg_conn, team)
         with _patch_stream_db(pg_conn):
-            key, _, _ = StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
+            key, _ = StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
         assert key == "ml-agent-key"
 
     @pytest.mark.parametrize("kind", ["source", "prompt", "tool"])

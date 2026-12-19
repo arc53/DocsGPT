@@ -1021,7 +1021,6 @@ class TestConversationServiceEdge:
             api_key="agent_api_key",
             agent_id=agent_id_str,
             is_shared_usage=True,
-            shared_token="tok",
         )
         assert captured["doc"]["api_key"] == "agent_api_key"
         assert captured["doc"]["agent_id"] == agent_id_str

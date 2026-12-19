@@ -71,7 +71,7 @@ class TestLinkSharedAgentNeedsTheLink:
         agent = _link_shared_agent(pg_conn)
         sp = _processor({"shared_token": "link-token"})
         with _patch_db(pg_conn):
-            key, shared, _ = sp._get_agent_key(str(agent["id"]), "stranger")
+            key, shared = sp._get_agent_key(str(agent["id"]), "stranger")
         assert key == "agent-key" and shared is True
         assert sp.public_link_usage is True
 
@@ -87,7 +87,7 @@ class TestLinkSharedAgentNeedsTheLink:
         UsersRepository(pg_conn).add_shared("stranger", str(agent["id"]))
         sp = _processor()
         with _patch_db(pg_conn):
-            key, shared, _ = sp._get_agent_key(str(agent["id"]), "stranger")
+            key, shared = sp._get_agent_key(str(agent["id"]), "stranger")
         assert key == "agent-key" and shared is True
 
     def test_the_record_stops_counting_once_the_link_is_off(self, pg_conn):
@@ -103,7 +103,7 @@ class TestLinkSharedAgentNeedsTheLink:
         agent = AgentsRepository(pg_conn).create("owner", "a", "published", key="agent-key")
         sp = _processor({"api_key": "agent-key"}, sub=None)
         with _patch_db(pg_conn):
-            key, _, _ = sp._get_agent_key(str(agent["id"]), None)
+            key, _ = sp._get_agent_key(str(agent["id"]), None)
         assert key == "agent-key"
 
     def test_a_team_grant_still_runs_it(self, pg_conn):
@@ -111,7 +111,7 @@ class TestLinkSharedAgentNeedsTheLink:
         _grant_team_viewer(pg_conn, str(agent["id"]), "owner", "member")
         sp = _processor(sub="member")
         with _patch_db(pg_conn):
-            key, _, _ = sp._get_agent_key(str(agent["id"]), "member")
+            key, _ = sp._get_agent_key(str(agent["id"]), "member")
         assert key == "agent-key"
         assert sp.public_link_usage is False
 
@@ -132,7 +132,7 @@ class TestDeactivatedOwnerPausesOutsideAccess:
         pg_conn.execute(text("UPDATE users SET active = true WHERE user_id = 'owner'"))
         sp = _processor({"shared_token": "link-token"})
         with _patch_db(pg_conn):
-            key, _, _ = sp._get_agent_key(str(agent["id"]), "stranger")
+            key, _ = sp._get_agent_key(str(agent["id"]), "stranger")
         assert key == "agent-key"
 
     def test_a_teammate_keeps_chatting_with_the_agent(self, pg_conn):
@@ -141,7 +141,7 @@ class TestDeactivatedOwnerPausesOutsideAccess:
         _deactivate(pg_conn, "owner")
         sp = _processor(sub="member")
         with _patch_db(pg_conn):
-            key, _, _ = sp._get_agent_key(str(agent["id"]), "member")
+            key, _ = sp._get_agent_key(str(agent["id"]), "member")
         assert key == "agent-key"
 
     def test_the_api_key_is_refused_while_the_owner_is_deactivated(self, pg_conn):

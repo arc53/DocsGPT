@@ -742,7 +742,6 @@ class StreamProcessor:
         self.agent_config = {}
         self.retriever_config = {}
         self.is_shared_usage = False
-        self.shared_token = None
         # Set by _get_agent_key: the caller reaches the agent only through its
         # public link (not its owner, no team grant).
         self.public_link_usage = False
@@ -1642,9 +1641,25 @@ class StreamProcessor:
             self.model_user_id = None
 
     def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str]) -> tuple:
-        """Get API key for agent with access control."""
+        """Get API key for agent with access control.
+
+        Args:
+            agent_id: The agent the request names, or None.
+            user_id: The caller.
+
+        Returns:
+            ``(key, is_shared_usage)``: the agent's key (None for a draft) and
+            whether the caller chats with someone else's agent. The agent's
+            public link token is not returned: it belongs to the agent, and a
+            chat never stores it.
+
+        Raises:
+            AgentPausedError: The caller reaches the agent only from outside
+                and its owner is deactivated.
+            Exception: The agent is missing or the caller may not use it.
+        """
         if not agent_id:
-            return None, False, None
+            return None, False
         try:
             with db_readonly() as conn:
                 # Lookup without user scoping — access control is done
@@ -1737,7 +1752,6 @@ class StreamProcessor:
             return (
                 str(agent["key"]) if agent.get("key") else None,
                 not is_owner,
-                agent.get("shared_token"),
             )
         except AgentPausedError:
             raise
@@ -2254,7 +2268,7 @@ class StreamProcessor:
         # Who asked, before an API key swaps the identity to the agent's owner.
         caller = self.initial_user_id
 
-        self.agent_key, self.is_shared_usage, self.shared_token = self._get_agent_key(
+        self.agent_key, self.is_shared_usage = self._get_agent_key(
             agent_id, self.initial_user_id
         )
         self.agent_id = str(agent_id) if agent_id else None

@@ -80,7 +80,7 @@ def resume(monkeypatch):
     def _get_agent_key(self, agent_id, user_id):
         # Only the owner reaches the agent directly; anyone else by its link.
         self.public_link_usage = user_id != OWNER
-        return "agent-key", user_id != OWNER, None
+        return "agent-key", user_id != OWNER
 
     monkeypatch.setattr(sp_mod.StreamProcessor, "_get_agent_key", _get_agent_key)
     # Personal chats: the workspace check (tests/api/answer/test_workspace_chat.py) reads no database here.

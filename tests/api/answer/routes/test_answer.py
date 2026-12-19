@@ -23,7 +23,6 @@ def mock_stream_processor():
         processor.agent_config = {}
         processor.agent_id = _AGENT_ID
         processor.is_shared_usage = False
-        processor.shared_token = None
         processor.model_id = "gpt-4"
         processor.build_agent.return_value = MagicMock()
         MockProcessor.return_value = processor

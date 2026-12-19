@@ -338,8 +338,8 @@ class TestGetAgentKey:
             StreamProcessor,
         )
         sp = StreamProcessor({}, {"sub": "u"})
-        key, is_shared, tok = sp._get_agent_key(None, "u")
-        assert key is None and is_shared is False and tok is None
+        key, is_shared = sp._get_agent_key(None, "u")
+        assert key is None and is_shared is False
 
     def test_raises_for_missing_agent(self, pg_conn):
         from docsgpt.api.answer.services.stream_processor import (
@@ -362,7 +362,7 @@ class TestGetAgentKey:
         )
         sp = StreamProcessor({}, {"sub": "owner"})
         with _patch_db(pg_conn):
-            key, shared, tok = sp._get_agent_key(str(agent["id"]), "owner")
+            key, shared = sp._get_agent_key(str(agent["id"]), "owner")
         assert key == "the-key"
         assert shared is False
 

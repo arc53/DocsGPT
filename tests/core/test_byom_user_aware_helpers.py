@@ -805,7 +805,6 @@ class TestSharedAgentResolvesOwnerBYOM:
             sp.initial_user_id = "caller"
             sp.agent_config = {}
             sp.is_shared_usage = True
-            sp.shared_token = None
             sp.agent_id = None
             sp.agent_key = "agent-key"
             sp._agent_data = None
@@ -825,7 +824,7 @@ class TestSharedAgentResolvesOwnerBYOM:
             ), patch.object(
                 StreamProcessor,
                 "_get_agent_key",
-                return_value=("agent-key", True, None),
+                return_value=("agent-key", True),
             ), patch.object(
                 StreamProcessor, "_get_data_from_api_key", return_value=agent_record
             ):
