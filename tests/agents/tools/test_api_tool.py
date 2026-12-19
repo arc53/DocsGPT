@@ -852,6 +852,19 @@ class TestParseResponse:
         result = get_tool._parse_response(mock_resp)
         assert result is not None
 
+    def test_undecodable_binary_response_is_text_with_replacement_characters(self, get_tool):
+        # Response.text decodes with errors="replace" and never raises, so a
+        # binary body always comes back as text, never as base64.
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "application/octet-stream"
+        response.encoding = "utf-8"
+        response._content = b"\xff\xfe\x00binary"
+
+        result = get_tool._parse_response(response)
+
+        assert result == "��\x00binary"
+
     def test_text_xml_content_type(self, get_tool):
         mock_resp = MagicMock()
         mock_resp.headers = {"Content-Type": "text/xml"}

@@ -287,7 +287,7 @@ class APITool(Tool):
         """
         Parse response based on Content-Type header.
 
-        Supports: JSON, XML, plain text, binary data.
+        JSON is parsed; anything else, binary data included, is returned as text.
         """
         content_type = response.headers.get("Content-Type", "").lower()
 
@@ -309,17 +309,11 @@ class APITool(Tool):
 
         elif "text/plain" in content_type or "text/html" in content_type:
             return response.text
-        # Binary/unknown response
+        # Binary/unknown response: decoded as text, bytes that don't decode
+        # becoming replacement characters (``Response.text`` never raises).
 
         else:
-            # Try to decode as text first, fall back to base64
-
-            try:
-                return response.text
-            except (UnicodeDecodeError, AttributeError):
-                import base64
-
-                return base64.b64encode(response.content).decode("utf-8")
+            return response.text
 
     def get_actions_metadata(self):
         """Return metadata for available actions (none for API Tool - actions are user-defined)."""
