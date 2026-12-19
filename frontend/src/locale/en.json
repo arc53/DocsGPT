@@ -6196,6 +6196,7 @@
       },
       "method": "Method",
       "name": "Name",
+      "needsValue": "Needs a value",
       "noActionsFound": "No actions found",
       "noActionsMatch": "No actions match your search",
       "noToolsFound": "No tools found",

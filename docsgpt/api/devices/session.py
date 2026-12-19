@@ -104,22 +104,25 @@ def ack_invocation(session_id: str, invocation_id: str) -> Response:
         )
     if not broker.submit_ack(invocation_id, decision, reason):
         return _broker_unavailable()
-    if decision == "denied":
-        # A denial is terminal and produces no device output, so submit_output's
-        # audit write is never reached. Record the outcome here from locally
-        # known facts (not re-read Redis state the agent's drain races to clean
-        # up), so the audit row reflects the denial instead of staying
-        # "dispatched". Accepted/auto_approved runs record via submit_output.
-        from datetime import datetime, timezone
-        try:
-            with db_session() as conn:
-                DeviceAuditLogRepository(conn).record_result(
+    from datetime import datetime, timezone
+    try:
+        with db_session() as conn:
+            audit = DeviceAuditLogRepository(conn)
+            # The answer replaces "dispatched"; the server's decision_reason is kept.
+            # Only the first answer lands, and a later one records no outcome either.
+            answered = audit.record_decision(invocation_id, decision)
+            if answered and decision == "denied":
+                # A denial is terminal and produces no device output, so submit_output's
+                # audit write is never reached. Record the outcome here from locally
+                # known facts (not re-read Redis state the agent's drain races to clean
+                # up). Accepted/auto_approved runs record via submit_output.
+                audit.record_result(
                     invocation_id,
                     finished_at=datetime.now(timezone.utc),
                     error="denied",
                 )
-        except Exception:
-            logger.exception("audit record_result (denied) failed for %s", invocation_id)
+    except Exception:
+        logger.exception("audit write for the %s ack failed for %s", decision, invocation_id)
     return make_response(jsonify({"success": True}), 200)
 
 

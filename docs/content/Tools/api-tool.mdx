@@ -37,7 +37,9 @@ The API Tool only calls hosts on the public internet. It refuses `localhost`, lo
     * **Path parameters:** Write a placeholder such as `{userId}` in the URL. A query parameter with the same name fills it (URL-encoded) instead of being appended to the query string.
     * **Request Body:** Define the fields of the request body, static or filled by the LLM, and pick its **Body content type**: JSON (the default), form-urlencoded, multipart form data, plain text, XML or raw bytes (`application/octet-stream`).
 
-**Timeout:** Each request times out after 90 seconds.
+**Timeout:** Each request times out after 90 seconds, the response included. `API_TOOL_TIMEOUT_SECONDS` changes it for the instance.
+
+**Response size:** A response body over 8,000,000 bytes (counted after decompression) fails the action with an error. An error response's body is cut at that size, so its status code still reaches the model. `API_TOOL_MAX_RESPONSE_BYTES` changes the cap for the instance.
 
 **Response Handling:**
     * The API Tool executes the request and receives the raw response from the API (typically JSON or plain text).
@@ -50,7 +52,7 @@ The API Tool isn't in the Add Tool list of built-in tools. Start a new one from 
 
 There are two ways to fill in actions:
 
-- **Import Spec:** upload an OpenAPI 3.x or Swagger 2.0 specification (JSON or YAML), then pick which of its operations to import. DocsGPT fills in each action's URL, method, parameters and body from the spec.
+- **Import Spec:** upload an OpenAPI 3.x or Swagger 2.0 specification (JSON or YAML), then pick which of its operations to import. DocsGPT fills in each action's URL, method, parameters and body from the spec. API key, bearer and basic auth schemes come in as empty header or query entries for you to fill in, and an action marked "Needs a value" won't work until you do (OAuth isn't imported).
 - **By hand:** add each action and fill in the fields described below.
 
 <Callout type="info">

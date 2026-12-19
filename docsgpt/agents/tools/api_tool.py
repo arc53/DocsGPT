@@ -11,11 +11,10 @@ from docsgpt.agents.tools.api_body_serializer import (
     RequestBodySerializer,
 )
 from docsgpt.agents.tools.base import Tool
-from docsgpt.security.safe_url import UnsafeUserUrlError, pinned_request
+from docsgpt.core.settings import settings
+from docsgpt.security.safe_url import ResponseTooLargeError, UnsafeUserUrlError, pinned_request
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_TIMEOUT = 90  # seconds
 
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
@@ -118,6 +117,9 @@ class APITool(Tool):
         request_url = url
         request_headers = headers.copy() if headers else {}
         response = None
+        # One timeout for the connect, each read, and the request as a whole.
+        timeout = settings.API_TOOL_TIMEOUT_SECONDS
+        max_bytes = settings.API_TOOL_MAX_RESPONSE_BYTES
 
         if method.upper() not in _VALID_METHODS:
             return {
@@ -177,7 +179,9 @@ class APITool(Tool):
                 request_url,
                 data=serialized_body,
                 headers=request_headers,
-                timeout=DEFAULT_TIMEOUT,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                total_timeout=timeout,
             )
 
             if response.status_code in _REDIRECT_STATUS_CODES:
@@ -221,6 +225,17 @@ class APITool(Tool):
                 "message": f"URL validation error: {e}",
                 "data": None,
             }
+        except ResponseTooLargeError as e:
+            logger.warning(f"API response too large: {e}")
+            return {
+                "status": "error",
+                "status_code": None,
+                "message": (
+                    f"Response too large: the API's response is over the {max_bytes}-byte limit "
+                    "(API_TOOL_MAX_RESPONSE_BYTES)."
+                ),
+                "data": None,
+            }
         except requests.exceptions.Timeout:
             logger.error(
                 f"Request timeout for {_display_url(request_url, secrets=[str(query_params[name]) for name in path_params_used])}"
@@ -228,7 +243,7 @@ class APITool(Tool):
             return {
                 "status": "error",
                 "status_code": None,
-                "message": f"Request timeout ({DEFAULT_TIMEOUT}s exceeded)",
+                "message": f"Request timeout ({timeout:g}s exceeded)",
                 "data": None,
             }
         except requests.exceptions.ConnectionError as e:
@@ -272,7 +287,7 @@ class APITool(Tool):
         """
         Parse response based on Content-Type header.
 
-        Supports: JSON, XML, plain text, binary data.
+        JSON is parsed; anything else, binary data included, is returned as text.
         """
         content_type = response.headers.get("Content-Type", "").lower()
 
@@ -294,17 +309,11 @@ class APITool(Tool):
 
         elif "text/plain" in content_type or "text/html" in content_type:
             return response.text
-        # Binary/unknown response
+        # Binary/unknown response: decoded as text, bytes that don't decode
+        # becoming replacement characters (``Response.text`` never raises).
 
         else:
-            # Try to decode as text first, fall back to base64
-
-            try:
-                return response.text
-            except (UnicodeDecodeError, AttributeError):
-                import base64
-
-                return base64.b64encode(response.content).decode("utf-8")
+            return response.text
 
     def get_actions_metadata(self):
         """Return metadata for available actions (none for API Tool - actions are user-defined)."""
