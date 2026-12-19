@@ -1518,6 +1518,36 @@ def cleanup_traces(self):
 
 
 @celery.task(bind=True, acks_late=False)
+def cleanup_request_logs(self) -> dict:
+    """Delete ``user_logs`` and ``stack_logs`` rows older than ``REQUEST_LOGS_RETENTION_DAYS``.
+
+    Off by default (0 keeps every row). ``token_usage`` and ``tool_call_attempts`` are left alone: quotas, admin
+    reports, stored MCP App views and resumed tool calls read them.
+
+    Returns:
+        The rows deleted per table and the window, or why nothing ran.
+    """
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+    ttl_days = int(settings.REQUEST_LOGS_RETENTION_DAYS)
+    if ttl_days <= 0:
+        return {"deleted": 0, "skipped": "REQUEST_LOGS_RETENTION_DAYS is 0 (keep)"}
+
+    from docsgpt.storage.db.engine import get_engine
+    from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
+    from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+    engine = get_engine()
+    with engine.begin() as conn:
+        deleted = {
+            "user_logs": UserLogsRepository(conn).purge_older_than(ttl_days),
+            "stack_logs": StackLogsRepository(conn).purge_older_than(ttl_days),
+        }
+    return {"deleted": deleted, "ttl_days": ttl_days}
+
+
+@celery.task(bind=True, acks_late=False)
 def cleanup_orphan_memories(self):
     """Sweep orphan memories left by the 0009 FK-to-trigger orphan window.
 

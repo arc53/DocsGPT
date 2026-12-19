@@ -1090,6 +1090,69 @@ class TestCleanupTracesTask:
         assert remaining == ["fresh"]
 
 
+class TestCleanupRequestLogsTask:
+    """Retention janitor for the request logs (``user_logs``, ``stack_logs``); off by default."""
+
+    @pytest.mark.unit
+    def test_skips_when_postgres_uri_missing(self, monkeypatch):
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "POSTGRES_URI", None, raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 30)
+
+        assert cleanup_request_logs.run() == {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+
+    @pytest.mark.unit
+    def test_the_default_keeps_every_row(self, monkeypatch):
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import Settings, settings
+
+        assert Settings.model_fields["REQUEST_LOGS_RETENTION_DAYS"].default == 0
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 0)
+
+        with patch("docsgpt.storage.db.engine.get_engine") as get_engine:
+            result = cleanup_request_logs.run()
+
+        assert result == {"deleted": 0, "skipped": "REQUEST_LOGS_RETENTION_DAYS is 0 (keep)"}
+        get_engine.assert_not_called()
+
+    @pytest.mark.unit
+    def test_deletes_both_logs_past_the_retention_window(self, pg_conn, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+
+        from sqlalchemy import text as _text
+
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
+        from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+        now = datetime.now(timezone.utc)
+        for age, days in (("stale", 45), ("fresh", 2)):
+            UserLogsRepository(pg_conn).insert(user_id="u1", data={"age": age}, timestamp=now - timedelta(days=days))
+            StackLogsRepository(pg_conn).insert(activity_id=age, user_id="u1", timestamp=now - timedelta(days=days))
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 30)
+
+        @contextmanager
+        def _fake_begin():
+            yield pg_conn
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine):
+            result = cleanup_request_logs.run()
+
+        assert result == {"deleted": {"user_logs": 1, "stack_logs": 1}, "ttl_days": 30}
+        users = pg_conn.execute(_text("SELECT data->>'age' FROM user_logs")).scalars().all()
+        stacks = pg_conn.execute(_text("SELECT activity_id FROM stack_logs")).scalars().all()
+        assert users == ["fresh"]
+        assert stacks == ["fresh"]
+
+
 class TestReapStaleWorkflowRuns:
     """The stale-run reaper never fails a run its time limit still lets run."""
 

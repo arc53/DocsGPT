@@ -48,3 +48,15 @@ class TestInsert:
         rows = _rows(pg_conn, "u1")
         assert rows[0]["data"]["order"] == "second"
         assert rows[1]["data"]["order"] == "first"
+
+
+class TestPurge:
+    def test_purge_older_than_deletes_only_rows_past_the_window(self, pg_conn):
+        from datetime import datetime, timedelta, timezone
+
+        repo = UserLogsRepository(pg_conn)
+        now = datetime.now(timezone.utc)
+        repo.insert(user_id="u1", data={"age": "old"}, timestamp=now - timedelta(days=40))
+        repo.insert(user_id="u1", data={"age": "new"}, timestamp=now - timedelta(days=5))
+        assert repo.purge_older_than(30) == 1
+        assert [row["data"]["age"] for row in _rows(pg_conn, "u1")] == ["new"]

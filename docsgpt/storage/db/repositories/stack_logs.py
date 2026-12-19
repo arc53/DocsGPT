@@ -98,6 +98,21 @@ class StackLogsRepository:
             },
         )
 
+    def purge_older_than(self, days: int) -> int:
+        """Delete rows older than ``days`` (``REQUEST_LOGS_RETENTION_DAYS``).
+
+        Args:
+            days: The retention window in days; at least 1.
+
+        Returns:
+            The number of rows deleted.
+        """
+        result = self._conn.execute(
+            text("DELETE FROM stack_logs WHERE timestamp < now() - make_interval(days => :days)"),
+            {"days": max(1, int(days))},
+        )
+        return int(result.rowcount or 0)
+
     def reassign_api_key(self, *, old_key: str, new_key: str) -> int:
         """Re-point historical rows from ``old_key`` to ``new_key``.
 

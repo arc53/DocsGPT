@@ -1,4 +1,4 @@
-"""Repository for the ``user_logs`` table (write-only).
+"""Repository for the ``user_logs`` table (writes and the retention purge).
 
 The single production write site is the per-stream log entry in
 answer/routes/base.py. Reads go through the unified timeline query in
@@ -44,6 +44,21 @@ class UserLogsRepository:
                 "timestamp": timestamp,
             },
         )
+
+    def purge_older_than(self, days: int) -> int:
+        """Delete rows older than ``days`` (``REQUEST_LOGS_RETENTION_DAYS``).
+
+        Args:
+            days: The retention window in days; at least 1.
+
+        Returns:
+            The number of rows deleted.
+        """
+        result = self._conn.execute(
+            text("DELETE FROM user_logs WHERE timestamp < now() - make_interval(days => :days)"),
+            {"days": max(1, int(days))},
+        )
+        return int(result.rowcount or 0)
 
     # NOTE: reads live in the unified timeline query in
     # api/user/analytics/routes.py (GetUserLogs) — extend that rather
