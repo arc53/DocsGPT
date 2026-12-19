@@ -257,6 +257,8 @@ class BaseAgent(ABC):
     _guardrail_engine_built = False
     guardrails_config = None
     request_id = None
+    # The IANA zone of ``{{ system.local_date }}`` in a workflow's steps; None reads UTC.
+    local_timezone: Optional[str] = None
     is_v1 = False
     turn_capabilities: Optional[TurnCapabilities] = None
     attachment_planning = False

@@ -617,6 +617,21 @@ class TestBuildTemplateContext:
         context = engine._build_template_context()
         assert "agent" in context
 
+    @pytest.mark.unit
+    def test_steps_read_local_time_in_the_runs_zone(self):
+        agent = _make_agent()
+        agent.local_timezone = "Asia/Kolkata"
+        engine = WorkflowEngine(_make_graph([], []), agent)
+        engine.state = {}
+        assert engine._build_template_context()["system"]["timezone"] == "Asia/Kolkata"
+
+    @pytest.mark.unit
+    def test_a_run_with_no_zone_reads_utc(self):
+        # A bare mock agent has no real zone: its attribute is a mock, not a name.
+        engine = WorkflowEngine(_make_graph([], []), _make_agent())
+        engine.state = {}
+        assert engine._build_template_context()["system"]["timezone"] == "UTC"
+
 
 class TestGetSourceTemplateData:
 

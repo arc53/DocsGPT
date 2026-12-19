@@ -121,6 +121,12 @@ class TestInstructions:
         ):
             assert rule in text, rule
 
+    def test_the_local_date_and_time_variables_are_named(self):
+        text = instructions(_req(), Workspace())
+        for variable in ("{{ system.local_date }}", "{{ system.local_time }}", "{{ system.timezone }}"):
+            assert variable in text, variable
+        assert "{{ system.date }} and {{ system.time }} are UTC" in text
+
     def test_write_mode_asks_for_a_persona(self):
         text = instructions(_req("write", ""), Workspace())
         assert "Write a new prompt" in text and "name" in text

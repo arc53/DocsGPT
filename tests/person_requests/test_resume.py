@@ -170,6 +170,22 @@ class TestWaysOut:
         assert call["agent_config"]["user_id"] == OWNER
         assert call["endpoint"] == "workflow_resume"
         assert call["trace_user_id"] == OWNER
+        # Started with no zone: the rest reads local time in UTC too.
+        assert call["local_timezone"] is None
+
+    def test_the_rest_reads_local_time_in_the_zone_the_run_started_in(self, pg_conn, headless):
+        workflow_id = saved_workflow(pg_conn)
+        agent = make_agent(graph(), workflow_id)
+        agent.local_timezone = "Europe/Lisbon"
+        with routed(pg_conn):
+            run(agent)
+        run_id = agent._engine.workflow_run_id
+        assert _run(pg_conn, run_id)["checkpoint"]["timezone"] == "Europe/Lisbon"
+        request = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        _approve(pg_conn, request)
+        _resume(pg_conn, run_id, request)
+        (call,) = headless.calls
+        assert call["local_timezone"] == "Europe/Lisbon"
 
     def test_expiry_follows_no_answer_when_it_is_connected(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)

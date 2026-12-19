@@ -50,6 +50,7 @@ from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import configured_retriever
+from docsgpt.templates.namespaces import local_zone_name
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ def run_agent_headless(
     workflow_resume: Optional[Dict[str, Any]] = None,
     tool_resume: Optional[Dict[str, Any]] = None,
     run_scope_id: Optional[str] = None,
+    local_timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run an agent with no live client; returns a structured outcome dict.
 
@@ -235,6 +237,10 @@ def run_agent_headless(
     and credentials then run only when the agent's API write allowlist has
     them, and wiki edits only when the wiki's owner allows outside edits (as
     for a webhook run).
+
+    ``local_timezone`` is the IANA zone of the prompt's ``system.local_date``,
+    ``system.local_time`` and ``system.timezone`` (a schedule passes its
+    own); None, or a name that is no known zone, reads them in UTC.
 
     ``compressed_summary`` is the summary of a compressed conversation whose
     tail ``chat_history`` holds; it goes into the system prompt as in a chat turn.
@@ -338,6 +344,7 @@ def run_agent_headless(
                 team_id=team_id,
                 trace_user_id=trace_user_id,
                 run_scope_id=run_scope_id,
+                local_timezone=local_timezone,
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
@@ -377,6 +384,7 @@ def _run_agent_headless(
     team_id: Optional[str] = None,
     trace_user_id: Optional[str] = None,
     run_scope_id: Optional[str] = None,
+    local_timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     from docsgpt.core.model_utils import (
         get_api_key_for_provider,
@@ -556,6 +564,7 @@ def _run_agent_headless(
         enabled_tools=tool_executor.get_enabled_tool_names(),
         persona=persona,
         sources_attached=bool(source_active),
+        local_timezone=local_timezone,
     )
 
     agent_kwargs: Dict[str, Any] = {
@@ -615,6 +624,8 @@ def _run_agent_headless(
         if retriever_config is not None:
             agent_kwargs["retriever_config"] = retriever_config
     agent = AgentCreator.create_agent(agent_type, **agent_kwargs)
+    # A workflow's steps render their prompts in the run's zone too.
+    agent.local_timezone = local_zone_name(local_timezone)
     if conversation_id:
         agent.conversation_id = str(conversation_id)
     # Not ``agent.request_id``: that one reaches the token-usage rows.

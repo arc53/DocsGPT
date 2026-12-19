@@ -15,8 +15,11 @@ import pytest
 PROMPT_ID = "11111111-1111-1111-1111-111111111111"
 
 
-def _run_with_prompt(monkeypatch, content: str, endpoint: str) -> list:
-    """Run an agent whose prompt is ``content``; returns the agents built (none when the run failed first)."""
+def _run_with_prompt(monkeypatch, content: str, endpoint: str, agents: list | None = None, **run_kwargs) -> list:
+    """Run an agent whose prompt is ``content``; returns the agents built (none when the run failed first).
+
+    ``agents`` collects the agent the run built; ``run_kwargs`` go to ``run_agent_headless``.
+    """
     from docsgpt.agents import headless_runner as hr
 
     agent = MagicMock(name="agent")
@@ -31,6 +34,8 @@ def _run_with_prompt(monkeypatch, content: str, endpoint: str) -> list:
 
     def _create_agent(cls, *args, **kwargs):
         built.append(kwargs)
+        if agents is not None:
+            agents.append(agent)
         return agent
 
     monkeypatch.setattr(hr, "get_prompt", lambda _pid: content)
@@ -49,6 +54,7 @@ def _run_with_prompt(monkeypatch, content: str, endpoint: str) -> list:
             {"user_id": "owner-1", "id": "agent-1", "default_model_id": "m"},
             "do the thing",
             endpoint=endpoint,
+            **run_kwargs,
         )
     return built
 
@@ -68,6 +74,27 @@ class TestHeadlessRunnerPromptRenderFailure:
     def test_a_prompt_that_renders_reaches_the_agent(self, monkeypatch):
         built = _run_with_prompt(monkeypatch, "Hello {{ 'world' }}", "schedule")
         assert built[0]["prompt"] == "Hello world"
+
+
+@pytest.mark.unit
+class TestHeadlessRunnerLocalTimezone:
+    """A scheduled run reads ``system.local_*`` in its schedule's zone; a run with none, in UTC."""
+
+    def test_the_runs_zone_fills_the_local_variables(self, monkeypatch):
+        agents: list = []
+        built = _run_with_prompt(
+            monkeypatch, "Zone: {{ system.timezone }}", "schedule", agents, local_timezone="America/New_York"
+        )
+        assert built[0]["prompt"] == "Zone: America/New_York"
+        # A workflow agent's steps render with the same zone.
+        assert agents[0].local_timezone == "America/New_York"
+
+    @pytest.mark.parametrize("zone", [None, "Nowhere/Special"])
+    def test_a_run_with_no_zone_or_an_unknown_one_reads_utc(self, monkeypatch, zone):
+        agents: list = []
+        built = _run_with_prompt(monkeypatch, "Zone: {{ system.timezone }}", "webhook", agents, local_timezone=zone)
+        assert built[0]["prompt"] == "Zone: UTC"
+        assert agents[0].local_timezone is None
 
 
 def _rendered_prompt_id(monkeypatch, *, usable: bool) -> str:

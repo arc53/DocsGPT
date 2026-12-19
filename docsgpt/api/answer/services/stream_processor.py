@@ -24,6 +24,7 @@ from docsgpt.api.answer.services.passthrough import stored_passthrough
 from docsgpt.decisions.record import DecisionRecord, activate as activate_decision_record
 from docsgpt.error import bounded_error_text
 from docsgpt.prompts.composer import compose_preset, is_composed_preset
+from docsgpt.templates.namespaces import local_zone_name
 from docsgpt.api.answer.services.prompt_renderer import (
     PromptRenderer,
     format_docs_for_prompt,
@@ -2816,6 +2817,18 @@ class StreamProcessor:
         executor.workspace_team_id = getattr(self, "workspace_team_id", None)
         return executor
 
+    def _local_timezone(self) -> Optional[str]:
+        """The time zone the request names (``timezone``), or None for UTC.
+
+        The web app sends the browser's zone; it fills ``{{ system.local_date }}``,
+        ``{{ system.local_time }}`` and ``{{ system.timezone }}``. A request with
+        none, or with a name that is no known zone, gets UTC and still runs.
+
+        Returns:
+            The zone's IANA name, or None.
+        """
+        return local_zone_name((self.data or {}).get("timezone"))
+
     def _enabled_tool_names(self) -> Optional[set]:
         """Resolve the tool names enabled for this turn, for ``tools.enabled`` gating.
 
@@ -3337,6 +3350,7 @@ class StreamProcessor:
         agent = AgentCreator.create_agent(agent_key, **agent_kwargs)
         agent.conversation_id = conversation_id
         agent.initial_user_id = self.initial_user_id
+        agent.local_timezone = self._local_timezone()
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
@@ -3541,6 +3555,7 @@ class StreamProcessor:
                 persona=self._persona,
                 artifact_parent={"conversation_id": self.conversation_id},
                 sources_attached=self._has_active_docs(),
+                local_timezone=self._local_timezone(),
             )
 
         # Use the user_id that resolved the model so owner-scoped BYOM
@@ -3732,6 +3747,8 @@ class StreamProcessor:
 
         agent.conversation_id = self.conversation_id
         agent.initial_user_id = self.initial_user_id
+        # A workflow's steps render their prompts in the same zone.
+        agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.

@@ -2953,6 +2953,7 @@ class WorkflowEngine:
             enabled_tools=enabled_tools,
             sources_attached=sources_attached,
             attachments=attachments,
+            local_timezone=getattr(self.agent, "local_timezone", None),
         )
 
         agent_context: Dict[str, Any] = {}
