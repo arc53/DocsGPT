@@ -1517,6 +1517,16 @@ def cleanup_traces(self):
     return {"deleted": deleted, "ttl_days": ttl_days}
 
 
+#: Rows one request-log purge statement deletes. ``user_logs`` has no index on
+#: ``timestamp`` alone and its rows carry large JSONB, so one unbatched DELETE
+#: of a backlog runs into the engine's 30 s ``statement_timeout``.
+_REQUEST_LOGS_PURGE_BATCH = 2_000
+
+#: Batches per table per run, so turning retention on over a years-long
+#: backlog cannot hold a worker for hours; the next daily run carries on.
+_REQUEST_LOGS_PURGE_MAX_BATCHES = 250
+
+
 @celery.task(bind=True, acks_late=False)
 def cleanup_request_logs(self) -> dict:
     """Delete ``user_logs`` and ``stack_logs`` rows older than ``REQUEST_LOGS_RETENTION_DAYS``.
@@ -1524,8 +1534,13 @@ def cleanup_request_logs(self) -> dict:
     Off by default (0 keeps every row). ``token_usage`` and ``tool_call_attempts`` are left alone: quotas, admin
     reports, stored MCP App views and resumed tool calls read them.
 
+    Each table is purged in batches of ``_REQUEST_LOGS_PURGE_BATCH`` rows, one transaction per batch, up to
+    ``_REQUEST_LOGS_PURGE_MAX_BATCHES`` a run. A failed batch keeps the batches before it and does not stop the
+    other table.
+
     Returns:
-        The rows deleted per table and the window, or why nothing ran.
+        The rows deleted per table and the window (with ``failed`` naming any table that raised), or why nothing
+        ran.
     """
     from docsgpt.core.settings import settings
     if not settings.POSTGRES_URI:
@@ -1539,12 +1554,37 @@ def cleanup_request_logs(self) -> dict:
     from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 
     engine = get_engine()
-    with engine.begin() as conn:
-        deleted = {
-            "user_logs": UserLogsRepository(conn).purge_older_than(ttl_days),
-            "stack_logs": StackLogsRepository(conn).purge_older_than(ttl_days),
-        }
-    return {"deleted": deleted, "ttl_days": ttl_days}
+    batch = _REQUEST_LOGS_PURGE_BATCH
+    deleted: Dict[str, int] = {}
+    failed: List[str] = []
+    capped: List[str] = []
+    for table, repo_cls in (("user_logs", UserLogsRepository), ("stack_logs", StackLogsRepository)):
+        deleted[table] = 0
+        try:
+            for _ in range(_REQUEST_LOGS_PURGE_MAX_BATCHES):
+                with engine.begin() as conn:
+                    count = repo_cls(conn).purge_older_than(ttl_days, limit=batch)
+                deleted[table] += count
+                if count < batch:
+                    break
+            else:
+                capped.append(table)
+        except Exception:
+            logger.warning(
+                "request-logs retention: purging %s failed after %d rows", table, deleted[table], exc_info=True
+            )
+            failed.append(table)
+    logger.info(
+        "request-logs retention: deleted %d user_logs and %d stack_logs rows older than %d days%s",
+        deleted["user_logs"],
+        deleted["stack_logs"],
+        ttl_days,
+        f"; the run cap stopped {', '.join(capped)}, the next run continues" if capped else "",
+    )
+    result: Dict[str, Any] = {"deleted": deleted, "ttl_days": ttl_days}
+    if failed:
+        result["failed"] = failed
+    return result
 
 
 @celery.task(bind=True, acks_late=False)

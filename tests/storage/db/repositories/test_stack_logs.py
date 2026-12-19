@@ -244,3 +244,19 @@ class TestPurge:
             text("SELECT activity_id FROM stack_logs WHERE activity_id LIKE 'purge-%'")
         ).scalars().all()
         assert left == ["purge-new"]
+
+    def test_a_limit_deletes_at_most_that_many_rows(self, pg_conn):
+        from datetime import datetime, timedelta, timezone
+
+        repo = _repo(pg_conn)
+        now = datetime.now(timezone.utc)
+        for i in range(3):
+            repo.insert(activity_id=f"purge-old-{i}", user_id="u1", timestamp=now - timedelta(days=40 + i))
+        repo.insert(activity_id="purge-new", user_id="u1", timestamp=now - timedelta(days=5))
+        assert repo.purge_older_than(30, limit=2) == 2
+        assert repo.purge_older_than(30, limit=2) == 1
+        assert repo.purge_older_than(30, limit=2) == 0
+        left = pg_conn.execute(
+            text("SELECT activity_id FROM stack_logs WHERE activity_id LIKE 'purge-%'")
+        ).scalars().all()
+        assert left == ["purge-new"]

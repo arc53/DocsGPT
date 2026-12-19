@@ -45,19 +45,26 @@ class UserLogsRepository:
             },
         )
 
-    def purge_older_than(self, days: int) -> int:
+    def purge_older_than(self, days: int, *, limit: Optional[int] = None) -> int:
         """Delete rows older than ``days`` (``REQUEST_LOGS_RETENTION_DAYS``).
 
         Args:
             days: The retention window in days; at least 1.
+            limit: Delete at most this many rows (one batch of the retention task); ``None`` deletes them all.
 
         Returns:
             The number of rows deleted.
         """
-        result = self._conn.execute(
-            text("DELETE FROM user_logs WHERE timestamp < now() - make_interval(days => :days)"),
-            {"days": max(1, int(days))},
-        )
+        params = {"days": max(1, int(days))}
+        if limit is None:
+            sql = "DELETE FROM user_logs WHERE timestamp < now() - make_interval(days => :days)"
+        else:
+            sql = (
+                "DELETE FROM user_logs WHERE id IN ("
+                "SELECT id FROM user_logs WHERE timestamp < now() - make_interval(days => :days) LIMIT :limit)"
+            )
+            params["limit"] = max(1, int(limit))
+        result = self._conn.execute(text(sql), params)
         return int(result.rowcount or 0)
 
     # NOTE: reads live in the unified timeline query in
