@@ -458,6 +458,20 @@ class TestGuardHelpers:
         assert out == {"withheld": TOOL_RESULT_BLOCKED_NOTE}
         assert "preparing the guardrail scan failed" in caplog.text
 
+    def test_guardrails_switched_off_pass_the_payload_without_a_lookup(self, monkeypatch):
+        reads = []
+
+        def broken(cid):
+            reads.append(cid)
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(guard.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(guard, "conversation_agent", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"a": 1}
+        assert reads == []
+
     def test_a_failing_engine_build_withholds_the_payload(self, monkeypatch):
         def broken(**kw):
             raise RuntimeError("no config")

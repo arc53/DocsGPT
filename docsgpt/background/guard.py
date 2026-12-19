@@ -377,7 +377,7 @@ def guard_payload(
     Returns:
         The payload to queue.
     """
-    if not payload:
+    if not payload or not settings.GUARDRAILS_ENABLED:
         return payload
     try:
         rendered = json.dumps(payload, ensure_ascii=False, default=str)
