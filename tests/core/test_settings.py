@@ -7,6 +7,7 @@ tracks the definitions.
 """
 
 import logging
+import os
 import types
 import typing
 import warnings
@@ -392,8 +393,10 @@ class TestCrossFieldRules:
 @pytest.mark.unit
 class TestLinearSyncCaps:
     def test_linear_sync_caps_keep_their_defaults(self, monkeypatch):
-        for name in ("LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"):
-            monkeypatch.delenv(name, raising=False)
+        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"}
+        # Settings match environment names case-insensitively, so clear every spelling.
+        for key in [key for key in os.environ if key.upper() in caps]:
+            monkeypatch.delenv(key)
         defaults = Settings.model_validate({})
         assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
             500, 100, 100,
