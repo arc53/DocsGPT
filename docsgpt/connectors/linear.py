@@ -12,10 +12,13 @@ defensively: a value may be a string or an object with a ``name``.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any, AsyncIterator, Optional
 
 from docsgpt.connectors import catalog
+
+logger = logging.getLogger(__name__)
 
 LINEAR_CONNECTOR = "mcp:linear"
 LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
@@ -223,6 +226,9 @@ async def paged(
 ) -> AsyncIterator[dict]:
     """Yield records for ``filters`` one page at a time.
 
+    A listing reads at most ``_MAX_PAGES`` pages; one cut there while Linear
+    reports more is logged as a warning.
+
     Args:
         session: The open MCP session.
         tool: The list tool, e.g. ``list_issues``.
@@ -265,6 +271,8 @@ async def paged(
         if not cursor or not cursor_name or cursor in seen:
             return
         seen.add(cursor)
+    # Linear still has more, but the listing stops here whatever the caller's limit.
+    logger.warning("Linear's %s stopped after %d pages (%d records) with more left", tool, _MAX_PAGES, yielded)
 
 
 async def list_workspace(session: Any) -> dict:
