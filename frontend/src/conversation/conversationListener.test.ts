@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 
 import conversationService from '../api/services/conversationService';
+import activityService from '../api/services/activityService';
 import {
   sseEventReceived,
   type SSEEvent,
@@ -18,11 +19,23 @@ import * as preferenceApi from '../preferences/preferenceApi';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import { type Preference, prefSlice } from '../preferences/preferenceSlice';
 import { type ConversationState } from './conversationModels';
-import { handleFetchAnswer } from './conversationHandlers';
+import {
+  handleFetchAnswer,
+  handleFetchAnswerSteaming,
+  handleSubmitToolActions,
+} from './conversationHandlers';
 import {
   conversationListenerMiddleware,
   conversationSlice,
   fetchAnswer,
+  loadConversation,
+  queueMessage,
+  queueUnappliedSteering,
+  selectQueuedMessages,
+  sendQueuedMessage,
+  stopAnswer,
+  submitToolActions,
+  steerAnswer,
   setConversation,
   tailInFlightMessage,
 } from './conversationSlice';
@@ -30,6 +43,8 @@ import {
 vi.mock('./conversationHandlers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./conversationHandlers')>()),
   handleFetchAnswer: vi.fn(),
+  handleFetchAnswerSteaming: vi.fn(),
+  handleSubmitToolActions: vi.fn(),
 }));
 
 vi.mock('../api/services/conversationService', () => ({
@@ -39,6 +54,7 @@ vi.mock('../api/services/conversationService', () => ({
     getConversations: vi.fn(),
     answer: vi.fn(),
     answerStream: vi.fn(),
+    steerMessage: vi.fn(),
     search: vi.fn(),
     feedback: vi.fn(),
     shareConversation: vi.fn(),
@@ -55,6 +71,1304 @@ vi.mock('../preferences/preferenceApi', async () => {
     '../preferences/preferenceApi',
   );
   return { ...actual, getConversations: vi.fn() };
+});
+
+describe('Ask next queue', () => {
+  beforeEach(() => {
+    vi.mocked(handleFetchAnswer).mockReset();
+    (preferenceApi.getConversations as unknown as Mock).mockReset();
+    (preferenceApi.getConversations as unknown as Mock).mockResolvedValue({
+      data: [],
+      loading: false,
+    });
+  });
+
+  it('keeps queued messages in their original conversation when switching', async () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-b' },
+      }),
+    );
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([]);
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-a' },
+      }),
+    );
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([
+      { id: 'q1', text: 'first', scope: 'conv-a' },
+    ]);
+  });
+
+  it('keeps the outcome of accepted steering visible when a turn ends', () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addSteeringNote({ id: 's1', text: 'use blue' }),
+    );
+    store.dispatch(
+      conversationSlice.actions.markSteeringNotApplied({ id: 's1' }),
+    );
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    expect(store.getState().conversation.steering).toEqual([
+      { id: 's1', text: 'use blue', applied: false, outcome: 'not_applied' },
+    ]);
+  });
+
+  it('does not send a queued message into a chat opened before its drain', async () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-b' },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    expect(store.getState().conversation.queuedMessages).toEqual([
+      { id: 'q1', text: 'first', scope: 'conv-a' },
+    ]);
+  });
+
+  it('drains two messages in order after successive completions', async () => {
+    vi.mocked(handleFetchAnswer).mockResolvedValue({
+      answer: 'done',
+      thought: '',
+      sources: [],
+      toolCalls: [],
+      conversationId: 'conv-a',
+    } as never);
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(queueMessage({ id: 'q2', text: 'second' }));
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    await vi.waitFor(() => expect(handleFetchAnswer).toHaveBeenCalledTimes(2));
+    expect(
+      store.getState().conversation.queries.map((query) => query.prompt),
+    ).toEqual(['first', 'second']);
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([]);
+  });
+
+  it('sends a queued message only once on rapid manual actions', async () => {
+    vi.mocked(handleFetchAnswer).mockResolvedValue({
+      answer: 'done',
+      thought: '',
+      sources: [],
+      toolCalls: [],
+      conversationId: 'conv-a',
+    } as never);
+    const store = makeStore('conv-a');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    const first = store.dispatch(
+      sendQueuedMessage({ id: 'q1', scope: 'conv-a' }),
+    );
+    const second = store.dispatch(
+      sendQueuedMessage({ id: 'q1', scope: 'conv-a' }),
+    );
+    await Promise.all([first, second]);
+    expect(handleFetchAnswer).toHaveBeenCalledTimes(1);
+    expect(store.getState().conversation.queries).toHaveLength(1);
+  });
+
+  it('holds an edited head until save and sends the latest text', async () => {
+    const store = makeStore('conv-edit', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'old' }));
+    store.dispatch(
+      conversationSlice.actions.setQueuedMessageEditing({
+        id: 'q1',
+        editing: true,
+      }),
+    );
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    store.dispatch(
+      conversationSlice.actions.updateQueuedMessage({
+        id: 'q1',
+        text: 'updated',
+      }),
+    );
+    store.dispatch(
+      conversationSlice.actions.setQueuedMessageEditing({
+        id: 'q1',
+        editing: false,
+      }),
+    );
+    await vi.waitFor(() => expect(handleFetchAnswer).toHaveBeenCalledTimes(1));
+    expect(store.getState().conversation.queries[0].prompt).toBe('updated');
+  });
+
+  it('honors a removal before the completion drain', async () => {
+    const store = makeStore('conv-remove', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'remove this' }));
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    store.dispatch(conversationSlice.actions.removeQueuedMessage('q1'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    expect(store.getState().conversation.queuedMessages).toEqual([]);
+  });
+
+  it('keeps an accepted note visible when its POST finishes after completion', async () => {
+    const store = makeStore('conv-steer', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    let accept: ((response: Response) => void) | undefined;
+    vi.mocked(conversationService.steerMessage).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const request = store.dispatch(steerAnswer({ instruction: 'use blue' }));
+    store.dispatch(
+      conversationSlice.actions.setStatus('awaiting_tool_actions'),
+    );
+    expect(store.getState().conversation.status).toBe('awaiting_tool_actions');
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    accept!(new Response(null, { status: 202 }));
+    await request;
+    expect(store.getState().conversation.steering).toEqual([
+      expect.objectContaining({
+        text: 'use blue',
+        applied: false,
+        outcome: 'unconfirmed',
+      }),
+    ]);
+  });
+
+  it('marks an unsettled instruction unconfirmed when a turn pauses', () => {
+    const store = makeStore('conv-pause', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addSteeringNote({ id: 's1', text: 'use blue' }),
+    );
+    store.dispatch(
+      conversationSlice.actions.setStatus('awaiting_tool_actions'),
+    );
+    expect(store.getState().conversation.steering).toEqual([
+      { id: 's1', text: 'use blue', applied: false, outcome: 'unconfirmed' },
+    ]);
+  });
+
+  it('returns a steering refusal and records no note', async () => {
+    const store = makeStore('conv-refuse', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    vi.mocked(conversationService.steerMessage).mockResolvedValueOnce({
+      ok: false,
+      code: 'steering_queue_full',
+      reason: 'The steering queue is full.',
+    });
+    const result = await store.dispatch(
+      steerAnswer({ instruction: 'use blue' }),
+    );
+    expect(result.payload).toEqual({
+      accepted: false,
+      code: 'steering_queue_full',
+    });
+    expect(store.getState().conversation.steering).toEqual([]);
+  });
+
+  it('drops a refusal code the composer does not know', async () => {
+    const store = makeStore('conv-refuse-unknown', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    vi.mocked(conversationService.steerMessage).mockResolvedValueOnce({
+      ok: false,
+      code: 'something_new',
+    });
+    const result = await store.dispatch(
+      steerAnswer({ instruction: 'use blue' }),
+    );
+    expect(result.payload).toEqual({ accepted: false });
+  });
+
+  it('reuses the steering ID after an unconfirmed persistence response', async () => {
+    const store = makeStore('conv-steer-retry', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    const steer = vi.mocked(conversationService.steerMessage);
+    steer.mockResolvedValueOnce({ ok: false, code: 'steering_unavailable' });
+    const first = await store.dispatch(
+      steerAnswer({ instruction: 'use blue' }),
+    );
+    const id = steer.mock.lastCall?.[3];
+    expect(first.payload).toMatchObject({ unknown: true });
+    expect(id).toBeTruthy();
+    steer.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    await store.dispatch(steerAnswer({ instruction: 'use blue' }));
+    expect(steer.mock.lastCall?.[3]).toBe(id);
+    expect(store.getState().conversation.steering).toHaveLength(1);
+  });
+
+  it('reports an unknown acceptance when the steer request stalls', async () => {
+    const store = makeStore('conv-steer-timeout', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    vi.mocked(conversationService.steerMessage).mockRejectedValueOnce(
+      Object.assign(new Error('aborted'), { name: 'AbortError' }),
+    );
+    const result = await store.dispatch(
+      steerAnswer({ instruction: 'use blue' }),
+    );
+    expect(result.payload).toEqual({ accepted: false, unknown: true });
+    expect(store.getState().conversation.steering).toEqual([
+      expect.objectContaining({
+        text: 'use blue',
+        outcome: 'unconfirmed',
+      }),
+    ]);
+    const steer = vi.mocked(conversationService.steerMessage);
+    const previousId = steer.mock.lastCall?.[3];
+    expect(previousId).toBeTruthy();
+    steer.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    const retry = await store.dispatch(
+      steerAnswer({ instruction: 'use blue' }),
+    );
+    expect(retry.payload).toEqual({ accepted: true });
+    expect(steer.mock.lastCall?.[3]).toBe(previousId);
+    expect(store.getState().conversation.steering).toEqual([
+      expect.objectContaining({ text: 'use blue', id: previousId }),
+    ]);
+  });
+
+  it('holds Ask Next when the user stops the answer', async () => {
+    const store = makeStore('conv-stop', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+    let take!: (value: void) => void;
+    vi.spyOn(activityService, 'stopMessage').mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          take = resolve;
+        }),
+    );
+    const stopping = store.dispatch(stopAnswer());
+    // The intent is recorded for this chat's scope before the server takes
+    // the stop.
+    expect(store.getState().conversation.stopRequestedScopes).toEqual([
+      store.getState().conversation.queueScope,
+    ]);
+    // The answer's end lands while the Stop request is still out.
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    take();
+    await stopping;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+    expect(store.getState().conversation.status).toBe('idle');
+  });
+
+  it('does not advance after polling a saved partial answer stopped by its user', async () => {
+    const store = makeStore('conv-stopped', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addQuery({
+        prompt: 'initial',
+        messageId: 'm1',
+      }),
+    );
+    store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+    vi.mocked(conversationService.tailMessage).mockResolvedValueOnce(
+      Response.json({
+        status: 'complete',
+        outcome: 'stopped',
+        response: 'partial',
+      }),
+    );
+    await store.dispatch(
+      tailInFlightMessage({
+        messageId: 'm1',
+        index: 0,
+        conversationId: 'conv-stopped',
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    expect(store.getState().conversation.status).toBe('idle');
+    expect(store.getState().conversation.queries[0].response).toBe('partial');
+    expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+  });
+
+  it('ignores a non-streaming response from the chat the user left', async () => {
+    const store = makeStore('conv-response-a');
+    store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+    let respond:
+      | ((response: Awaited<ReturnType<typeof handleFetchAnswer>>) => void)
+      | undefined;
+    vi.mocked(handleFetchAnswer).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+    );
+    const request = store.dispatch(
+      fetchAnswer({ question: 'initial', attachmentIds: [] }),
+    );
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-response-b' },
+      }),
+    );
+    store.dispatch(queueMessage({ id: 'q1', text: 'different chat' }));
+    respond!({
+      answer: 'from A',
+      conversationId: 'conv-response-a',
+      sources: [],
+    } as never);
+    await request;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).toHaveBeenCalledTimes(1);
+    expect(store.getState().conversation.conversationId).toBe(
+      'conv-response-b',
+    );
+    expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+    expect(store.getState().conversation.queries[0].response).toBeUndefined();
+  });
+
+  describe('streamed outcomes', () => {
+    const emit = (listener: (event: MessageEvent) => void, data: object) =>
+      listener(new MessageEvent('message', { data: JSON.stringify(data) }));
+
+    beforeEach(() => {
+      vi.stubEnv('VITE_API_STREAMING', 'true');
+      vi.mocked(handleFetchAnswerSteaming).mockReset();
+      vi.mocked(handleSubmitToolActions).mockReset();
+    });
+
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('recovers a journaled outcome through polling and deduplicates later SSE replay', async () => {
+      const outcome = {
+        type: 'steering',
+        steering_id: 's-poll',
+        status: 'not_applied',
+        instruction: 'use blue',
+      };
+      let replay!: () => void;
+      let finish!: () => void;
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], {
+          type: 'message_id',
+          message_id: 'm-poll',
+          steering_supported: true,
+        });
+        emit(args[6], {
+          type: 'error',
+          code: 'connection_lost',
+          message_id: 'm-poll',
+        });
+        replay = () => emit(args[6], outcome);
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return undefined as never;
+      });
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      vi.mocked(conversationService.tailMessage).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'complete',
+          message_id: 'm-poll',
+          response: 'done',
+          steering_outcomes: [outcome],
+        }),
+      });
+      const store = makeStore('conv-poll-steering');
+      store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+      const answering = store.dispatch(
+        fetchAnswer({ question: 'initial', attachmentIds: [] }),
+      );
+      await vi.waitFor(() =>
+        expect(store.getState().conversation.steering[0]).toMatchObject({
+          id: 's-poll',
+          text: 'use blue',
+          outcome: 'not_applied',
+        }),
+      );
+      expect(conversationService.tailMessage).toHaveBeenCalledWith(
+        'm-poll',
+        'tok-1',
+      );
+      replay();
+      expect(store.getState().conversation.steering).toHaveLength(1);
+      store.dispatch(queueUnappliedSteering('s-poll'));
+      replay();
+      expect(store.getState().conversation.steering).toEqual([]);
+      finish();
+      await answering;
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      expect(handler.mock.calls[1][0]).toBe('use blue');
+    });
+
+    it('keeps an outcome consumed after leaving and returning to its chat', async () => {
+      const store = makeStore('conv-promoted', 'loading');
+      const row = { prompt: 'initial', messageId: 'm-old' };
+      const event = {
+        type: 'steering',
+        steering_id: 'consumed',
+        instruction: 'use blue',
+        status: 'not_applied',
+      };
+      store.dispatch(setConversation([row]));
+      store.dispatch(
+        conversationSlice.actions.applySteeringOutcomes({
+          messageId: 'm-old',
+          outcomes: [event],
+        }),
+      );
+      store.dispatch(queueUnappliedSteering('consumed'));
+      store.dispatch(conversationSlice.actions.resetConversation());
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-promoted' },
+        }),
+      );
+      store.dispatch(setConversation([row]));
+      vi.mocked(conversationService.tailMessage).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message_id: 'm-old',
+          status: 'complete',
+          outcome: 'stopped',
+          steering_outcomes: [event],
+        }),
+      });
+      await store.dispatch(
+        tailInFlightMessage({
+          messageId: 'm-old',
+          index: 0,
+          conversationId: 'conv-promoted',
+        }),
+      );
+      expect(store.getState().conversation.steering).toEqual([]);
+      expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+    });
+
+    it('restores an already promoted note as a single queue entry after reload', async () => {
+      const scope = 'conv-steering-reload';
+      const messageId = 'old-steering';
+      const outcome = {
+        type: 'steering',
+        steering_id: 'promoted',
+        instruction: 'use blue',
+        status: 'not_applied',
+      };
+      const original = makeStore(scope);
+      original.dispatch(
+        conversationSlice.actions.applySteeringOutcomes({
+          messageId,
+          outcomes: [outcome],
+        }),
+      );
+      original.dispatch(queueUnappliedSteering('promoted'));
+      const queuedId = original.getState().conversation.queuedMessages[0].id;
+      vi.mocked(conversationService.getConversation).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          steering_owner: true,
+          queries: [
+            { prompt: 'original', message_id: messageId, status: 'failed' },
+          ],
+          unapplied_steering: [{ message_id: messageId, outcome }],
+        }),
+      });
+      const reloaded = makeStore();
+      await reloaded.dispatch(loadConversation({ id: scope }));
+      expect(reloaded.getState().conversation.steering).toEqual([]);
+      expect(reloaded.getState().conversation.queuedMessages).toEqual([
+        expect.objectContaining({ id: queuedId, text: 'use blue', scope }),
+      ]);
+    });
+
+    it('recovers unapplied steering for a replacement without sending it automatically', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      let emitOld!: (event: object) => void;
+      let finishOld!: () => void;
+      handler.mockImplementationOnce(async (...args) => {
+        emitOld = (event) => emit(args[6], event);
+        emitOld({
+          type: 'message_id',
+          message_id: 'old',
+          steering_supported: true,
+        });
+        await new Promise<void>((resolve) => {
+          finishOld = resolve;
+        });
+        return undefined as never;
+      });
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], {
+          type: 'message_id',
+          message_id: 'replacement',
+          retired_steering_ids: ['old'],
+        });
+        emit(args[6], { type: 'answer', answer: 'replacement answer' });
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      vi.mocked(conversationService.tailMessage).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message_id: 'old',
+          status: 'superseded',
+          steering_pending: false,
+          steering_outcomes: [
+            {
+              type: 'steering',
+              steering_id: 'applied',
+              instruction: 'use red',
+            },
+            {
+              type: 'steering',
+              steering_id: 'unread',
+              instruction: 'use blue',
+              status: 'not_applied',
+            },
+          ],
+        }),
+      });
+      const store = makeStore('conv-replace-steering');
+      store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+      const old = store.dispatch(
+        fetchAnswer({ question: 'initial', attachmentIds: [] }),
+      );
+      await store.dispatch(
+        fetchAnswer({ question: 'replacement', indx: 0, attachmentIds: [] }),
+      );
+      emitOld({ type: 'answer', answer: 'discarded old output' });
+      finishOld();
+      await old;
+      await vi.waitFor(() =>
+        expect(store.getState().conversation.steering).toEqual([
+          {
+            id: 'unread',
+            messageId: 'old',
+            text: 'use blue',
+            applied: false,
+            outcome: 'not_applied',
+          },
+        ]),
+      );
+      expect(store.getState().conversation.queries[0].response).toBe(
+        'replacement answer',
+      );
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+      expect(handler).toHaveBeenCalledTimes(2);
+      store.dispatch(queueUnappliedSteering('unread'));
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(3));
+      expect(handler.mock.calls[2][0]).toBe('use blue');
+    });
+
+    it('keeps a stopped steering stream open for its terminal steering outcome', async () => {
+      let finish!: () => void;
+      let signal!: AbortSignal;
+      vi.mocked(handleFetchAnswerSteaming).mockImplementationOnce(
+        async (...args) => {
+          signal = args[1];
+          emit(args[6], {
+            type: 'message_id',
+            message_id: 'm1',
+            steering_supported: true,
+          });
+          await new Promise<void>((resolve) => {
+            finish = () => {
+              emit(args[6], {
+                type: 'steering',
+                steering_id: 's1',
+                status: 'not_applied',
+              });
+              emit(args[6], { type: 'end', outcome: 'stopped' });
+              resolve();
+            };
+          });
+          return undefined as never;
+        },
+      );
+      vi.spyOn(activityService, 'stopMessage').mockResolvedValueOnce(undefined);
+      const store = makeStore('conv-stop-steering');
+      store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+      const answering = store.dispatch(
+        fetchAnswer({ question: 'initial', attachmentIds: [] }),
+      );
+      store.dispatch(
+        conversationSlice.actions.addSteeringNote({
+          id: 's1',
+          text: 'use blue',
+        }),
+      );
+
+      await store.dispatch(stopAnswer());
+      expect(signal.aborted).toBe(false);
+      finish();
+      await answering;
+
+      expect(store.getState().conversation.status).toBe('idle');
+      expect(store.getState().conversation.steering[0]?.outcome).toBe(
+        'not_applied',
+      );
+    });
+
+    it.each([
+      { type: 'error', error: 'workflow failed' },
+      { type: 'tool_calls_pending' },
+      { type: 'end', outcome: 'stopped' },
+    ])('retains the queue after $type', async (frame) => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+        async (...args) => {
+          emit(args[6], frame);
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-stream');
+      store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      await store.dispatch(
+        fetchAnswer({ question: 'initial', attachmentIds: [] }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(handleFetchAnswerSteaming).toHaveBeenCalledTimes(1);
+      expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+      if (frame.type === 'tool_calls_pending')
+        expect(store.getState().conversation.status).toBe(
+          'awaiting_tool_actions',
+        );
+      if (frame.type === 'error')
+        expect(store.getState().conversation.status).toBe('failed');
+    });
+
+    it('offers late steering as Ask Next after the answer completes', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler
+        .mockImplementationOnce(async (...args) => {
+          emit(args[6], {
+            type: 'message_id',
+            message_id: 'm1',
+            steering_supported: true,
+          });
+          emit(args[6], { type: 'answer', answer: 'original answer' });
+          emit(args[6], {
+            type: 'steering',
+            steering_id: 's1',
+            status: 'not_applied',
+          });
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        })
+        .mockImplementationOnce(async (...args) => {
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        });
+      const store = makeStore('conv-late');
+      store.dispatch(conversationSlice.actions.addQuery({ prompt: 'initial' }));
+      const answering = store.dispatch(
+        fetchAnswer({ question: 'initial', attachmentIds: [] }),
+      );
+      await answering;
+      // The stream can report the outcome before the steering POST returns.
+      store.dispatch(
+        conversationSlice.actions.addSteeringNote({
+          id: 's1',
+          text: 'use blue',
+        }),
+      );
+      expect(store.getState().conversation.steering[0]).toMatchObject({
+        id: 's1',
+        text: 'use blue',
+        outcome: 'not_applied',
+      });
+      expect(store.getState().conversation.queries[0].response).toBe(
+        'original answer',
+      );
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      store.dispatch(queueUnappliedSteering('s1'));
+      store.dispatch(queueUnappliedSteering('s1'));
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      expect(handler.mock.calls[1][0]).toBe('use blue');
+      expect(store.getState().conversation.steering).toEqual([]);
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+    });
+
+    it('sends a queued message with the files it was queued with', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      const store = makeStore('conv-files');
+      store.dispatch(
+        queueMessage({
+          id: 'q1',
+          text: 'follow-up',
+          attachments: [{ id: 'file-1', fileName: 'report.pdf' }],
+        }),
+      );
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      expect(handler).toHaveBeenCalledTimes(1);
+      // The handler's tenth argument is the attachment ids on the wire.
+      expect(handler.mock.calls[0][9]).toEqual(['file-1']);
+      expect(store.getState().conversation.queries[0].attachments).toEqual([
+        { id: 'file-1', fileName: 'report.pdf' },
+      ]);
+    });
+
+    it('restores a queued message as uncertain when the stream closes before a message id', async () => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementationOnce(
+        async (...args) => {
+          emit(args[6], {
+            type: 'error',
+            error: 'Connection lost.',
+            code: 'connection_lost',
+          });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-unknown');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      expect(store.getState().conversation.queries).toEqual([]);
+      expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+      expect(store.getState().conversation.queuedMessages[0]).toMatchObject({
+        id: 'q1',
+        uncertain: true,
+      });
+    });
+
+    it('can explicitly resend an uncertain message during an active answer', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementationOnce(async () => undefined as never);
+      const store = makeStore('conv-active-resend');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      store.dispatch(conversationSlice.actions.setStatus('loading'));
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      expect(handler).toHaveBeenCalledTimes(1);
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      await store.dispatch(sendQueuedMessage({ id: 'q1', resend: true }));
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+    });
+
+    it('restores a refused message in its place among the messages removed meanwhile', async () => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementationOnce(
+        async (...args) => {
+          emit(args[6], {
+            type: 'error',
+            error: 'Connection lost.',
+            code: 'connection_lost',
+          });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-order');
+      store.dispatch(queueMessage({ id: 'qa', text: 'A' }));
+      store.dispatch(queueMessage({ id: 'qb', text: 'B' }));
+      store.dispatch(queueMessage({ id: 'qc', text: 'C' }));
+      const sending = store.dispatch(sendQueuedMessage({ id: 'qb' }));
+      // A is removed while B's send is out: B must come back before C, as it
+      // was queued, not at the head or the tail.
+      store.dispatch(conversationSlice.actions.removeQueuedMessage('qa'));
+      await sending;
+      expect(
+        store.getState().conversation.queuedMessages.map(({ id }) => id),
+      ).toEqual(['qb', 'qc']);
+    });
+
+    it('restores a refused message between its neighbors when nothing else was removed', async () => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementationOnce(
+        async (...args) => {
+          emit(args[6], {
+            type: 'error',
+            error: 'Connection lost.',
+            code: 'connection_lost',
+          });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-order');
+      store.dispatch(queueMessage({ id: 'qa', text: 'A' }));
+      store.dispatch(queueMessage({ id: 'qb', text: 'B' }));
+      store.dispatch(queueMessage({ id: 'qc', text: 'C' }));
+      await store.dispatch(sendQueuedMessage({ id: 'qb' }));
+      expect(
+        store.getState().conversation.queuedMessages.map(({ id }) => id),
+      ).toEqual(['qa', 'qb', 'qc']);
+    });
+
+    it('starts the queue on return when the answer it awaited completed', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      (
+        conversationService.getConversation as unknown as Mock
+      ).mockResolvedValueOnce(
+        Response.json({
+          queries: [
+            {
+              prompt: 'initial',
+              status: 'complete',
+              response: 'done',
+              message_id: 'm1',
+            },
+          ],
+        }),
+      );
+      const store = makeStore('conv-return-a', 'loading');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      // The user switched away before the answer ended.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-return-b' },
+        }),
+      );
+      await store.dispatch(loadConversation({ id: 'conv-return-a' }));
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+    });
+
+    const endedBadly: Array<{ label: string; raw: Record<string, unknown> }> = [
+      {
+        label: 'as stopped',
+        raw: {
+          prompt: 'initial',
+          status: 'complete',
+          response: 'partial',
+          message_id: 'm1',
+          metadata: { execution_outcome: 'stopped' },
+        },
+      },
+      {
+        label: 'as failed after text',
+        raw: {
+          prompt: 'initial',
+          status: 'complete',
+          response: 'partial',
+          message_id: 'm1',
+          metadata: { execution_outcome: 'failed' },
+        },
+      },
+      {
+        label: 'as failed',
+        raw: { prompt: 'initial', status: 'failed', message_id: 'm1' },
+      },
+    ];
+
+    it.each(endedBadly)(
+      'does not start the queue when the awaited answer ended $label',
+      async ({ raw }) => {
+        const handler = vi.mocked(handleFetchAnswerSteaming);
+        (
+          conversationService.getConversation as unknown as Mock
+        ).mockResolvedValueOnce(Response.json({ queries: [raw] }));
+        const store = makeStore('conv-return-stop', 'loading');
+        store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+        store.dispatch(
+          conversationSlice.actions.updateConversationId({
+            query: { conversationId: 'conv-return-elsewhere' },
+          }),
+        );
+        await store.dispatch(loadConversation({ id: 'conv-return-stop' }));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect(handler).not.toHaveBeenCalled();
+        expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+      },
+    );
+
+    it('keeps a stop for its chat across a switch and does not advance on return', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      (
+        conversationService.getConversation as unknown as Mock
+      ).mockResolvedValueOnce(
+        Response.json({
+          queries: [
+            {
+              prompt: 'initial',
+              status: 'complete',
+              response: 'partial',
+              message_id: 'm1',
+            },
+          ],
+        }),
+      );
+      const store = makeStore('conv-stopped-nav', 'loading');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      store.dispatch(conversationSlice.actions.requestStop());
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-stopped-nav',
+      ]);
+      // The user leaves the chat while its answer is still running.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-other-nav' },
+        }),
+      );
+      // The hold belongs to the chat Stop was pressed in, not the open one.
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-stopped-nav',
+      ]);
+      await store.dispatch(loadConversation({ id: 'conv-stopped-nav' }));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(handler).not.toHaveBeenCalled();
+      expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+    });
+
+    it('releases the stop when that chat explicitly starts its next turn', async () => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+        async (...args) => {
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-stop-release', 'loading');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      store.dispatch(conversationSlice.actions.requestStop());
+      await store.dispatch(fetchAnswer({ question: 'manual next turn' }));
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([]);
+    });
+
+    it('keeps a stopped chat from advancing while another chat completes', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementation(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      const store = makeStore('conv-held', 'loading');
+      // Stop pressed in one chat...
+      store.dispatch(conversationSlice.actions.requestStop());
+      // ...does not follow the user into another chat.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-free' },
+        }),
+      );
+      store.dispatch(queueMessage({ id: 'q-free', text: 'free follow-up' }));
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+      expect(
+        store.getState().conversation.queries.map((query) => query.prompt),
+      ).toEqual(['free follow-up']);
+      // The other chat's stop still holds.
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-held',
+      ]);
+    });
+
+    it('does not advance the stopped chat on its own completion', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      const store = makeStore('conv-stopped-onward', 'loading');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      store.dispatch(conversationSlice.actions.requestStop());
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(handler).not.toHaveBeenCalled();
+      expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+    });
+
+    it('holds every stopped chat when the user stops more than one', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      const store = makeStore('conv-multi-a', 'loading');
+      store.dispatch(queueMessage({ id: 'qa', text: 'A follow-up' }));
+      store.dispatch(conversationSlice.actions.requestStop());
+      // The user leaves A for B and stops B too.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-multi-b' },
+        }),
+      );
+      store.dispatch(queueMessage({ id: 'qb', text: 'B follow-up' }));
+      store.dispatch(conversationSlice.actions.requestStop());
+      // Pressing Stop again in the same chat does not duplicate its hold.
+      store.dispatch(conversationSlice.actions.requestStop());
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-multi-a',
+        'conv-multi-b',
+      ]);
+      // B's completion does not advance B's queue.
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(handler).not.toHaveBeenCalled();
+      // Back in A its hold survived, and A's completion does not advance it.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-multi-a' },
+        }),
+      );
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(handler).not.toHaveBeenCalled();
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-multi-a',
+        'conv-multi-b',
+      ]);
+    });
+
+    it('releases only the stopped chat that explicitly starts its next turn', async () => {
+      vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+        async (...args) => {
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-release-a', 'loading');
+      store.dispatch(conversationSlice.actions.requestStop());
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-release-b' },
+        }),
+      );
+      store.dispatch(conversationSlice.actions.requestStop());
+      // Back in A, an explicit send starts its next turn.
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-release-a' },
+        }),
+      );
+      await store.dispatch(fetchAnswer({ question: 'manual next turn' }));
+      // Only A's hold was released; B's remains.
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-release-b',
+      ]);
+    });
+
+    it('still advances an unheld chat while two others are held', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      handler.mockImplementation(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      const store = makeStore('conv-free-a', 'loading');
+      store.dispatch(conversationSlice.actions.requestStop());
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-free-b' },
+        }),
+      );
+      store.dispatch(conversationSlice.actions.requestStop());
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-unheld' },
+        }),
+      );
+      store.dispatch(
+        queueMessage({ id: 'q-unheld', text: 'unheld follow-up' }),
+      );
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+      expect(
+        store.getState().conversation.queries.map((query) => query.prompt),
+      ).toEqual(['unheld follow-up']);
+      // Neither stopped chat was released by the other chat's completion.
+      expect(store.getState().conversation.stopRequestedScopes).toEqual([
+        'conv-free-a',
+        'conv-free-b',
+      ]);
+    });
+
+    it('advances after an approval resumes and succeeds', async () => {
+      vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+        emit(args[4], { type: 'end' });
+        return undefined as never;
+      });
+      // The resumed answer completes as a streamed answer does: the queued
+      // follow-up it was holding is confirmed sent, not left uncertain.
+      vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+        async (...args) => {
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        },
+      );
+      const store = makeStore('conv-resume', 'awaiting_tool_actions');
+      store.dispatch(
+        conversationSlice.actions.addQuery({
+          prompt: 'initial',
+          messageId: 'm1',
+        }),
+      );
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      await store.dispatch(submitToolActions({ toolActions: [], index: 0 }));
+      await vi.waitFor(() =>
+        expect(handleFetchAnswerSteaming).toHaveBeenCalledTimes(1),
+      );
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+    });
+
+    it('keeps a late resumed end in its original chat', async () => {
+      let listener: Parameters<typeof handleSubmitToolActions>[4] | undefined;
+      let finish: (() => void) | undefined;
+      vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+        listener = args[4];
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return undefined as never;
+      });
+      const store = makeStore('conv-resume-a', 'awaiting_tool_actions');
+      store.dispatch(
+        conversationSlice.actions.addQuery({
+          prompt: 'initial',
+          messageId: 'm1',
+        }),
+      );
+      const run = store.dispatch(
+        submitToolActions({ toolActions: [], index: 0 }),
+      );
+      store.dispatch(
+        conversationSlice.actions.updateConversationId({
+          query: { conversationId: 'conv-resume-b' },
+        }),
+      );
+      store.dispatch(conversationSlice.actions.setStatus('loading'));
+      store.dispatch(queueMessage({ id: 'q1', text: 'different chat' }));
+      emit(listener!, { type: 'end' });
+      finish!();
+      await run;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(handleFetchAnswerSteaming).not.toHaveBeenCalled();
+      expect(store.getState().conversation.steering).toEqual([]);
+      expect(store.getState().conversation.status).toBe('loading');
+    });
+
+    it.each(['refusal', 'network failure'])(
+      'rolls back a %s and retries with one row',
+      async (kind) => {
+        const handler = vi.mocked(handleFetchAnswerSteaming);
+        if (kind === 'refusal') {
+          handler.mockImplementationOnce(async (...args) => {
+            emit(args[6], {
+              type: 'error',
+              error: 'rate limited',
+              submissionRefused: true,
+            });
+            return undefined as never;
+          });
+        } else {
+          handler.mockRejectedValueOnce(new Error('offline'));
+        }
+        handler.mockImplementationOnce(async (...args) => {
+          emit(args[6], { type: 'end' });
+          return undefined as never;
+        });
+        const store = makeStore('conv-retry');
+        store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+        await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+        expect(store.getState().conversation.queries).toEqual([]);
+        expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+        if (kind === 'refusal') {
+          expect(store.getState().conversation.queuedMessages[0]).toMatchObject(
+            {
+              id: 'q1',
+              error: 'rate limited',
+            },
+          );
+        }
+        await Promise.all([
+          // An explicit retry (the user's "Send now") may resend even when a
+          // network failure left the first send's outcome unknown.
+          store.dispatch(sendQueuedMessage({ id: 'q1', resend: true })),
+          store.dispatch(sendQueuedMessage({ id: 'q1', resend: true })),
+        ]);
+        expect(handler).toHaveBeenCalledTimes(2);
+        expect(store.getState().conversation.queries).toEqual([
+          expect.objectContaining({ idempotencyKey: 'q1' }),
+        ]);
+        expect(store.getState().conversation.queuedMessages).toEqual([]);
+      },
+    );
+
+    it('does not auto-resend a queued message whose earlier send may have landed', async () => {
+      const handler = vi.mocked(handleFetchAnswerSteaming);
+      // The first send is refused before the stream starts, so it is not
+      // uncertain and the queue row is safe to retry on its own.
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], {
+          type: 'error',
+          error: 'rate limited',
+          submissionRefused: true,
+        });
+        return undefined as never;
+      });
+      const store = makeStore('conv-uncertain');
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      expect(
+        store.getState().conversation.queuedMessages[0]?.uncertain,
+      ).toBeFalsy();
+
+      // Replace the row with one whose earlier send had an unknown outcome:
+      // a network failure before the server confirmed anything.
+      store.dispatch(conversationSlice.actions.removeQueuedMessage('q1'));
+      store.dispatch(queueMessage({ id: 'q1', text: 'follow-up' }));
+      store.dispatch(conversationSlice.actions.setStatus('idle'));
+      // Simulate the rollback that a connection failure produces.
+      handler.mockRejectedValueOnce(new Error('offline'));
+      store.dispatch(conversationSlice.actions.setStatus('failed'));
+      await store.dispatch(sendQueuedMessage({ id: 'q1' }));
+      expect(store.getState().conversation.queuedMessages[0]).toMatchObject({
+        id: 'q1',
+        uncertain: true,
+      });
+
+      // An automatic drain (another answer completing) skips it.
+      const before = handler.mock.calls.length;
+      store.dispatch(conversationSlice.actions.answerCompleted());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(handler.mock.calls.length).toBe(before);
+
+      // The user's explicit "Send now" still sends it.
+      handler.mockImplementationOnce(async (...args) => {
+        emit(args[6], { type: 'end' });
+        return undefined as never;
+      });
+      await store.dispatch(sendQueuedMessage({ id: 'q1', resend: true }));
+      expect(store.getState().conversation.queries).toEqual([
+        expect.objectContaining({ idempotencyKey: 'q1' }),
+      ]);
+      expect(store.getState().conversation.queuedMessages).toEqual([]);
+    });
+  });
 });
 
 const ENVELOPE = (overrides: Partial<SSEEvent> = {}): SSEEvent => ({
@@ -105,6 +1419,10 @@ const makeStore = (
     queries: [],
     status: initialStatus,
     conversationId: initialConversationId,
+    queuedMessages: [],
+    queueScope: initialConversationId ?? 'draft:test',
+    stopRequestedScopes: [],
+    steering: [],
   };
   return configureStore({
     reducer: {
@@ -1089,4 +2407,45 @@ describe('conversation listener — the list fetched when an answer ends', () =>
       store.getState().preference.conversations.data?.map((c) => c.name),
     ).toEqual(['Weather Today']);
   });
+});
+
+it('keeps Ask Next queued after a failed chat answer with partial text', async () => {
+  vi.mocked(handleFetchAnswer).mockReset();
+  vi.mocked(conversationService.tailMessage).mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      message_id: 'partial',
+      status: 'failed',
+      outcome: 'failed',
+      response: 'Partial result',
+      error: 'Provider failed',
+      error_code: 'stream_error',
+    }),
+  } as Response);
+  const store = makeStore('conv-partial');
+  store.dispatch(
+    setConversation([
+      {
+        prompt: '',
+        response: '',
+        messageId: 'partial',
+        messageStatus: 'streaming',
+      },
+    ]),
+  );
+  store.dispatch(queueMessage({ id: 'next', text: 'next' }));
+  await store.dispatch(
+    tailInFlightMessage({
+      conversationId: 'conv-partial',
+      messageId: 'partial',
+      index: 0,
+    }),
+  );
+  expect(store.getState().conversation.queries[0]).toMatchObject({
+    response: 'Partial result',
+    error: 'Provider failed',
+  });
+  expect(store.getState().conversation.queuedMessages).toHaveLength(1);
+  expect(handleFetchAnswer).not.toHaveBeenCalled();
 });

@@ -148,7 +148,15 @@ def _check_producer_liveness(
                                 timestamp
                             )
                         ) < now() - make_interval(secs => :idle_secs)
-                            AS is_stale
+                            AS is_stale,
+                        COALESCE(steering_state->>'open' = 'true', FALSE)
+                        OR EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(steering_state->'entries') AS s(entry)
+                            WHERE s.entry->>'status' IN ('pending', 'claimed')
+                        ) AS steering_pending,
+                        message_metadata->>'execution_outcome' AS outcome,
+                        message_metadata->>'error_code' AS error_code,
+                        message_metadata->'error_params' AS error_params
                     FROM conversation_messages
                     WHERE id = CAST(:id AS uuid){owner_clause}
                     """
@@ -173,15 +181,16 @@ def _check_producer_liveness(
 
     status, err, is_stale = row[0], row[1], bool(row[2])
     if status == "complete":
-        return {"type": "end"}
+        return {"type": "end", **({"outcome": row[4]} if row[4] else {})}
     if status == "failed":
         return {
             "type": "error",
             "error": err or "Stream failed; please try again.",
-            "code": "producer_failed",
+            "code": row[5] or "producer_failed",
+            **({"params": row[6]} if row[6] else {}),
             "message_id": message_id,
         }
-    if is_stale:
+    if is_stale and not row[3]:
         return {
             "type": "error",
             "error": (

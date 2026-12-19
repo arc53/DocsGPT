@@ -543,6 +543,18 @@ class ReconciliationRepository:
 
     def mark_message_failed(self, message_id: str, *, error: str) -> bool:
         """Flip a message to ``status='failed'`` and stash ``error`` in metadata."""
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+        from docsgpt.storage.db.repositories.steering import SteeringRepository
+
+        unresolved = SteeringRepository(self._conn).close(message_id)
+        if unresolved:
+            journal = MessageEventsRepository(self._conn)
+            last = journal.latest_sequence_no(message_id)
+            first = 0 if last is None else last + 1
+            journal.bulk_record(message_id, [
+                (seq, "steering", entry.not_applied_event())
+                for seq, entry in enumerate(unresolved, first)
+            ])
         result = self._conn.execute(
             text(
                 """

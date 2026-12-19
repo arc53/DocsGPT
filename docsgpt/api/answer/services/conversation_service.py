@@ -344,7 +344,8 @@ class ConversationService:
         index: Optional[int] = None,
         passthrough: Optional[Dict[str, Any]] = None,
         team_id: Any = _FROM_AGENT,
-    ) -> Dict[str, Optional[str]]:
+        steering_supported: bool = False,
+    ) -> Dict[str, Any]:
         """Reserve the placeholder message row before the LLM call.
 
         ``index`` triggers regenerate semantics: messages at
@@ -356,8 +357,12 @@ class ConversationService:
         Personal); left out, it comes from the agent
         (:func:`agent_chat_team_id`). It never changes afterwards.
 
+        ``steering_supported`` marks a native chat turn that accepts instructions.
+
         Returns ``{"conversation_id", "message_id", "request_id", "timestamp"}``; ``timestamp`` is the
         reserved row's, the one the conversation API returns for the turn.
+        An edit that replaces steerable messages also returns their IDs as
+        ``retired_steering_ids``.
         """
         if decoded_token is None:
             raise ValueError("Invalid or missing authentication token")
@@ -414,6 +419,7 @@ class ConversationService:
                 )
                 conv_pg_id = str(conv["id"])
 
+            steerable = steering_supported and str(conv["user_id"]) == str(user_id)
             row = repo.reserve_message(
                 conv_pg_id,
                 prompt=question,
@@ -422,6 +428,7 @@ class ConversationService:
                 status=status,
                 attachments=attachment_ids,
                 model_id=model_id,
+                metadata={"steering_supported": True} if steerable else None,
             )
             message_id = str(row["id"])
             timestamp = row.get("timestamp")
@@ -432,6 +439,8 @@ class ConversationService:
             "message_id": message_id,
             "request_id": request_id,
             "timestamp": timestamp,
+            **({"steering_supported": False} if steering_supported and not steerable else {}),
+            **({"retired_steering_ids": repo.retired_steering_ids} if repo.retired_steering_ids else {}),
         }
 
     def update_message_status(self, message_id: str, status: str) -> bool:

@@ -446,10 +446,11 @@ export default function ConversationMessages({
         query.tool_calls?.length ||
         query.research ||
         query.workflow_run_id;
-      // A workflow that failed keeps its steps in view: which one failed,
-      // and why.
+      // A workflow that failed keeps its steps in view. A failed chat turn
+      // can also retain the partial answer beside its error.
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
+        Boolean(query.retainedOutput && partialResponse) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;

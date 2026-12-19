@@ -1826,6 +1826,42 @@
       "title": "Recherche"
     },
     "retry": "Erneut versuchen",
+    "runControls": {
+      "askNext": "Als Nächstes fragen",
+      "askNextHint": "Startet nach dieser Antwort.",
+      "queue": {
+        "cancel": "Abbrechen",
+        "edit": "Wartende Nachricht bearbeiten",
+        "placeholder": "Diese Nachricht bearbeiten",
+        "remove": "Wartende Nachricht entfernen",
+        "save": "Speichern",
+        "sendNow": "Jetzt senden",
+        "title": "Als Nächstes",
+        "uncertain": "Ein früheres Senden kann begonnen haben. Zum erneuten Versuch „Jetzt senden\" wählen."
+      },
+      "steer": "Jetzt steuern",
+      "steerHint": "Ergänzt die laufende Antwort.",
+      "steering": {
+        "applied": "Übernommen",
+        "errors": {
+          "answer_not_running": "Diese Antwort läuft nicht mehr.",
+          "generic": "Die Anweisung konnte nicht hinzugefügt werden. Versuchen Sie es erneut.",
+          "instruction_required": "Geben Sie zuerst eine Anweisung ein.",
+          "instruction_too_long": "Diese Anweisung ist zu lang.",
+          "message_not_found": "Diese Antwort wurde nicht gefunden.",
+          "steering_closed": "Die Antwort wird gerade abgeschlossen und nimmt keine Anweisungen mehr an.",
+          "steering_id_invalid": "Die Anweisung konnte nicht gesendet werden. Versuchen Sie es erneut.",
+          "steering_not_supported": "Dieser Lauf unterstützt keine zusätzlichen Anweisungen.",
+          "steering_queue_full": "Diese Antwort wartet bereits auf die maximale Anzahl von Anweisungen.",
+          "steering_unavailable": "Steuerung ist derzeit nicht verfügbar. Versuchen Sie es gleich erneut.",
+          "unauthorized": "Melden Sie sich erneut an, um diese Antwort zu steuern."
+        },
+        "notApplied": "Nicht angewendet",
+        "title": "Diese Antwort wird gesteuert",
+        "unconfirmed": "Anwendung nicht bestätigt",
+        "waiting": "Wartet auf den Agenten"
+      }
+    },
     "scrollToEnd": "Zum Ende scrollen",
     "scrollToStart": "Zum Anfang scrollen",
     "selectModel": "Modell auswählen",

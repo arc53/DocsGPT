@@ -1847,6 +1847,42 @@
       "title": "Research"
     },
     "retry": "Retry",
+    "runControls": {
+      "askNext": "Ask next",
+      "askNextHint": "Starts after this answer.",
+      "queue": {
+        "cancel": "Cancel",
+        "edit": "Edit queued message",
+        "placeholder": "Edit this message",
+        "remove": "Remove queued message",
+        "save": "Save",
+        "sendNow": "Send now",
+        "title": "Up next",
+        "uncertain": "An earlier send may have started. Send now to try again."
+      },
+      "steer": "Steer now",
+      "steerHint": "Adds to the answer that is running.",
+      "steering": {
+        "applied": "Applied",
+        "errors": {
+          "answer_not_running": "This answer is no longer running.",
+          "generic": "The instruction could not be added. Try again.",
+          "instruction_required": "Type an instruction first.",
+          "instruction_too_long": "This instruction is too long.",
+          "message_not_found": "This answer could not be found.",
+          "steering_closed": "The answer is finishing and no longer takes instructions.",
+          "steering_id_invalid": "The instruction could not be sent. Try again.",
+          "steering_not_supported": "This run does not support steering.",
+          "steering_queue_full": "This answer is already waiting on the most instructions it accepts.",
+          "steering_unavailable": "Steering is unavailable right now. Try again shortly.",
+          "unauthorized": "Sign in again to steer this answer."
+        },
+        "notApplied": "Not applied",
+        "title": "Steering this answer",
+        "unconfirmed": "Application unconfirmed",
+        "waiting": "Waiting for the agent"
+      }
+    },
     "scrollToEnd": "Scroll to end",
     "scrollToStart": "Scroll to start",
     "selectModel": "Select Model",

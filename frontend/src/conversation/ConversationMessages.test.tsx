@@ -105,6 +105,7 @@ vi.mock('../Hero', () => ({ default: () => <div data-testid="hero" /> }));
 vi.mock('./StreamingStatusLine', () => ({ default: () => null }));
 
 import ConversationMessages from './ConversationMessages';
+import { mapServerQueryToClient } from './conversationSlice';
 import type { Query } from './conversationModels';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -908,6 +909,52 @@ describe('ConversationMessages', () => {
       },
     ]);
     expect(container.textContent).toContain('Check the weather');
+  });
+
+  it('keeps a failed chat turn’s saved answer beside its error', () => {
+    const failed = mapServerQueryToClient({
+      prompt: 'finish the refund',
+      response: 'I escalated the refund to finance.',
+      status: 'failed',
+      metadata: {
+        execution_outcome: 'failed',
+        error: { message: 'The run stopped.' },
+      },
+    });
+    render([failed]);
+    expect(container.textContent).toContain(
+      'I escalated the refund to finance.',
+    );
+    expect(container.textContent).toContain('The run stopped.');
+  });
+
+  it('does not render a failed chat turn’s termination placeholder', () => {
+    const failed = mapServerQueryToClient({
+      prompt: 'finish the refund',
+      response:
+        'Response was terminated prior to completion, try regenerating.',
+      status: 'failed',
+      metadata: {
+        execution_outcome: 'failed',
+        error: { message: 'The run stopped.' },
+      },
+    });
+    render([failed]);
+    expect(container.textContent).not.toContain('Response was terminated');
+    expect(container.textContent).toContain('The run stopped.');
+  });
+
+  it('does not show a failed turn’s unsaved partial response', () => {
+    render([
+      {
+        prompt: 'q',
+        response: 'Half an ans',
+        error: 'Something broke.',
+        messageStatus: 'failed',
+      },
+    ]);
+    expect(container.textContent).not.toContain('Half an ans');
+    expect(container.textContent).toContain('Something broke.');
   });
 
   it('keeps research-only progress visible after a time limit', () => {

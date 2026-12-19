@@ -3,7 +3,9 @@ import {
   AsyncThunkPayloadCreator,
   createAsyncThunk,
   createListenerMiddleware,
+  createSelector,
   createSlice,
+  isAnyOf,
   PayloadAction,
 } from '@reduxjs/toolkit';
 
@@ -63,8 +65,10 @@ import {
   FEEDBACK,
   MessageStatus,
   Query,
+  QueuedMessage,
   ResearchStep,
   Status,
+  SteeringNote,
 } from './conversationModels';
 import {
   findQuestionCall,
@@ -156,7 +160,9 @@ export function mapServerQueryToClient(raw: any): Query {
 
   if (
     isTerminalComplete ||
-    (isFailed && metadata.error_code === 'time_limit')
+    (isFailed &&
+      (metadata.error_code === 'time_limit' ||
+        metadata.execution_outcome === 'failed'))
   ) {
     query.response = raw?.response ?? '';
     // The order the parts streamed in, saved with the message.
@@ -165,6 +171,12 @@ export function mapServerQueryToClient(raw: any): Query {
       query.response,
       query.thought,
     );
+  }
+  if (isFailed && metadata.execution_outcome === 'failed') {
+    // A continuation that failed kept the output it produced. The workflow's
+    // steps are not hydrated, so mark the row: its answer renders beside the
+    // error even without them.
+    query.retainedOutput = true;
   }
   if (isFailed) {
     const stored = readStoredError(
@@ -192,10 +204,45 @@ const initialState: ConversationState = {
   status: 'idle',
   conversationId: null,
   conversationName: null,
+  queuedMessages: [],
+  queueScope: `draft:${newIdempotencyKey()}`,
+  stopRequestedScopes: [],
+  steering: [],
 };
 
-const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
 const USE_V1_API = envVar('VITE_USE_V1_API') === 'true';
+
+function steeringOutcomeKey(messageId: string | undefined, id: string) {
+  return JSON.stringify([messageId ?? null, id]);
+}
+
+type SteeringPromotions = { consumed: string[]; queued: QueuedMessage[] };
+
+function steeringPromotionsKey(scope: string) {
+  return `docsgpt:steering-promotions:${scope}`;
+}
+
+function readSteeringPromotions(scope: string): SteeringPromotions | undefined {
+  try {
+    const stored = sessionStorage.getItem(steeringPromotionsKey(scope));
+    if (stored) {
+      const parsed = JSON.parse(stored) as SteeringPromotions;
+      if (Array.isArray(parsed?.consumed) && Array.isArray(parsed?.queued))
+        return {
+          consumed: parsed.consumed.filter((key) => typeof key === 'string'),
+          queued: parsed.queued.filter(
+            (item) =>
+              item?.fromSteering === true &&
+              item.scope === scope &&
+              typeof item.id === 'string' &&
+              typeof item.text === 'string',
+          ),
+        };
+    }
+  } catch {
+    // The active Redux queue still works when browser storage is unavailable.
+  }
+}
 
 let abortController: AbortController | null = null;
 export function handleAbort() {
@@ -258,6 +305,11 @@ async function stop(
   const conversationId = conversation.conversationId;
   const index = conversation.queries.length - 1;
   const messageId = conversation.queries[index]?.messageId;
+  // The user's intent stands even while the server takes its time: record it
+  // before the request, so an ``end`` that lands meanwhile does not start a
+  // queued follow-up on its own.
+  if (conversation.status === 'loading')
+    dispatch(conversationSlice.actions.requestStop());
   let taken = false;
   // Not only a stream of this tab's: an answer picked back up after a
   // reload is followed by polling, and only the server can stop it.
@@ -273,6 +325,10 @@ async function stop(
     ]);
   }
   if (abortController === controller) {
+    // An accepted Stop ends a steerable stream on the server. Keep listening
+    // for its steering outcomes before the terminal frame.
+    if (taken && controller && conversation.queries[index]?.steeringSupported)
+      return;
     handleAbort();
     // A closed stream never gets its terminal event, which is what ends
     // loading. An answer picked back up is left to its tail, which ends it
@@ -300,6 +356,128 @@ async function stop(
     );
   }
 }
+
+/**
+ * The steer endpoint's stable refusal codes. They are translated by the
+ * composer; anything else the server sends falls back to a generic refusal.
+ */
+export const STEER_REFUSAL_CODES = [
+  'unauthorized',
+  'instruction_required',
+  'instruction_too_long',
+  'steering_id_invalid',
+  'message_not_found',
+  'answer_not_running',
+  'steering_queue_full',
+  'steering_closed',
+  'steering_not_supported',
+  'steering_unavailable',
+] as const;
+
+export type SteerRefusalCode = (typeof STEER_REFUSAL_CODES)[number];
+
+/** Whether ``code`` is one of the backend's known steering refusal codes. */
+export const isSteerRefusalCode = (code: unknown): code is SteerRefusalCode =>
+  typeof code === 'string' &&
+  (STEER_REFUSAL_CODES as readonly string[]).includes(code);
+
+/**
+ * How "Steer now" went. Only `accepted` clears the composer: a refusal keeps
+ * the draft with a translated reason, and `unknown` (the deadline passed)
+ * keeps it because the instruction may or may not have been queued.
+ */
+export type SteerResult = {
+  accepted: boolean;
+  /** The server's refusal code, when it sent a known one. */
+  code?: SteerRefusalCode;
+  /** The request stalled: acceptance could not be confirmed either way. */
+  unknown?: boolean;
+};
+
+/**
+ * Send an instruction to the answer that is being written ("Steer now").
+ *
+ * The run is never restarted: the server stores the instruction under the
+ * running message's id, and the run reads it at its next safe step.
+ */
+export const steerAnswer = createAsyncThunk<
+  SteerResult,
+  { instruction: string }
+>(
+  'conversation/steerAnswer',
+  async ({ instruction }, { dispatch, getState }) => {
+    const text = instruction.trim();
+    const state = getState() as RootState;
+    const { queries, status, conversationId, steering } = state.conversation;
+    // The answer being written is the chat's last turn.
+    const messageId = queries[queries.length - 1]?.messageId;
+    if (!text || status !== 'loading' || !messageId) return { accepted: false };
+    const retry = steering.find(
+      (note) =>
+        note.messageId === messageId && note.text === text && note.retryable,
+    );
+    const steeringId = retry?.id ?? newIdempotencyKey();
+    const originConversationId = conversationId;
+    const originMessageId = messageId;
+    // Record the note only in the chat and answer it was sent to; a switch or
+    // a new answer in the meantime must not attach it elsewhere.
+    const noteIn = (unconfirmed: boolean) => {
+      const after = (getState() as RootState).conversation;
+      const lastMessageId = after.queries[after.queries.length - 1]?.messageId;
+      // Preserve an acknowledgement that arrived before the POST returned.
+      if (
+        after.conversationId !== originConversationId ||
+        lastMessageId !== originMessageId
+      )
+        return;
+      dispatch(
+        conversationSlice.actions.addSteeringNote({
+          id: steeringId,
+          text,
+          messageId: originMessageId,
+          retryable: unconfirmed,
+          unconfirmed: unconfirmed || after.status !== 'loading',
+        }),
+      );
+    };
+    try {
+      const response = await conversationService.steerMessage(
+        messageId,
+        text,
+        state.preference.token,
+        steeringId,
+      );
+      if (!response?.ok) {
+        // Keep the draft and hand the caller the stable code to translate.
+        // The body has already been read by the service under its deadline.
+        const refusal = response as { code?: unknown } | undefined;
+        if (refusal?.code === 'steering_unavailable') {
+          noteIn(true);
+          return { accepted: false, unknown: true, code: refusal.code };
+        }
+        if (retry)
+          dispatch(conversationSlice.actions.settleSteeringRetry(steeringId));
+        return {
+          accepted: false,
+          ...(isSteerRefusalCode(refusal?.code) ? { code: refusal.code } : {}),
+        };
+      }
+    } catch (error) {
+      if ((error as { name?: string })?.name === 'AbortError') {
+        // The deadline passed: the instruction may or may not be queued.
+        // Say so where it was sent and leave the draft for the user.
+        noteIn(true);
+        return { accepted: false, unknown: true };
+      }
+      console.error('steering the running answer failed', error);
+      noteIn(true);
+      return { accepted: false, unknown: true };
+    }
+    // The server accepted the instruction; success stands either way.
+    noteIn(false);
+    return { accepted: true };
+  },
+);
 
 // Loads a conversation and applies it to the slice. Returns
 // ``{data, stale}``: ``stale`` true means a newer load has superseded
@@ -413,6 +591,26 @@ export const loadConversation = createAsyncThunk<
       typeof data.name === 'string' ? data.name : null,
     ),
   );
+  const promotions =
+    data.steering_owner === true ? readSteeringPromotions(id) : undefined;
+  if (promotions)
+    dispatch(
+      conversationSlice.actions.restoreSteeringPromotions({
+        scope: id,
+        promotions,
+      }),
+    );
+  if (Array.isArray(data.unapplied_steering)) {
+    for (const item of data.unapplied_steering) {
+      if (typeof item?.message_id !== 'string') continue;
+      dispatch(
+        conversationSlice.actions.applySteeringOutcomes({
+          messageId: item.message_id,
+          outcomes: [item.outcome],
+        }),
+      );
+    }
+  }
 
   // Only tail the trailing message; earlier in-flight rows are rare.
   const lastIdx = mappedQueries.length - 1;
@@ -426,6 +624,22 @@ export const loadConversation = createAsyncThunk<
       }),
     );
   }
+  // A queued follow-up waits for the answer it was lined up behind. If that
+  // answer finished while the user was in another chat, its terminal outcome
+  // is known only here: start the queue on a confirmed success, never after a
+  // stop, a failure, or a pause. A stop pressed for this chat still holds,
+  // wherever the user has been since.
+  const lastRaw = (data.queries || [])[lastIdx];
+  const finishedCleanly =
+    lastQuery?.messageStatus === 'complete' &&
+    !lastQuery.personRequest &&
+    !isWaitingOnUser(lastQuery.tool_calls) &&
+    !lastRaw?.metadata?.execution_outcome;
+  if (
+    finishedCleanly &&
+    !(getState() as RootState).conversation.stopRequestedScopes.includes(id)
+  )
+    dispatch(conversationSlice.actions.queueReady(id));
   return { data, stale: false };
 });
 
@@ -433,11 +647,110 @@ type FetchAnswerArgs = {
   question: string;
   indx?: number;
   attachmentIds?: string[];
+  /** Ignore a queued send's late failure after its chat was switched. */
+  queueScope?: string;
 };
 
-export const fetchAnswer = createAsyncThunk<Answer, FetchAnswerArgs>(
+type FetchAnswerResult = Answer & {
+  submissionRefused?: boolean;
+  submissionUnknown?: boolean;
+};
+
+export const fetchAnswer = createAsyncThunk<FetchAnswerResult, FetchAnswerArgs>(
   'fetchAnswer',
   streamed(answerQuestion),
+);
+
+/** Send one queued message from the chat it belongs to, once. */
+export const sendQueuedMessage = createAsyncThunk<
+  void,
+  { id: string; scope?: string; resend?: boolean }
+>(
+  'conversation/sendQueuedMessage',
+  async ({ id, scope, resend }, { dispatch, getState }) => {
+    const state = (getState() as RootState).conversation;
+    const owner = scope ?? state.queueScope;
+    if (state.queueScope !== owner) return;
+    const queued = state.queuedMessages.find(
+      (message) => message.id === id && message.scope === owner,
+    );
+    if (!queued || queued.editing) return;
+    // An explicit retry can replace the active stream through the normal
+    // abort-and-send path.
+    const replaceActive =
+      resend && queued.uncertain && state.status === 'loading';
+    if (state.status !== 'idle' && state.status !== 'failed' && !replaceActive)
+      return;
+    // An earlier send's outcome is unknown: resending on its own could start
+    // a second turn. Only the user, asking again explicitly, sends it.
+    if (queued.uncertain && !resend) return;
+    dispatch(
+      queued.fromSteering
+        ? conversationSlice.actions.beginQueuedSend(queued)
+        : conversationSlice.actions.removeQueuedMessage(id),
+    );
+    // The messages around it, so a failed send goes back where it was queued
+    // even if either side was removed while it was out.
+    const at = state.queuedMessages.indexOf(queued);
+    const before = at > 0 ? state.queuedMessages[at - 1].id : undefined;
+    const after = at >= 0 ? state.queuedMessages[at + 1]?.id : undefined;
+    // Only this queued message's own files travel with it: nothing from the
+    // composer now, and nothing is consumed from it.
+    const attachmentIds = (queued.attachments ?? []).map((file) => file.id);
+    dispatch(
+      addQuery({
+        prompt: queued.text,
+        attachments: queued.attachments ?? [],
+        idempotencyKey: queued.id,
+      }),
+    );
+    const result = await dispatch(
+      fetchAnswer({
+        question: queued.text,
+        attachmentIds,
+        queueScope: owner,
+      }),
+    );
+    // A failed or interrupted send keeps the original idempotency key, so a
+    // retry cannot create a duplicate server turn if the first request landed.
+    if (fetchAnswer.rejected.match(result)) {
+      // A connection failure leaves it unknown whether the server began the
+      // turn; a pre-stream refusal never did.
+      dispatch(
+        conversationSlice.actions.rollbackQueuedSend({
+          item: { ...queued, uncertain: !result.meta.aborted },
+          before,
+          after,
+        }),
+      );
+    } else if (
+      fetchAnswer.fulfilled.match(result) &&
+      result.payload.submissionRefused
+    ) {
+      dispatch(
+        conversationSlice.actions.rollbackQueuedSend({
+          item: queued,
+          before,
+          after,
+        }),
+      );
+    } else if (
+      fetchAnswer.fulfilled.match(result) &&
+      result.payload.submissionUnknown
+    ) {
+      // The stream closed before the server named the turn: it may have
+      // started, so only the user's explicit "Send now" resends it.
+      dispatch(
+        conversationSlice.actions.rollbackQueuedSend({
+          item: { ...queued, uncertain: true },
+          before,
+          after,
+        }),
+      );
+    }
+    if (queued.fromSteering)
+      dispatch(conversationSlice.actions.finishSteeringFollowUp(id));
+  },
 );
 
 async function answerQuestion(
@@ -447,7 +760,14 @@ async function answerQuestion(
     getState,
   }: Parameters<AsyncThunkPayloadCreator<Answer, FetchAnswerArgs>>[1],
   signal: AbortSignal,
-): Promise<Answer> {
+): Promise<FetchAnswerResult> {
+  let submissionRefused = false;
+  let submissionUnknown = false;
+  // Whether the server confirmed the turn at all: a named message, or a
+  // terminal frame. A stream that closes without either leaves the send's
+  // outcome unknown.
+  let sawMessageId = false;
+  let sawTerminalFrame = false;
   const { question, indx } = arg;
 
   let isSourceUpdated = false;
@@ -490,6 +810,29 @@ async function answerQuestion(
     );
   }
 
+  const ownsTurn = () => {
+    const current = (getState() as RootState).conversation;
+    return (
+      !signal.aborted &&
+      current.conversationId === currentConversationId &&
+      current.queries[targetIndexForKey]?.idempotencyKey === idempotencyKey
+    );
+  };
+  const completeTurn = (outcome?: string) => {
+    const current = (getState() as RootState).conversation;
+    if (
+      signal.aborted ||
+      current.status !== 'loading' ||
+      lastShownIndex(current.queries) !== targetIndexForKey
+    )
+      return;
+    if (outcome || current.queries[targetIndexForKey]?.personRequest) {
+      dispatch(conversationSlice.actions.setStatus('idle'));
+    } else {
+      dispatch(conversationSlice.actions.answerCompleted());
+    }
+  };
+
   if (state.preference) {
     const agentKey = state.preference.selectedAgent?.key;
     if (USE_V1_API && agentKey) {
@@ -508,12 +851,9 @@ async function answerQuestion(
           const targetIndex = indx ?? state.conversation.queries.length - 1;
 
           // Live Redux check; the closure ``state`` is a stale snapshot.
-          if (
-            currentConversationId ===
-            (getState() as RootState).conversation.conversationId
-          ) {
+          if (ownsTurn()) {
             if (data.type === 'end') {
-              dispatch(conversationSlice.actions.setStatus('idle'));
+              completeTurn();
               // Through the shared refresh, so a generated title announced while
               // it runs gets a list read after it (see refreshConversationList).
               void refreshConversationList(getState, dispatch);
@@ -529,11 +869,8 @@ async function answerQuestion(
             } else if (data.type === 'id') {
               const currentState = getState() as RootState;
               if (currentState.conversation.conversationId === null) {
-                dispatch(
-                  updateConversationId({
-                    query: { conversationId: data.id },
-                  }),
-                );
+                dispatch(conversationSlice.actions.setConversationId(data.id));
+                currentConversationId = data.id;
               }
             } else if (data.type === 'message_id') {
               if (data.conversation_id) {
@@ -633,7 +970,7 @@ async function answerQuestion(
         undefined,
         attachmentIds.length > 0 ? attachmentIds : undefined,
       );
-    } else if (API_STREAMING) {
+    } else if (envVar('VITE_API_STREAMING') === 'true') {
       await handleFetchAnswerSteaming(
         question,
         signal,
@@ -643,15 +980,19 @@ async function answerQuestion(
         state.preference.prompt.id,
         (event) => {
           const data = JSON.parse(event.data);
+          submissionRefused ||= data.submissionRefused === true;
+          if (data.type === 'message_id') sawMessageId = true;
+          if (
+            data.type === 'end' ||
+            (data.type === 'error' && data.code !== CONNECTION_LOST)
+          )
+            sawTerminalFrame = true;
           const targetIndex = indx ?? state.conversation.queries.length - 1;
 
           // Live Redux check; the closure ``state`` is a stale snapshot.
-          if (
-            currentConversationId ===
-            (getState() as RootState).conversation.conversationId
-          ) {
+          if (ownsTurn()) {
             if (data.type === 'end') {
-              dispatch(conversationSlice.actions.setStatus('idle'));
+              completeTurn(data.outcome);
               // Only update research status if this query has research data
               const currentState = getState() as RootState;
               if (currentState.conversation.queries[targetIndex]?.research) {
@@ -678,11 +1019,10 @@ async function answerQuestion(
               // Only update the conversationId if it's currently null
               const currentState = getState() as RootState;
               if (currentState.conversation.conversationId === null) {
-                dispatch(
-                  updateConversationId({
-                    query: { conversationId: data.id },
-                  }),
-                );
+                // Like the ``message_id`` branch: keep status='loading' so
+                // later chunks still land, and track the id for them.
+                dispatch(conversationSlice.actions.setConversationId(data.id));
+                currentConversationId = data.id;
               }
             } else if (data.type === 'message_id') {
               if (data.conversation_id) {
@@ -703,10 +1043,25 @@ async function answerQuestion(
                 conversationSlice.actions.updateMessageMeta({
                   index: targetIndex,
                   messageId: data.message_id,
+                  steeringSupported: data.steering_supported === true,
                   requestId: data.request_id,
                   timestamp: data.timestamp,
                 }),
               );
+              if (
+                currentConversationId &&
+                Array.isArray(data.retired_steering_ids)
+              ) {
+                for (const messageId of data.retired_steering_ids) {
+                  if (typeof messageId === 'string')
+                    dispatch(
+                      recoverSupersededSteering({
+                        messageId,
+                        conversationId: currentConversationId,
+                      }),
+                    );
+                }
+              }
             } else if (data.type === 'thought') {
               const result = data.thought;
               dispatch(
@@ -802,7 +1157,10 @@ async function answerQuestion(
               }
             } else if (
               data.type === 'error' &&
-              data.code === CONNECTION_LOST &&
+              (data.code === CONNECTION_LOST ||
+                (data.code === 'message_missing' &&
+                  (getState() as RootState).conversation.queries[targetIndex]
+                    ?.steeringSupported)) &&
               data.message_id &&
               currentConversationId
             ) {
@@ -815,6 +1173,15 @@ async function answerQuestion(
                   messageId: data.message_id,
                   index: targetIndex,
                   conversationId: currentConversationId,
+                }),
+              );
+            } else if (data.type === 'steering') {
+              dispatch(
+                conversationSlice.actions.applySteeringOutcomes({
+                  messageId: (getState() as RootState).conversation.queries[
+                    targetIndex
+                  ]?.messageId,
+                  outcomes: [data],
                 }),
               );
             } else if (data.type === 'error') {
@@ -858,6 +1225,11 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
+      submissionUnknown =
+        !submissionRefused &&
+        !signal.aborted &&
+        !sawMessageId &&
+        !sawTerminalFrame;
     } else {
       const answer = await handleFetchAnswer(
         question,
@@ -873,7 +1245,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
-      if (answer) {
+      if (answer && ownsTurn() && !signal.aborted) {
         // A title is a name, not a path: shown whole (`API / Authentication`).
         const sourcesPrepped = answer.sources;
 
@@ -893,16 +1265,19 @@ async function answerQuestion(
         dispatch(
           updateConversationId({
             query: { conversationId: answer.conversationId },
+            adoptDraftQueue: true,
           }),
         );
         // Through the shared refresh, so a generated title announced while
         // it runs gets a list read after it (see refreshConversationList).
         void refreshConversationList(getState, dispatch);
-        dispatch(conversationSlice.actions.setStatus('idle'));
+        dispatch(conversationSlice.actions.answerCompleted());
       }
     }
   }
   return {
+    submissionRefused,
+    submissionUnknown,
     conversationId: null,
     title: null,
     answer: '',
@@ -941,6 +1316,54 @@ export function isWaitingOnUser(toolCalls: unknown): boolean {
 
 /** Messages whose tail found them deleted and reloaded their chat for it. */
 const reloadedForGoneMessage = new Set<string>();
+
+/** Recover a replaced turn without changing the replacement's status or output. */
+const recoverSupersededSteering = createAsyncThunk<
+  void,
+  { messageId: string; conversationId: string }
+>(
+  'recoverSupersededSteering',
+  async ({ messageId, conversationId }, { dispatch, getState }) => {
+    const { token } = (getState() as RootState).preference;
+    const deadline = Date.now() + TAIL_MAX_POLL_DURATION_MS;
+    while (
+      Date.now() < deadline &&
+      (getState() as RootState).conversation.conversationId === conversationId
+    ) {
+      try {
+        const response = await conversationService.tailMessage(
+          messageId,
+          token,
+        );
+        if (response.status === 404) return;
+        if (response.ok) {
+          const tail = await response.json();
+          if (tail.status !== 'superseded') return;
+          if (!tail.steering_pending) {
+            if (
+              (getState() as RootState).conversation.conversationId ===
+              conversationId
+            ) {
+              dispatch(
+                conversationSlice.actions.applySteeringOutcomes({
+                  messageId,
+                  outcomes: tail.steering_outcomes,
+                  superseded: true,
+                }),
+              );
+            }
+            return;
+          }
+        }
+      } catch {
+        // Retry an interrupted poll within the normal tail deadline.
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, TAIL_POLL_INTERVAL_MS),
+      );
+    }
+  },
+);
 
 export const tailInFlightMessage = createAsyncThunk<
   void,
@@ -1005,6 +1428,37 @@ export const tailInFlightMessage = createAsyncThunk<
       // this row, while the request was out: leave their state alone.
       const now = (getState() as RootState).conversation;
       if (
+        now.conversationId === conversationId &&
+        data.status === 'superseded'
+      ) {
+        if (data.steering_pending)
+          dispatch(recoverSupersededSteering({ messageId, conversationId }));
+        else
+          dispatch(
+            conversationSlice.actions.applySteeringOutcomes({
+              messageId,
+              outcomes: data.steering_outcomes,
+              superseded: true,
+            }),
+          );
+        if (
+          !abortController &&
+          now.queries[index]?.messageId === messageId &&
+          lastShownIndex(now.queries) === index
+        ) {
+          dispatch(conversationSlice.actions.setStatus('idle'));
+          dispatch(
+            loadConversation({
+              id: conversationId,
+              force: true,
+              whileOpen: true,
+              unlessStreaming: true,
+            }),
+          );
+        }
+        return;
+      }
+      if (
         now.conversationId !== conversationId ||
         now.queries[index]?.messageId !== messageId
       )
@@ -1013,20 +1467,20 @@ export const tailInFlightMessage = createAsyncThunk<
         conversationSlice.actions.applyMessageTail({ index, tail: data }),
       );
 
+      if (lastShownIndex(now.queries) !== index) return;
       const status = data?.status as MessageStatus | undefined;
-      if (status === 'complete' || status === 'failed') {
-        dispatch(
-          conversationSlice.actions.setStatus(
-            status === 'failed' ? 'failed' : 'idle',
-          ),
-        );
-        return;
-      }
-      // Paused for the user (an approval, a client-side tool): nothing is
-      // generating, so wait as a live pause does, not with "Generating…"
-      // and Stop. The decision resumes the turn in a new stream.
       if (isWaitingOnUser(data?.tool_calls)) {
         dispatch(conversationSlice.actions.setStatus('awaiting_tool_actions'));
+        return;
+      }
+      if (status === 'complete' || status === 'failed') {
+        // A tail that ends complete is a finished answer, not merely an idle
+        // chat: a queued follow-up may start from it.
+        if (status === 'complete' && !data.outcome && !data.person_request)
+          dispatch(conversationSlice.actions.answerCompleted());
+        else if (status === 'complete')
+          dispatch(conversationSlice.actions.setStatus('idle'));
+        else dispatch(conversationSlice.actions.setStatus('failed'));
         return;
       }
       await new Promise((r) => setTimeout(r, TAIL_POLL_INTERVAL_MS));
@@ -1366,6 +1820,7 @@ async function sendToolActions(
   // Fresh per submission: a tool decision is its own logical action.
   const idempotencyKey = newIdempotencyKey();
   let outcome: ToolActionsOutcome | null = null;
+  let messageId = state.conversation.queries[pausedIndex]?.messageId;
   await handleSubmitToolActions(
     conversationId,
     toolActions,
@@ -1387,19 +1842,33 @@ async function sendToolActions(
           void registerAutoApprove(autoApprove, state.preference.token);
       }
 
+      const current = (getState() as RootState).conversation;
+      if (
+        current.conversationId !== conversationId ||
+        current.queries[targetIndex]?.messageId !== messageId ||
+        lastShownIndex(current.queries) !== targetIndex
+      )
+        return;
+
       if (data.type === 'end') {
-        dispatch(conversationSlice.actions.setStatus('idle'));
+        if (current.status === 'loading' && !signal.aborted) {
+          if (data.outcome)
+            dispatch(conversationSlice.actions.setStatus('idle'));
+          else dispatch(conversationSlice.actions.answerCompleted());
+        }
         // Through the shared refresh, so a generated title announced while
         // it runs gets a list read after it (see refreshConversationList).
         void refreshConversationList(getState, dispatch);
       } else if (data.type === 'id') {
         // conversation ID already set
       } else if (data.type === 'message_id') {
+        messageId ??= data.message_id;
         // Re-stamp; continuation reuses the original placeholder.
         dispatch(
           conversationSlice.actions.updateMessageMeta({
             index: targetIndex,
             messageId: data.message_id,
+            steeringSupported: false,
             requestId: data.request_id,
             timestamp: data.timestamp,
           }),
@@ -1522,6 +1991,8 @@ export const conversationSlice = createSlice({
       delete state.queries[index].error;
       delete state.queries[index].errorCode;
       delete state.queries[index].errorParams;
+      // Whether the failed answer kept its output belonged to that attempt.
+      delete state.queries[index].retainedOutput;
       delete state.queries[index].structured;
       delete state.queries[index].schema;
       delete state.queries[index].feedback;
@@ -1572,11 +2043,40 @@ export const conversationSlice = createSlice({
     },
     updateConversationId(
       state,
-      action: PayloadAction<{ query: Partial<Query> }>,
+      action: PayloadAction<{
+        query: Partial<Query>;
+        adoptDraftQueue?: boolean;
+      }>,
     ) {
-      const id = action.payload.query.conversationId ?? null;
-      if (id !== state.conversationId) state.conversationName = null;
-      state.conversationId = id;
+      const nextId = action.payload.query.conversationId ?? null;
+      // Keep queued messages in their original chat when the user switches.
+      // A fresh chat adopts its draft queue only when the server assigns its
+      // id during that same running answer.
+      if (nextId !== state.conversationId) {
+        state.conversationName = null;
+        // A ready queue is retained: loadConversation reconciles it against
+        // the loaded chat's terminal outcome, so an answer that finished
+        // while the user was elsewhere still starts its queue on return. It
+        // cannot drain in another chat (the drain checks the scope). A stop
+        // pressed for one chat is keyed by scope and holds across the switch.
+        if (
+          action.payload.adoptDraftQueue &&
+          state.conversationId === null &&
+          nextId
+        ) {
+          const oldScope = state.queueScope;
+          state.queuedMessages.forEach((message) => {
+            if (message.scope === oldScope) message.scope = nextId;
+          });
+          if (oldScope !== undefined) {
+            const stopIndex = state.stopRequestedScopes.indexOf(oldScope);
+            if (stopIndex !== -1) state.stopRequestedScopes[stopIndex] = nextId;
+          }
+        }
+        state.queueScope = nextId ?? `draft:${newIdempotencyKey()}`;
+        state.steering = [];
+      }
+      state.conversationId = nextId;
       state.status = 'idle';
     },
     // Sets id without touching status; used mid-stream where the
@@ -1584,6 +2084,18 @@ export const conversationSlice = createSlice({
     setConversationId(state, action: PayloadAction<string | null>) {
       if (action.payload !== state.conversationId)
         state.conversationName = null;
+      if (state.conversationId === null && action.payload) {
+        const oldScope = state.queueScope;
+        state.queuedMessages.forEach((message) => {
+          if (message.scope === oldScope) message.scope = action.payload!;
+        });
+        if (oldScope !== undefined) {
+          const stopIndex = state.stopRequestedScopes.indexOf(oldScope);
+          if (stopIndex !== -1)
+            state.stopRequestedScopes[stopIndex] = action.payload!;
+        }
+        state.queueScope = action.payload;
+      }
       state.conversationId = action.payload;
     },
     /** The open chat's name, from its load. */
@@ -1809,21 +2321,394 @@ export const conversationSlice = createSlice({
     },
     setStatus(state, action: PayloadAction<Status>) {
       state.status = action.payload;
+      state.queueReadyScope = undefined;
+      if (action.payload === 'awaiting_tool_actions') {
+        const activeQuery = state.queries.at(-1);
+        if (activeQuery?.steeringSupported)
+          activeQuery.steeringSupported = false;
+      }
+      // A stop is keyed to its own chat's scope, so loading or tailing a
+      // turn (even that chat's) neither drops it nor blocks another chat.
+      if (
+        action.payload === 'idle' ||
+        action.payload === 'failed' ||
+        action.payload === 'awaiting_tool_actions'
+      ) {
+        state.steering.forEach((note) => {
+          if (!note.applied && !note.outcome) note.outcome = 'unconfirmed';
+        });
+      }
+    },
+    /**
+     * The running answer completed successfully: the chat is idle again, and
+     * unapplied steering remains available as a follow-up. This completion
+     * starts the queued follow-ups.
+     */
+    answerCompleted(state) {
+      state.status = 'idle';
+      // A stop the user pressed wins even if the answer finished before the
+      // server took it: its queued prompt waits for an explicit "Send now".
+      // A stop belongs to its own chat, so another chat's clean completion
+      // still advances that chat's queue.
+      if (
+        state.queueScope &&
+        !state.stopRequestedScopes.includes(state.queueScope)
+      )
+        state.queueReadyScope = state.queueScope;
+      state.steering.forEach((note) => {
+        if (!note.applied && !note.outcome) note.outcome = 'unconfirmed';
+      });
+    },
+    /** The user pressed Stop for the running turn, before the server took it. */
+    requestStop(state) {
+      // Each chat holds its own queue: stopping a second chat must not
+      // release the first one's hold.
+      const scope = state.queueScope;
+      if (scope && !state.stopRequestedScopes.includes(scope))
+        state.stopRequestedScopes.push(scope);
+    },
+    /**
+     * A loaded chat's last answer is confirmed complete: its queued follow-up
+     * may start, as it would have when that answer's stream ended.
+     */
+    queueReady(state, action: PayloadAction<string>) {
+      const scope = action.payload;
+      if (!state.queuedMessages.some((message) => message.scope === scope))
+        return;
+      // A chat whose running turn the user stopped waits for them to start
+      // its next turn explicitly; the stop of another chat does not apply.
+      if (state.stopRequestedScopes.includes(scope)) return;
+      state.status = 'idle';
+      state.queueReadyScope = scope;
+      state.steering.forEach((note) => {
+        if (!note.applied && !note.outcome) note.outcome = 'unconfirmed';
+      });
+    },
+    /** Hold a message to start once the running answer ends (oldest first). */
+    queueMessage(
+      state,
+      action: PayloadAction<{
+        text: string;
+        id?: string;
+        /** The files bound to this text; the composer's are left alone. */
+        attachments?: { id: string; fileName: string }[];
+        fromSteering?: boolean;
+      }>,
+    ) {
+      const text = action.payload.text.trim();
+      if (!text) return;
+      const scope = state.queueScope ?? `draft:${newIdempotencyKey()}`;
+      state.queueScope = scope;
+      state.queuedMessages.push({
+        id: action.payload.id ?? newIdempotencyKey(),
+        text,
+        scope,
+        ...(action.payload.fromSteering && { fromSteering: true }),
+        ...(action.payload.attachments?.length
+          ? { attachments: action.payload.attachments }
+          : {}),
+      });
+    },
+    queueUnappliedSteering(state, action: PayloadAction<string>) {
+      const note = state.steering.find(({ id }) => id === action.payload);
+      if (!note?.text || note.applied || note.outcome !== 'not_applied') return;
+      conversationSlice.caseReducers.queueMessage(state, {
+        type: 'conversation/queueMessage',
+        payload: { text: note.text, fromSteering: true },
+      });
+      state.steering = state.steering.filter(({ id }) => id !== note.id);
+      const consumed = (state.consumedSteeringIds ??= {});
+      (consumed[state.queueScope ?? ''] ??= []).push(
+        steeringOutcomeKey(note.messageId, note.id),
+      );
+    },
+    restoreSteeringPromotions(
+      state,
+      action: PayloadAction<{ scope: string; promotions: SteeringPromotions }>,
+    ) {
+      const { scope, promotions } = action.payload;
+      const consumed = (state.consumedSteeringIds ??= {});
+      if (consumed[scope]) return;
+      consumed[scope] = promotions.consumed;
+      state.queuedMessages.push(...promotions.queued);
+    },
+    beginQueuedSend(state, action: PayloadAction<QueuedMessage>) {
+      const item = action.payload;
+      if (item.fromSteering) {
+        (state.sendingSteeringFollowUps ??= []).push({
+          ...item,
+          uncertain: true,
+        });
+      }
+      conversationSlice.caseReducers.removeQueuedMessage(state, {
+        type: 'conversation/removeQueuedMessage',
+        payload: item.id,
+      });
+    },
+    finishSteeringFollowUp(state, action: PayloadAction<string>) {
+      state.sendingSteeringFollowUps = state.sendingSteeringFollowUps?.filter(
+        ({ id }) => id !== action.payload,
+      );
+    },
+    updateQueuedMessage(
+      state,
+      action: PayloadAction<{ id: string; text: string }>,
+    ) {
+      const queued = state.queuedMessages.find(
+        (message) => message.id === action.payload.id,
+      );
+      const text = action.payload.text.trim();
+      if (!queued || !text) return;
+      queued.text = text;
+    },
+    removeQueuedMessage(state, action: PayloadAction<string>) {
+      state.queuedMessages = state.queuedMessages.filter(
+        (message) => message.id !== action.payload,
+      );
+    },
+    setQueuedMessageEditing(
+      state,
+      action: PayloadAction<{ id: string; editing: boolean }>,
+    ) {
+      const item = state.queuedMessages.find(
+        ({ id }) => id === action.payload.id,
+      );
+      if (item) item.editing = action.payload.editing;
+    },
+    /**
+     * Roll back the optimistic row and retain the idempotent queue entry.
+     *
+     * ``before``/``after`` are the ids of the queued messages around it when
+     * it was sent: it goes back beside whichever of them still waits, so
+     * messages removed from the queue meanwhile do not reorder what remains.
+     */
+    rollbackQueuedSend(
+      state,
+      action: PayloadAction<{
+        item: QueuedMessage;
+        before?: string;
+        after?: string;
+      }>,
+    ) {
+      const { item: queuedItem, before, after } = action.payload;
+      const item = { ...queuedItem };
+      if (state.queueScope === item.scope) {
+        const row = state.queries.find(
+          (query) => query.idempotencyKey === item.id,
+        );
+        if (row?.messageId) return;
+        item.error = row?.error ?? item.error;
+        item.errorCode = row?.errorCode ?? item.errorCode;
+        state.queries = state.queries.filter(
+          (query) => query.idempotencyKey !== item.id,
+        );
+      }
+      state.queuedMessages = state.queuedMessages.filter(
+        (message) => message.id !== item.id,
+      );
+      // Back in its place relative to what remains: before the item that
+      // followed it, else after the one that preceded it, else last.
+      const afterAt =
+        after === undefined
+          ? -1
+          : state.queuedMessages.findIndex((message) => message.id === after);
+      const beforeAt =
+        afterAt !== -1 || before === undefined
+          ? -1
+          : state.queuedMessages.findIndex((message) => message.id === before);
+      const insertAt =
+        afterAt !== -1
+          ? afterAt
+          : beforeAt !== -1
+            ? beforeAt + 1
+            : state.queuedMessages.length;
+      state.queuedMessages.splice(insertAt, 0, item);
+    },
+    /** Record an instruction sent to the running answer. */
+    addSteeringNote(
+      state,
+      action: PayloadAction<{
+        id: string;
+        text: string;
+        messageId?: string;
+        unconfirmed?: boolean;
+        retryable?: boolean;
+      }>,
+    ) {
+      const text = action.payload.text.trim();
+      if (
+        !text ||
+        state.consumedSteeringIds?.[state.queueScope ?? '']?.includes(
+          steeringOutcomeKey(action.payload.messageId, action.payload.id),
+        )
+      )
+        return;
+      // A steering acknowledgement may have arrived first (via SSE): keep
+      // that note and its applied state instead of adding a duplicate
+      // waiting one.
+      const existing = state.steering.find(
+        (note) => note.id === action.payload.id,
+      );
+      if (existing) {
+        if (!existing.text) existing.text = text;
+        existing.messageId ??= action.payload.messageId;
+        existing.retryable = action.payload.retryable;
+        if (!action.payload.unconfirmed && existing.outcome === 'unconfirmed')
+          delete existing.outcome;
+        return;
+      }
+      state.steering.push({
+        id: action.payload.id,
+        text,
+        ...(action.payload.messageId && {
+          messageId: action.payload.messageId,
+        }),
+        applied: false,
+        ...(action.payload.unconfirmed && { outcome: 'unconfirmed' }),
+        retryable: action.payload.retryable,
+      });
+    },
+    settleSteeringRetry(state, action: PayloadAction<string>) {
+      const note = state.steering.find(({ id }) => id === action.payload);
+      if (note) delete note.retryable;
+    },
+    /** The run read a steering instruction: mark it delivered. */
+    markSteeringApplied(
+      state,
+      action: PayloadAction<string | { id?: string | null; text?: string }>,
+    ) {
+      const payload = action.payload;
+      const id =
+        typeof payload === 'string' ? undefined : (payload.id ?? undefined);
+      const text = (
+        typeof payload === 'string' ? payload : (payload.text ?? '')
+      ).trim();
+      if (id) {
+        const existing = state.steering.find((note) => note.id === id);
+        if (existing) {
+          if (text) existing.text = text;
+          existing.applied = true;
+          delete existing.outcome;
+          return;
+        }
+        // Acknowledgement arrived before the submission's note: record it as
+        // already delivered, once, and only while an answer is running.
+        if (state.status !== 'loading') return;
+        if (state.steering.some((note) => note.id === id)) return;
+        state.steering.push({
+          id,
+          text: text || '',
+          applied: true,
+        });
+        return;
+      }
+      if (!text) return;
+      const waiting = state.steering.find(
+        (note) => !note.applied && note.text === text,
+      );
+      if (waiting) {
+        waiting.applied = true;
+        delete waiting.outcome;
+        return;
+      }
+      // Sent from another tab or device: show it as delivered here too. Only
+      // for an answer still being written, and never twice for a replay.
+      if (
+        state.status !== 'loading' ||
+        state.steering.some((note) => note.applied && note.text === text)
+      )
+        return;
+      state.steering.push({
+        id: newIdempotencyKey(),
+        text,
+        applied: true,
+      });
+    },
+    markSteeringNotApplied(
+      state,
+      action: PayloadAction<{ id?: string | null; text?: string }>,
+    ) {
+      const id = action.payload.id;
+      const text = (action.payload.text ?? '').trim();
+      const existing = state.steering.find((note) =>
+        id ? note.id === id : !note.applied && note.text === text,
+      );
+      if (existing) {
+        if (text) existing.text = text;
+        existing.outcome = 'not_applied';
+      } else if ((id || text) && state.status === 'loading') {
+        state.steering.push({
+          id: id ?? newIdempotencyKey(),
+          text,
+          applied: false,
+          outcome: 'not_applied',
+        });
+      }
+    },
+    applySteeringOutcomes(
+      state,
+      action: PayloadAction<{
+        messageId?: string;
+        outcomes?: unknown;
+        superseded?: boolean;
+      }>,
+    ) {
+      const { messageId, outcomes, superseded } = action.payload;
+      if (!Array.isArray(outcomes)) return;
+      for (const event of outcomes) {
+        if (event?.type !== 'steering') continue;
+        const text =
+          typeof event.instruction === 'string' ? event.instruction.trim() : '';
+        const rawId = event.steering_id ?? event.id;
+        const id =
+          typeof rawId === 'string' && rawId
+            ? rawId
+            : text && JSON.stringify([messageId, text]);
+        if (
+          !id ||
+          state.consumedSteeringIds?.[state.queueScope ?? '']?.includes(
+            steeringOutcomeKey(messageId, id),
+          )
+        )
+          continue;
+        const existing = state.steering.find((note) => note.id === id);
+        const applied = event.status !== 'not_applied';
+        if (existing) {
+          if (text) existing.text = text;
+          existing.messageId ??= messageId;
+          existing.applied = applied;
+          existing.retryable = false;
+          if (applied) delete existing.outcome;
+          else existing.outcome = 'not_applied';
+        } else if (!superseded || !applied) {
+          state.steering.push({
+            id,
+            text,
+            ...(messageId && { messageId }),
+            applied,
+            ...(!applied && { outcome: 'not_applied' as const }),
+          });
+        }
+      }
     },
     updateMessageMeta(
       state,
       action: PayloadAction<{
         index: number;
         messageId?: string;
+        steeringSupported?: boolean;
         requestId?: string;
         /** The saved row's ``timestamp``; a resumed turn's stream has none. */
         timestamp?: string;
       }>,
     ) {
-      const { index, messageId, requestId, timestamp } = action.payload;
+      const { index, messageId, steeringSupported, requestId, timestamp } =
+        action.payload;
       const query = state.queries[index];
       if (!query) return;
       if (messageId) query.messageId = messageId;
+      if (steeringSupported !== undefined)
+        query.steeringSupported = steeringSupported;
       if (requestId) query.requestId = requestId;
       if (timestamp) query.timestamp = timestamp;
       // Mirror the server-side default so a refresh sees 'pending'.
@@ -1836,6 +2721,13 @@ export const conversationSlice = createSlice({
       const { index, tail } = action.payload;
       const query = state.queries[index];
       if (!query) return;
+      conversationSlice.caseReducers.applySteeringOutcomes(state, {
+        type: 'conversation/applySteeringOutcomes',
+        payload: {
+          messageId: query.messageId,
+          outcomes: tail?.steering_outcomes,
+        },
+      });
       // A tail carries the order the server rebuilt from its journal when
       // it has one; otherwise the live order is left alone: dropping it here
       // left the stream reducers rebuilding a partial one from the next
@@ -1844,6 +2736,7 @@ export const conversationSlice = createSlice({
       // the snapshot or synthesis has to take over.
       const status = tail?.status as MessageStatus | undefined;
       query.messageStatus = status;
+      query.steeringSupported = tail?.steering_supported === true;
       query.lastHeartbeatAt = tail?.last_heartbeat_at ?? query.lastHeartbeatAt;
       if (status === 'failed') {
         // Surface as error so the placeholder text never renders.
@@ -1854,10 +2747,13 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (stored.code !== 'time_limit') {
+        if (stored.code !== 'time_limit' && tail?.outcome !== 'failed') {
           delete query.response;
           return;
         }
+        // A failed continuation kept the output it produced: mark the row so
+        // its answer renders beside the error, as hydration does.
+        if (tail?.outcome === 'failed') query.retainedOutput = true;
         // A failed time-limit tail still carries the saved answer's details.
         // Apply them below, preserving already streamed text if it is absent.
       }
@@ -1959,6 +2855,17 @@ export const conversationSlice = createSlice({
       state.status = initialState.status;
       state.conversationId = initialState.conversationId;
       state.conversationName = initialState.conversationName;
+      state.queueScope = `draft:${newIdempotencyKey()}`;
+      // A stopped chat whose queued follow-up survives the reset keeps its
+      // hold, so reopening it does not send that follow-up on its own. A
+      // stopped draft with nothing queued has nothing left to hold.
+      const held = new Set(
+        state.queuedMessages.map((message) => message.scope),
+      );
+      state.stopRequestedScopes = state.stopRequestedScopes.filter((scope) =>
+        held.has(scope),
+      );
+      state.steering = [];
       handleAbort();
     },
   },
@@ -1995,8 +2902,30 @@ export const conversationSlice = createSlice({
           return;
         query.personRequest = view;
       })
-      .addCase(fetchAnswer.pending, (state) => {
+      .addCase(fetchAnswer.pending, (state, action) => {
+        state.queueReadyScope = undefined;
+        // An explicit send starts this chat's next turn, releasing the hold
+        // a Stop left on its previous one. Another chat's hold is untouched.
+        state.stopRequestedScopes = state.stopRequestedScopes.filter(
+          (scope) => scope !== state.queueScope,
+        );
         state.status = 'loading';
+        // An automatic follow-up can start as soon as a turn ends. Keep its
+        // unapplied instructions available for Ask Next in the same chat.
+        state.steering = state.steering
+          .filter(
+            (note) =>
+              note.text &&
+              (note.outcome === 'not_applied' ||
+                (action.meta.arg.indx !== undefined &&
+                  note.messageId &&
+                  !note.applied)),
+          )
+          .map((note) => ({
+            ...note,
+            outcome: note.outcome ?? 'unconfirmed',
+            retryable: false,
+          }));
         // Sending a new message moves past a turn still waiting on an
         // approval: the server records those calls as never run, and so does
         // this view, so the card can't be approved after the fact.
@@ -2010,6 +2939,11 @@ export const conversationSlice = createSlice({
         });
       })
       .addCase(fetchAnswer.rejected, (state, action) => {
+        if (
+          action.meta.arg.queueScope &&
+          action.meta.arg.queueScope !== state.queueScope
+        )
+          return;
         if (action.meta.aborted) {
           state.status = 'idle';
           return;
@@ -2045,6 +2979,21 @@ export const selectStatus = (state: RootState) => state.conversation.status;
 /** The open chat's name from its load; null for a new chat. */
 export const selectConversationName = (state: RootState) =>
   state.conversation.conversationName ?? null;
+
+const NO_QUEUE: QueuedMessage[] = [];
+const NO_STEERING: SteeringNote[] = [];
+
+export const selectQueuedMessages = createSelector(
+  [
+    (state: RootState) => state.conversation.queuedMessages ?? NO_QUEUE,
+    (state: RootState) =>
+      state.conversation.queueScope ?? state.conversation.conversationId,
+  ],
+  (messages, scope) => messages.filter((message) => message.scope === scope),
+);
+
+export const selectSteeringNotes = (state: RootState) =>
+  state.conversation.steering ?? NO_STEERING;
 
 const NO_CALLS: ToolCallsType[] = [];
 
@@ -2085,6 +3034,15 @@ export const {
   resetConversation,
   applyMessageTail,
   updateMessageMeta,
+  answerCompleted,
+  setQueuedMessageEditing,
+  queueMessage,
+  queueUnappliedSteering,
+  updateQueuedMessage,
+  removeQueuedMessage,
+  addSteeringNote,
+  markSteeringApplied,
+  markSteeringNotApplied,
 } = conversationSlice.actions;
 export default conversationSlice.reducer;
 
@@ -2094,6 +3052,43 @@ export default conversationSlice.reducer;
 export const CONTINUATION_REFRESH_WAIT_MS = 10 * 60 * 1000;
 
 export const conversationListenerMiddleware = createListenerMiddleware();
+
+// Persist only explicit steering promotions. A reload during a send restores
+// its original submission key and requires an explicit retry.
+conversationListenerMiddleware.startListening({
+  predicate: (_action, current, previous) => {
+    const after = (current as RootState).conversation;
+    const before = (previous as RootState).conversation;
+    return (
+      after.consumedSteeringIds !== before.consumedSteeringIds ||
+      after.queuedMessages !== before.queuedMessages ||
+      after.sendingSteeringFollowUps !== before.sendingSteeringFollowUps
+    );
+  },
+  effect: (_action, { getState }) => {
+    const state = (getState() as RootState).conversation;
+    for (const [scope, consumed] of Object.entries(
+      state.consumedSteeringIds ?? {},
+    )) {
+      if (scope.startsWith('draft:')) continue;
+      const queued = state.queuedMessages
+        .filter((item) => item.fromSteering && item.scope === scope)
+        .map((item) => ({ ...item, editing: false }));
+      const sending = (state.sendingSteeringFollowUps ?? []).filter(
+        (item) =>
+          item.scope === scope && !queued.some(({ id }) => id === item.id),
+      );
+      try {
+        sessionStorage.setItem(
+          steeringPromotionsKey(scope),
+          JSON.stringify({ consumed, queued: [...queued, ...sending] }),
+        );
+      } catch {
+        // Storage can be disabled or full. The active chat still owns its queue.
+      }
+    }
+  },
+});
 
 let listRefresh: Promise<void> | null = null;
 let listRefreshAgain = false;
@@ -2358,5 +3353,51 @@ conversationListenerMiddleware.startListening({
         );
       }
     }
+  },
+});
+
+/**
+ * "Ask next": when an answer ends successfully, start the first queued
+ * follow-up through the normal send path, one at a time. Nothing queued
+ * leaves the chat alone, and a stop or a failure keeps the queue as it was.
+ */
+const queuedDrains = new Set<string>();
+
+conversationListenerMiddleware.startListening({
+  matcher: isAnyOf(
+    conversationSlice.actions.answerCompleted,
+    conversationSlice.actions.queueReady,
+    queueUnappliedSteering,
+    conversationSlice.actions.setQueuedMessageEditing,
+    conversationSlice.actions.removeQueuedMessage,
+  ),
+  effect: (_action, listenerApi) => {
+    const completed = (listenerApi.getState() as RootState).conversation;
+    const scope = completed.queueReadyScope;
+    if (!scope) return;
+    // A reconnect can replay ``end``: one delivery owns the queue.
+    if (queuedDrains.has(scope)) return;
+    queuedDrains.add(scope);
+    // The stream that just ended still holds the abort slot; let it close
+    // before the next request takes its place.
+    setTimeout(() => {
+      queuedDrains.delete(scope);
+      const state = listenerApi.getState() as RootState;
+      const next = (state.conversation.queuedMessages ?? []).find(
+        (message) => message.scope === scope,
+      );
+      // Only from an idle chat: a follow-up of a follow-up waits its turn.
+      if (
+        !next ||
+        next.editing ||
+        // Its earlier send may have landed; only the user resends it.
+        next.uncertain ||
+        state.conversation.queueReadyScope !== scope ||
+        state.conversation.queueScope !== scope ||
+        state.conversation.status !== 'idle'
+      )
+        return;
+      void listenerApi.dispatch(sendQueuedMessage({ id: next.id, scope }));
+    }, 0);
   },
 });

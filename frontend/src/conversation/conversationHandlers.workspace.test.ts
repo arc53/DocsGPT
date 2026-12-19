@@ -138,6 +138,7 @@ describe('a chat request and its workspace', () => {
         type: 'error',
         error: 'conversation.agentLimit.tokens|1,200|1,000',
         code: 'agent-limit-exceeded',
+        submissionRefused: true,
       },
     ]);
   });

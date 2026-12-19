@@ -92,7 +92,7 @@ async def build_message_event_stream_async(
             lines, max_seq, terminal = await anyio.to_thread.run_sync(
                 read_snapshot_lines,
                 message_id,
-                last_event_id,
+                max_replayed_seq if max_replayed_seq is not None else last_event_id,
                 user_id,
                 limiter=_get_db_read_limiter(),
             )
@@ -168,6 +168,16 @@ async def build_message_event_stream_async(
                         limiter=_get_db_read_limiter(),
                     )
                     if terminal_payload is not None:
+                        # The reconciler can append steering outcomes immediately
+                        # before it marks the row terminal, without a Redis publish.
+                        await _load_snapshot()
+                        if replay_failed:
+                            replay_failed = False
+                            continue
+                        for line in replay_buffer:
+                            yield line
+                        if terminal_in_snapshot:
+                            return
                         yield format_sse_event(
                             terminal_payload,
                             sequence_no=watchdog_synthetic_seq,

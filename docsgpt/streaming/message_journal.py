@@ -17,6 +17,8 @@ from sqlalchemy.exc import IntegrityError
 from docsgpt.storage.db.repositories.message_events import (
     MessageEventsRepository,
 )
+from docsgpt.storage.db.repositories.steering import SteeringSettlementConflict
+from docsgpt.storage.db.serialization import wire_safe
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.streaming.broadcast_channel import Topic
 from docsgpt.streaming.event_replay import encode_pubsub_message
@@ -226,10 +228,12 @@ class BatchedJournalWriter:
         *,
         batch_size: int = DEFAULT_BATCH_SIZE,
         batch_interval_ms: int = DEFAULT_BATCH_INTERVAL_MS,
+        require_ordered_commit: bool = False,
     ) -> None:
         self._message_id = message_id
         self._batch_size = batch_size
         self._batch_interval_ms = batch_interval_ms
+        self._require_ordered_commit = require_ordered_commit
         self._buffer: list[tuple[int, str, dict[str, Any]]] = []
         self._last_flush_mono_ms = time.monotonic() * 1000.0
         self._closed = False
@@ -295,19 +299,23 @@ class BatchedJournalWriter:
         elapsed_ms = (time.monotonic() * 1000.0) - self._last_flush_mono_ms
         return elapsed_ms >= self._batch_interval_ms and len(self._buffer) > 0
 
-    def flush(self) -> None:
+    def flush(self) -> bool:
         """Commit buffered events to PG. Best-effort.
 
         Tries one bulk INSERT first; on ``IntegrityError`` (composite
         PK collision — typically a stale continuation seed) falls back
         to per-row ``record_event`` so one bad seq doesn't drop the
-        rest of the batch. Always clears the buffer to bound memory,
-        even on failure — a journaled event missing from a snapshot
-        is degraded UX, but a runaway buffer is corruption.
+        rest of the batch. An ordered writer keeps a failed batch for retry
+        with its original sequence numbers.
+
+        Returns:
+            Whether the buffer drained without an ordered-write failure.
         """
+        if self._parent_missing:
+            return False
         if not self._buffer:
             self._last_flush_mono_ms = time.monotonic() * 1000.0
-            return
+            return True
 
         # Snapshot and clear before the I/O so a concurrent record()
         # call would land in a fresh buffer rather than racing the
@@ -322,8 +330,8 @@ class BatchedJournalWriter:
                 MessageEventsRepository(conn).bulk_record(
                     self._message_id, pending
                 )
-        except IntegrityError as exc:
-            if _is_foreign_key_violation(exc):
+        except (IntegrityError, SteeringSettlementConflict) as exc:
+            if isinstance(exc, IntegrityError) and _is_foreign_key_violation(exc):
                 # The parent ``conversation_messages`` row is gone. In
                 # production this means the row was DELETED out from under a
                 # still-running stream — ``truncate_after`` on a retry or an
@@ -344,7 +352,17 @@ class BatchedJournalWriter:
                     self._message_id,
                     len(pending),
                 )
-                return
+                return False
+            if self._require_ordered_commit:
+                # A previous commit can have succeeded before its reply was
+                # lost. Verify the original batch without rebasing its IDs.
+                if self._already_committed(pending):
+                    for seq, event_type, payload in pending:
+                        self._publish(seq, event_type, payload)
+                    return True
+                self._buffer = pending
+                logger.exception("Ordered journal batch failed for message_id=%s", self._message_id)
+                return False
             logger.info(
                 "BatchedJournalWriter: bulk INSERT collided for "
                 "message_id=%s n=%d; falling back to per-row writes",
@@ -352,20 +370,35 @@ class BatchedJournalWriter:
                 len(pending),
             )
             self._flush_per_row(pending)
-            return
+            return True
         except Exception:
+            if self._require_ordered_commit:
+                self._buffer = pending
+                logger.exception("Ordered journal batch failed for message_id=%s", self._message_id)
+                return False
             logger.exception(
                 "BatchedJournalWriter: bulk INSERT failed for "
                 "message_id=%s n=%d; events dropped from journal",
                 self._message_id,
                 len(pending),
             )
-            return
+            return False
 
         # Bulk INSERT committed — publish each frame in order. Best-effort:
         # one failed publish must not poison the rest of the batch.
         for seq, event_type, payload in pending:
             self._publish(seq, event_type, payload)
+        return True
+
+    def _already_committed(self, pending: list[tuple[int, str, dict]]) -> bool:
+        """Confirm an ambiguous commit using the original sequence and payload."""
+        try:
+            with db_readonly() as conn:
+                rows = MessageEventsRepository(conn).read_after(self._message_id, pending[0][0] - 1)
+        except Exception:
+            return False
+        by_sequence = {row["sequence_no"]: (row["event_type"], row["payload"]) for row in rows}
+        return all(by_sequence.get(seq) == (kind, wire_safe(payload)) for seq, kind, payload in pending)
 
     def _flush_per_row(
         self, pending: list[tuple[int, str, dict[str, Any]]]
@@ -443,5 +476,12 @@ class BatchedJournalWriter:
         """
         if self._closed:
             return
-        self.flush()
+        if self._require_ordered_commit:
+            for attempt in range(3):
+                if self.flush() or self._parent_missing:
+                    break
+                if attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+        else:
+            self.flush()
         self._closed = True

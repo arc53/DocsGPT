@@ -44,14 +44,24 @@ import {
   addQuery,
   fetchAnswer,
   loadConversation,
+  queueMessage,
+  queueUnappliedSteering,
+  removeQueuedMessage,
   resendQuery,
   resetConversation,
   resumeQuestion,
+  sendQueuedMessage,
+  setQueuedMessageEditing,
   selectQueries,
+  selectQueuedMessages,
   selectStatus,
+  selectSteeringNotes,
+  steerAnswer,
   decideToolCall,
   updateQuery,
+  updateQueuedMessage,
 } from './conversationSlice';
+import QueuedFollowUps from './QueuedFollowUps';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import {
   attachmentsForDraft,
@@ -59,6 +69,7 @@ import {
 } from '../components/message-input/composerDraft';
 import {
   clearAttachments,
+  removeAttachment,
   selectAttachments,
   toSendableAttachments,
 } from '../upload/uploadSlice';
@@ -103,6 +114,8 @@ export default function Conversation() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  const queuedMessages = useSelector(selectQueuedMessages);
+  const steeringNotes = useSelector(selectSteeringNotes);
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
   const agents = useSelector(selectAgents);
@@ -142,6 +155,9 @@ export default function Conversation() {
     if (urlChat !== null && urlChat === conversationId) setUrlChat(null);
   }, [urlChat, conversationId]);
   const isLoadingUrlChat = urlChat !== null && urlChat !== conversationId;
+  const lastQuery = queries[queries.length - 1];
+  const canSteer =
+    Boolean(lastQuery?.messageId) && lastQuery?.steeringSupported === true;
 
   const fetchAgent = async (id: string): Promise<Agent | null> => {
     if (selectedAgent?.id === id) return selectedAgent;
@@ -412,6 +428,64 @@ export default function Conversation() {
       }
     },
     [dispatch, handleFetchAnswer, sendableAttachments, attachments, queries],
+  );
+
+  // "Steer now": the instruction goes to the answer that is running, which
+  // reads it at its next safe step. Only an accepted instruction clears the
+  // composer; a refusal keeps the draft with the server's reason.
+  const handleSteer = useCallback(
+    async (text: string) => {
+      const result = await dispatch(steerAnswer({ instruction: text }));
+      if (!steerAnswer.fulfilled.match(result)) return { accepted: false };
+      return result.payload;
+    },
+    [dispatch],
+  );
+
+  // "Ask next": held here until the running answer ends, then submitted by
+  // the slice's drain sends the attachments queued with the message.
+  const handleAskNext = useCallback(
+    (text: string) => {
+      dispatch(
+        queueMessage({
+          text,
+          attachments:
+            sendableAttachments.length > 0 ? sendableAttachments : undefined,
+        }),
+      );
+      attachments.forEach(({ id }) => dispatch(removeAttachment(id)));
+    },
+    [dispatch, sendableAttachments, attachments],
+  );
+
+  const handleEditQueued = useCallback(
+    (id: string, text: string) => {
+      dispatch(updateQueuedMessage({ id, text }));
+    },
+    [dispatch],
+  );
+
+  const handleRemoveQueued = useCallback(
+    (id: string) => {
+      dispatch(removeQueuedMessage(id));
+    },
+    [dispatch],
+  );
+
+  const handleQueuedEditing = useCallback(
+    (id: string, editing: boolean) => {
+      dispatch(setQueuedMessageEditing({ id, editing }));
+    },
+    [dispatch],
+  );
+
+  const handleSendQueuedNow = useCallback(
+    (id: string) => {
+      // An explicit "Send now" is the user asking again, so it may resend a
+      // message whose earlier send had an unknown outcome.
+      void dispatch(sendQueuedMessage({ id, resend: true }));
+    },
+    [dispatch],
   );
 
   const handleFeedback = (query: Query, feedback: FEEDBACK, index: number) => {
@@ -698,6 +772,25 @@ export default function Conversation() {
                 : 'max-w-290 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
             )}
           >
+            {(queuedMessages.length > 0 || steeringNotes.length > 0) && (
+              <div className="w-full px-2 pb-1.5">
+                <QueuedFollowUps
+                  key={conversationMountKey}
+                  queued={queuedMessages}
+                  steering={steeringNotes}
+                  running={
+                    status === 'loading' || status === 'awaiting_tool_actions'
+                  }
+                  // Still the previous chat until the URL's has applied.
+                  disabled={isLoadingUrlChat}
+                  onEditingChange={handleQueuedEditing}
+                  onEdit={handleEditQueued}
+                  onRemove={handleRemoveQueued}
+                  onSendNow={handleSendQueuedNow}
+                  onAskNext={(id) => dispatch(queueUnappliedSteering(id))}
+                />
+              </div>
+            )}
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
                 key={conversationMountKey}
@@ -705,6 +798,8 @@ export default function Conversation() {
                 onSubmit={(text) => {
                   handleQuestionSubmission(text);
                 }}
+                onSteer={canSteer ? handleSteer : undefined}
+                onAskNext={handleAskNext}
                 queuedQuestion={queuedQuestion}
                 onQueuedQuestionConsumed={() => setQueuedQuestion(null)}
                 loading={status === 'loading'}

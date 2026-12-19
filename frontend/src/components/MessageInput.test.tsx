@@ -17,6 +17,7 @@ vi.mock('../connectors/SignInAgainNotice', () => ({
 
 import connectorsReducer from '../connectors/connectorsSlice';
 import chatToolsReducer from '../conversation/chatToolsSlice';
+import type { SteerResult } from '../conversation/conversationSlice';
 import notificationsReducer, {
   sseEventReceived,
   sseHealthChanged,
@@ -135,7 +136,19 @@ describe('MessageInput send with a failed attachment', () => {
     vi.restoreAllMocks();
   });
 
-  const render = async (loading = false, sendBlocked = false) => {
+  const render = async (
+    loading = false,
+    sendBlocked = false,
+    actions?: {
+      onSteer?: (
+        text: string,
+      ) => Promise<
+        | boolean
+        | { accepted: boolean; code?: SteerResult['code']; unknown?: boolean }
+      >;
+      onAskNext?: (text: string) => void;
+    },
+  ) => {
     await act(async () => {
       root.render(
         <MemoryRouter>
@@ -147,6 +160,8 @@ describe('MessageInput send with a failed attachment', () => {
               showSourceButton={false}
               showToolButton={false}
               autoFocus={false}
+              onSteer={actions?.onSteer}
+              onAskNext={actions?.onAskNext}
             />
           </Provider>
         </MemoryRouter>,
@@ -176,6 +191,140 @@ describe('MessageInput send with a failed attachment', () => {
       );
     });
   };
+
+  const actionButton = (key: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.includes(key),
+    )!;
+
+  it('hides unsupported steering while retaining Ask Next', async () => {
+    const onAskNext = vi.fn();
+    await render(true, false, { onAskNext });
+    await type('Ask later');
+    expect(actionButton('conversation.runControls.steer')).toBeUndefined();
+    await act(async () =>
+      actionButton('conversation.runControls.askNext').click(),
+    );
+    expect(onAskNext).toHaveBeenCalledWith('Ask later');
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the composer editable and sends distinct actions only once', async () => {
+    let accept!: (accepted: boolean) => void;
+    const onSteer = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const onAskNext = vi.fn();
+    await render(true, false, { onSteer, onAskNext });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+      actionButton('conversation.runControls.steer').click();
+    });
+    expect(onSteer).toHaveBeenCalledTimes(1);
+    expect(onSteer).toHaveBeenCalledWith('Use the new figures');
+    expect(textarea().readOnly).toBe(false);
+    await type('Ask about next week');
+    await act(async () => accept(true));
+    expect(textarea().value).toBe('Ask about next week');
+    await act(async () => {
+      actionButton('conversation.runControls.askNext').click();
+      actionButton('conversation.runControls.askNext').click();
+    });
+    expect(onAskNext).toHaveBeenCalledTimes(1);
+    expect(onAskNext).toHaveBeenCalledWith('Ask about next week');
+  });
+
+  const steerControls = () =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].filter(
+      (button) =>
+        button
+          .getAttribute('aria-label')
+          ?.includes('conversation.runControls.steer') ||
+        button.textContent?.includes('conversation.runControls.steer'),
+    );
+
+  it('marks both steer controls busy while the request is out', async () => {
+    let finish!: (result: boolean) => void;
+    const onSteer = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render(true, false, { onSteer });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+    });
+    const controls = steerControls();
+    // Phone (icon-only) and desktop (labelled) controls, both the same state.
+    expect(controls).toHaveLength(2);
+    controls.forEach((control) => {
+      expect(control.getAttribute('aria-busy')).toBe('true');
+      expect(control.disabled).toBe(true);
+    });
+    // A refusal without a reason keeps the draft, so both controls return.
+    await act(async () => finish(false));
+    controls.forEach((control) => {
+      expect(control.hasAttribute('aria-busy')).toBe(false);
+      expect(control.disabled).toBe(false);
+    });
+  });
+
+  it('keeps the draft and shows a translated reason for a known refusal code', async () => {
+    const onSteer = vi.fn(() =>
+      Promise.resolve({ accepted: false, code: 'steering_closed' as const }),
+    );
+    await render(true, false, { onSteer });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+    });
+    expect(textarea().value).toBe('Use the new figures');
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe(
+      'conversation.runControls.steering.errors.steering_closed',
+    );
+  });
+
+  it('shows the translated generic reason for an unknown refusal code', async () => {
+    const onSteer = vi.fn(() =>
+      // A code from a server newer than this client.
+      Promise.resolve({
+        accepted: false,
+        code: 'something_new',
+      } as unknown as SteerResult),
+    );
+    await render(true, false, { onSteer });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+    });
+    // The draft is kept and the raw server string is not used as a key.
+    expect(textarea().value).toBe('Use the new figures');
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe(
+      'conversation.runControls.steering.errors.generic',
+    );
+  });
+
+  it('keeps the draft without an error when acceptance is unknown', async () => {
+    const onSteer = vi.fn(() =>
+      Promise.resolve({ accepted: false, unknown: true }),
+    );
+    await render(true, false, { onSteer });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+    });
+    expect(textarea().value).toBe('Use the new figures');
+    // The chat's steering list reports the unconfirmed acceptance instead.
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
 
   const attachFile = (name: string) => attachFiles([name]);
 

@@ -117,6 +117,7 @@ def _message_row_to_dict(row) -> dict:
     back to the public API key ``metadata`` so callers keep the Mongo-era
     shape. See migration 0001_initial for the column rename rationale."""
     out = row_to_dict(row)
+    out.pop("steering_state", None)
     if "message_metadata" in out:
         out["metadata"] = out.pop("message_metadata")
     return out
@@ -126,6 +127,7 @@ class ConversationsRepository:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
         self.retired_message_ids: list[str] = []
+        self.retired_steering_ids: list[str] = []
 
     # ------------------------------------------------------------------
     # Reference translation helpers
@@ -1187,6 +1189,8 @@ class ConversationsRepository:
             "model_id": model_id,
             "message_metadata": metadata or {},
         }
+        if (metadata or {}).get("steering_supported") is True:
+            values["steering_state"] = {"open": True, "entries": []}
         if attachments:
             resolved = self._resolve_attachment_refs(
                 [str(a) for a in attachments],
@@ -1625,6 +1629,17 @@ class ConversationsRepository:
         # a non-UUID id reaches this code path.
         if not looks_like_uuid(conversation_id):
             return 0
+        # Freeze the cut before taking the journal snapshot. A concurrent
+        # append must not be deleted by a later statement that sees more rows.
+        candidates = self._conn.execute(
+            text(
+                "SELECT id FROM conversation_messages "
+                "WHERE conversation_id = CAST(:conv_id AS uuid) AND position > :pos "
+                "ORDER BY position FOR UPDATE"
+            ),
+            {"conv_id": conversation_id, "pos": keep_up_to},
+        ).scalars()
+        params = {"retired_ids": [str(mid) for mid in candidates]}
         superseded = self._conn.execute(
             text(
                 """
@@ -1638,13 +1653,12 @@ class ConversationsRepository:
                                  AS text)
                         )
                     )
-                WHERE conversation_id = CAST(:conv_id AS uuid)
-                  AND position > :pos
+                WHERE id = ANY(CAST(:retired_ids AS uuid[]))
                   AND status NOT IN ('complete', 'failed')
                 RETURNING id
                 """
             ),
-            {"conv_id": conversation_id, "pos": keep_up_to},
+            params,
         ).fetchall()
         if superseded:
             logger.info(
@@ -1657,30 +1671,54 @@ class ConversationsRepository:
         # Tombstone before the delete, in the same transaction: the late
         # finalize usually runs in a different worker process, so the signal
         # has to be durable. No FK, or the CASCADE below would remove it.
+        # The same transaction settles unread/claimed instructions before the
+        # journal and queue disappear with the message.
         retired = self._conn.execute(
             text(
                 """
-                INSERT INTO superseded_messages (message_id, conversation_id)
-                SELECT id, conversation_id
-                  FROM conversation_messages
-                 WHERE conversation_id = CAST(:conv_id AS uuid)
-                   AND position > :pos
+                INSERT INTO superseded_messages (
+                    message_id, conversation_id, steering_user_id, steering_outcomes
+                )
+                SELECT m.id, m.conversation_id,
+                       CASE WHEN m.message_metadata -> 'steering_supported' = 'true'::jsonb
+                            THEN m.user_id END,
+                       CASE WHEN m.message_metadata -> 'steering_supported' = 'true'::jsonb
+                            THEN COALESCE((
+                                SELECT jsonb_agg(
+                                    CASE WHEN e.payload->>'instruction' = '' AND s.entry ? 'text'
+                                         THEN jsonb_set(e.payload, '{instruction}', s.entry->'text')
+                                         ELSE e.payload END ORDER BY e.sequence_no)
+                                FROM message_events e
+                                LEFT JOIN LATERAL jsonb_array_elements(m.steering_state->'entries') AS s(entry)
+                                    ON s.entry->>'id' = e.payload->>'steering_id'
+                                WHERE e.message_id = m.id AND e.event_type = 'steering'
+                            ), '[]'::jsonb) || COALESCE((
+                                SELECT jsonb_agg(jsonb_build_object(
+                                    'type', 'steering', 'steering_id', s.entry->>'id',
+                                    'instruction', s.entry->>'text', 'status', 'not_applied'
+                                ) ORDER BY s.pos)
+                                FROM jsonb_array_elements(m.steering_state->'entries')
+                                    WITH ORDINALITY AS s(entry, pos)
+                                WHERE s.entry->>'status' IN ('pending', 'claimed')
+                            ), '[]'::jsonb) END
+                  FROM conversation_messages m
+                 WHERE m.id = ANY(CAST(:retired_ids AS uuid[]))
                 ON CONFLICT (message_id) DO NOTHING
-                RETURNING message_id
+                RETURNING message_id, steering_user_id
                 """
             ),
-            {"conv_id": conversation_id, "pos": keep_up_to},
+            params,
         )
         # Include terminal rows: the reconciler may already have failed a
         # still-running stream. Every deleted producer must see cancellation.
-        self.retired_message_ids = [str(row[0]) for row in retired]
+        retired_rows = retired.fetchall()
+        self.retired_message_ids = [str(row[0]) for row in retired_rows]
+        self.retired_steering_ids = [str(row[0]) for row in retired_rows if row[1] is not None]
         result = self._conn.execute(
             text(
-                "DELETE FROM conversation_messages "
-                "WHERE conversation_id = CAST(:conv_id AS uuid) "
-                "AND position > :pos"
+                "DELETE FROM conversation_messages WHERE id = ANY(CAST(:retired_ids AS uuid[]))"
             ),
-            {"conv_id": conversation_id, "pos": keep_up_to},
+            params,
         )
         self.prune_compression_points(conversation_id, keep_up_to, self.retired_message_ids)
         return result.rowcount

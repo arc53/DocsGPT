@@ -716,6 +716,7 @@ class StreamProcessor:
         self.prompts_collection = None
         self.data = request_data
         self.decoded_token = decoded_token
+        self.authenticated_by_agent_key = False
         self.external_caller = bool(external_caller)
         self.initial_user_id = (
             self.decoded_token.get("sub") if self.decoded_token is not None else None
@@ -2329,6 +2330,7 @@ class StreamProcessor:
             ).api_write_allowlist
             if self.data.get("api_key"):
                 # External API key: use the key owner's identity
+                self.authenticated_by_agent_key = True
                 self.initial_user_id = self._agent_data.get("user")
                 self.decoded_token = {"sub": self._agent_data.get("user")}
             elif self.is_shared_usage:
