@@ -110,7 +110,9 @@ The local time zone depends on how the answer was started:
 - The turn that carries a chat on once a [background job](/Tools/background-jobs) finishes: UTC.
 
 A name that isn't a known IANA time zone is ignored, and the run reads UTC. A workflow run that waited for a
-person keeps the zone it started with. The built-in prompts print `system.date`, so they stay in UTC.
+person keeps the zone it started with. So does a turn that paused for a tool call: it goes on with the system
+prompt it already rendered, whatever zone the request that resumes it names. The built-in prompts print
+`system.date`, so they stay in UTC.
 
 #### 2. **`source`** - Retrieved Documents
 Access RAG (Retrieval-Augmented Generation) document context:
