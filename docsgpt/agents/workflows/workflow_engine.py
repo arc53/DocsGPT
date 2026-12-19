@@ -2218,17 +2218,33 @@ class WorkflowEngine:
             self._condition_result = self._decide_branch(node, config)
             return
         matched_handle = None
+        matched_label = "else"
+        failed_cases: List[Dict[str, str]] = []
 
-        for case in config.cases:
+        for index, case in enumerate(config.cases):
             if not case.expression.strip():
                 continue
+            # The builder labels an unnamed case by its row: "Condition 2".
+            label = (case.name or "").strip() or f"Condition {index + 1}"
             try:
                 if evaluate_cel(case.expression, self.state):
                     matched_handle = case.source_handle
+                    matched_label = label
                     break
-            except CelEvaluationError:
-                continue
+            except CelEvaluationError as exc:
+                # Still treated as not matching ("missing variable means else"), but no longer silently.
+                logger.warning(
+                    'Workflow condition "%s" (%s): case "%s" failed and was skipped: %s',
+                    node.title, node.id, label, exc,
+                )
+                failed_cases.append({"case": label, "error": str(exc)})
 
+        output_key = f"node_{node.id}_output"
+        if failed_cases:
+            self.state[output_key] = {"branch": matched_label, "failed_cases": failed_cases}
+        else:
+            # A node visited again (a cycle) must not show an earlier pass's failures.
+            self.state.pop(output_key, None)
         self._condition_result = matched_handle or "else"
         yield from ()
 
@@ -2647,14 +2663,27 @@ class WorkflowEngine:
         return child
 
     def _loop_item_result(self, result_variable: Optional[str]) -> Any:
-        """An item's result: ``result_variable`` if set, else the last body node's output."""
+        """An item's result: ``result_variable`` if set, else the last body node's output.
+
+        A rule-based If / Else step's output only reports cases that failed, so it is never the result.
+        """
         if result_variable:
             return self.state.get(result_variable)
         for log in reversed(self.execution_log):
+            if log.get("node_type") == NodeType.CONDITION.value and not self._is_ai_condition(log["node_id"]):
+                continue
             key = f"node_{log['node_id']}_output"
             if key in self.state:
                 return self.state[key]
         return None
+
+    def _is_ai_condition(self, node_id: str) -> bool:
+        """Whether the If / Else step ``node_id`` runs in AI mode, where its output is the decision."""
+        node = self.graph.get_node_by_id(node_id)
+        if node is None:
+            return False
+        config = node.config.get("config", node.config)
+        return isinstance(config, dict) and config.get("mode") == "ai"
 
     def _loop_items(self, path: str, title: str) -> List[Any]:
         """Resolve a loop's ``items`` state path to its list.

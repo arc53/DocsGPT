@@ -376,7 +376,13 @@ Both modes run the same way:
 
 A case whose expression fails to evaluate at run time is skipped and the next
 case is tried, so a workflow that always lands on **else** usually means an
-expression is referencing a variable that no earlier node writes.
+expression is referencing a variable that no earlier node writes. The step
+still finishes as a success, but the error is logged and the step's output,
+stored as `node_<node_id>_output`, says what happened: `branch` (the name of
+the case taken, `Condition 2` for an unnamed one, or `else`) and
+`failed_cases`, each with its `case` and `error`. **Execution details** and the
+run's steps under the chat answer show it. A step where no case failed has no
+output.
 
 ### AI decision
 
