@@ -176,6 +176,10 @@ class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
 
 
+class WorkflowPromptError(ValueError):
+    """A step's system prompt failed to render; the message is safe to show."""
+
+
 
 def tool_pause_message(pending_calls: Any) -> str:
     """What to tell the person when a step's tool call waits for someone.
@@ -659,6 +663,7 @@ class WorkflowEngine:
                         DecisionUnavailableError,
                         WorkflowToolPauseError,
                         WorkflowAskPersonError,
+                        WorkflowPromptError,
                     ),
                 )
                 user_friendly_error = (
@@ -1295,13 +1300,8 @@ class WorkflowEngine:
                 self._node_enabled_tool_names(node_agent),
                 node_attachments,
             )
-            if rendered is not None:
-                node_prompt = _with_notes(rendered)
-                node_agent.prompt = node_prompt
-            else:
-                # Sent raw: it no longer carries the documents or the citation rule.
-                node_agent.prompt_embeds_documents = template_embeds_documents
-                node_agent.prompt_cites_sources = False
+            node_prompt = _with_notes(rendered)
+            node_agent.prompt = node_prompt
         if node_attachments:
             if node_config.file_passing == "lines":
                 self._check_documents_fit(
@@ -2828,7 +2828,7 @@ class WorkflowEngine:
         node_docs: list,
         enabled_tools: Optional[set],
         attachments: Optional[list],
-    ) -> Optional[str]:
+    ) -> str:
         """Render a step's system prompt through the chat prompt namespaces.
 
         The context is a chat prompt's (``source.*`` from the step's own
@@ -2843,8 +2843,11 @@ class WorkflowEngine:
             attachments: The step's documents, as passed to its model.
 
         Returns:
-            The rendered prompt, or None when it fails to render (the caller
-            then sends the raw text, as :meth:`_format_template` does).
+            The rendered prompt.
+
+        Raises:
+            WorkflowPromptError: If it fails to render. The step fails, as a chat
+                turn does, rather than sending the author's template source.
         """
         from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
 
@@ -2860,8 +2863,7 @@ class WorkflowEngine:
         try:
             return self._template_engine.render(prompt, context)
         except TemplateRenderError as e:
-            logger.warning("Workflow step prompt rendering failed, using the raw prompt: %s", str(e))
-            return None
+            raise WorkflowPromptError(f"The system prompt could not be rendered: {e}") from e
 
     def _build_template_context(
         self,

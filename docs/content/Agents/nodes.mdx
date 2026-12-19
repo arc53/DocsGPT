@@ -225,8 +225,9 @@ work, with these values for the step:
   as in the **Message**, by bare name, such as `{{ category }}`.
 
 Text without `{{` is sent as written: unlike a plain-text prompt in chat, it
-isn't wrapped in the built-in prompt. A prompt that fails to render is sent as
-written too.
+isn't wrapped in the built-in prompt. A prompt that fails to render (an unknown
+filter, a syntax error) fails the step with the render error, and the run ends
+there.
 
 In the stored graph, a step's saved prompt is its `prompt_id`: a prompt's id,
 or `default`, `creative` or `strict`. When `prompt_id` is `null`, the step runs

@@ -2,6 +2,7 @@
 
 Scheduled and webhook runs execute as the owner; a prompt the owner lost
 access to (a revoked team grant, a deleted prompt) falls back to the default.
+A prompt that fails to render fails the run, as it fails a chat turn.
 """
 
 from __future__ import annotations
@@ -12,6 +13,61 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 PROMPT_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def _run_with_prompt(monkeypatch, content: str, endpoint: str) -> list:
+    """Run an agent whose prompt is ``content``; returns the agents built (none when the run failed first)."""
+    from docsgpt.agents import headless_runner as hr
+
+    agent = MagicMock(name="agent")
+    agent.gen.return_value = iter([{"answer": "ok"}])
+    agent.llm.token_usage = {"prompt_tokens": 1, "generated_tokens": 1}
+    retriever = MagicMock(name="retriever")
+    retriever.search.return_value = []
+    tool_executor = MagicMock(name="tool_executor")
+    tool_executor.headless_denials = []
+    tool_executor.get_enabled_tool_names.return_value = set()
+    built: list = []
+
+    def _create_agent(cls, *args, **kwargs):
+        built.append(kwargs)
+        return agent
+
+    monkeypatch.setattr(hr, "get_prompt", lambda _pid: content)
+    monkeypatch.setattr(
+        hr.RetrieverCreator, "create_retriever",
+        classmethod(lambda cls, *a, **kw: retriever),
+    )
+    monkeypatch.setattr(hr, "ToolExecutor", lambda *a, **kw: tool_executor)
+    monkeypatch.setattr(hr.AgentCreator, "create_agent", classmethod(_create_agent))
+    with patch("docsgpt.core.model_utils.validate_model_id", return_value=True), \
+         patch("docsgpt.core.model_utils.get_default_model_id", return_value="m"), \
+         patch("docsgpt.core.model_utils.get_provider_from_model_id", return_value="openai"), \
+         patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
+         patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000):
+        hr.run_agent_headless(
+            {"user_id": "owner-1", "id": "agent-1", "default_model_id": "m"},
+            "do the thing",
+            endpoint=endpoint,
+        )
+    return built
+
+
+@pytest.mark.unit
+class TestHeadlessRunnerPromptRenderFailure:
+    @pytest.mark.parametrize("endpoint", ["schedule", "webhook"])
+    def test_a_prompt_that_fails_to_render_fails_the_run(self, monkeypatch, endpoint):
+        from docsgpt.templates.template_engine import TemplateRenderError
+
+        built: list = []
+        with pytest.raises(TemplateRenderError, match="no_such_filter"):
+            built = _run_with_prompt(monkeypatch, "Docs: {{ source.summaries | no_such_filter }}", endpoint)
+        # No agent runs on the template's source.
+        assert built == []
+
+    def test_a_prompt_that_renders_reaches_the_agent(self, monkeypatch):
+        built = _run_with_prompt(monkeypatch, "Hello {{ 'world' }}", "schedule")
+        assert built[0]["prompt"] == "Hello world"
 
 
 def _rendered_prompt_id(monkeypatch, *, usable: bool) -> str:

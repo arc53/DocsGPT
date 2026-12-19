@@ -4,7 +4,7 @@
 and resolves as the workflow's owner, falling back like an agent's prompt. The
 text, saved or typed, goes through the chat prompt namespaces with the step's
 documents, its real tool set and the workflow's ``agent.*`` variables; text
-without ``{{ }}`` is sent as typed, and a render error sends the raw text.
+without ``{{ }}`` is sent as typed, and a render error fails the step.
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from docsgpt.agents.workflows.node_agent import WorkflowNodeAgentFactory
-from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowGraph, WorkflowNode
-from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode
+from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, WorkflowPromptError
 
 pytestmark = pytest.mark.unit
 
@@ -43,8 +43,10 @@ class _NodeAgent:
         self.prompt_embeds_documents = kwargs.get("prompt_embeds_documents")
         self.prompt_cites_sources = kwargs.get("prompt_cites_sources")
         self.tool_executor = _Executor(tool_names)
+        self.queries: List[str] = []
 
-    def gen(self, _query):
+    def gen(self, query):
+        self.queries.append(query)
         yield {"answer": "ok"}
 
 
@@ -97,14 +99,42 @@ class TestInlineText:
         _run(engine, _node(system_prompt="Handle {{ agent.topic }} questions."))
         assert built[0].prompt == "Handle billing questions."
 
-    def test_a_render_error_sends_the_raw_text(self, monkeypatch):
+    def test_a_render_error_fails_the_step(self, monkeypatch):
         engine, built = _engine(monkeypatch, docs=[{"text": "doc", "filename": "a.md"}])
         text = "Docs: {{ source.summaries | no_such_filter }}"
-        _run(engine, _node(system_prompt=text, sources=["src-1"]))
-        assert built[0].prompt == text
-        # The documents then still travel with the user turn.
-        assert built[0].prompt_embeds_documents is False
-        assert built[0].prompt_cites_sources is False
+        with pytest.raises(WorkflowPromptError, match="no_such_filter") as raised:
+            _run(engine, _node(system_prompt=text, sources=["src-1"]))
+        assert "system prompt" in str(raised.value)
+        # The author's raw Jinja never reaches the model: the step's agent is not run.
+        assert built[0].queries == []
+
+    def test_a_render_error_ends_the_run_with_a_message_the_author_can_act_on(self, monkeypatch):
+        engine, built = _engine(monkeypatch)
+        step = _node(system_prompt="Docs: {{ source.summaries | no_such_filter }}")
+        engine.graph = WorkflowGraph(
+            workflow=Workflow(name="Prompt test"),
+            nodes=[
+                WorkflowNode(id="start", workflow_id="wf", type=NodeType.START, title="Start",
+                             position={"x": 0, "y": 0}, config={}),
+                step,
+                WorkflowNode(id="end", workflow_id="wf", type=NodeType.END, title="End",
+                             position={"x": 0, "y": 0}, config={}),
+            ],
+            edges=[
+                WorkflowEdge(id="e1", workflow_id="wf", source="start", target="step"),
+                WorkflowEdge(id="e2", workflow_id="wf", source="step", target="end"),
+            ],
+        )
+        events = list(engine.execute({}, "q"))
+        assert [agent.queries for agent in built] == [[]]
+        failed = [e for e in events if e.get("type") == "workflow_step" and e.get("status") == "failed"]
+        assert failed and failed[0]["node_id"] == "step"
+        error = next(e for e in events if e.get("type") == "error")
+        # Shown as written (a config error), not replaced by the generic "try again later".
+        assert error["user_facing"] is True
+        assert error["error"].startswith("Step: ")
+        assert "no_such_filter" in error["error"]
+        assert not any("answer" in e for e in events)
 
     def test_the_backend_default_stays_for_a_graph_without_the_key(self, monkeypatch):
         engine, built = _engine(monkeypatch)

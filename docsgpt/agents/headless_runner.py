@@ -284,6 +284,8 @@ def run_agent_headless(
         AgentLimitExceededError: If the agent's own 24-hour limit is used up.
         QuotaExceededError: If the payer's allowance is used up.
         NoPayerError: If nobody but a team principal could be billed.
+        TemplateRenderError: If the agent's prompt fails to render; the run
+            then never starts, rather than sending the template's source.
     """
     payer = payer or published_access_payer(agent_config)
     if is_principal_id(payer) or (not payer and is_principal_id(_resolve_owner(agent_config))):
@@ -542,19 +544,19 @@ def _run_agent_headless(
     # docs actually reach the model — mirroring StreamProcessor.create_agent.
     # ``enabled_tools`` gates the tool-specific sections; without it they fail
     # open and a scheduled run is told about tools it does not have.
-    try:
-        prompt = PromptRenderer().render_prompt(
-            prompt_content=raw_prompt,
-            user_id=owner,
-            docs=retrieved_docs or None,
-            docs_together=format_docs_for_prompt(retrieved_docs),
-            artifact_parent={"conversation_id": conversation_id},
-            enabled_tools=tool_executor.get_enabled_tool_names(),
-            persona=persona,
-            sources_attached=bool(source_active),
-        )
-    except Exception as exc:
-        logger.warning("Headless prompt rendering failed; using raw prompt: %s", exc)
+    # A prompt that fails to render fails the run (``TemplateRenderError``), as
+    # it fails a chat turn: sent as is, the model would read the template's
+    # source (for a plain-text prompt, the preset skeleton without the persona).
+    prompt = PromptRenderer().render_prompt(
+        prompt_content=raw_prompt,
+        user_id=owner,
+        docs=retrieved_docs or None,
+        docs_together=format_docs_for_prompt(retrieved_docs),
+        artifact_parent={"conversation_id": conversation_id},
+        enabled_tools=tool_executor.get_enabled_tool_names(),
+        persona=persona,
+        sources_attached=bool(source_active),
+    )
 
     agent_kwargs: Dict[str, Any] = {
         "endpoint": endpoint,
