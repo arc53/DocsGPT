@@ -73,12 +73,18 @@ class DeviceAuditLogRepository:
         "don't ask again" pattern) is stored as ``auto_approved``.
         ``decision_reason`` keeps the server's own reason.
 
+        The first answer wins: the row changes only while it still reads
+        ``dispatched``, so a second answer for the same invocation (a buggy or
+        compromised device sending ``denied`` and then ``accepted``) changes
+        nothing.
+
         Args:
             invocation_id: The invocation the device answered.
             decision: The device's answer.
 
         Returns:
-            Whether a row was updated.
+            Whether a row was updated: False for an unknown invocation or one
+            that was already answered.
         """
         result = self._conn.execute(
             text(
@@ -88,7 +94,7 @@ class DeviceAuditLogRepository:
                     WHEN :decision = 'accepted' AND approval_mode = 'full' THEN 'auto_approved'
                     ELSE :decision
                 END
-                WHERE invocation_id = :invocation_id
+                WHERE invocation_id = :invocation_id AND decision = 'dispatched'
                 """
             ),
             {"invocation_id": invocation_id, "decision": decision},

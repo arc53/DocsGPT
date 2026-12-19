@@ -109,8 +109,9 @@ def ack_invocation(session_id: str, invocation_id: str) -> Response:
         with db_session() as conn:
             audit = DeviceAuditLogRepository(conn)
             # The answer replaces "dispatched"; the server's decision_reason is kept.
-            audit.record_decision(invocation_id, decision)
-            if decision == "denied":
+            # Only the first answer lands, and a later one records no outcome either.
+            answered = audit.record_decision(invocation_id, decision)
+            if answered and decision == "denied":
                 # A denial is terminal and produces no device output, so submit_output's
                 # audit write is never reached. Record the outcome here from locally
                 # known facts (not re-read Redis state the agent's drain races to clean

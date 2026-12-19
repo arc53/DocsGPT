@@ -198,6 +198,16 @@ def test_denied_ack_records_terminal_audit_outcome(app):
     assert kw.get("exit_code") is None
 
 
+def test_denied_ack_after_an_earlier_answer_records_no_outcome(app):
+    # The first answer wins: a later "denied" for a command the device already
+    # accepted must not stamp the row with error="denied".
+    _AuditSpy.calls.clear()
+    with patch.object(_AuditSpy, "record_decision", lambda self, inv, decision: False):
+        resp = _ack(app, _RaceBroker(None), "denied")
+    assert resp.status_code == 200
+    assert _AuditSpy.calls == []
+
+
 def test_accepted_ack_does_not_record_outcome(app):
     # An accepted command will run and POST output; submit_output records the
     # outcome then, so ack must not write a (premature) terminal row.

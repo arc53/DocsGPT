@@ -89,5 +89,27 @@ def test_record_decision_writes_the_device_answer(seeded, approval_mode, answer,
     assert after["decision_reason"] == "full_access_passthrough"
 
 
+@pytest.mark.parametrize(
+    ("approval_mode", "first", "second", "stored"),
+    [
+        ("ask", "denied", "accepted", "denied"),
+        ("ask", "accepted", "denied", "accepted"),
+        ("full", "accepted", "denied", "auto_approved"),
+        ("full", "denied", "accepted", "denied"),
+    ],
+)
+def test_record_decision_keeps_the_first_answer(seeded, approval_mode, first, second, stored):
+    seeded.record_dispatch(
+        device_id="dev-1", user_id="u-dev", invocation_id="inv-twice", command="ls",
+        approval_mode=approval_mode, decision="dispatched", decision_reason=None,
+        issued_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    assert seeded.record_decision("inv-twice", first) is True
+    # A second answer (a buggy or compromised device) changes nothing.
+    assert seeded.record_decision("inv-twice", second) is False
+    after = next(r for r in seeded.list_for_device("dev-1", "u-dev") if r["invocation_id"] == "inv-twice")
+    assert after["decision"] == stored
+
+
 def test_record_decision_for_an_unknown_invocation_updates_nothing(seeded):
     assert seeded.record_decision("inv-missing", "accepted") is False
