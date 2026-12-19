@@ -2806,10 +2806,18 @@
       "resetKey": "Restablecer clave",
       "resetKeyConfirm": "¿Restablecer la clave de API de \"{{name}}\"?",
       "resetKeyConsequence": "La clave actual deja de funcionar de inmediato, así que todo lo que la use debe actualizarse. No se puede deshacer.",
+      "resetUrl": "Restablecer URL",
+      "resetWebhookConfirm": "¿Restablecer la URL del webhook de \"{{name}}\"?",
+      "resetWebhookConsequence": "La URL actual deja de funcionar de inmediato, así que todo servicio que envíe datos a ella debe actualizarse. No se puede deshacer.",
       "teamLocked": "{{team}} está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "teamLockedNoTeam": "Este equipo está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "test": "Probar",
       "title": "Detalles de acceso",
+      "turnOff": "Desactivar",
+      "turnOffWebhook": "Desactivar webhook",
+      "turnOffWebhookConfirm": "¿Desactivar el webhook de \"{{name}}\"?",
+      "turnOffWebhookConsequence": "La URL deja de funcionar de inmediato. Al activar el webhook de nuevo se crea una URL nueva.",
+      "webhookActions": "Acciones del webhook",
       "webhookUrl": "URL del webhook"
     },
     "chunk": {

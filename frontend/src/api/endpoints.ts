@@ -51,6 +51,11 @@ const endpoints = {
     SHARE_AGENT: `/api/share_agent`,
     REMOVE_SHARED_AGENT: (id: string) => `/api/remove_shared_agent?id=${id}`,
     AGENT_WEBHOOK: (id: string) => `/api/agent_webhook?id=${id}`,
+    // Only the URL the agent has: never makes one.
+    READ_AGENT_WEBHOOK: (id: string) =>
+      `/api/agent_webhook?id=${id}&existing_only=true`,
+    REGENERATE_AGENT_WEBHOOK: (id: string) =>
+      `/api/agent_webhook/regenerate?id=${id}`,
     REGENERATE_AGENT_KEY: (id: string) => `/api/regenerate_agent_key/${id}`,
     EXPORT_AGENT: (id: string) => `/api/export_agent?id=${id}`,
     IMPORT_AGENT_PLAN: '/api/import_agent/plan',

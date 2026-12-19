@@ -2698,10 +2698,18 @@
       "resetKey": "Schlüssel zurücksetzen",
       "resetKeyConfirm": "API-Schlüssel für \"{{name}}\" zurücksetzen?",
       "resetKeyConsequence": "Der aktuelle Schlüssel funktioniert sofort nicht mehr, alles, was ihn verwendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
+      "resetUrl": "URL zurücksetzen",
+      "resetWebhookConfirm": "Webhook-URL für \"{{name}}\" zurücksetzen?",
+      "resetWebhookConsequence": "Die aktuelle URL funktioniert sofort nicht mehr, jeder Dienst, der an sie sendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
       "teamLocked": "{{team}} ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "teamLockedNoTeam": "Dieses Team ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "test": "Testen",
       "title": "Zugriffsdetails",
+      "turnOff": "Ausschalten",
+      "turnOffWebhook": "Webhook ausschalten",
+      "turnOffWebhookConfirm": "Webhook für \"{{name}}\" ausschalten?",
+      "turnOffWebhookConsequence": "Die URL funktioniert sofort nicht mehr. Wenn du den Webhook wieder einschaltest, wird eine neue URL erstellt.",
+      "webhookActions": "Webhook-Aktionen",
       "webhookUrl": "Webhook-URL"
     },
     "chunk": {

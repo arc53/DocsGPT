@@ -2664,10 +2664,18 @@
       "resetKey": "重置密钥",
       "resetKeyConfirm": "重置“{{name}}”的 API 密钥？",
       "resetKeyConsequence": "当前密钥会立即失效，所有使用它的地方都需要更新。此操作无法撤销。",
+      "resetUrl": "重置 URL",
+      "resetWebhookConfirm": "重置“{{name}}”的 Webhook URL？",
+      "resetWebhookConsequence": "当前 URL 会立即失效，所有向它发送请求的服务都需要更新。此操作无法撤销。",
       "teamLocked": "{{team}} 已锁定，因此此智能体不能有公开链接、API 密钥或 Webhook。只有团队所有者才能解除锁定。",
       "teamLockedNoTeam": "此团队已锁定，因此此智能体不能有公开链接、API 密钥或 Webhook。只有团队所有者才能解除锁定。",
       "test": "测试",
       "title": "访问详情",
+      "turnOff": "关闭",
+      "turnOffWebhook": "关闭 Webhook",
+      "turnOffWebhookConfirm": "关闭“{{name}}”的 Webhook？",
+      "turnOffWebhookConsequence": "该 URL 会立即失效。再次开启 Webhook 会生成新的 URL。",
+      "webhookActions": "Webhook 操作",
       "webhookUrl": "Webhook URL"
     },
     "chunk": {

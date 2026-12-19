@@ -467,6 +467,7 @@ One glyph per verb:
 | Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
 | Save draft       | `Save`       | Remove from a row                | `X`                               |
 | Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
+| Turn off         | `PowerOff`   |                                  |                                   |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of

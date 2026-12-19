@@ -8,7 +8,11 @@ vi.mock('react-i18next', () => ({
 const mocks = vi.hoisted(() => ({
   shareAgent: vi.fn(),
   getAgentWebhook: vi.fn(),
+  readAgentWebhook: vi.fn(),
   regenerateAgentKey: vi.fn(),
+  regenerateAgentWebhook: vi.fn(),
+  turnOffAgentWebhook: vi.fn(),
+  getAgent: vi.fn(),
 }));
 
 vi.mock('react-redux', () => ({
@@ -32,11 +36,15 @@ vi.mock('./ConfirmationModal', async () => {
   const { useState } = await import('react');
   return {
     default: function MockConfirm({
+      message,
+      submitLabel,
       modalState,
       setModalState,
       handleSubmit,
       error,
     }: {
+      message: string;
+      submitLabel?: string;
       modalState: string;
       setModalState: (s: string) => void;
       handleSubmit: () => unknown;
@@ -54,7 +62,11 @@ vi.mock('./ConfirmationModal', async () => {
         } else setModalState('INACTIVE');
       };
       return (
-        <div data-testid="confirm">
+        <div
+          data-testid="confirm"
+          data-message={message}
+          data-submit={submitLabel}
+        >
           {failed && <p data-testid="confirm-error">{error}</p>}
           <button type="button" data-testid="confirm-key" onClick={submit} />
         </div>
@@ -297,5 +309,177 @@ describe('AgentDetailsModal', () => {
     mocks.regenerateAgentKey.mockReturnValue(respond({ key: 'new-key' }));
     await resetKey();
     expect(document.querySelector('[data-testid="confirm"]')).toBeNull();
+  });
+  // A webhook that is on: its URL, Reset URL, and Turn off in a ⋯ beside it.
+  describe('webhook URL', () => {
+    const URL1 = 'http://api.test/api/webhooks/agents/tok-1';
+    const URL2 = 'http://api.test/api/webhooks/agents/tok-2';
+    const outside = (webhook: boolean) => ({
+      api_key: true,
+      public_link: false,
+      webhook,
+      paid_by: null,
+      paused_for: null,
+      can_take_over: false,
+    });
+    const renderOn = async () => {
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+      mocks.getAgent.mockReturnValue(respond({}));
+      await render({
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      });
+    };
+    const buttonNamed = (name: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === name,
+      );
+    const confirmDialog = () =>
+      document.querySelector<HTMLElement>('[data-testid="confirm"]');
+    const submit = () =>
+      act(async () =>
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="confirm-key"]')!
+          .click(),
+      );
+    const openMenu = async () => {
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[aria-label="modals.agentDetails.webhookActions"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+      return trigger;
+    };
+    const turnOffItem = () =>
+      Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+        (item) => item.textContent === 'modals.agentDetails.turnOffWebhook',
+      ) as HTMLElement | undefined;
+
+    it('reads the URL on open when the webhook is on', async () => {
+      await renderOn();
+      // The read that never makes a URL, not Generate's.
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+      expect(mocks.readAgentWebhook).toHaveBeenCalledWith('a1', null);
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(URL1);
+      expect(buttonNamed('modals.agentDetails.generate')).toBeDefined();
+      // Generate is the public link's; the webhook has Reset URL and its ⋯.
+      expect(generateButtons()).toHaveLength(1);
+      expect(buttonNamed('modals.agentDetails.resetUrl')).toBeDefined();
+    });
+
+    it('reads nothing when the webhook is off', async () => {
+      await render({ status: 'published', outside_access: outside(false) });
+      expect(mocks.readAgentWebhook).not.toHaveBeenCalled();
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+      expect(buttonNamed('modals.agentDetails.resetUrl')).toBeUndefined();
+    });
+
+    it('resets the URL after its confirm', async () => {
+      await renderOn();
+      mocks.regenerateAgentWebhook.mockReturnValue(
+        respond({ webhook_url: URL2 }),
+      );
+      await act(async () =>
+        buttonNamed('modals.agentDetails.resetUrl')!.click(),
+      );
+      expect(mocks.regenerateAgentWebhook).not.toHaveBeenCalled();
+      expect(confirmDialog()?.dataset.message).toBe(
+        'modals.agentDetails.resetWebhookConfirm',
+      );
+      expect(confirmDialog()?.dataset.submit).toBe('modals.agentDetails.reset');
+      await submit();
+      expect(mocks.regenerateAgentWebhook).toHaveBeenCalledWith('a1', null);
+      expect(document.body.textContent).toContain(URL2);
+      expect(document.body.textContent).not.toContain(URL1);
+      expect(confirmDialog()).toBeNull();
+    });
+
+    it('keeps a refused reset in its confirm, with the old URL', async () => {
+      await renderOn();
+      mocks.regenerateAgentWebhook.mockReturnValue(
+        respond({ success: false, message: 'Not allowed' }, false),
+      );
+      await act(async () =>
+        buttonNamed('modals.agentDetails.resetUrl')!.click(),
+      );
+      await submit();
+      expect(
+        document.querySelector('[data-testid="confirm-error"]')?.textContent,
+      ).toBe('Not allowed');
+      expect(document.body.textContent).toContain(URL1);
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('turns the webhook off from its menu after a confirm', async () => {
+      await renderOn();
+      mocks.turnOffAgentWebhook.mockReturnValue(respond({ success: true }));
+      await openMenu();
+      const item = turnOffItem();
+      expect(item).toBeDefined();
+      expect(item!.getAttribute('data-variant')).toBe('destructive');
+      await act(async () => item!.click());
+      expect(mocks.turnOffAgentWebhook).not.toHaveBeenCalled();
+      expect(confirmDialog()?.dataset.message).toBe(
+        'modals.agentDetails.turnOffWebhookConfirm',
+      );
+      expect(confirmDialog()?.dataset.submit).toBe(
+        'modals.agentDetails.turnOff',
+      );
+      await submit();
+      expect(mocks.turnOffAgentWebhook).toHaveBeenCalledWith('a1', null);
+      expect(document.body.textContent).not.toContain(URL1);
+      // Back to its off state: Generate, and "Not generated".
+      expect(generateButtons()).toHaveLength(2);
+      expect(document.body.textContent).toContain(
+        'modals.agentDetails.notGenerated',
+      );
+      expect(buttonNamed('modals.agentDetails.resetUrl')).toBeUndefined();
+    });
+
+    it('keeps a refused turn off in its confirm, with the URL', async () => {
+      await renderOn();
+      mocks.turnOffAgentWebhook.mockReturnValue(
+        respond({ success: false, message: 'Nope' }, false),
+      );
+      await openMenu();
+      await act(async () => turnOffItem()!.click());
+      await submit();
+      expect(
+        document.querySelector('[data-testid="confirm-error"]')?.textContent,
+      ).toBe('Nope');
+      expect(document.body.textContent).toContain(URL1);
+    });
+
+    // The agent it was opened with still says `webhook: true` once it is
+    // off (the page keeps its copy); the read then finds no URL and makes none.
+    it('shows a webhook that is off by now as off, and turns nothing on', async () => {
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: null }));
+      await render({
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      });
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(
+        'modals.agentDetails.notGenerated',
+      );
+      expect(generateButtons()).toHaveLength(2);
+    });
+
+    it('puts the ⋯ last in the header row', async () => {
+      await renderOn();
+      const trigger = document.querySelector(
+        '[aria-label="modals.agentDetails.webhookActions"]',
+      )!;
+      const row = buttonNamed('modals.agentDetails.resetUrl')!.parentElement!;
+      expect(row.contains(trigger)).toBe(true);
+      expect(row.lastElementChild!.contains(trigger)).toBe(true);
+    });
   });
 });

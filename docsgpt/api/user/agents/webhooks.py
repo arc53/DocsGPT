@@ -9,6 +9,7 @@ from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
 from docsgpt.api import api
+from docsgpt.api.audit import record_event
 from docsgpt.api.user.agents.graph_checks import refuse_borrowed_outside_access, refuse_unfinished_graph
 from docsgpt.api.user.agents.sharing import access_payer_fields
 from docsgpt.api.user.base import require_agent
@@ -61,8 +62,14 @@ def _scoped_idempotency_key(idempotency_key, scope):
 @agents_webhooks_ns.route("/agent_webhook")
 class AgentWebhook(Resource):
     @api.doc(
-        params={"id": "ID of the agent"},
-        description="Generate webhook URL for the agent",
+        params={
+            "id": "ID of the agent",
+            "existing_only": "true to only read the URL the agent has: webhook_url is null when it has none",
+        },
+        description=(
+            "Generate webhook URL for the agent, or return the one it has. With existing_only=true it never "
+            "makes one."
+        ),
     )
     def get(self):
         decoded_token = request.decoded_token
@@ -89,6 +96,9 @@ class AgentWebhook(Resource):
                     jsonify({"success": False, "message": "Agent not found"}), 404
                 )
             webhook_token = agent.get("incoming_webhook_token")
+            if not webhook_token and request.args.get("existing_only", "").lower() == "true":
+                # Access details reads the URL on open; that read must never turn a webhook on.
+                return make_response(jsonify({"success": True, "webhook_url": None}), 200)
             if not webhook_token:
                 with db_session() as conn:
                     # The checks and the new token share one transaction, so a move of the owner's
@@ -129,6 +139,109 @@ class AgentWebhook(Resource):
         return make_response(
             jsonify({"success": True, "webhook_url": full_webhook_url}), 200
         )
+
+    @api.doc(
+        params={"id": "ID of the agent"},
+        description=(
+            "Turn an agent's webhook off. Its URL stops working at once and the agent has no webhook until one is "
+            "generated again, which makes a new URL. Turning off a webhook that is already off changes nothing. "
+            "Owner, or a team agent's admin."
+        ),
+    )
+    def delete(self):
+        """Clear the agent's webhook token, so its URL stops working and the agent reads as having no webhook.
+
+        Returns:
+            Response: ``{"success": true}``; 400 without ``id``, 403 or 404 when the caller may not manage the
+            agent's access details.
+        """
+        if not (decoded_token := request.decoded_token):
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        agent_id = request.args.get("id")
+        if not agent_id:
+            return make_response(jsonify({"success": False, "message": "ID is required"}), 400)
+        try:
+            with db_session() as conn:
+                try:
+                    ra = require(conn, "agent", agent_id, user, "manage_access_details")
+                except AccessDenied as denied:
+                    return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
+                repo = AgentsRepository(conn)
+                agent = repo.get_by_id(ra.resource_id)
+                if not agent:
+                    return make_response(jsonify({"success": False, "message": "Agent not found"}), 404)
+                if agent.get("incoming_webhook_token"):
+                    # Who pays stays, as when a public link is turned off: only Take over moves it.
+                    repo.update(str(agent["id"]), ra.owner_id, {"incoming_webhook_token": None})
+                    record_event(
+                        conn, "agent.webhook_turned_off", actor=user, agent_id=str(agent["id"]),
+                        name=agent.get("name"),
+                    )
+        except Exception as err:
+            current_app.logger.error(f"Error turning off agent webhook: {err}", exc_info=True)
+            return make_response(jsonify({"success": False, "message": "Error turning off the webhook"}), 500)
+        return make_response(jsonify({"success": True}), 200)
+
+
+@agents_webhooks_ns.route("/agent_webhook/regenerate")
+class RegenerateAgentWebhook(Resource):
+    @api.doc(
+        params={"id": "ID of the agent"},
+        description=(
+            "Reset an agent's webhook URL: the token in it is replaced, the previous URL stops working at once, "
+            "and the new URL is returned. Only for a webhook that is on; it never turns one on. "
+            "Owner, or a team agent's admin."
+        ),
+    )
+    def post(self):
+        """Replace the agent's webhook token with a new one and return the new URL.
+
+        Unlike an API key reset nothing else stores the token, so only the agent row changes. On a team agent
+        who pays stays (one with none recorded gets the caller, as a key reset does).
+
+        Returns:
+            Response: ``{"success": true, "webhook_url": ...}``; 400 without ``id`` or while the webhook is off,
+            403 or 404 when the caller may not manage the agent's access details.
+        """
+        if not (decoded_token := request.decoded_token):
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        agent_id = request.args.get("id")
+        if not agent_id:
+            return make_response(jsonify({"success": False, "message": "ID is required"}), 400)
+        try:
+            with db_session() as conn:
+                # The same rule as an API key reset: the owner, or an editor while
+                # ``editors_can_manage_access_details`` is on.
+                try:
+                    ra = require(conn, "agent", agent_id, user, "manage_access_details")
+                except AccessDenied as denied:
+                    return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
+                repo = AgentsRepository(conn)
+                agent = repo.get_by_id(ra.resource_id)
+                if not agent:
+                    return make_response(jsonify({"success": False, "message": "Agent not found"}), 404)
+                if not agent.get("incoming_webhook_token"):
+                    # A reset replaces a URL that works; turning one on is Generate.
+                    return make_response(
+                        jsonify({"success": False, "message": "The webhook is off: generate its URL instead"}), 400
+                    )
+                webhook_token = secrets.token_urlsafe(32)
+                repo.update(
+                    str(agent["id"]), ra.owner_id,
+                    {"incoming_webhook_token": webhook_token,
+                     **access_payer_fields(ra, agent, user, turning_on=False)},
+                )
+                record_event(
+                    conn, "agent.webhook_regenerated", actor=user, agent_id=str(agent["id"]),
+                    name=agent.get("name"),
+                )
+        except Exception as err:
+            current_app.logger.error(f"Error resetting agent webhook URL: {err}", exc_info=True)
+            return make_response(jsonify({"success": False, "message": "Error resetting the webhook URL"}), 500)
+        full_webhook_url = f"{settings.API_URL.rstrip('/')}/api/webhooks/agents/{webhook_token}"
+        return make_response(jsonify({"success": True, "webhook_url": full_webhook_url}), 200)
 
 
 def _describe_payload(payload) -> str:

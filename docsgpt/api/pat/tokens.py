@@ -33,7 +33,7 @@ AUTH_METHOD_PAT = "pat"
 SCOPES: dict[str, str] = {
     "agents:read": "View agents, folders, guardrail events and export agent definitions",
     "agents:write": "Create, update, delete, share and import (apply) agents and folders",
-    "agents:keys": "Regenerate agent API keys and read incoming webhook URLs",
+    "agents:keys": "Regenerate agent API keys, and read, reset and turn off incoming webhook URLs",
     "sources:read": "View sources, their files, chunks and ingestion task status",
     "sources:write": "Upload, ingest, sync, edit and delete sources and chunks",
     "prompts:read": "View prompts",

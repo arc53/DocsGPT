@@ -91,6 +91,15 @@ describe('eventLabel', () => {
     expect(eventLabel('team.model_removed')).toBe('Team model removed');
   });
 
+  it("names an agent webhook's reset and turn off", () => {
+    expect(eventLabel('agent.webhook_regenerated')).toBe(
+      'Agent webhook URL reset',
+    );
+    expect(eventLabel('agent.webhook_turned_off')).toBe(
+      'Agent webhook turned off',
+    );
+  });
+
   it('stays legible for an event a newer release added', () => {
     expect(eventLabel('source.archived')).toBe('Source archived');
     expect(eventLabel('brand_new_event')).toBe('Brand new event');
@@ -106,6 +115,8 @@ describe('eventTone', () => {
   it('flags revocations as a warning, not a failure', () => {
     expect(eventTone('role_revoked')).toBe('warning');
     expect(eventTone('agent.key_regenerated')).toBe('warning');
+    expect(eventTone('agent.webhook_regenerated')).toBe('warning');
+    expect(eventTone('agent.webhook_turned_off')).toBe('warning');
     expect(eventTone('team.item_unshared_from_team')).toBe('warning');
   });
 

@@ -2806,10 +2806,18 @@
       "resetKey": "Réinitialiser la clé",
       "resetKeyConfirm": "Réinitialiser la clé API de « {{name}} » ?",
       "resetKeyConsequence": "La clé actuelle cesse immédiatement de fonctionner : tout ce qui l’utilise doit être mis à jour. Cette action est irréversible.",
+      "resetUrl": "Réinitialiser l’URL",
+      "resetWebhookConfirm": "Réinitialiser l’URL du webhook de « {{name}} » ?",
+      "resetWebhookConsequence": "L’URL actuelle cesse immédiatement de fonctionner : tout service qui y envoie des données doit être mis à jour. Cette action est irréversible.",
       "teamLocked": "L’équipe {{team}} est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
       "teamLockedNoTeam": "Cette équipe est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
       "test": "Tester",
       "title": "Détails d’accès",
+      "turnOff": "Désactiver",
+      "turnOffWebhook": "Désactiver le webhook",
+      "turnOffWebhookConfirm": "Désactiver le webhook de « {{name}} » ?",
+      "turnOffWebhookConsequence": "L’URL cesse immédiatement de fonctionner. Réactiver le webhook crée une nouvelle URL.",
+      "webhookActions": "Actions du webhook",
       "webhookUrl": "URL du webhook"
     },
     "chunk": {

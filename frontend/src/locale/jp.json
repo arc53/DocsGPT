@@ -2665,10 +2665,18 @@
       "resetKey": "キーをリセット",
       "resetKeyConfirm": "「{{name}}」の API キーをリセットしますか？",
       "resetKeyConsequence": "現在のキーはすぐに使えなくなるため、使用している箇所をすべて更新する必要があります。この操作は元に戻せません。",
+      "resetUrl": "URL をリセット",
+      "resetWebhookConfirm": "「{{name}}」の Webhook URL をリセットしますか？",
+      "resetWebhookConsequence": "現在の URL はすぐに使えなくなるため、この URL に送信しているサービスをすべて更新する必要があります。この操作は元に戻せません。",
       "teamLocked": "{{team}} はロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "teamLockedNoTeam": "このチームはロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "test": "テスト",
       "title": "アクセス詳細",
+      "turnOff": "オフにする",
+      "turnOffWebhook": "Webhook をオフにする",
+      "turnOffWebhookConfirm": "「{{name}}」の Webhook をオフにしますか？",
+      "turnOffWebhookConsequence": "URL はすぐに使えなくなります。Webhook を再びオンにすると、新しい URL が作成されます。",
+      "webhookActions": "Webhook の操作",
       "webhookUrl": "Webhook URL"
     },
     "chunk": {

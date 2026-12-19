@@ -25,6 +25,7 @@ import {
 } from '../connectors/connectionErrors';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import { ActionMenu } from '../components/ui/dropdown-menu';
 import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import { ActiveState } from '../models/misc';
@@ -231,10 +232,17 @@ export default function AgentDetailsModal({
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [resetKeyConfirmState, setResetKeyConfirmState] =
     useState<ActiveState>('INACTIVE');
+  const [resetUrlConfirmState, setResetUrlConfirmState] =
+    useState<ActiveState>('INACTIVE');
+  const [turnOffConfirmState, setTurnOffConfirmState] =
+    useState<ActiveState>('INACTIVE');
   // A failed generate, shown in the modal until the next attempt.
   const [error, setError] = useState<string | null>(null);
   // A failed key reset, shown in its confirm.
   const [resetKeyError, setResetKeyError] = useState<string>();
+  // A failed webhook reset or turn off, shown in its confirm.
+  const [resetUrlError, setResetUrlError] = useState<string>();
+  const [turnOffError, setTurnOffError] = useState<string>();
   const [loadingStates, setLoadingStates] = useState({
     publicLink: false,
     apiKey: false,
@@ -334,6 +342,63 @@ export default function AgentDetailsModal({
         throw new Error(message);
       },
     );
+
+  /**
+   * Replaces the webhook URL; the old one stops working. A failure stays in
+   * the confirm, as a key reset's does.
+   */
+  const handleRegenerateWebhook = () =>
+    run(
+      'webhook',
+      () => userService.regenerateAgentWebhook(agent.id ?? '', token),
+      (data) => {
+        setWebhookUrl(data.webhook_url);
+        void refreshOutside();
+      },
+      (message) => {
+        setResetUrlError(message);
+        throw new Error(message);
+      },
+    );
+
+  /**
+   * Turns the webhook off: its URL stops working and the section is back to
+   * Generate, which makes a new one.
+   */
+  const handleTurnOffWebhook = () =>
+    run(
+      'webhook',
+      () => userService.turnOffAgentWebhook(agent.id ?? '', token),
+      () => {
+        setWebhookUrl(null);
+        setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
+        // What is still on, and so who pays and whether it is paused.
+        void refreshOutside();
+      },
+      (message) => {
+        setTurnOffError(message);
+        throw new Error(message);
+      },
+    );
+
+  // A webhook that is on shows its URL from the start, so it can be copied,
+  // reset or turned off. The read never makes a URL: `webhook: true` may be
+  // stale (the page keeps the agent it loaded), and Generate's call would
+  // turn a webhook that is off by now back on.
+  const webhookOn = outside?.webhook === true;
+  useEffect(() => {
+    if (modalState !== 'ACTIVE' || !webhookOn || webhookUrl || !agent.id)
+      return;
+    void run(
+      'webhook',
+      () => userService.readAgentWebhook(agent.id ?? '', token),
+      (data) => {
+        if (data.webhook_url) setWebhookUrl(data.webhook_url);
+        else setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
+      },
+    );
+    // Read once per opening; webhookUrl is set by the read itself.
+  }, [modalState, webhookOn, agent.id]);
 
   useEffect(() => {
     setSharedToken(agent.shared_token ?? null);
@@ -506,7 +571,7 @@ export default function AgentDetailsModal({
                   as="h3"
                   size="xs"
                   actions={
-                    !webhookUrl && !teamLocked ? (
+                    teamLocked ? undefined : !webhookUrl ? (
                       <Button
                         place="row"
                         type="button"
@@ -517,7 +582,32 @@ export default function AgentDetailsModal({
                         <ACTIONS.generate.icon />
                         {t('modals.agentDetails.generate')}
                       </Button>
-                    ) : undefined
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          place="row"
+                          variant="ghost-destructive"
+                          onClick={() => setResetUrlConfirmState('ACTIVE')}
+                          loading={loadingStates.webhook}
+                        >
+                          <ACTIONS.reset.icon />
+                          {t('modals.agentDetails.resetUrl')}
+                        </Button>
+                        <ActionMenu
+                          size="panel"
+                          triggerLabel={t('modals.agentDetails.webhookActions')}
+                          options={[
+                            {
+                              icon: ACTIONS.turnOff.icon,
+                              label: t('modals.agentDetails.turnOffWebhook'),
+                              variant: 'destructive',
+                              onClick: () => setTurnOffConfirmState('ACTIVE'),
+                            },
+                          ]}
+                        />
+                      </>
+                    )
                   }
                   title={t('modals.agentDetails.webhookUrl')}
                 />
@@ -584,6 +674,32 @@ export default function AgentDetailsModal({
         submitLabel={t('modals.agentDetails.reset')}
         handleSubmit={handleRegenerateKey}
         error={resetKeyError}
+        variant="destructive"
+      />
+      <ConfirmationModal
+        message={t('modals.agentDetails.resetWebhookConfirm', {
+          interpolation: { escapeValue: false },
+          name: agent.name,
+        })}
+        description={t('modals.agentDetails.resetWebhookConsequence')}
+        modalState={resetUrlConfirmState}
+        setModalState={setResetUrlConfirmState}
+        submitLabel={t('modals.agentDetails.reset')}
+        handleSubmit={handleRegenerateWebhook}
+        error={resetUrlError}
+        variant="destructive"
+      />
+      <ConfirmationModal
+        message={t('modals.agentDetails.turnOffWebhookConfirm', {
+          interpolation: { escapeValue: false },
+          name: agent.name,
+        })}
+        description={t('modals.agentDetails.turnOffWebhookConsequence')}
+        modalState={turnOffConfirmState}
+        setModalState={setTurnOffConfirmState}
+        submitLabel={t('modals.agentDetails.turnOff')}
+        handleSubmit={handleTurnOffWebhook}
+        error={turnOffError}
         variant="destructive"
       />
     </>

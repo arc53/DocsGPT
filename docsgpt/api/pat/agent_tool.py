@@ -229,6 +229,13 @@ CATALOG: tuple[Action, ...] = (
     Action("get_agent_webhook", "GET", "/api/agent_webhook",
            "Get the incoming webhook URL of an agent. The URL is a secret: whoever has it can run the agent.",
            {"id": _req(_AGENT_ID)}),
+    Action("reset_agent_webhook", "POST", "/api/agent_webhook/regenerate",
+           "Replace an agent's webhook URL. The old URL stops working at once and the new one is returned, "
+           "so every service that posts to the old URL must be given the new one. Only for a webhook that is on.",
+           {"id": _req(_AGENT_ID)}),
+    Action("turn_off_agent_webhook", "DELETE", "/api/agent_webhook",
+           "Turn an agent's webhook off. Its URL stops working at once; turning it on again makes a new URL.",
+           {"id": _req(_AGENT_ID)}, active=False),
     Action("list_agent_folders", "GET", "/api/agents/folders/", "List the folders agents are kept in."),
     Action("get_agent_folder", "GET", "/api/agents/folders/<string:folder_id>", "Read one folder and the agents in it.",
            {"folder_id": _req("The folder's id, from list_agent_folders.")}),

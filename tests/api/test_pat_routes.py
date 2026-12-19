@@ -454,6 +454,8 @@ class TestBuildActions:
         assert off == {
             "delete_agent", "delete_agent_folder", "delete_folder", "delete_schedule", "delete_source",
             "delete_chunk", "delete_prompt", "delete_tool", "delete_workflow", "delete_conversation", "ask_agent",
+            # A DELETE too: it takes a webhook away from whatever posts to it.
+            "turn_off_agent_webhook",
         }
 
     def test_a_form_route_is_sent_as_a_form(self):

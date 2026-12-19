@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   getAgent: vi.fn(),
   shareAgent: vi.fn(),
   getAgentWebhook: vi.fn(),
+  readAgentWebhook: vi.fn(),
   regenerateAgentKey: vi.fn(),
 }));
 
@@ -44,6 +45,7 @@ vi.mock('../api/services/userService', () => ({
     getAgent: mocks.getAgent,
     shareAgent: mocks.shareAgent,
     getAgentWebhook: mocks.getAgentWebhook,
+    readAgentWebhook: mocks.readAgentWebhook,
     regenerateAgentKey: mocks.regenerateAgentKey,
   },
 }));
@@ -168,6 +170,12 @@ describe('AgentDetailsModal: who pays for outside access', () => {
   it.each([true, false, undefined])(
     'only marks a webhook as missing when confirmed by the server (webhook: %s)',
     async (webhook) => {
+      mocks.readAgentWebhook.mockReturnValue(
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ webhook_url: 'http://x/wh/tok' }),
+        }),
+      );
       // The other two sections have values, so only the webhook can be empty.
       await render({
         ...teamAgent(webhook === undefined ? null : { webhook }),
@@ -175,6 +183,11 @@ describe('AgentDetailsModal: who pays for outside access', () => {
       });
       expect(text().includes('modals.agentDetails.notGenerated')).toBe(
         webhook === false,
+      );
+      // A webhook the server says is on has its URL read on open, by the
+      // read that makes nothing; one that is off or unknown is left alone.
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
+        webhook === true ? 1 : 0,
       );
       expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
     },
