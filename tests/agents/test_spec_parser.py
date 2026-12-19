@@ -1090,10 +1090,36 @@ class TestSecuritySchemes:
         assert "Authorization" in action["headers"]["properties"]
         assert action["query_params"]["properties"] == {}
 
-    def test_optional_auth_listed_first_adds_nothing(self):
-        action = _only_action(_secured_spec(security=[{}, {"bearerAuth": []}]))
+    @pytest.mark.parametrize(
+        "security",
+        [
+            [{}, {"bearerAuth": []}],
+            [{"bearerAuth": []}, {}],
+            [{"oauth": ["read"]}, {"bearerAuth": []}, {}],
+        ],
+        ids=["listed-first", "listed-last", "after-an-unmapped-one"],
+    )
+    def test_optional_auth_adds_the_entry_as_not_required(self, security):
+        # {} lets anonymous calls through wherever it is listed: the row is there
+        # to fill in, but the action doesn't need a value to work.
+        action = _only_action(_secured_spec(security=security))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["value"] == ""
+        assert entry["filled_by_llm"] is False
+        assert entry["required"] is False
+
+    def test_only_optional_auth_adds_nothing(self):
+        action = _only_action(_secured_spec(security=[{}]))
 
         assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
+
+    def test_optional_auth_with_nothing_mappable_adds_nothing(self):
+        action = _only_action(_secured_spec(security=[{"oauth": ["read"]}, {}]))
+
+        assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
 
     def test_an_auth_header_replaces_a_parameter_the_llm_would_fill(self):
         parameters = [{"name": "authorization", "in": "header", "required": True, "schema": {"type": "string"}}]

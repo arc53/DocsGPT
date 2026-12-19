@@ -302,7 +302,9 @@ def _security_entries(
     Of its alternatives the first whose schemes can all be mapped is used: ``apiKey`` in a
     header or the query, and HTTP ``bearer`` or ``basic`` as an ``Authorization`` header.
     OAuth, OpenID Connect, cookie keys and external refs can't be mapped. Each entry has an
-    empty value for the person to fill in and is never filled by the model.
+    empty value for the person to fill in and is never filled by the model. An empty
+    alternative (``{}``) allows anonymous calls wherever it is listed, since any one
+    alternative is enough: the entries are then still added but not required.
 
     Args:
         operation: The operation object.
@@ -320,8 +322,10 @@ def _security_entries(
         schemes = components.get("securitySchemes") if isinstance(components, dict) else None
     if not isinstance(requirements, list) or not isinstance(schemes, dict):
         return {}, {}
-    for requirement in requirements[:MAX_SECURITY_ALTERNATIVES]:
-        if not isinstance(requirement, dict):
+    alternatives = requirements[:MAX_SECURITY_ALTERNATIVES]
+    optional = any(isinstance(requirement, dict) and not requirement for requirement in alternatives)
+    for requirement in alternatives:
+        if not isinstance(requirement, dict) or not requirement:
             continue
         names = list(islice(requirement, MAX_SECURITY_ALTERNATIVES + 1))
         if len(names) > MAX_SECURITY_ALTERNATIVES:
@@ -331,6 +335,7 @@ def _security_entries(
             query: Dict[str, Any] = {}
             headers: Dict[str, Any] = {}
             for location, param, entry in mapped:
+                entry["required"] = not optional
                 (query if location == "query" else headers)[param] = entry
             return query, headers
     return {}, {}
