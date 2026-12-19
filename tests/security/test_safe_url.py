@@ -1919,6 +1919,18 @@ def test_pinned_request_reads_a_redirect_body_only_to_the_cap(monkeypatch):
 
 
 @pytest.mark.unit
+def test_pinned_request_stops_reading_a_redirect_body_at_exactly_the_cap(monkeypatch):
+    # A body that has reached the cap is not read further, so a server that stalls there can't hold the fetch.
+    redirect = _redirect_with_body([b"x" * 1000, b"y", b"z"])
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.content == b"x" * 1000
+    assert _unread_pieces(redirect) == 2
+
+
+@pytest.mark.unit
 def test_pinned_request_keeps_a_redirect_body_within_the_cap(monkeypatch):
     _adapter_returning(monkeypatch, _redirect_with_body([b"moved ", b"here"]))
     with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):

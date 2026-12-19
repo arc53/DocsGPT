@@ -1053,10 +1053,12 @@ def _read_body(
         if watchdog is not None and time.monotonic() > watchdog.ends:
             raise _fetch_timeout(watchdog.seconds)
         received += len(chunk)
+        # Truncating, stop once the cap is reached rather than reading one piece past
+        # it, so a server that stalls right at the cap can't hold the fetch open.
+        if truncate and max_bytes is not None and received >= max_bytes:
+            chunks.append(chunk[: max_bytes - (received - len(chunk))])
+            break
         if max_bytes is not None and received > max_bytes:
-            if truncate:
-                chunks.append(chunk[: max_bytes - (received - len(chunk))])
-                break
             raise ResponseTooLargeError(
                 f"response body exceeds the {max_bytes}-byte limit"
             )
