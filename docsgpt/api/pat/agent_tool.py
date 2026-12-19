@@ -97,7 +97,7 @@ _SCHEDULE_ID = "The schedule's id, from list_schedules."
 _FOLDER_ID = "The folder's id, from list_folders."
 _FOLDER_TYPE = "agent, source (Knowledge), tool or prompt: the kind of the items."
 _FOLDER_COUNT_TYPE = "agent, source, tool or prompt: the kind item_count counts. Leave empty to count every kind."
-_PERIOD = "One of last_hour, last_24_hour, last_7_days, last_15_days, last_30_days."
+_PERIOD = "One of last_hour, last_24_hour, last_7_days, last_15_days, last_30_days, last_90_days."
 _SYNC = "How often to re-fetch: never, daily, weekly or monthly."
 _WEBSITE_ENTRIES = (
     "What to fetch, each {url, mode: page|site, max_pages, path_prefix, include_subdomains, "

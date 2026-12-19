@@ -100,6 +100,43 @@ describe('Settings Insights', () => {
     );
   });
 
+  // L54: no window longer than the days the server keeps labels.
+  it('offers 90 days only while the server keeps labels that long', async () => {
+    const offered = async () => {
+      const trigger = container.querySelector<HTMLElement>(
+        '[data-slot="select-trigger"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      const options = Array.from(
+        document.querySelectorAll('[role="option"]'),
+      ).map((option) => option.textContent);
+      await act(async () => {
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      return options;
+    };
+    insights.body = { ...examples.insights, retention_days: 90 };
+    await render();
+    expect(await offered()).toContain(
+      'settings.analytics.filterOptions.last90Days',
+    );
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    insights.body = { ...examples.insights, retention_days: 60 };
+    await render();
+    const options = await offered();
+    expect(options).toContain('settings.analytics.filterOptions.last30Days');
+    expect(options).not.toContain(
+      'settings.analytics.filterOptions.last90Days',
+    );
+  });
+
   // FX-5: a deep link while the server has insights off goes to Analytics.
   it('sends a deep link to Settings › Analytics while the server has insights off', async () => {
     insights.body = { ...examples.insights, available: false, enabled: false };

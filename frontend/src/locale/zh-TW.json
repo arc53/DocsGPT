@@ -3636,7 +3636,8 @@
           "last15Days": "過去 15 天沒有對話",
           "last24Hours": "過去 24 小時沒有對話",
           "last30Days": "過去 30 天沒有對話",
-          "last7Days": "過去 7 天沒有對話"
+          "last7Days": "過去 7 天沒有對話",
+          "last90Days": "過去 90 天沒有對話"
         },
         "noConversationsDescription": "洞察會在每段對話結束幾分鐘後出現。",
         "notEnough": "資料還不夠（目前 {{formatted}} 則）",

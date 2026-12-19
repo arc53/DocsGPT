@@ -55,6 +55,7 @@ _FILTER_BUCKETS = {
     "last_7_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_15_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_30_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
+    "last_90_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
 }
 
 
@@ -77,6 +78,7 @@ def _range_for_filter(filter_option: str):
             "last_7_days": 6,
             "last_15_days": 14,
             "last_30_days": 29,
+            "last_90_days": 89,
         }[filter_option]
         start_date = end_date - datetime.timedelta(days=days)
         start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -942,6 +944,11 @@ def _previous_start(start: datetime.datetime, end: datetime.datetime) -> datetim
     return start - (end - start)
 
 
+def _retention_cutoff() -> datetime.datetime:
+    """The oldest time whose labels are all still kept (``ANALYTICS_RETENTION_DAYS`` ago, as the cleanup cuts)."""
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=settings.ANALYTICS_RETENTION_DAYS)
+
+
 def _utc_iso(value) -> Optional[str]:
     if not hasattr(value, "astimezone"):
         return value
@@ -986,7 +993,8 @@ class GetConversationInsights(Resource):
             "'series' is in 'bucket_unit': the filter's own unit while its buckets average 10 analyzed answers, "
             "else the next coarser one (minute to hour, hour to day, day to week). A week is named by its first day "
             "in the window and carries its last as 'bucket_end'. 'previous' holds answer_status, reaction and "
-            "sentiment totals over the period of the same length just before the window."
+            "sentiment totals over the period of the same length just before the window, or null when that period "
+            "starts before 'retention_days' (ANALYTICS_RETENTION_DAYS) ago, since its labels are no longer all kept."
         )
     )
     def post(self):
@@ -1013,6 +1021,7 @@ class GetConversationInsights(Resource):
             "available": available,
             "backfill_days": backfill_days,
             "labelling_from": _utc_iso(labelling_from),
+            "retention_days": settings.ANALYTICS_RETENTION_DAYS,
             "coverage": dict(_EMPTY_COVERAGE),
             "languages": {},
             "language_warnings": [],
@@ -1059,14 +1068,19 @@ class GetConversationInsights(Resource):
                 bucket_sums = repo.label_sums(
                     scope, schema_hash, start_date, end_date, series_labels, bucket_format=pg_fmt
                 )
-                # The period of the same length just before the window, for the headline figures' change.
+                # The period of the same length just before the window, for the headline figures' change;
+                # none once it reaches past the retained labels, as a partly purged period would mislead.
                 previous_end = start_date - datetime.timedelta(microseconds=1)
                 previous_start = previous_end - (end_date - start_date)
                 previous_labels = list(insights.PREVIOUS_LABELS)
-                previous_counts = repo.label_counts(
-                    scope, schema_hash, previous_start, previous_end, previous_labels
-                )
-                previous_sums = repo.label_sums(scope, schema_hash, previous_start, previous_end, previous_labels)
+                previous_kept = previous_start >= _retention_cutoff()
+                if previous_kept:
+                    previous_counts = repo.label_counts(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
+                    previous_sums = repo.label_sums(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
 
             buckets = list(_intervals_for_filter(filter_option, start_date, end_date))
             unit = insights.bucket_unit(filter_unit, buckets, int((counts.get("answer_status") or {}).get("n") or 0))
@@ -1074,7 +1088,9 @@ class GetConversationInsights(Resource):
             if unit != filter_unit:
                 buckets, ends, bucket_counts, bucket_sums = insights.rebucket(buckets, bucket_counts, bucket_sums, unit)
             result["bucket_unit"] = unit
-            result["previous"] = insights.totals(previous_labels, previous_counts, previous_sums)
+            result["previous"] = (
+                insights.totals(previous_labels, previous_counts, previous_sums) if previous_kept else None
+            )
             totals = insights.totals(labels, counts, sums)
             result["totals"] = totals
             result["languages"] = insights.languages(counts)

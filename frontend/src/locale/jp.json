@@ -3636,7 +3636,8 @@
           "last15Days": "過去15日間の会話はありません",
           "last24Hours": "過去24時間の会話はありません",
           "last30Days": "過去30日間の会話はありません",
-          "last7Days": "過去7日間の会話はありません"
+          "last7Days": "過去7日間の会話はありません",
+          "last90Days": "過去90日間の会話はありません"
         },
         "noConversationsDescription": "インサイトは各会話の数分後に表示されます。",
         "notEnough": "データがまだ足りません（現在 {{formatted}} 件）",

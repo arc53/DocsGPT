@@ -63,7 +63,7 @@ class TestRangeForFilter:
 
     @pytest.mark.parametrize(
         "option",
-        ["last_hour", "last_24_hour", "last_7_days", "last_15_days", "last_30_days"],
+        ["last_hour", "last_24_hour", "last_7_days", "last_15_days", "last_30_days", "last_90_days"],
     )
     def test_returns_start_end_for_supported(self, option):
         from docsgpt.api.user.analytics.routes import _range_for_filter
@@ -73,6 +73,18 @@ class TestRangeForFilter:
         start, end, bucket_unit, pg_fmt = got
         assert start < end
         assert bucket_unit in {"minute", "hour", "day"}
+
+
+    def test_last_90_days_is_ninety_whole_days_by_day(self):
+        from docsgpt.api.user.analytics.routes import _range_for_filter
+
+        start, end, bucket_unit, pg_fmt = _range_for_filter("last_90_days")
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        assert start == datetime.datetime.combine(
+            today - datetime.timedelta(days=89), datetime.time.min, tzinfo=datetime.timezone.utc
+        )
+        assert end.date() == today and end.time() == datetime.time.max
+        assert (bucket_unit, pg_fmt) == ("day", "YYYY-MM-DD")
 
 
 class TestResolveAgent:
@@ -1495,6 +1507,38 @@ class TestConversationInsights:
         assert previous["answer_status"]["n_turns"] == 2
         assert previous["reaction"]["n"] == previous["sentiment"]["n"] == 1
         assert previous["sentiment"]["options"]["negative"]["expected"] == pytest.approx(0.7)
+        assert data["totals"]["answer_status"]["n_turns"] == 2
+
+    @pytest.mark.parametrize(("retention", "kept"), [(14, True), (13, False)])
+    def test_no_previous_period_once_it_starts_before_retention(
+        self, app, pg_conn, analytics_on, monkeypatch, retention, kept
+    ):
+        """7 days compares with the 7 before, from midnight 13 days back: kept at 14 days of retention, partly
+        purged at 13, where a figure over what is left would mislead, so ``previous`` is null."""
+        from docsgpt.analytics import insights
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", retention)
+        _labelled_conversation(pg_conn, "u-kept", ago_minutes=60 * 24 * 9)
+        data = _insights(app, pg_conn, "u-kept", {"filter_option": "last_7_days"}).json
+        assert data["success"] and data["enabled"]
+        assert data["retention_days"] == retention
+        if kept:
+            assert set(data["previous"]) == set(insights.PREVIOUS_LABELS)
+            assert data["previous"]["answer_status"]["n_turns"] == 2
+        else:
+            assert data["previous"] is None
+
+    def test_ninety_days_has_no_previous_period_at_the_default_retention(
+        self, app, pg_conn, analytics_on, monkeypatch
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", 90)
+        _labelled_conversation(pg_conn, "u-ninety", ago_minutes=60 * 24 * 60)
+        data = _insights(app, pg_conn, "u-ninety", {"filter_option": "last_90_days"}).json
+        assert data["retention_days"] == 90
+        assert data["previous"] is None
         assert data["totals"]["answer_status"]["n_turns"] == 2
 
     def test_answer_status_rates_are_over_requests(self, app, pg_conn, analytics_on):

@@ -3811,7 +3811,8 @@
           "last15Days": "No hay conversaciones en los últimos 15 días",
           "last24Hours": "No hay conversaciones en las últimas 24 horas",
           "last30Days": "No hay conversaciones en los últimos 30 días",
-          "last7Days": "No hay conversaciones en los últimos 7 días"
+          "last7Days": "No hay conversaciones en los últimos 7 días",
+          "last90Days": "No hay conversaciones en los últimos 90 días"
         },
         "noConversationsDescription": "La información aparece unos minutos después de cada conversación.",
         "notEnough": "Aún no hay datos suficientes ({{formatted}} por ahora)",

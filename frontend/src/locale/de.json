@@ -3673,7 +3673,8 @@
           "last15Days": "Keine Gespräche in den letzten 15 Tagen",
           "last24Hours": "Keine Gespräche in den letzten 24 Stunden",
           "last30Days": "Keine Gespräche in den letzten 30 Tagen",
-          "last7Days": "Keine Gespräche in den letzten 7 Tagen"
+          "last7Days": "Keine Gespräche in den letzten 7 Tagen",
+          "last90Days": "Keine Gespräche in den letzten 90 Tagen"
         },
         "noConversationsDescription": "Einblicke erscheinen einige Minuten nach jedem Gespräch.",
         "notEnough": "Noch nicht genug Daten (bisher {{formatted}})",

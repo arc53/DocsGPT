@@ -3811,7 +3811,8 @@
           "last15Days": "Aucune conversation au cours des 15 derniers jours",
           "last24Hours": "Aucune conversation au cours des dernières 24 heures",
           "last30Days": "Aucune conversation au cours des 30 derniers jours",
-          "last7Days": "Aucune conversation au cours des 7 derniers jours"
+          "last7Days": "Aucune conversation au cours des 7 derniers jours",
+          "last90Days": "Aucune conversation au cours des 90 derniers jours"
         },
         "noConversationsDescription": "Les analyses apparaissent quelques minutes après chaque conversation.",
         "notEnough": "Pas encore assez de données ({{formatted}} pour l’instant)",

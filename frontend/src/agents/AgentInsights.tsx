@@ -54,7 +54,11 @@ export default function AgentInsights() {
         meta={agent && <LastUsedMeta lastUsedAt={agent.last_used_at} />}
         actions={
           <div className="flex w-full gap-2 @2xl:w-auto">
-            <TimeFilterSelect value={timeFilter} onChange={setTimeFilter} />
+            <TimeFilterSelect
+              value={timeFilter}
+              onChange={setTimeFilter}
+              maxDays={insights.data?.retention_days}
+            />
             {canEdit && (
               <Button
                 place="chrome"
