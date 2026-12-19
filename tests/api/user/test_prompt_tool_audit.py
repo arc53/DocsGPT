@@ -226,6 +226,43 @@ class TestToolEvents:
         assert detail["status"] is False
         assert detail["tool_id"] == str(tool["id"])
 
+    @pytest.mark.parametrize("route", ["UpdateToolStatus", "UpdateTool"])
+    def test_switching_on_to_the_status_it_has_records_nothing(self, app, pg_conn, route):
+        from docsgpt.api.user.tools import routes
+
+        tool = _tool(pg_conn)
+        body = {"id": str(tool["id"]), "status": True}
+        assert _call(app, pg_conn, getattr(routes, route), json_body=body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
+    @pytest.mark.parametrize("route", ["UpdateToolStatus", "UpdateTool"])
+    def test_a_members_own_chat_switch_is_not_the_tools(self, app, pg_conn, route):
+        # Bob's "In my chats" switch is his alone; the tool stays on for everyone else.
+        from docsgpt.api.user.tools import routes
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        tool = _tool(pg_conn)
+        team = TeamsRepository(pg_conn).create("Acme", "acme-audit", OWNER)
+        TeamMembersRepository(pg_conn).add_member(str(team["id"]), "bob")
+        TeamResourceGrantsRepository(pg_conn).grant(
+            str(team["id"]), "tool", str(tool["id"]), OWNER, OWNER, access_level="viewer",
+        )
+        body = {"id": str(tool["id"]), "status": False}
+        assert _call(app, pg_conn, getattr(routes, route), "bob", json_body=body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
+    @pytest.mark.parametrize("route", ["UpdateToolStatus", "UpdateTool"])
+    def test_a_default_tool_switch_is_the_callers_own(self, app, pg_conn, route):
+        from docsgpt.agents.default_tools import default_tool_ids
+        from docsgpt.api.user.tools import routes
+
+        tool_id = next(iter(default_tool_ids().values()))
+        body = {"id": tool_id, "status": False}
+        assert _call(app, pg_conn, getattr(routes, route), json_body=body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
     def test_deleting_a_tool_records_which_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import DeleteTool
 

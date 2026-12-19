@@ -865,11 +865,6 @@ def _load_owned_row(conn: Connection, ra: ResourceAccess) -> Optional[dict]:
     return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id)
 
 
-def _record_default_tool_switch(conn: Connection, user: str, tool_id: str, tool_name: str, status: bool) -> None:
-    """Record a default tool switched on or off for ``user``: it has no row and no owner, its id is synthesized."""
-    record_tool_event(conn, TOOL_STATUS_CHANGED, actor=user, tool={"id": tool_id, "name": tool_name}, status=status)
-
-
 def _validate_postgres_edit(user: str, data: dict) -> None:
     """Check a replacement connection string without holding a database session during DNS.
 
@@ -1882,7 +1877,6 @@ class UpdateTool(Resource):
                     UsersRepository(conn).set_default_tool_enabled(
                         user, tool_name, bool(data["status"])
                     )
-                    _record_default_tool_switch(conn, user, data["id"], tool_name, bool(data["status"]))
             except Exception as err:
                 current_app.logger.error(
                     f"Error updating default tool: {err}", exc_info=True
@@ -2269,13 +2263,13 @@ class UpdateToolStatus(Resource):
             # Default branch first so a dual-registered id (e.g. ``scheduler``)
             # writes the per-user opt-out instead of being rejected as a
             # not-editable builtin (both predicates match the same uuid5).
+            # The opt-out is the caller's own, like a member's chat switch: not audited.
             if is_default_tool_id(data["id"]):
                 tool_name = default_tool_name_for_id(data["id"])
                 with db_session() as conn:
                     UsersRepository(conn).set_default_tool_enabled(
                         user, tool_name, bool(data["status"])
                     )
-                    _record_default_tool_switch(conn, user, data["id"], tool_name, bool(data["status"]))
                 return make_response(jsonify({"success": True}), 200)
             if is_builtin_agent_tool_id(data["id"]):
                 return make_response(
@@ -2296,14 +2290,17 @@ class UpdateToolStatus(Resource):
                     UserToolsRepository(conn).update(
                         ra.resource_id, ra.owner_id, {"status": bool(data["status"])},
                     )
+                    # Only the tool's own switch is audited, and only when it moves.
+                    if tool_doc and bool(tool_doc.get("status")) != bool(data["status"]):
+                        record_tool_event(
+                            conn, TOOL_STATUS_CHANGED, actor=user, tool=tool_doc, status=bool(data["status"]),
+                        )
                 else:
-                    # A grantee's "In my chats" switch is personal.
+                    # A grantee's "In my chats" switch is personal, and not audited.
                     check_action(ra, "use_in_own")
                     UserToolPreferencesRepository(conn).set_in_chat(
                         user, ra.resource_id, bool(data["status"])
                     )
-                if tool_doc:
-                    record_tool_event(conn, TOOL_STATUS_CHANGED, actor=user, tool=tool_doc, status=bool(data["status"]))
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:
