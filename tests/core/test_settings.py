@@ -390,6 +390,22 @@ class TestCrossFieldRules:
 
 
 @pytest.mark.unit
+class TestLinearSyncCaps:
+    def test_linear_sync_caps_keep_their_defaults(self):
+        defaults = Settings.model_validate({})
+        assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
+            500, 100, 100,
+        )
+
+    @pytest.mark.parametrize("name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"])
+    def test_linear_sync_caps_stay_bounded(self, name):
+        """A sync is a full read, so a Linear cap cannot be switched off with 0."""
+        with pytest.raises(ValidationError, match=name):
+            Settings.model_validate({name: 0})
+        assert getattr(Settings.model_validate({name: 7}), name) == 7
+
+
+@pytest.mark.unit
 class TestClosedChoices:
     """Enum-like settings are Literal types: a typo fails at startup instead of falling through."""
 

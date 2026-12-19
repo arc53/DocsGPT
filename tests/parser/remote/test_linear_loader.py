@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from docsgpt.connectors import linear
+from docsgpt.core.settings import settings
 from docsgpt.parser.remote.linear_loader import LinearLoader
 
 # Input schemas shaped like the ones Linear's MCP server publishes.
@@ -122,6 +123,23 @@ class TestIssues:
         [doc] = _collect(session, teams=["team-1"])
         assert "First." in doc.text and "Second." in doc.text
 
+    def test_comments_stop_at_the_configured_cap(self, monkeypatch):
+        """``LINEAR_MAX_COMMENTS`` bounds each issue's comments, and no further page is read."""
+        monkeypatch.setattr(settings, "LINEAR_MAX_COMMENTS", 2)
+        schemas = {**SCHEMAS, "list_comments": {"properties": {"issueId": {}, "cursor": {}}}}
+        pages = {
+            None: {"comments": [{"body": "First."}], "hasNextPage": True, "cursor": "c2"},
+            "c2": {"comments": [{"body": "Second."}, {"body": "Third."}], "hasNextPage": True, "cursor": "c3"},
+        }
+        session = FakeLinear({
+            "list_issues": lambda args: [ISSUE],
+            "list_comments": lambda args: pages[args.get("cursor")],
+        }, schemas)
+        [doc] = _collect(session, teams=["team-1"])
+        assert "First." in doc.text and "Second." in doc.text
+        assert "Third." not in doc.text
+        assert len(session.called("list_comments")) == 2
+
     def test_comments_linear_cannot_list_are_skipped(self):
         schemas = {k: v for k, v in SCHEMAS.items() if k != "list_comments"}
         session = FakeLinear({"list_issues": lambda args: [ISSUE]}, schemas)
@@ -143,7 +161,7 @@ class TestIssues:
         ]
 
     def test_overlapping_issues_do_not_count_toward_the_cap(self, monkeypatch):
-        monkeypatch.setattr(linear, "MAX_ISSUES", 3)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 3)
 
         def list_issues(args):
             if "team" in args:
@@ -163,7 +181,7 @@ class TestIssues:
         assert [args.get("cursor") for args in session.called("list_issues")] == [None, None, "page-2"]
 
     def test_stops_at_the_cap(self, monkeypatch):
-        monkeypatch.setattr(linear, "MAX_ISSUES", 3)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 3)
         pages = iter(range(100))
 
         def endless(args):
@@ -362,7 +380,7 @@ class TestOneBadItemDoesNotStopTheSync:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Skipped documents must not consume the import limit."""
-        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
 
         def list_documents(args: dict) -> dict:
             assert args["projectId"] == "project-1"
@@ -418,7 +436,7 @@ class TestOneBadItemDoesNotStopTheSync:
             "# Plan",
             "# Notes",
         ]
-        assert len(docs) == linear.MAX_DOCUMENTS
+        assert len(docs) == settings.LINEAR_MAX_DOCUMENTS
 
         assert session.called("list_documents") == [
             {
@@ -436,7 +454,7 @@ class TestOneBadItemDoesNotStopTheSync:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The accepted-document cap applies across selected projects."""
-        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
 
         def list_documents(args: dict) -> dict:
             assert args.get("cursor") is None
@@ -486,7 +504,7 @@ class TestOneBadItemDoesNotStopTheSync:
             "# Project One",
             "# Project Two",
         ]
-        assert len(docs) == linear.MAX_DOCUMENTS
+        assert len(docs) == settings.LINEAR_MAX_DOCUMENTS
 
         assert session.called("list_documents") == [
             {
@@ -503,7 +521,7 @@ class TestOneBadItemDoesNotStopTheSync:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Stop at the cap without fetching more pages or projects."""
-        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
 
         def list_documents(args: dict) -> dict:
             assert args["projectId"] == "project-1"

@@ -19,10 +19,7 @@ from docsgpt.connectors import catalog
 
 LINEAR_CONNECTOR = "mcp:linear"
 LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
-# Enough for a team's working set; a sync is a full read, so it stays bounded.
-MAX_ISSUES = 500
-MAX_DOCUMENTS = 100
-MAX_COMMENTS = 100
+# What one sync reads is capped by LINEAR_MAX_ISSUES, LINEAR_MAX_DOCUMENTS and LINEAR_MAX_COMMENTS.
 # Teams and projects offered in the picker.
 MAX_PICKER_ITEMS = 250
 PAGE_SIZE = 100
