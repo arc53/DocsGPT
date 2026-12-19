@@ -682,6 +682,67 @@ class TestSearchSourcesFanOut:
         mock_create.assert_not_called()
 
 
+def _no_worker_error():
+    """What the delegated embedder raises when no worker answers (``embeddings_delegated._send``)."""
+    try:
+        raise RuntimeError("Embedding request to the Celery worker timed out or failed") from TimeoutError()
+    except RuntimeError as wrapped:
+        return wrapped
+
+
+@pytest.mark.unit
+class TestSearchWhenTheQueryCannotBeEmbedded:
+    """A failed query embed is an error, not "no results"; a source with no index is not."""
+
+    def test_no_worker_raises_search_failed(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("a", "b")}
+
+        with pytest.raises(SearchFailed):
+            _run_search_sources("q", ["a", "b"], 6, stores)
+        for store in stores.values():
+            store.search.assert_not_called()
+
+    def test_a_failed_embed_with_every_store_failing_after_it_raises(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=ValueError("bad embedding response"))
+        stores = {src: _make_store(embedder) for src in ("a", "b")}
+        for store in stores.values():
+            store.search.side_effect = ValueError("bad embedding response")
+
+        with pytest.raises(SearchFailed):
+            _run_search_sources("q", ["a", "b"], 6, stores)
+
+    def test_a_failed_embed_with_a_store_that_still_answers_returns_its_hits(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=ValueError("bad embedding response"))
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("a", "b")}
+        stores["a"].search.side_effect = ValueError("bad embedding response")
+
+        results = _run_search_sources("q", ["a", "b"], 6, stores)
+
+        assert [r["text"] for r in results] == ["hit b"]
+
+    def test_a_source_with_no_index_yet_still_returns_an_empty_list(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=FileNotFoundError("Index files not found in storage at indexes/src-1"),
+        ):
+            assert search("k", "q", 5) == []
+
+    def test_search_raises_search_failed_when_no_worker_embeds_the_query(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            return_value=_make_store(embedder, [{"text": "hit", "metadata": {}}]),
+        ), pytest.raises(SearchFailed):
+            search("k", "q", 5)
+
+
 NAMED_ID = "11111111-1111-1111-1111-111111111111"
 CODE_QUERY = "How do I set up X1241241?"
 

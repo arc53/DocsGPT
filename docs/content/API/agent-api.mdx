@@ -490,7 +490,7 @@ The response is a JSON list, empty when the agent has no sources:
 
 The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
 
-Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `403` for a paused agent (or, with a `policy` control, one with nobody to bill), `429` when the agent has a `policy` control and the payer's allowance or the agent's token limit is used up, `500` if the search fails.
+Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `403` for a paused agent (or, with a `policy` control, one with nobody to bill), `429` when the agent has a `policy` control and the payer's allowance or the agent's token limit is used up, `500` if the search fails, as it does when the query can't be embedded (no worker consumes the `embeddings` queue, for example).
 
 ## Starters API
 

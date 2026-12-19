@@ -397,6 +397,47 @@ class TestRetrievalDegraded:
 
         assert not _degraded_records(caplog)
 
+    def test_on_degraded_gets_the_embed_error_when_every_source_failed(self):
+        error = _http_error(401)
+        seen = []
+        fetch_per_source(
+            ["a", "b"], lambda item: _failing_store(error), lambda *job: None, lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == [error]
+
+    def test_on_degraded_gets_the_embed_error_when_no_source_was_searched(self):
+        import requests
+
+        error = requests.ConnectionError("refused")
+        seen = []
+        fetch_per_source(
+            ["a", "b"], lambda item: _failing_store(error), Mock(return_value=["hit"]), lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == [error]
+
+    def test_on_degraded_is_not_called_while_a_source_answers_or_the_embed_worked(self):
+        seen = []
+        fetch_per_source(
+            ["a", "b"],
+            lambda item: _failing_store(_http_error(401)),
+            lambda item, docsearch, vector: ["hit"] if item == "b" else None,
+            lambda item: "q",
+            on_degraded=seen.append,
+        )
+        fetch_per_source(
+            ["a"], lambda item: _fanout_store(), lambda *job: None, lambda item: "q", on_degraded=seen.append
+        )
+        fetch_per_source(
+            ["a"], Mock(side_effect=FileNotFoundError("no index")), lambda *job: None, lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == []
+
     def test_marks_the_open_retrieval_span(self, monkeypatch):
         from docsgpt import tracing
         from docsgpt.core.settings import settings

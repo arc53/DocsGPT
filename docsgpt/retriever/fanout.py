@@ -250,6 +250,7 @@ def fetch_per_source(
     question_of: Callable[[Job], str],
     label_of: Callable[[Job], Any] = str,
     workers_for: Optional[Callable[[int], int]] = None,
+    on_degraded: Optional[Callable[[BaseException], None]] = None,
 ) -> List[Optional[Result]]:
     """Search every source: one store built up front, one embedding, one fan-out.
 
@@ -269,6 +270,10 @@ def fetch_per_source(
         label_of: Item identifier for the store-construction error log.
         workers_for: Pool size from the job count; defaults to
             :func:`max_parallel_sources`.
+        on_degraded: Called with the query embed's error when every source
+            came back ``None`` because of it (the retrieval is degraded, see
+            :func:`_report_degraded`); never for a source that fails on its own,
+            such as one with no index yet.
 
     Returns:
         list: One entry per item, in ``items`` order. ``None`` marks a source
@@ -309,6 +314,8 @@ def fetch_per_source(
         for item in items:
             logger.warning("Source %s was not searched: the query embedding failed", label_of(item))
         _report_degraded(embed_error, len(items), searched=False)
+        if on_degraded is not None:
+            on_degraded(embed_error)
         return [None] * len(items)
     results = _dispatch(
         [
@@ -318,4 +325,6 @@ def fetch_per_source(
     )
     if embed_error is not None and all(result is None for result in results):
         _report_degraded(embed_error, len(items))
+        if on_degraded is not None:
+            on_degraded(embed_error)
     return results
