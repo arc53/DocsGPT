@@ -1937,3 +1937,56 @@ def test_pinned_fetch_bytes_reads_a_redirect_body_only_to_the_cap(monkeypatch):
     assert response.headers["Location"] == "/elsewhere"
     assert content == b"x" * 1000
     assert _unread_pieces(redirect) > 0
+
+
+def _gzip_of_random_bytes(size: int) -> tuple[bytes, bytes]:
+    """``size`` incompressible bytes and their gzip, which is longer on the wire."""
+    import gzip
+    import random
+
+    body = random.Random(0).randbytes(size)
+    return body, gzip.compress(body, mtime=0)
+
+
+def _gzip_response(packed: bytes) -> requests.Response:
+    """A streamed gzip response declaring its wire length."""
+    headers = {"Content-Encoding": "gzip", "Content-Length": str(len(packed))}
+    return _real_stream_response([packed], headers=headers)
+
+
+@pytest.mark.unit
+def test_pinned_request_takes_a_gzip_body_within_the_cap_longer_on_the_wire(monkeypatch):
+    body, packed = _gzip_of_random_bytes(990)
+    assert len(packed) > 1000
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/gz", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.content == body
+
+
+@pytest.mark.unit
+def test_pinned_fetch_bytes_takes_a_gzip_body_within_the_cap_longer_on_the_wire(monkeypatch):
+    body, packed = _gzip_of_random_bytes(990)
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        content, _ = pinned_fetch_bytes("http://example.com/gz", max_bytes=1000)
+    assert content == body
+
+
+@pytest.mark.unit
+def test_pinned_request_still_refuses_a_gzip_body_over_the_cap_declaring_its_length(monkeypatch):
+    _, packed = _gzip_of_random_bytes(1200)
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(ResponseTooLargeError, match="exceeds the 1000-byte limit"):
+            pinned_request("GET", "http://example.com/gz", timeout=5, max_bytes=1000, total_timeout=60)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("encoding", ["identity", " Identity "])
+def test_pinned_request_refuses_an_identity_body_by_its_declared_length(monkeypatch, encoding):
+    headers = {"Content-Encoding": encoding, "Content-Length": "4000"}
+    _send_returning(monkeypatch, _real_stream_response([b"x" * 1000] * 4, headers=headers))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(ResponseTooLargeError, match="declares 4000 bytes"):
+            pinned_request("GET", "http://example.com/big", timeout=5, max_bytes=2500, total_timeout=60)

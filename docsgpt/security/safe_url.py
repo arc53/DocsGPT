@@ -1030,9 +1030,14 @@ def _read_body(
         requests.ReadTimeout: If the watchdog's deadline passes mid-body.
     """
     declared = response.headers.get("Content-Length")
+    # The declared length counts the bytes on the wire; the cap counts them
+    # decoded. They match only for a body sent as is; an encoded one is
+    # held to the cap by the read below.
+    encoding = response.headers.get("Content-Encoding", "").strip().lower()
     if (
         max_bytes is not None
         and not truncate
+        and encoding in ("", "identity")
         and declared
         and declared.isdigit()
         and int(declared) > max_bytes
