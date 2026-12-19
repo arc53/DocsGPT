@@ -6175,6 +6175,8 @@
         "reconnectServer": "Reconnect server",
         "save": "Save",
         "savedKeyHint": "A key is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedPasswordHint": "A password is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedUsernameHint": "A username is saved. Leave empty to keep it (only while the server is unchanged).",
         "serverChangedNotice": "The server changed, so the saved {{credential}} will be cleared. Enter it for the new server to save.",
         "serverName": "Server name",
         "serverUrl": "Server URL",

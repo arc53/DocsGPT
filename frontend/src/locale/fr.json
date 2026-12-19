@@ -6401,6 +6401,8 @@
         "reconnectServer": "Reconnecter le serveur",
         "save": "Enregistrer",
         "savedKeyHint": "Une clé est enregistrée. Laissez vide pour la conserver (uniquement si le serveur ne change pas).",
+        "savedPasswordHint": "Un mot de passe est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
+        "savedUsernameHint": "Un nom d’utilisateur est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
         "serverChangedNotice": "Le serveur a changé, la valeur enregistrée ({{credential}}) sera donc effacée. Saisissez-la pour le nouveau serveur afin de l’enregistrer.",
         "serverName": "Nom du serveur",
         "serverUrl": "URL du serveur",

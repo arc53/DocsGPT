@@ -6103,6 +6103,8 @@
         "reconnectServer": "重新连接服务器",
         "save": "保存",
         "savedKeyHint": "已保存密钥。留空即可保留（仅在服务器未更改时）。",
+        "savedPasswordHint": "已保存密码。留空即可保留（仅在服务器未更改时）。",
+        "savedUsernameHint": "已保存用户名。留空即可保留（仅在服务器未更改时）。",
         "serverChangedNotice": "服务器已更改，因此已保存的{{credential}}将被清除。请为新服务器输入后再保存。",
         "serverName": "服务器名称",
         "serverUrl": "服务器 URL",

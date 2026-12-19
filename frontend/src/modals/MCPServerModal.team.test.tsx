@@ -317,7 +317,7 @@ describe('MCP server form in a team', () => {
     const types = Array.from(
       document.body.querySelectorAll('[data-testid="select-item"]'),
     ).map((item) => item.getAttribute('data-value'));
-    expect(types).toEqual(['none', 'api_key', 'bearer']);
+    expect(types).toEqual(['none', 'api_key', 'bearer', 'basic']);
     expect(text()).toContain('settings.tools.mcp.team.oauthNewServerOnly');
   });
 });

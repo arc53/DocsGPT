@@ -6107,6 +6107,8 @@
         "reconnectServer": "重新連線伺服器",
         "save": "儲存",
         "savedKeyHint": "已儲存金鑰。留空即可保留（僅在伺服器未變更時）。",
+        "savedPasswordHint": "已儲存密碼。留空即可保留（僅在伺服器未變更時）。",
+        "savedUsernameHint": "已儲存使用者名稱。留空即可保留（僅在伺服器未變更時）。",
         "serverChangedNotice": "伺服器已變更，因此已儲存的{{credential}}將被清除。請為新伺服器輸入後再儲存。",
         "serverName": "伺服器名稱",
         "serverUrl": "伺服器 URL",

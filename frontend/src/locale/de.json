@@ -6154,6 +6154,8 @@
         "reconnectServer": "Server erneut verbinden",
         "save": "Speichern",
         "savedKeyHint": "Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
+        "savedPasswordHint": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten (nur solange der Server unverändert ist).",
+        "savedUsernameHint": "Ein Benutzername ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
         "serverChangedNotice": "Der Server hat sich geändert, daher werden die gespeicherten Zugangsdaten ({{credential}}) gelöscht. Gib sie für den neuen Server ein, um zu speichern.",
         "serverName": "Servername",
         "serverUrl": "Server-URL",
