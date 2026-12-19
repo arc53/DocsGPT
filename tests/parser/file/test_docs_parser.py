@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch, mock_open
 
 import pytest
+import requests
 
+from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
 from docsgpt.parser.file.docs_parser import PDFParser, DocxParser
 
 
@@ -236,3 +238,85 @@ class TestDocsParserGaps:
             ):
                 with pytest.raises((ImportError, ValueError)):
                     parser.parse_file(Path("/tmp/fake.docx"))
+
+
+# =====================================================================
+# Remote doc2md error handling
+# =====================================================================
+
+
+@pytest.mark.unit
+class TestPDFParserRemoteErrors:
+    @patch("docsgpt.parser.file.docs_parser.settings")
+    @patch("docsgpt.parser.file.docs_parser.requests")
+    def test_remote_http_500_raises_transient_parse_error(self, mock_requests, mock_settings):
+        mock_settings.PARSE_PDF_AS_IMAGE = True
+        http_error = requests.HTTPError("500 Server Error")
+        http_error.response = MagicMock(status_code=500)
+        mock_response = MagicMock()
+        mock_response.raise_for_status.side_effect = http_error
+        mock_response.json.return_value = {"markdown": "upstream error text"}
+        mock_requests.post.return_value = mock_response
+
+        parser = PDFParser()
+        with patch("builtins.open", mock_open(read_data=b"fake pdf")):
+            with pytest.raises(TransientParseError):
+                parser.parse_file(Path("test.pdf"))
+        mock_response.raise_for_status.assert_called_once()
+
+    @patch("docsgpt.parser.file.docs_parser.settings")
+    @patch("docsgpt.parser.file.docs_parser.requests")
+    def test_remote_timeout_raises_transient_parse_error(self, mock_requests, mock_settings):
+        mock_settings.PARSE_PDF_AS_IMAGE = True
+        mock_requests.post.side_effect = requests.Timeout("request timed out")
+
+        parser = PDFParser()
+        with patch("builtins.open", mock_open(read_data=b"fake pdf")):
+            with pytest.raises(TransientParseError):
+                parser.parse_file(Path("test.pdf"))
+
+    @patch("docsgpt.parser.file.docs_parser.settings")
+    @patch("docsgpt.parser.file.docs_parser.requests")
+    def test_remote_http_400_raises_document_parse_error(self, mock_requests, mock_settings):
+        mock_settings.PARSE_PDF_AS_IMAGE = True
+        http_error = requests.HTTPError("400 Client Error")
+        http_error.response = MagicMock(status_code=400)
+        mock_response = MagicMock()
+        mock_response.raise_for_status.side_effect = http_error
+        mock_response.json.return_value = {"markdown": "upstream error text"}
+        mock_requests.post.return_value = mock_response
+
+        parser = PDFParser()
+        with patch("builtins.open", mock_open(read_data=b"fake pdf")):
+            with pytest.raises(DocumentParseError) as exc_info:
+                parser.parse_file(Path("test.pdf"))
+        assert type(exc_info.value) is DocumentParseError
+        mock_response.raise_for_status.assert_called_once()
+
+    @patch("docsgpt.parser.file.docs_parser.settings")
+    @patch("docsgpt.parser.file.docs_parser.requests")
+    def test_remote_non_json_raises_document_parse_error(self, mock_requests, mock_settings):
+        mock_settings.PARSE_PDF_AS_IMAGE = True
+        mock_response = MagicMock()
+        mock_response.json.side_effect = ValueError("Expecting value")
+        mock_requests.post.return_value = mock_response
+
+        parser = PDFParser()
+        with patch("builtins.open", mock_open(read_data=b"fake pdf")):
+            with pytest.raises(DocumentParseError) as exc_info:
+                parser.parse_file(Path("test.pdf"))
+        assert type(exc_info.value) is DocumentParseError
+
+    @patch("docsgpt.parser.file.docs_parser.settings")
+    @patch("docsgpt.parser.file.docs_parser.requests")
+    def test_remote_missing_markdown_raises_document_parse_error(self, mock_requests, mock_settings):
+        mock_settings.PARSE_PDF_AS_IMAGE = True
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"error": "upstream failed"}
+        mock_requests.post.return_value = mock_response
+
+        parser = PDFParser()
+        with patch("builtins.open", mock_open(read_data=b"fake pdf")):
+            with pytest.raises(DocumentParseError) as exc_info:
+                parser.parse_file(Path("test.pdf"))
+        assert type(exc_info.value) is DocumentParseError
