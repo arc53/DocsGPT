@@ -1548,8 +1548,8 @@ def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[in
     if "ops_tooling" not in VectorCreator.capabilities(store_type):
         raise reembed.ReembedError(
             f"This source was indexed with {built_with}, and the current embedding model is "
-            f"{settings.EMBEDDINGS_NAME}. The {store_type} vector store can't re-embed it: "
-            "delete the source and add its files again"
+            f"{settings.EMBEDDINGS_NAME}. The {store_type} vector store can't re-embed it. "
+            f"{VectorCreator.store_class(store_type).reingest_hint}"
         )
     _seen, written = reembed.reembed_source(store_type, str(source["id"]))
     with db_session() as conn:

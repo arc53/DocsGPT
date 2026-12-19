@@ -11,7 +11,7 @@ from docsgpt.vectorstore.vector_creator import VectorCreator
 class TestVectorCreator:
     def test_registered_vectorstores(self):
         assert set(VectorCreator.vectorstores) == {
-            "faiss", "elasticsearch", "mongodb", "qdrant", "milvus", "pgvector",
+            "faiss", "elasticsearch", "mongodb", "qdrant", "milvus", "pgvector", "oceanbase",
         }
 
     def test_every_registered_path_imports_a_store(self):
@@ -51,7 +51,7 @@ class TestVectorCreator:
 
     @pytest.mark.parametrize(
         "name, module",
-        [("elasticsearch", "elasticsearch"), ("mongodb", "pymongo"), ("milvus", "pymilvus")],
+        [("elasticsearch", "elasticsearch"), ("mongodb", "pymongo"), ("milvus", "pymilvus"), ("oceanbase", "pyobvector")],
     )
     def test_a_missing_extra_raises_the_install_hint(self, name, module):
         store_class = VectorCreator.store_class(name)
@@ -73,15 +73,17 @@ def test_importing_the_creator_loads_no_store_and_a_store_loads_alone():
     code = (
         "import sys\n"
         "from docsgpt.vectorstore.vector_creator import VectorCreator\n"
-        "stores = ['faiss', 'elasticsearch', 'mongodb', 'qdrant', 'milvus', 'pgvector']\n"
+        "stores = ['faiss', 'elasticsearch', 'mongodb', 'qdrant', 'milvus', 'pgvector', 'oceanbase']\n"
         "loaded = [s for s in stores if 'docsgpt.vectorstore.' + s in sys.modules]\n"
         "assert not loaded, loaded\n"
-        "for client in ('elasticsearch', 'pymongo', 'pymilvus'):\n"
+        "for client in ('elasticsearch', 'pymongo', 'pymilvus', 'pyobvector'):\n"
         "    assert client not in sys.modules, client\n"
         "VectorCreator.store_class('elasticsearch')\n"
         "loaded = [s for s in stores if 'docsgpt.vectorstore.' + s in sys.modules]\n"
         "assert loaded == ['elasticsearch'], loaded\n"
         "assert 'elasticsearch' not in sys.modules\n"
+        "VectorCreator.store_class('oceanbase')\n"
+        "assert 'pyobvector' not in sys.modules\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
