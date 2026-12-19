@@ -289,14 +289,51 @@ export function setLocalRecentDocs(docs: Doc[] | null): void {
   }
 }
 
-export async function getPrompts(token: string | null): Promise<Prompt[]> {
+// Prompt-list requests in the order they went out, and the latest one that
+// answered with its list: an older request answering later gets that list.
+let promptListIssued = 0;
+let promptListApplied = 0;
+let promptListLatest: unknown = null;
+
+/**
+ * Loads the prompt list, in step with every other prompt-list load: each
+ * request is numbered as it goes out, and one that answers after a later
+ * one already did gets the later list instead of its own, which was read
+ * before whatever change the later request followed. The caller still drops
+ * an answer from before a workspace switch.
+ *
+ * Args:
+ *   token: The session token.
+ *
+ * Returns:
+ *   The list as the server sent it (an array unless the server misbehaves).
+ *
+ * Raises:
+ *   Error: The request failed and no later one has answered.
+ */
+export async function fetchPromptList<T extends Prompt = Prompt>(
+  token: string | null,
+): Promise<T[]> {
+  promptListIssued += 1;
+  const order = promptListIssued;
   try {
     const response = await userService.getPrompts(token);
-    if (!response.ok) {
-      throw new Error('Failed to fetch prompts');
-    }
-    const data = await response.json();
-    return data as Prompt[];
+    if (!response.ok)
+      throw new Error(`Failed to load prompts (${response.status})`);
+    const data: unknown = await response.json();
+    if (order < promptListApplied) return promptListLatest as T[];
+    promptListApplied = order;
+    promptListLatest = data;
+    return data as T[];
+  } catch (error) {
+    if (order < promptListApplied) return promptListLatest as T[];
+    throw error;
+  }
+}
+
+export async function getPrompts(token: string | null): Promise<Prompt[]> {
+  try {
+    return await fetchPromptList(token);
   } catch (error) {
     console.error('Error fetching prompts:', error);
     return [];

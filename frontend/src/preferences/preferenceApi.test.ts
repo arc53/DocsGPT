@@ -1,12 +1,16 @@
 import conversationService from '../api/services/conversationService';
 import userService from '../api/services/userService';
-import { getConversations, getDocsWithPagination } from './preferenceApi';
+import {
+  fetchPromptList,
+  getConversations,
+  getDocsWithPagination,
+} from './preferenceApi';
 
 vi.mock('../api/services/conversationService', () => ({
   default: { getConversations: vi.fn() },
 }));
 vi.mock('../api/services/userService', () => ({
-  default: { getDocsWithPagination: vi.fn() },
+  default: { getDocsWithPagination: vi.fn(), getPrompts: vi.fn() },
 }));
 
 const listing = (rows: unknown[]) =>
@@ -67,5 +71,57 @@ describe('getDocsWithPagination', () => {
     const service = listed();
     await getDocsWithPagination('date', 'desc', 1, 12, '', null);
     expect(service.mock.lastCall![0]).not.toContain('folder=');
+  });
+});
+
+describe('fetchPromptList', () => {
+  type Reply = { ok: boolean; status: number; json: () => Promise<unknown> };
+  const replies: ((reply: Reply) => void)[] = [];
+  const answer = (index: number, list: unknown, ok = true) =>
+    replies[index]({
+      ok,
+      status: ok ? 200 : 500,
+      json: () => Promise.resolve(list),
+    });
+  const a = [{ id: 'a', name: 'Older', type: 'private' }];
+  const b = [{ id: 'b', name: 'Newer', type: 'private' }];
+
+  beforeEach(() => {
+    replies.length = 0;
+    vi.mocked(userService.getPrompts).mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    );
+  });
+
+  // A save's reload and the start load both out: the later request read
+  // the list after the change, so its answer wins whatever lands last.
+  it('answers an older request with a newer one that answered first', async () => {
+    const older = fetchPromptList('tok');
+    const newer = fetchPromptList('tok');
+    answer(1, b);
+    expect(await newer).toEqual(b);
+    answer(0, a);
+    expect(await older).toEqual(b);
+  });
+
+  it('keeps an older answer that lands first, until the newer one does', async () => {
+    const older = fetchPromptList('tok');
+    const newer = fetchPromptList('tok');
+    answer(0, a);
+    expect(await older).toEqual(a);
+    answer(1, b);
+    expect(await newer).toEqual(b);
+  });
+
+  it('fails only when no newer request has answered', async () => {
+    const older = fetchPromptList('tok');
+    const newer = fetchPromptList('tok');
+    answer(1, b);
+    await newer;
+    answer(0, null, false);
+    expect(await older).toEqual(b);
+    const alone = fetchPromptList('tok');
+    answer(2, null, false);
+    await expect(alone).rejects.toThrow();
   });
 });

@@ -528,6 +528,42 @@ describe('usePromptView', () => {
     expect(store.getState().preference.prompts).toEqual([teamPrompt]);
   });
 
+  // Two saves inside one round trip: the first save's reload answers last,
+  // with the list from before the second save. The later read wins.
+  it('keeps the newer list when reloads answer out of order', async () => {
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    const reloads: ReturnType<typeof deferred<unknown>>[] = [];
+    service.getPrompts.mockImplementation(() => {
+      const reload = deferred<unknown>();
+      reloads.push(reload);
+      return reload.promise;
+    });
+    await mount({ prompts: [own, other] });
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    await act(async () => view().openPrompt(other));
+    await act(async () => view().detail.setName('Escalation v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(reloads).toHaveLength(2);
+    const older = [{ ...own, name: 'Support reply v2' }, other];
+    const newer = [
+      { ...own, name: 'Support reply v2' },
+      { ...other, name: 'Escalation v2' },
+    ];
+    await act(async () => reloads[1].resolve(okResponse(newer)));
+    await act(async () => reloads[0].resolve(okResponse(older)));
+    expect(
+      store.getState().preference.prompts.map((prompt) => prompt.name),
+    ).toEqual(['Support reply v2', 'Escalation v2']);
+  });
+
   // Save and leave runs to its end: staying (Cancel, Escape) or leaving
   // without saving can't be chosen meanwhile, as the save then leaves.
   it('holds the leave question while Save and leave runs', async () => {

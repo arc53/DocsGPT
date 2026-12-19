@@ -6,8 +6,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { MetaLine } from '@/components/ui/meta-line';
 
-import userService from '../api/services/userService';
 import type { Prompt } from '../models/misc';
+import { fetchPromptList } from '../preferences/preferenceApi';
 import { selectToken, setPrompts } from '../preferences/preferenceSlice';
 import UsedByAgents from '../settings/UsedByAgents';
 import { selectCanCreateHere } from '../settings/workspaceAccess';
@@ -149,14 +149,13 @@ export function usePromptView({
   /**
    * Load the prompts the pickers read again (after a prompt is saved). An
    * answer from before a workspace switch is dropped: it lists the old
-   * workspace's prompts.
+   * workspace's prompts. One overtaken by a later load gets that load's
+   * list (`fetchPromptList`).
    */
   const reloadPrompts = () => {
     const workspace = captureWorkspace();
-    return userService
-      .getPrompts(token)
-      .then((response: Response) => (response.ok ? response.json() : null))
-      .then((list: Prompt[] | null) => {
+    return fetchPromptList(token)
+      .then((list) => {
         if (Array.isArray(list) && workspace.isCurrent())
           dispatch(setPrompts(list));
       })
