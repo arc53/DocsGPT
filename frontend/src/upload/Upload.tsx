@@ -89,6 +89,7 @@ import {
   WORKSPACE_HEADER,
 } from '../workspace/requestWorkspace';
 import WebsiteFields from './WebsiteFields';
+import useUploadMaxBytes, { wholeMegabytes } from './useUploadMaxBytes';
 import useWebPageLimits, { useReseedMaxPages } from './useWebPageLimits';
 import {
   defaultWebsiteDraft,
@@ -101,8 +102,6 @@ import {
   websiteRefusalForCode,
 } from './website';
 
-/** Per-file limit for local uploads (25 MB), enforced by the dropzone. */
-const MAX_UPLOAD_BYTES = 25000000;
 /** Service tiles on the first step: two rows of three. */
 const SERVICE_TILE_LIMIT = 6;
 /**
@@ -269,6 +268,9 @@ function Upload({
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
   const webLimits = useWebPageLimits();
+  // The server's per-file cap: the dropzone and the folder picker turn a
+  // larger file away, and the hint and the refusal say it in whole MB.
+  const maxUploadBytes = useUploadMaxBytes();
   const [websiteDraft, setWebsiteDraft] = useState<WebsiteDraft>(() =>
     defaultWebsiteDraft(webLimits.defaultPages),
   );
@@ -395,13 +397,16 @@ function Upload({
               onDrop={onDrop}
               multiple
               accept={FILE_UPLOAD_ACCEPT}
-              maxSize={MAX_UPLOAD_BYTES}
+              maxSize={maxUploadBytes}
               title={t('modals.uploadDoc.dropzoneText')}
-              description={t('modals.uploadDoc.dropzoneHint')}
+              description={t('modals.uploadDoc.dropzoneHint', {
+                size: wholeMegabytes(maxUploadBytes),
+              })}
               error={
                 rejectedFiles.length > 0
                   ? t('modals.uploadDoc.filesRejected', {
                       files: rejectedFiles.join(', '),
+                      size: wholeMegabytes(maxUploadBytes),
                       // React escapes the text; i18next must not do it twice.
                       interpolation: { escapeValue: false },
                     })
@@ -763,7 +768,7 @@ function Upload({
     picked.forEach((file) => {
       if (
         hasAcceptedExtension(file, FILE_UPLOAD_ACCEPT) &&
-        file.size <= MAX_UPLOAD_BYTES
+        file.size <= maxUploadBytes
       )
         accepted.push(file);
       else rejections.push({ file });

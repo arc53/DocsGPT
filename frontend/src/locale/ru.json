@@ -3065,7 +3065,7 @@
         "description": "Отпустите, чтобы загрузить ваши вложения",
         "title": "Перетащите вложения сюда"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, изображения, аудио, EPUB, JSON или ZIP, до 25 МБ каждый",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, изображения, аудио, EPUB, JSON или ZIP, до {{size}} МБ каждый",
       "dropzoneText": "Нажмите, чтобы загрузить, или перетащите сюда файлы или папку",
       "fields": {
         "initialContent": "Исходное содержимое",
@@ -3073,7 +3073,7 @@
         "initialContentTooLarge": "Слишком длинно для первой страницы: страница вики вмещает до 1 МБ текста. Сократите его, а остальное добавьте страницами после создания вики."
       },
       "file": "Загрузить с устройства",
-      "filesRejected": "Не добавлены (больше 25 МБ или неподдерживаемый формат): {{files}}",
+      "filesRejected": "Не добавлены (больше {{size}} МБ или неподдерживаемый формат): {{files}}",
       "fromService": "Из сервиса",
       "github": {
         "connect": "Подключить GitHub",

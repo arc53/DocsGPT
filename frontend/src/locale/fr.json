@@ -2958,7 +2958,7 @@
         "description": "Relâchez pour importer vos pièces jointes",
         "title": "Déposez les pièces jointes ici"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à 25 Mo chacun",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun",
       "dropzoneText": "Cliquez pour importer, ou glissez ici des fichiers ou un dossier",
       "fields": {
         "initialContent": "Contenu initial",
@@ -2966,7 +2966,7 @@
         "initialContentTooLarge": "Trop long pour la première page : une page de wiki contient jusqu’à 1 Mo de texte. Raccourcissez-le et ajoutez le reste sous forme de pages une fois le wiki créé."
       },
       "file": "Importer depuis l’appareil",
-      "filesRejected": "Non ajoutés (plus de 25 Mo ou type non pris en charge) : {{files}}",
+      "filesRejected": "Non ajoutés (plus de {{size}} Mo ou type non pris en charge) : {{files}}",
       "fromService": "Depuis un service",
       "github": {
         "connect": "Connecter GitHub",

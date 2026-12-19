@@ -2851,7 +2851,7 @@
         "description": "Loslassen, um deine Anhänge hochzuladen",
         "title": "Anhänge hier ablegen"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu 25 MB",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB",
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",
@@ -2859,7 +2859,7 @@
         "initialContentTooLarge": "Zu lang für die erste Seite: Eine Wiki-Seite fasst bis zu 1 MB Text. Kürze ihn und füge den Rest als Seiten hinzu, sobald das Wiki erstellt ist."
       },
       "file": "Vom Gerät hochladen",
-      "filesRejected": "Nicht hinzugefügt (größer als 25 MB oder kein unterstützter Dateityp): {{files}}",
+      "filesRejected": "Nicht hinzugefügt (größer als {{size}} MB oder kein unterstützter Dateityp): {{files}}",
       "fromService": "Aus einem Dienst",
       "github": {
         "connect": "GitHub verbinden",

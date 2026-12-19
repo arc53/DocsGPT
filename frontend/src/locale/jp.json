@@ -2817,7 +2817,7 @@
         "description": "リリースして添付ファイルをアップロード",
         "title": "添付ファイルをここにドロップ"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 25 MB まで）",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで）",
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
@@ -2825,7 +2825,7 @@
         "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
-      "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",
+      "filesRejected": "追加されませんでした（{{size}} MB を超えているか、未対応の形式です）: {{files}}",
       "fromService": "サービスから",
       "github": {
         "connect": "GitHub を接続",

@@ -308,6 +308,8 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # The upload dialog refuses a file over the cap the server enforces.
+        "upload_max_file_bytes": int(settings.UPLOAD_MAX_FILE_BYTES),
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {

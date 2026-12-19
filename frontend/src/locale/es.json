@@ -2958,7 +2958,7 @@
         "description": "Suelta para subir tus archivos adjuntos",
         "title": "Suelta los archivos adjuntos aquí"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta 25 MB cada uno",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
@@ -2966,7 +2966,7 @@
         "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
-      "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",
+      "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
         "connect": "Conectar GitHub",

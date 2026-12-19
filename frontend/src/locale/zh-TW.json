@@ -2817,7 +2817,7 @@
         "description": "釋放以上傳您的附件",
         "title": "將附件拖放到此處"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 25 MB",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 {{size}} MB",
       "dropzoneText": "點擊上傳，或將檔案或資料夾拖曳到此處",
       "fields": {
         "initialContent": "初始內容",
@@ -2825,7 +2825,7 @@
         "initialContentTooLarge": "首頁內容過長：一個 Wiki 頁面最多可容納 1 MB 文字。請縮短內容，並在 Wiki 建立後將其餘部分新增為頁面。"
       },
       "file": "從檔案",
-      "filesRejected": "未新增（超過 25 MB 或不支援的類型）：{{files}}",
+      "filesRejected": "未新增（超過 {{size}} MB 或不支援的類型）：{{files}}",
       "fromService": "來自服務",
       "github": {
         "connect": "連結 GitHub",

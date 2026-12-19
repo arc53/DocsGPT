@@ -2872,7 +2872,7 @@
         "description": "Release to upload your attachments",
         "title": "Drop attachments here"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to 25 MB each",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each",
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",
@@ -2880,7 +2880,7 @@
         "initialContentTooLarge": "Too long for the first page: a wiki page holds up to 1 MB of text. Shorten it and add the rest as pages once the wiki is created."
       },
       "file": "Upload from device",
-      "filesRejected": "Not added (over 25 MB or not a supported type): {{files}}",
+      "filesRejected": "Not added (over {{size}} MB or not a supported type): {{files}}",
       "fromService": "From a service",
       "github": {
         "connect": "Connect GitHub",

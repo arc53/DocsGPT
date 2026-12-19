@@ -101,6 +101,16 @@ class TestConfigRoute:
         assert data["web_max_pages"] == 800
 
     @pytest.mark.unit
+    def test_exposes_the_upload_file_cap(self, client):
+        # The upload dialog refuses a file over the cap the server enforces.
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.UPLOAD_MAX_FILE_BYTES = 20 * 1024 * 1024
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["upload_max_file_bytes"] == 20 * 1024 * 1024
+
+    @pytest.mark.unit
     def test_exposes_graphrag_available(self, client):
         with patch("docsgpt.app.settings") as mock_settings, patch(
             "docsgpt.graphrag.graphrag_available", return_value=True

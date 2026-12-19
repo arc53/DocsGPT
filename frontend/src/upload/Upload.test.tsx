@@ -5,7 +5,12 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (
       key: string,
-      opts?: { services?: string; account?: string; address?: string },
+      opts?: {
+        services?: string;
+        account?: string;
+        address?: string;
+        size?: number | string;
+      },
     ) =>
       opts?.services
         ? `${key}(${opts.services})`
@@ -13,7 +18,9 @@ vi.mock('react-i18next', () => ({
           ? `${key}(${opts.account})`
           : opts?.address
             ? `${key}(${opts.address})`
-            : key,
+            : typeof opts?.size === 'number'
+              ? `${key}(${opts.size} MB)`
+              : key,
     i18n: { language: 'en' },
   }),
 }));
@@ -121,7 +128,7 @@ vi.mock('../preferences/preferenceApi', async (importOriginal) => ({
 const sourceDefaults = vi.hoisted(() =>
   vi.fn(() => Promise.resolve({ ok: false, json: async () => ({}) })),
 );
-// What /api/config answers (the website page limits).
+// What /api/config answers (the website page limits, the upload cap).
 const appConfig = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 // POST /api/create_wiki.
 const createWiki = vi.hoisted(() => vi.fn());
@@ -1435,6 +1442,14 @@ function makeFile(name: string, type: string, bytes = 10): File {
   return new File([new Uint8Array(bytes)], name, { type });
 }
 
+const MB = 1024 * 1024;
+
+/** The file, reporting `bytes` as its size without holding them. */
+function sized(file: File, bytes: number): File {
+  Object.defineProperty(file, 'size', { value: bytes });
+  return file;
+}
+
 describe('Upload local file step', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -1495,6 +1510,10 @@ describe('Upload local file step', () => {
     expect(zone!.getAttribute('data-size')).toBe('default');
     expect(zone!.textContent).toContain('modals.uploadDoc.dropzoneText');
     expect(zone!.textContent).toContain('modals.uploadDoc.dropzoneHint');
+    // The server's cap, or its default until /api/config answers.
+    expect(zone!.textContent).toContain(
+      'modals.uploadDoc.dropzoneHint(100 MB)',
+    );
     expect(document.body.textContent).not.toContain('modals.uploadDoc.choose');
     expect(document.body.textContent).not.toContain(
       'modals.uploadDoc.selectedFiles',
@@ -1663,7 +1682,7 @@ describe('Upload local file step', () => {
   it('reports files that are too large or of an unsupported type', async () => {
     await openLocalFile();
     const big = makeFile('huge.pdf', 'application/pdf');
-    Object.defineProperty(big, 'size', { value: 26_000_000 });
+    Object.defineProperty(big, 'size', { value: 101 * MB });
     await pick([
       big,
       makeFile('setup.exe', 'application/x-msdownload'),
@@ -1674,7 +1693,7 @@ describe('Upload local file step', () => {
     expect(rows[0].textContent).toContain('ok.pdf');
     const zone = document.body.querySelector('[data-slot="dropzone"]')!;
     expect(zone.parentElement!.querySelector('p')?.textContent).toBe(
-      'modals.uploadDoc.filesRejected',
+      'modals.uploadDoc.filesRejected(100 MB)',
     );
     // A clean drop clears the message.
     await pick([makeFile('next.pdf', 'application/pdf')]);
@@ -1698,6 +1717,73 @@ describe('Upload local file step', () => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
   };
+
+  describe("the server's upload cap", () => {
+    afterEach(() => {
+      appConfig.value = {};
+    });
+
+    const rejected = () =>
+      document.body
+        .querySelector('[data-slot="dropzone"]')!
+        .parentElement!.querySelector('p')?.textContent;
+    const listed = () =>
+      Array.from(document.body.querySelectorAll('[data-slot="list-row"]')).map(
+        (row) => row.textContent,
+      );
+
+    it('takes a file over 25 MB that the default cap allows', async () => {
+      await openLocalFile();
+      await pick([
+        sized(makeFile('telemetry.zip', 'application/zip'), 64 * MB),
+      ]);
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('telemetry.zip');
+      expect(rejected()).toBeUndefined();
+    });
+
+    it("says and applies an operator's lower cap", async () => {
+      appConfig.value = { upload_max_file_bytes: 20 * MB };
+      await openLocalFile();
+      const zone = document.body.querySelector('[data-slot="dropzone"]')!;
+      expect(zone.textContent).toContain(
+        'modals.uploadDoc.dropzoneHint(20 MB)',
+      );
+      await pick([
+        sized(makeFile('scans.zip', 'application/zip'), 21 * MB),
+        sized(makeFile('rates.pdf', 'application/pdf'), 19 * MB),
+      ]);
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('rates.pdf');
+      expect(rejected()).toBe('modals.uploadDoc.filesRejected(20 MB)');
+    });
+
+    it('checks a folder against the cap too', async () => {
+      appConfig.value = { upload_max_file_bytes: 20 * MB };
+      await openLocalFile();
+      await pickFolder([
+        sized(inFolder('Handbook/huge.pdf', 'application/pdf'), 21 * MB),
+        inFolder('Handbook/ok.md', 'text/markdown'),
+      ]);
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('Handbook/ok.md');
+    });
+
+    it('checks the bytes, not the size it shows in whole megabytes', async () => {
+      // 1.4 MB reads "1 MB"; a 1.2 MB file is still under the cap.
+      appConfig.value = { upload_max_file_bytes: Math.round(1.4 * MB) };
+      await openLocalFile();
+      expect(
+        document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+      ).toContain('modals.uploadDoc.dropzoneHint(1 MB)');
+      await pick([
+        sized(makeFile('small.pdf', 'application/pdf'), Math.round(1.2 * MB)),
+        sized(makeFile('large.pdf', 'application/pdf'), Math.round(1.5 * MB)),
+      ]);
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('small.pdf');
+    });
+  });
 
   it('offers a folder picker under the dropzone', async () => {
     await openLocalFile();
@@ -1738,14 +1824,14 @@ describe('Upload local file step', () => {
     // The unsupported file is reported; the hidden one is left out quietly.
     const zone = document.body.querySelector('[data-slot="dropzone"]')!;
     expect(zone.parentElement!.querySelector('p')?.textContent).toBe(
-      'modals.uploadDoc.filesRejected',
+      'modals.uploadDoc.filesRejected(100 MB)',
     );
   });
 
   it('turns away folder files over the size limit', async () => {
     await openLocalFile();
     await pickFolder([
-      inFolder('Handbook/huge.pdf', 'application/pdf', 26_000_000),
+      sized(inFolder('Handbook/huge.pdf', 'application/pdf'), 101 * MB),
       inFolder('Handbook/ok.md', 'text/markdown'),
     ]);
     const rows = document.body.querySelectorAll('[data-slot="list-row"]');
