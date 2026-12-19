@@ -922,12 +922,20 @@
         "errors": {
           "instructionRequired": "Les instructions sont obligatoires.",
           "runAtInPast": "Choisissez une date et une heure dans le futur.",
-          "saveFailed": "Impossible d’enregistrer la planification."
+          "saveFailed": "Impossible d’enregistrer la planification.",
+          "tooFrequentHours_many": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} heures. Choisissez un horaire moins fréquent.",
+          "tooFrequentHours_one": "Cette instance exécute une planification au plus une fois par heure. Choisissez un horaire moins fréquent.",
+          "tooFrequentHours_other": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} heures. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_many": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} minutes. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_one": "Cette instance exécute une planification au plus une fois par minute. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_other": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} minutes. Choisissez un horaire moins fréquent."
         },
         "frequency": {
           "daily": "Tous les jours",
+          "hourly": "Toutes les heures",
           "monthly": "Tous les mois",
           "once": "Une fois",
+          "weekdays": "En semaine",
           "weekly": "Toutes les semaines",
           "yearly": "Tous les ans"
         },

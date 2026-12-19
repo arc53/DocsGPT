@@ -893,12 +893,18 @@
         "errors": {
           "instructionRequired": "Anweisungen sind erforderlich.",
           "runAtInPast": "Wähle ein Datum/eine Uhrzeit in der Zukunft.",
-          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden."
+          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden.",
+          "tooFrequentHours_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Stunde aus. Wähle einen selteneren Takt.",
+          "tooFrequentHours_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Stunden aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Minute aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Minuten aus. Wähle einen selteneren Takt."
         },
         "frequency": {
           "daily": "Täglich",
+          "hourly": "Stündlich",
           "monthly": "Monatlich",
           "once": "Einmalig",
+          "weekdays": "Werktags",
           "weekly": "Wöchentlich",
           "yearly": "Jährlich"
         },

@@ -891,12 +891,18 @@
         "errors": {
           "instructionRequired": "指令为必填项。",
           "runAtInPast": "请选择未来的日期/时间。",
-          "saveFailed": "无法保存计划。"
+          "saveFailed": "无法保存计划。",
+          "tooFrequentHours_one": "此实例最多每 {{formatted}} 小时运行一次计划。请选择频率更低的时间。",
+          "tooFrequentHours_other": "此实例最多每 {{formatted}} 小时运行一次计划。请选择频率更低的时间。",
+          "tooFrequentMinutes_one": "此实例最多每 {{formatted}} 分钟运行一次计划。请选择频率更低的时间。",
+          "tooFrequentMinutes_other": "此实例最多每 {{formatted}} 分钟运行一次计划。请选择频率更低的时间。"
         },
         "frequency": {
           "daily": "每天",
+          "hourly": "每小时",
           "monthly": "每月",
           "once": "一次",
+          "weekdays": "工作日",
           "weekly": "每周",
           "yearly": "每年"
         },

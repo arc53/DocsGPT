@@ -891,12 +891,18 @@
         "errors": {
           "instructionRequired": "指示は必須です。",
           "runAtInPast": "未来の日時を選択してください。",
-          "saveFailed": "スケジュールを保存できませんでした。"
+          "saveFailed": "スケジュールを保存できませんでした。",
+          "tooFrequentHours_one": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentHours_other": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_one": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_other": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。"
         },
         "frequency": {
           "daily": "毎日",
+          "hourly": "毎時",
           "monthly": "毎月",
           "once": "1回",
+          "weekdays": "平日",
           "weekly": "毎週",
           "yearly": "毎年"
         },

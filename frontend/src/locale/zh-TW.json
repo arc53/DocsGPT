@@ -891,12 +891,18 @@
         "errors": {
           "instructionRequired": "指令為必填。",
           "runAtInPast": "請選擇未來的日期／時間。",
-          "saveFailed": "無法儲存排程。"
+          "saveFailed": "無法儲存排程。",
+          "tooFrequentHours_one": "此執行個體最多每 {{formatted}} 小時執行一次排程。請選擇頻率較低的時間。",
+          "tooFrequentHours_other": "此執行個體最多每 {{formatted}} 小時執行一次排程。請選擇頻率較低的時間。",
+          "tooFrequentMinutes_one": "此執行個體最多每 {{formatted}} 分鐘執行一次排程。請選擇頻率較低的時間。",
+          "tooFrequentMinutes_other": "此執行個體最多每 {{formatted}} 分鐘執行一次排程。請選擇頻率較低的時間。"
         },
         "frequency": {
           "daily": "每天",
+          "hourly": "每小時",
           "monthly": "每月",
           "once": "一次",
+          "weekdays": "工作日",
           "weekly": "每週",
           "yearly": "每年"
         },

@@ -2,9 +2,11 @@ import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import schedulesReducer, {
+  createSchedule,
   loadRunsForSchedule,
   loadSchedulesForAgent,
   selectSchedulesLoadError,
+  updateSchedule,
 } from '../../agents/schedules/schedulesSlice';
 import apiClient from '../client';
 import schedulesService from './schedulesService';
@@ -279,6 +281,59 @@ describe('schedulesService.getRun', () => {
 
     await expect(schedulesService.getRun('s1', 'r1', 't')).resolves.toEqual({
       run: { id: 'r1' },
+    });
+  });
+});
+
+describe('a too-frequent schedule refused on save', () => {
+  const tooFrequent = response(
+    {
+      success: false,
+      error: 'schedule_too_frequent',
+      message: 'cadence below minimum interval (3600s < 7200s)',
+      min_interval_seconds: 7200,
+    },
+    400,
+  );
+  const makeStore = () =>
+    configureStore({ reducer: { schedules: schedulesReducer } });
+
+  // The form words the refusal from the code and the minimum, so both must
+  // survive the thunk's unwrap (which keeps only plain fields).
+  it('rejects a create with the code and the minimum', async () => {
+    vi.spyOn(apiClient, 'post').mockResolvedValue(tooFrequent);
+    await expect(
+      makeStore()
+        .dispatch(
+          createSchedule({
+            agentId: 'a1',
+            payload: { instruction: 'x', cron: '0 * * * *' },
+            token: 't',
+          }),
+        )
+        .unwrap(),
+    ).rejects.toMatchObject({
+      code: 'schedule_too_frequent',
+      min_interval_seconds: 7200,
+      message: 'cadence below minimum interval (3600s < 7200s)',
+    });
+  });
+
+  it('rejects an update with the code and the minimum', async () => {
+    vi.spyOn(apiClient, 'put').mockResolvedValue(tooFrequent);
+    await expect(
+      makeStore()
+        .dispatch(
+          updateSchedule({
+            id: 's1',
+            payload: { cron: '0 * * * *' },
+            token: 't',
+          }),
+        )
+        .unwrap(),
+    ).rejects.toMatchObject({
+      code: 'schedule_too_frequent',
+      min_interval_seconds: 7200,
     });
   });
 });

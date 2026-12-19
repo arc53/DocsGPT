@@ -914,12 +914,18 @@
         "errors": {
           "instructionRequired": "Instructions are required.",
           "runAtInPast": "Pick a date/time in the future.",
-          "saveFailed": "Couldn't save the schedule."
+          "saveFailed": "Couldn't save the schedule.",
+          "tooFrequentHours_one": "This instance runs a schedule at most once an hour. Pick a less frequent timing.",
+          "tooFrequentHours_other": "This instance runs a schedule at most once every {{formatted}} hours. Pick a less frequent timing.",
+          "tooFrequentMinutes_one": "This instance runs a schedule at most once a minute. Pick a less frequent timing.",
+          "tooFrequentMinutes_other": "This instance runs a schedule at most once every {{formatted}} minutes. Pick a less frequent timing."
         },
         "frequency": {
           "daily": "Daily",
+          "hourly": "Hourly",
           "monthly": "Monthly",
           "once": "Once",
+          "weekdays": "Weekdays",
           "weekly": "Weekly",
           "yearly": "Yearly"
         },
