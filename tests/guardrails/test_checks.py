@@ -42,6 +42,37 @@ class TestPIICheck:
         assert check.scan("id 1234 5678 9012 3456", Stage.INPUT, ctx).triggered is False
         assert check.scan("id 4111 1111 1111 1111", Stage.INPUT, ctx).triggered is True
 
+    @pytest.mark.parametrize(
+        "text,redacted",
+        [
+            ("pay DE89 3704 0044 0532 0130 00 today", "pay [IBAN] today"),
+            ("pay DE89370400440532013000 today", "pay [IBAN] today"),
+            ("to GB82 WEST 1234 5698 7654 32.", "to [IBAN]."),
+            ("Norway: NO93 8601 1117 947", "Norway: [IBAN]"),
+            # A last group of four is not stretched over the capitalised word after it.
+            ("ES91 2100 0418 4502 0005 1332 BANK X", "[IBAN] BANK X"),
+            ("ES91 2100 0418 4502 0005 1332 DE89 3704 0044 0532 0130 00", "[IBAN] [IBAN]"),
+            ("XX00 DE89 3704 0044 0532 0130 00", "XX00 [IBAN]"),
+        ],
+    )
+    def test_iban_printed_in_groups_or_unbroken(self, ctx, text, redacted):
+        check = PIICheck({"entities": ["IBAN"]})
+        outcome = check.scan(text, Stage.OUTPUT, ctx)
+        assert outcome.categories == ["IBAN"]
+        assert apply_spans(text, outcome.spans) == redacted
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ref DE89 3704 0044 0532 0130 01",
+            "ref DE89370400440532013001",
+            "sku AB12CDEFGHIJKLMNOP",
+        ],
+    )
+    def test_iban_requires_its_checksum(self, ctx, text):
+        """A string of an IBAN's shape that fails mod 97 is not an IBAN."""
+        assert PIICheck({"entities": ["IBAN"]}).scan(text, Stage.INPUT, ctx).triggered is False
+
     def test_clean_text_passes(self, ctx):
         check = PIICheck({"entities": ["EMAIL", "US_SSN"]})
         outcome = check.scan("the quarterly report is attached", Stage.INPUT, ctx)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Pattern
+from typing import Any, Dict, List, Optional, Pattern, Tuple
 from urllib.parse import urlsplit
 
 from docsgpt.guardrails.base import GuardrailCheck, ScanContext
@@ -30,6 +30,36 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _iban_valid(compact: str) -> bool:
+    """Whether ``compact`` (an IBAN without spaces) has an IBAN's length and passes its mod-97 check (ISO 13616)."""
+    if not 15 <= len(compact) <= 34:
+        return False
+    rearranged = compact[4:] + compact[:4]
+    return int("".join(str(int(char, 36)) for char in rearranged)) % 97 == 1
+
+
+def _iban_spans(pattern: Pattern[str], text: str) -> List[Tuple[int, int]]:
+    """``(start, end)`` of each IBAN in ``text``: a ``pattern`` match that passes the mod-97 check.
+
+    A printed IBAN's last group can be a full four characters, so a match may
+    have taken a capitalised word or the next IBAN after it as more groups: on
+    a failed check its trailing groups are dropped one by one, and the search
+    goes on from where the IBAN found ends, or one character on when none is.
+    """
+    spans: List[Tuple[int, int]] = []
+    pos = 0
+    while (match := pattern.search(text, pos)) is not None:
+        candidate = match.group(0)
+        while not _iban_valid(candidate.replace(" ", "")) and " " in candidate:
+            candidate = candidate.rsplit(" ", 1)[0]
+        if _iban_valid(candidate.replace(" ", "")):
+            spans.append((match.start(), match.start() + len(candidate)))
+            pos = match.start() + len(candidate)
+        else:
+            pos = match.start() + 1
+    return spans
+
+
 PII_PATTERNS: Dict[str, Pattern[str]] = {
     "EMAIL": re.compile(r"\b[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     "PHONE": re.compile(
@@ -41,7 +71,9 @@ PII_PATTERNS: Dict[str, Pattern[str]] = {
         r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
         r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])"
     ),
-    "IBAN": re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"),
+    # Unbroken, or printed in groups of four with single spaces (the last group shorter);
+    # a candidate counts only when it passes the mod-97 check (``_iban_spans``).
+    "IBAN": re.compile(r"\b[A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?)\b"),
 }
 
 DEFAULT_PII_ENTITIES = ["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]
@@ -98,12 +130,18 @@ class PIICheck(GuardrailCheck):
             pattern = PII_PATTERNS.get(entity)
             if pattern is None:
                 continue
-            for match in pattern.finditer(text):
-                if entity == "CREDIT_CARD":
-                    digits = re.sub(r"\D", "", match.group(0))
-                    if not (13 <= len(digits) <= 19) or not _luhn(digits):
-                        continue
-                spans.append(Span(match.start(), match.end(), entity))
+            if entity == "IBAN":
+                found = _iban_spans(pattern, text)
+            else:
+                found = []
+                for match in pattern.finditer(text):
+                    if entity == "CREDIT_CARD":
+                        digits = re.sub(r"\D", "", match.group(0))
+                        if not (13 <= len(digits) <= 19) or not _luhn(digits):
+                            continue
+                    found.append((match.start(), match.end()))
+            for start, end in found:
+                spans.append(Span(start, end, entity))
                 if entity not in categories:
                     categories.append(entity)
         if not spans:

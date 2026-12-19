@@ -113,7 +113,7 @@ Pattern matching for structured identifiers. Reliable for the formats below; it 
 | --- | --- | --- |
 | `entities` | `["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]` | Non-empty subset of `EMAIL`, `PHONE`, `US_SSN`, `CREDIT_CARD`, `IPV4`, `IBAN` |
 
-Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
+Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. An IBAN counts written unbroken or in groups of four separated by single spaces (`DE89 3704 0044 0532 0130 00`), and only when it passes the IBAN check digits (mod 97). Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
 
 ### `secrets` — Credentials and secrets
 
