@@ -256,6 +256,28 @@ class TestEmbeddingsSingleton:
         assert r1 is r2
         mock_openai_cls.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "name, api_model",
+        [
+            ("openai_text-embedding-ada-002", "text-embedding-ada-002"),
+            ("openai_text-embedding-3-small", "text-embedding-3-small"),
+            ("text-embedding-3-small", "text-embedding-3-small"),
+        ],
+    )
+    @patch("docsgpt.vectorstore.base.OpenAIEmbeddings")
+    def test_openai_runner_asks_for_the_configured_model(self, mock_openai_cls, name, api_model):
+        EmbeddingsSingleton.get_instance(name, openai_api_key="sk-key")
+
+        mock_openai_cls.assert_called_once_with(openai_api_key="sk-key", model=api_model)
+
+    @patch("docsgpt.vectorstore.base.OpenAIEmbeddings")
+    def test_azure_deployment_name_wins_over_the_model_name(self, mock_openai_cls):
+        """On Azure the deployment is the model: a 3-small deployment named
+        under the ada entry keeps working."""
+        EmbeddingsSingleton.get_instance("openai_text-embedding-ada-002", model="my-3-small-deployment")
+
+        mock_openai_cls.assert_called_once_with(model="my-3-small-deployment")
+
     @patch("docsgpt.vectorstore.base._get_embeddings_wrapper")
     def test_get_instance_huggingface(self, mock_get_wrapper):
         mock_wrapper_cls = Mock()

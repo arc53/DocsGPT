@@ -62,6 +62,16 @@ class TestModelFacts:
         assert reg.OPENAI_ADA_002.provider == "openai"
         assert reg.OPENAI_ADA_002.repo is None
 
+    @pytest.mark.parametrize("name", ["openai_text-embedding-3-small", "text-embedding-3-small"])
+    def test_text_embedding_3_small_is_built_in(self, name):
+        model = reg.resolve(name)
+        assert model is not None and model.provider == "openai"
+        assert model.dimension == 1536
+        assert model.api_model == "text-embedding-3-small"
+
+    def test_openai_models_name_the_model_their_api_takes(self):
+        assert reg.OPENAI_ADA_002.api_model == "text-embedding-ada-002"
+
 
 class TestHelpers:
     def test_dimension_for_known_and_unknown(self):

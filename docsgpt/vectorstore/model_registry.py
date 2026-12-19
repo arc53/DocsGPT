@@ -37,6 +37,8 @@ class EmbeddingModel:
         repo: Hugging Face repository holding weights and tokenizer.
         onnx_file: Path within ``repo`` to the ONNX graph to run.
         aliases: Other spellings of ``name`` accepted from configuration.
+        api_model: For a hosted model, the name its provider's API takes
+            (sent as ``model``; an Azure deployment name replaces it).
     """
 
     name: str
@@ -48,6 +50,7 @@ class EmbeddingModel:
     repo: Optional[str] = None
     onnx_file: Optional[str] = None
     aliases: Tuple[str, ...] = field(default_factory=tuple)
+    api_model: Optional[str] = None
 
 
 #: The model DocsGPT installed before the granite migration. Kept as the
@@ -110,6 +113,23 @@ OPENAI_ADA_002 = EmbeddingModel(
     repo=None,
     onnx_file=None,
     aliases=("text-embedding-ada-002",),
+    api_model="text-embedding-ada-002",
+)
+
+#: OpenAI's newer small model, the same 1536 dimensions as ada-002. Its larger
+#: sibling is left out: 3072 dimensions is over pgvector's 2,000-dimension
+#: limit for the per-source HNSW index.
+OPENAI_3_SMALL = EmbeddingModel(
+    name="openai_text-embedding-3-small",
+    dimension=1536,
+    max_input_tokens=8191,
+    pooling="mean",
+    normalize=True,
+    provider="openai",
+    repo=None,
+    onnx_file=None,
+    aliases=("text-embedding-3-small",),
+    api_model="text-embedding-3-small",
 )
 
 MODELS: Tuple[EmbeddingModel, ...] = (
@@ -117,6 +137,7 @@ MODELS: Tuple[EmbeddingModel, ...] = (
     GRANITE_311M,
     GRANITE_97M,
     OPENAI_ADA_002,
+    OPENAI_3_SMALL,
 )
 
 #: Name that a fresh install should be configured with.
