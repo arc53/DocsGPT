@@ -14,8 +14,8 @@ from typing import Any, Mapping, Optional
 from sqlalchemy import Connection
 
 from docsgpt.api.audit import record_event
+from docsgpt.api.user.tools.tool_audit import tool_detail
 from docsgpt.connectors.permissions import PERMISSION_ALWAYS, PERMISSION_ASK, action_permission, tool_actions
-from docsgpt.workspaces.principal import team_of_principal
 
 PERMISSION_CHANGED = "tool.action_permission_changed"
 
@@ -59,14 +59,7 @@ def record_permission_changes(
         The number of events recorded.
     """
     merged = {**before, **after}
-    owner_id = str(before.get("user_id") or "") or None
-    common = {
-        "tool_id": str(before.get("id") or "") or None,
-        "tool_type": before.get("name"),
-        "tool_name": merged.get("display_name") or merged.get("custom_name") or before.get("name"),
-        "owner_id": owner_id,
-        "team_id": team_of_principal(owner_id),
-    }
+    common = tool_detail(before, after)
     old = _permissions(before)
     recorded = 0
     for name, permission in _permissions(merged).items():

@@ -15,6 +15,7 @@ from docsgpt.api.user.resource_access import AccessDenied, require
 from docsgpt.api.user.tasks import mcp_oauth_task
 from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.tools.permission_audit import record_permission_changes
+from docsgpt.api.user.tools.tool_audit import record_tool_event, record_tool_update, TOOL_CREATED
 from docsgpt.api.user.tools.routes import (
     _CREDENTIALS_FOR_NEW_SERVER,
     _MCP_CREDENTIAL_AUTH_TYPES,
@@ -939,6 +940,9 @@ class MCPServerSave(Resource):
                     repo.update(str(existing_doc["id"]), owner_id, fields_out)
                     # A re-save starts each action from its default permission.
                     record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
+                    record_tool_update(
+                        conn, actor=user, before=existing_doc, written=fields_out, submitted_config=config,
+                    )
                     saved_id = str(existing_doc["id"])
                     response_data = {
                         "success": True,
@@ -976,6 +980,9 @@ class MCPServerSave(Resource):
                         )
                         repo.update(str(existing_by_name["id"]), owner_id, fields_out)
                         record_permission_changes(conn, actor=user, before=existing_by_name, after=fields_out)
+                        record_tool_update(
+                            conn, actor=user, before=existing_by_name, written=fields_out, submitted_config=config,
+                        )
                         saved_id = str(existing_by_name["id"])
                         response_data = {
                             "success": True,
@@ -997,6 +1004,7 @@ class MCPServerSave(Resource):
                             created_by=user,
                         )
                         saved_id = str(created["id"])
+                        record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
                         response_data = {
                             "success": True,
                             "id": saved_id,

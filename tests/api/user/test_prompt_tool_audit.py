@@ -1,0 +1,246 @@
+"""Creating, editing and deleting a prompt or a tool leaves an audit event.
+
+Prompt events say which prompt and which fields changed, never its text. Tool
+events say which tool, and for a settings save which field names changed,
+never a value: a tool's config holds its secrets. A change of an action's
+permission is already its own event (``tool.action_permission_changed``), so
+a save that changes only that records nothing more.
+"""
+
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+import pytest
+from flask import Flask
+from sqlalchemy import text
+
+from docsgpt.storage.db.repositories.prompts import PromptsRepository
+from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+OWNER = "alice"
+SECRET = "s3cret-bot-token-value"
+
+
+@pytest.fixture
+def app():
+    return Flask(__name__)
+
+
+@contextmanager
+def _patch_db(conn):
+    @contextmanager
+    def _yield():
+        yield conn
+
+    with patch("docsgpt.api.user.prompts.routes.db_session", _yield), patch(
+        "docsgpt.api.user.prompts.routes.db_readonly", _yield
+    ), patch("docsgpt.api.user.tools.routes.db_session", _yield), patch(
+        "docsgpt.api.user.tools.routes.db_readonly", _yield
+    ), patch("docsgpt.api.user.tools.mcp.db_session", _yield), patch(
+        "docsgpt.api.user.tools.mcp.db_readonly", _yield
+    ), patch("docsgpt.workspaces.context.db_readonly", _yield), patch(
+        "docsgpt.api.user.tools.routes.validate_url"
+    ), patch("docsgpt.api.user.tools.mcp.validate_url"):
+        yield
+
+
+def _call(app, conn, resource_cls, user=OWNER, *, json_body=None):
+    with _patch_db(conn), app.test_request_context("/api/x", method="POST", json=json_body):
+        from flask import request
+
+        request.decoded_token = {"sub": user}
+        return resource_cls().post()
+
+
+def _events(conn, prefix):
+    rows = conn.execute(
+        text("SELECT event, actor_id, metadata FROM auth_events WHERE event LIKE :p ORDER BY id"),
+        {"p": f"{prefix}%"},
+    ).fetchall()
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+def _tool(conn, name="read_webpage", actions=None, config=None):
+    return UserToolsRepository(conn).create(
+        OWNER, name, config=config or {}, display_name="Vendor lookup", custom_name="Vendor lookup",
+        description="", status=True,
+        actions=actions if actions is not None else [{"name": "act", "active": True, "require_approval": True,
+                                                      "description": "Look up"}],
+    )
+
+
+class TestPromptEvents:
+    def test_creating_a_prompt_records_its_id_and_name_not_its_text(self, app, pg_conn):
+        from docsgpt.api.user.prompts.routes import CreatePrompt
+
+        resp = _call(app, pg_conn, CreatePrompt, json_body={"name": "Support tone", "content": "Be kind."})
+        assert resp.status_code == 200, resp.json
+        [(event, actor, detail)] = _events(pg_conn, "prompt.")
+        assert (event, actor) == ("prompt.created", OWNER)
+        assert detail == {"prompt_id": resp.json["id"], "name": "Support tone"}
+
+    def test_updating_a_prompt_names_the_fields_it_changed(self, app, pg_conn):
+        from docsgpt.api.user.prompts.routes import UpdatePrompt
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be kind.")
+        body = {"id": str(prompt["id"]), "name": "Support tone", "content": "Be kind and brief."}
+        assert _call(app, pg_conn, UpdatePrompt, json_body=body).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "prompt.")
+        assert event == "prompt.updated"
+        assert detail == {"prompt_id": str(prompt["id"]), "name": "Support tone", "fields": ["content"]}
+
+    def test_a_save_that_changes_nothing_records_nothing(self, app, pg_conn):
+        from docsgpt.api.user.prompts.routes import UpdatePrompt
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be kind.")
+        body = {"id": str(prompt["id"]), "name": "Support tone", "content": "Be kind."}
+        assert _call(app, pg_conn, UpdatePrompt, json_body=body).status_code == 200
+        assert _events(pg_conn, "prompt.") == []
+
+    def test_deleting_a_prompt_records_its_name(self, app, pg_conn):
+        from docsgpt.api.user.prompts.routes import DeletePrompt
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be kind.")
+        assert _call(app, pg_conn, DeletePrompt, json_body={"id": str(prompt["id"])}).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "prompt.")
+        assert event == "prompt.deleted"
+        assert detail == {"prompt_id": str(prompt["id"]), "name": "Support tone"}
+
+
+class TestToolEvents:
+    def test_adding_a_tool_is_recorded(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        body = {"name": "read_webpage", "displayName": "Reader", "description": "d", "config": {},
+                "status": True, "customName": "Web reader"}
+        resp = _call(app, pg_conn, CreateTool, json_body=body)
+        assert resp.status_code == 200, resp.json
+        [(event, actor, detail)] = _events(pg_conn, "tool.")
+        assert (event, actor) == ("tool.created", OWNER)
+        assert detail == {"tool_id": resp.json["id"], "tool_type": "read_webpage", "tool_name": "Reader",
+                          "owner_id": OWNER}
+
+    def test_renaming_a_tool_names_the_fields(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateTool
+
+        tool = _tool(pg_conn)
+        body = {"id": str(tool["id"]), "displayName": "Vendor search", "customName": "Vendor search",
+                "description": "", "actions": tool["actions"], "status": True}
+        assert _call(app, pg_conn, UpdateTool, json_body=body).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.updated"
+        assert detail["fields"] == ["custom_name", "display_name"]
+        assert detail["tool_name"] == "Vendor search"
+
+    def test_a_save_that_changes_only_a_permission_is_not_a_second_event(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateTool, UpdateToolActions
+
+        tool = _tool(pg_conn)
+        changed = [{**tool["actions"][0], "require_approval": False}]
+        body = {"id": str(tool["id"]), "displayName": "Vendor lookup", "customName": "Vendor lookup",
+                "description": "", "actions": changed, "status": True}
+        assert _call(app, pg_conn, UpdateTool, json_body=body).status_code == 200
+        body = {"id": str(tool["id"]), "actions": [{**changed[0], "require_approval": True}]}
+        assert _call(app, pg_conn, UpdateToolActions, json_body=body).status_code == 200
+        assert [event for event, _a, _d in _events(pg_conn, "tool.")] == [
+            "tool.action_permission_changed", "tool.action_permission_changed",
+        ]
+
+    def test_changing_an_actions_description_is_recorded(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateToolActions
+
+        tool = _tool(pg_conn)
+        body = {"id": str(tool["id"]), "actions": [{**tool["actions"][0], "description": "Look a vendor up"}]}
+        assert _call(app, pg_conn, UpdateToolActions, json_body=body).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.actions_changed"
+        assert detail["actions"] == ["act"]
+
+    def test_a_settings_save_records_field_names_never_values(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateToolConfig
+
+        tool = _tool(pg_conn, name="telegram", actions=[], config={"chat_id": "1"})
+        body = {"id": str(tool["id"]), "config": {"chat_id": "42", "token": SECRET}}
+        resp = _call(app, pg_conn, UpdateToolConfig, json_body=body)
+        assert resp.status_code == 200, resp.json
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.config_changed"
+        assert detail["fields"] == ["chat_id", "token"]
+        assert SECRET not in json.dumps(detail)
+        assert "42" not in json.dumps(detail)
+
+    def test_switching_a_tool_off_is_recorded(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateToolStatus
+
+        tool = _tool(pg_conn)
+        assert _call(app, pg_conn, UpdateToolStatus, json_body={"id": str(tool["id"]), "status": False}).status_code \
+            == 200
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.status_changed"
+        assert detail["status"] is False
+        assert detail["tool_id"] == str(tool["id"])
+
+    def test_deleting_a_tool_records_which_tool(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import DeleteTool
+
+        tool = _tool(pg_conn)
+        assert _call(app, pg_conn, DeleteTool, json_body={"id": str(tool["id"])}).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.deleted"
+        assert detail == {"tool_id": str(tool["id"]), "tool_type": "read_webpage", "tool_name": "Vendor lookup",
+                          "owner_id": OWNER}
+
+
+class TestMCPSaveEvents:
+    @staticmethod
+    def _save(app, conn, body):
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        fake = MagicMock()
+        fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
+        with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
+            return _call(app, conn, MCPServerSave, json_body=body)
+
+    def test_a_new_server_is_a_tool_added_and_its_token_stays_out(self, app, pg_conn):
+        body = {"displayName": "Tracker", "config": {"server_url": "https://mcp.example.com/mcp",
+                                                     "auth_type": "bearer", "transport_type": "http",
+                                                     "bearer_token": SECRET}}
+        resp = self._save(app, pg_conn, body)
+        assert resp.status_code == 200, resp.json
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.created"
+        assert (detail["tool_id"], detail["tool_type"], detail["tool_name"]) == (resp.json["id"], "mcp_tool", "Tracker")
+        assert SECRET not in json.dumps(detail)
+
+    def test_a_resave_under_a_new_name_is_a_tool_updated(self, app, pg_conn):
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config,
+                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+        resp = self._save(app, pg_conn, {"id": str(tool["id"]), "displayName": "Issues", "config": config})
+        assert resp.status_code == 200, resp.json
+        events = [(event, detail) for event, _a, detail in _events(pg_conn, "tool.")]
+        assert [event for event, _d in events] == ["tool.updated"]
+        assert {"custom_name", "display_name"} <= set(events[0][1]["fields"])
+
+
+@pytest.mark.parametrize("event,expected", [
+    ("prompt.created", "data"),
+    ("prompt.updated", "data"),
+    ("prompt.deleted", "data"),
+    ("tool.created", "safety"),
+    ("tool.config_changed", "safety"),
+    ("tool.deleted", "safety"),
+])
+def test_the_events_are_filed_by_their_namespace(event, expected):
+    from docsgpt.audit_events import category_for
+
+    assert category_for(event) == expected
+
+
+def test_the_sql_filter_files_prompts_under_data_too():
+    from docsgpt.audit_events import category_case_sql
+
+    assert "WHEN 'prompt' THEN 'data'" in category_case_sql("event")
