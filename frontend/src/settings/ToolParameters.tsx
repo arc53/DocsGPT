@@ -188,6 +188,24 @@ function TypeSelect({
 
 const interpolation = { escapeValue: false };
 
+/**
+ * Whether an action has a fixed, required header or query value that nobody
+ * has filled in. Import Spec adds a spec's credentials this way (the editor
+ * itself keeps `required` equal to `filled_by_llm`), and the request would go
+ * out without them. A saved value comes back masked, with `has_value`.
+ */
+export function needsValue(action: APIActionType): boolean {
+  return (['headers', 'query_params'] as const).some((section) =>
+    Object.values(action[section]?.properties ?? {}).some(
+      (param) =>
+        param.required === true &&
+        !param.filled_by_llm &&
+        !param.has_value &&
+        String(param.value ?? '').trim() === '',
+    ),
+  );
+}
+
 export function BuiltInParameters({
   action,
   canFixValues,

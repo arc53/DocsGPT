@@ -1431,6 +1431,61 @@ describe('ToolConfig', () => {
         `button[aria-label="settings.tools.${action}Parameter"]`,
       );
 
+    // An auth entry Import Spec adds: a fixed, required value nobody has filled in.
+    const withImportedAuth = (patch: Record<string, unknown> = {}) => {
+      const tool = structuredClone(apiTool);
+      tool.config.actions.list.headers.properties.Authorization = {
+        type: 'string',
+        description: 'HTTP bearer token (bearerAuth). Enter: Bearer <token>',
+        value: '',
+        filled_by_llm: false,
+        required: true,
+        ...patch,
+      };
+      return tool;
+    };
+    const needsValueTag = () =>
+      [...container.querySelectorAll('button[aria-expanded] *')].some(
+        (el) => el.textContent === 'settings.tools.needsValue',
+      );
+
+    it('tags an action whose imported auth header is empty, until it has a value', async () => {
+      await renderOpen(withImportedAuth());
+      expect(needsValueTag()).toBe(true);
+
+      const authValue = container.querySelectorAll<HTMLInputElement>(
+        'input[placeholder="settings.tools.headerValuePlaceholder"]',
+      )[1];
+      await act(async () => setValue(authValue, 'Bearer abc'));
+      expect(needsValueTag()).toBe(false);
+
+      await act(async () => setValue(authValue, '  '));
+      expect(needsValueTag()).toBe(true);
+    });
+
+    it.each([
+      ['a saved value', { has_value: true }],
+      ['a value', { value: 'Bearer abc' }],
+      ['a value the model fills', { filled_by_llm: true }],
+      ['an optional entry', { required: false }],
+    ])('does not tag an action whose auth header has %s', async (_, patch) => {
+      await renderOpen(withImportedAuth(patch));
+      expect(needsValueTag()).toBe(false);
+    });
+
+    it('tags an empty imported query key too', async () => {
+      const tool = withImportedAuth({ value: 'Bearer abc' });
+      tool.config.actions.list.query_params.properties.api_key = {
+        type: 'string',
+        description: 'API key (queryKey).',
+        value: '',
+        filled_by_llm: false,
+        required: true,
+      };
+      await renderOpen(tool);
+      expect(needsValueTag()).toBe(true);
+    });
+
     it('sends the original key across repeated masked header and query renames', async () => {
       await renderOpen(withFixedValues());
       const rename = async (index: number, name: string) => {

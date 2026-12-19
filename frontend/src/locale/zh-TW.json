@@ -6128,6 +6128,7 @@
       },
       "method": "方法",
       "name": "名稱",
+      "needsValue": "需要填寫值",
       "noActionsFound": "找不到操作",
       "noActionsMatch": "沒有符合搜尋的操作",
       "noToolsFound": "找不到工具",

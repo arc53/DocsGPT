@@ -992,3 +992,145 @@ class TestRefResolution:
         _meta, actions = parse_spec(json.dumps(spec))
 
         assert "name" in actions[0]["body"]["properties"]
+
+
+SCHEMES = {
+    "bearerAuth": {"type": "http", "scheme": "bearer"},
+    "basicAuth": {"type": "http", "scheme": "basic", "description": "Your account email and password."},
+    "headerKey": {"type": "apiKey", "in": "header", "name": "X-Api-Key"},
+    "queryKey": {"type": "apiKey", "in": "query", "name": "api_key"},
+    "cookieKey": {"type": "apiKey", "in": "cookie", "name": "session"},
+    "oauth": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "https://a.example/t", "scopes": {}}}},
+    "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://a.example/.well-known/openid-configuration"},
+}
+
+
+def _secured_spec(security=None, op_security=None, parameters=None):
+    operation = {"operationId": "getPet", "responses": {"200": {"description": "OK"}}}
+    if op_security is not None:
+        operation["security"] = op_security
+    if parameters is not None:
+        operation["parameters"] = parameters
+    spec = {
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {"/pets": {"get": operation}},
+        "components": {"securitySchemes": SCHEMES},
+    }
+    if security is not None:
+        spec["security"] = security
+    return json.dumps(spec)
+
+
+def _only_action(spec):
+    _meta, actions = parse_spec(spec)
+    assert len(actions) == 1
+    return actions[0]
+
+
+@pytest.mark.unit
+class TestSecuritySchemes:
+    def test_bearer_becomes_an_empty_authorization_header(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}]))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["value"] == ""
+        assert entry["filled_by_llm"] is False
+        assert entry["required"] is True
+        assert entry["description"] == "HTTP bearer token (bearerAuth). Enter: Bearer <token>"
+
+    def test_basic_becomes_an_authorization_header_with_the_scheme_description(self):
+        action = _only_action(_secured_spec(security=[{"basicAuth": []}]))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["filled_by_llm"] is False
+        assert entry["description"] == "Your account email and password."
+
+    def test_an_api_key_in_a_header_is_named_after_the_header(self):
+        action = _only_action(_secured_spec(security=[{"headerKey": []}]))
+
+        assert action["headers"]["properties"]["X-Api-Key"]["filled_by_llm"] is False
+        assert "Authorization" not in action["headers"]["properties"]
+
+    def test_an_api_key_in_the_query_becomes_a_query_parameter(self):
+        action = _only_action(_secured_spec(security=[{"queryKey": []}]))
+
+        entry = action["query_params"]["properties"]["api_key"]
+        assert entry == {"type": "string", "description": "API key (queryKey).", "value": "",
+                         "filled_by_llm": False, "required": True}
+
+    def test_an_operation_security_overrides_the_global_one(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], op_security=[{"queryKey": []}]))
+
+        assert "Authorization" not in action["headers"]["properties"]
+        assert "api_key" in action["query_params"]["properties"]
+
+    def test_an_empty_operation_security_means_no_auth(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], op_security=[]))
+
+        assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
+
+    def test_schemes_required_together_are_all_added(self):
+        action = _only_action(_secured_spec(security=[{"headerKey": [], "queryKey": []}]))
+
+        assert "X-Api-Key" in action["headers"]["properties"]
+        assert "api_key" in action["query_params"]["properties"]
+
+    def test_oauth_and_openid_connect_are_skipped(self):
+        for name in ("oauth", "oidc", "cookieKey"):
+            action = _only_action(_secured_spec(security=[{name: []}]))
+
+            assert action["headers"]["properties"] == {}, name
+            assert action["query_params"]["properties"] == {}, name
+
+    def test_the_first_alternative_that_can_be_mapped_is_used(self):
+        action = _only_action(_secured_spec(security=[{"oauth": ["read"]}, {"bearerAuth": []}, {"queryKey": []}]))
+
+        assert "Authorization" in action["headers"]["properties"]
+        assert action["query_params"]["properties"] == {}
+
+    def test_optional_auth_listed_first_adds_nothing(self):
+        action = _only_action(_secured_spec(security=[{}, {"bearerAuth": []}]))
+
+        assert action["headers"]["properties"] == {}
+
+    def test_an_auth_header_replaces_a_parameter_the_llm_would_fill(self):
+        parameters = [{"name": "authorization", "in": "header", "required": True, "schema": {"type": "string"}}]
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], parameters=parameters))
+
+        headers = action["headers"]["properties"]
+        assert list(headers) == ["Authorization"]
+        assert headers["Authorization"]["filled_by_llm"] is False
+
+    def test_a_scheme_behind_a_ref_is_resolved_and_an_external_one_skipped(self):
+        spec = json.loads(_secured_spec(security=[{"local": []}]))
+        spec["components"]["securitySchemes"]["local"] = {"$ref": "#/components/securitySchemes/bearerAuth"}
+        spec["components"]["securitySchemes"]["remote"] = {"$ref": "https://example.com/auth.yaml#/Bearer"}
+        assert "Authorization" in _only_action(json.dumps(spec))["headers"]["properties"]
+
+        spec["security"] = [{"remote": []}]
+        assert _only_action(json.dumps(spec))["headers"]["properties"] == {}
+
+    def test_swagger_security_definitions_are_imported(self):
+        spec = {
+            "swagger": "2.0", "info": {"title": "Pets", "version": "1"}, "host": "api.example.com",
+            "securityDefinitions": {"basic": {"type": "basic"},
+                                    "key": {"type": "apiKey", "in": "header", "name": "X-Key"}},
+            "security": [{"basic": []}],
+            "paths": {
+                "/pets": {"get": {"operationId": "list", "responses": {"200": {"description": "OK"}}}},
+                "/keys": {"get": {"operationId": "keys", "security": [{"key": []}],
+                                  "responses": {"200": {"description": "OK"}}}},
+            },
+        }
+        _meta, actions = parse_spec(json.dumps(spec))
+        by_name = {a["name"]: a for a in actions}
+
+        assert by_name["list"]["headers"]["properties"]["Authorization"]["filled_by_llm"] is False
+        assert list(by_name["keys"]["headers"]["properties"]) == ["X-Key"]
+
+    def test_no_security_adds_nothing(self):
+        action = _only_action(_secured_spec())
+
+        assert action["headers"]["properties"] == {}

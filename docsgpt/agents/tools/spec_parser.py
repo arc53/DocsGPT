@@ -23,6 +23,8 @@ SPEC_SCHEMA_NODES = 250_000
 MAX_RESPONSE_CODES = 50
 # ``$ref`` hops followed from one node before it counts as unresolvable.
 MAX_REF_HOPS = 16
+# Security requirement alternatives, and schemes within one, looked at per operation.
+MAX_SECURITY_ALTERNATIVES = 20
 
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -166,6 +168,12 @@ def _build_action(
 
     all_params = path_params + operation.get("parameters", [])
     query_params, headers = _categorize_parameters(all_params, spec)
+    auth_query, auth_headers = _security_entries(operation, spec, is_swagger)
+    # An auth entry replaces a parameter of the same name, which the model might be asked to fill.
+    auth_names = {name.lower() for name in auth_headers}
+    headers = {name: prop for name, prop in headers.items() if name.lower() not in auth_names}
+    headers.update(auth_headers)
+    query_params.update(auth_query)
 
     body, body_content_type = _extract_request_body(operation, spec, is_swagger)
 
@@ -283,6 +291,84 @@ def _param_to_property(param: Dict) -> Dict[str, Any]:
         "filled_by_llm": param.get("required", False),
         "required": param.get("required", False),
     }
+
+
+def _security_entries(
+    operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Empty query and header entries for the credentials an operation's security asks for.
+
+    The operation's own ``security`` wins over the spec's, an empty list included (no auth).
+    Of its alternatives the first whose schemes can all be mapped is used: ``apiKey`` in a
+    header or the query, and HTTP ``bearer`` or ``basic`` as an ``Authorization`` header.
+    OAuth, OpenID Connect, cookie keys and external refs can't be mapped. Each entry has an
+    empty value for the person to fill in and is never filled by the model.
+
+    Args:
+        operation: The operation object.
+        spec: The whole specification.
+        is_swagger: Whether the spec is Swagger 2.0 (``securityDefinitions``).
+
+    Returns:
+        ``(query entries, header entries)``, keyed by parameter name.
+    """
+    requirements = operation["security"] if "security" in operation else spec.get("security")
+    if is_swagger:
+        schemes = spec.get("securityDefinitions")
+    else:
+        components = spec.get("components")
+        schemes = components.get("securitySchemes") if isinstance(components, dict) else None
+    if not isinstance(requirements, list) or not isinstance(schemes, dict):
+        return {}, {}
+    for requirement in requirements[:MAX_SECURITY_ALTERNATIVES]:
+        if not isinstance(requirement, dict):
+            continue
+        names = list(islice(requirement, MAX_SECURITY_ALTERNATIVES + 1))
+        if len(names) > MAX_SECURITY_ALTERNATIVES:
+            continue
+        mapped = [_scheme_entry(str(name), _resolve_ref(schemes.get(name), spec)) for name in names]
+        if all(mapped):
+            query: Dict[str, Any] = {}
+            headers: Dict[str, Any] = {}
+            for location, param, entry in mapped:
+                (query if location == "query" else headers)[param] = entry
+            return query, headers
+    return {}, {}
+
+
+def _scheme_entry(name: str, scheme: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    """Where a security scheme's credential goes and its empty entry, or None if it can't be mapped.
+
+    Args:
+        name: The scheme's name in the spec.
+        scheme: The resolved security scheme object.
+
+    Returns:
+        ``(location, parameter name, entry)`` with location ``"query"`` or ``"header"``.
+    """
+    if not isinstance(scheme, dict):
+        return None
+    kind = scheme.get("type")
+    http = str(scheme.get("scheme") or "").lower() if kind == "http" else ""
+    key_name = scheme.get("name")
+    if kind == "apiKey" and scheme.get("in") in ("header", "query") and isinstance(key_name, str) and key_name:
+        location, param, hint = scheme["in"], key_name, f"API key ({name})."
+    elif kind == "basic" or http == "basic":
+        location, param = "header", "Authorization"
+        hint = f"HTTP basic credentials ({name}). Enter: Basic <base64 of user:password>"
+    elif http == "bearer":
+        location, param, hint = "header", "Authorization", f"HTTP bearer token ({name}). Enter: Bearer <token>"
+    else:
+        return None
+    description = scheme.get("description") if isinstance(scheme.get("description"), str) else ""
+    entry = {
+        "type": "string",
+        "description": (description.strip() or hint)[:200],
+        "value": "",
+        "filled_by_llm": False,
+        "required": True,
+    }
+    return location, param, entry
 
 
 def _extract_request_body(

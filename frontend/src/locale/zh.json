@@ -6124,6 +6124,7 @@
       },
       "method": "方法",
       "name": "名称",
+      "needsValue": "需要填写值",
       "noActionsFound": "未找到操作",
       "noActionsMatch": "没有与搜索匹配的操作",
       "noToolsFound": "未找到工具",
