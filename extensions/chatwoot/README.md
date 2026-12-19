@@ -43,12 +43,14 @@ Full guide: <https://docs.docsgpt.cloud/Extensions/Chatwoot-extension>
 | `chatwoot_allow_unsigned` | Optional, **insecure**. `true` accepts webhooks without a signature, for Chatwoot versions that do not sign them. See below. |
 | `account_id` | Optional. Answer only in this Chatwoot account. |
 | `assignee_id` | Optional. Answer only conversations assigned to this Chatwoot agent. |
+| `inbox_ids` | Optional. Comma-separated Chatwoot inbox ids, e.g. `4,7`. Answer only messages in these inboxes; unset answers every inbox. |
+| `fallback_message` | Optional. Text posted to the conversation when DocsGPT gives no answer (unreachable, an error or an empty answer). Unset posts nothing. The error itself is never posted. |
 
 Add the label `human-requested` to a conversation to stop the bot from replying in it.
 
 The bridge verifies the `X-Chatwoot-Signature` and `X-Chatwoot-Timestamp` headers and rejects deliveries signed more
 than five minutes ago, so keep the bridge host's clock in sync. If DocsGPT or Chatwoot returns an error, the bridge
-logs it and answers the webhook with `502`.
+logs it and answers the webhook with `502`; when DocsGPT fails and `fallback_message` is set, it posts that text first.
 
 ### Older Chatwoot versions (unsigned webhooks)
 
