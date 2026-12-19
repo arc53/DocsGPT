@@ -716,24 +716,40 @@ class DeviceBroker:
         invocation_id: str,
         decision: str,
         reason: Optional[str] = None,
-    ) -> bool:
-        """Record the CLI's accept/deny decision for an invocation."""
+    ) -> Optional[str]:
+        """Record the CLI's accept/deny decision for an invocation.
+
+        The first answer stands. The same answer again re-applies its writes, so
+        a retry finishes one that failed part way; a different later answer
+        changes nothing.
+
+        Args:
+            invocation_id: The invocation the device answered.
+            decision: The device's answer (``accepted``, ``denied`` or ``auto_approved``).
+            reason: The device's reason for the answer, if any.
+
+        Returns:
+            The decision that stands for the invocation (the first answer, which
+            may differ from ``decision``), or None when the broker could not
+            store or read it.
+        """
         redis = get_redis_instance()
         if redis is None:
-            return False
+            return None
         key = _inv_key(invocation_id)
         try:
             device_id, stored_ttl = redis.hmget(key, ["device_id", "ttl"])
             if device_id is None:
-                return False
+                return None
             ttl = self._ttl_of({"ttl": _as_str(stored_ttl) if stored_ttl is not None else ""})
             now = time.time()
             # The first answer stands, as in the audit log; a different later one changes
             # nothing. The same answer again (a device retrying after a 503) re-applies the
             # writes below, so one that failed part way is finished; each is safe to repeat.
             if not redis.hsetnx(key, "decision", decision):
-                if _as_str(redis.hget(key, "decision")) != decision:
-                    return True
+                stored = _as_str(redis.hget(key, "decision") or "")
+                if stored != decision:
+                    return stored or None
             if reason:
                 redis.hset(key, mapping={"decision_reason": reason})
             redis.hsetnx(key, "started_at", repr(now))
@@ -761,8 +777,8 @@ class DeviceBroker:
                 )
         except Exception:
             logger.exception("submit_ack failed for %s", invocation_id)
-            return False
-        return True
+            return None
+        return decision
 
     def drain_output(
         self,

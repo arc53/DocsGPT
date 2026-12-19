@@ -91,8 +91,8 @@ class _RaceBroker:
     def accept_output_chunk(self, _invocation_id, _chunk, **_kwargs):
         return "accepted"
 
-    def submit_ack(self, _invocation_id, _decision, _reason=None):
-        return True
+    def submit_ack(self, _invocation_id, decision, _reason=None):
+        return decision
 
 
 CONTROL_BODY = b'{"stream":"control","exit_code":9,"duration_ms":42}\n'
@@ -159,7 +159,7 @@ def test_no_audit_without_control_chunk(app):
 # so it must record its own audit row (the device never POSTs output).
 # ---------------------------------------------------------------------------
 def _ack(app: Flask, broker, decision: str, invocation_id: str = "inv_audit",
-         reason=None):
+         reason=None, audit=_AuditSpy):
     path = f"/api/devices/sessions/s/invocations/{invocation_id}/ack"
     with app.test_request_context(
         path,
@@ -172,7 +172,7 @@ def _ack(app: Flask, broker, decision: str, invocation_id: str = "inv_audit",
             patch.object(auth_module, "db_readonly", _Ctx),
             patch.object(auth_module, "db_session", _Ctx),
             patch.object(session_module, "get_broker", return_value=broker),
-            patch.object(session_module, "DeviceAuditLogRepository", _AuditSpy),
+            patch.object(session_module, "DeviceAuditLogRepository", audit),
             patch.object(session_module, "db_session", _Ctx),
         ]
         for p in patches:
@@ -237,3 +237,37 @@ def test_an_invalid_ack_records_no_decision(app):
     resp = _ack(app, _RaceBroker(None), "maybe")
     assert resp.status_code == 400
     assert _AuditSpy.decisions == []
+
+
+class _FirstWinsAudit:
+    """An audit row that takes the first answer only; ``fail_next`` makes the next write raise."""
+
+    row: dict = {}
+    fail_next = False
+
+    def __init__(self, _conn):
+        pass
+
+    def record_decision(self, _invocation_id, decision):
+        if _FirstWinsAudit.fail_next:
+            _FirstWinsAudit.fail_next = False
+            raise ConnectionError("database went away")
+        if _FirstWinsAudit.row["decision"] != "dispatched":
+            return False
+        _FirstWinsAudit.row["decision"] = decision
+        return True
+
+    def record_result(self, _invocation_id, **kwargs):
+        _FirstWinsAudit.row.update(kwargs)
+
+
+def test_a_later_answer_is_audited_as_the_first_when_the_first_audit_write_failed(app, broker_env):
+    # The broker keeps the first answer; the audit row must record that one, not a later one.
+    broker, _fake = broker_env
+    broker.dispatch_invocation("dev_route", "user_route", {"invocation_id": "inv_audit", "action": "run_command"})
+    _FirstWinsAudit.row = {"decision": "dispatched"}
+    _FirstWinsAudit.fail_next = True
+    assert _ack(app, broker, "accepted", audit=_FirstWinsAudit).status_code == 200
+    assert _ack(app, broker, "denied", audit=_FirstWinsAudit).status_code == 200
+    assert _FirstWinsAudit.row == {"decision": "accepted"}
+    assert broker.get_invocation("inv_audit").decision == "accepted"

@@ -102,7 +102,10 @@ def ack_invocation(session_id: str, invocation_id: str) -> Response:
         return make_response(
             jsonify({"success": False, "error": "invocation_not_found"}), 404
         )
-    if not broker.submit_ack(invocation_id, decision, reason):
+    # The broker keeps the first answer; audit that one, so a later different answer
+    # can't land in the row when the first answer's audit write failed.
+    decision = broker.submit_ack(invocation_id, decision, reason)
+    if decision is None:
         return _broker_unavailable()
     from datetime import datetime, timezone
     try:

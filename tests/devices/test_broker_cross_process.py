@@ -94,8 +94,8 @@ def test_a_denial_after_an_accept_does_not_end_the_invocation(monkeypatch, fake_
         "dev_3", "user_3", {"invocation_id": "inv_twice", "action": "run_command"}
     )
 
-    assert broker.submit_ack("inv_twice", "accepted") is True
-    assert broker.submit_ack("inv_twice", "denied", reason="changed my mind") is True
+    assert broker.submit_ack("inv_twice", "accepted") == "accepted"
+    assert broker.submit_ack("inv_twice", "denied", reason="changed my mind") == "accepted"
 
     inv = broker.get_invocation("inv_twice")
     assert inv is not None
@@ -125,8 +125,8 @@ def test_a_repeated_denial_finishes_an_invocation_a_failed_write_left_open(monke
 
     monkeypatch.setattr(fake_redis, "xadd", flaky_xadd)
 
-    assert not broker.submit_ack("inv_retry", "denied")
-    assert broker.submit_ack("inv_retry", "denied")
+    assert broker.submit_ack("inv_retry", "denied") is None
+    assert broker.submit_ack("inv_retry", "denied") == "denied"
 
     inv = broker.get_invocation("inv_retry")
     assert inv is not None
@@ -135,3 +135,11 @@ def test_a_repeated_denial_finishes_an_invocation_a_failed_write_left_open(monke
     chunks = list(broker.drain_output("inv_retry", timeout=0.05, deadline=time.time() + 1.0))
     assert chunks and chunks[-1]["stream"] == "control"
     assert chunks[-1]["error"] == "denied"
+
+
+def test_an_ack_without_redis_or_for_an_unknown_invocation_stands_for_nothing(monkeypatch, fake_redis):
+    # None tells the route the broker couldn't store the answer (a 503 the device retries).
+    monkeypatch.setattr("docsgpt.devices.broker.get_redis_instance", lambda: None)
+    assert DeviceBroker().submit_ack("inv_any", "accepted") is None
+    monkeypatch.setattr("docsgpt.devices.broker.get_redis_instance", lambda: fake_redis)
+    assert DeviceBroker().submit_ack("inv_unknown", "accepted") is None
