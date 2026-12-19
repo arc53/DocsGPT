@@ -153,7 +153,7 @@ class AgentWebhook(Resource):
 
         Returns:
             Response: ``{"success": true}``; 400 without ``id``, 403 or 404 when the caller may not manage the
-            agent's access details.
+            agent's access details, 500 when nothing was written (the agent changed owner meanwhile).
         """
         if not (decoded_token := request.decoded_token):
             return make_response(jsonify({"success": False}), 401)
@@ -168,12 +168,17 @@ class AgentWebhook(Resource):
                 except AccessDenied as denied:
                     return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
                 repo = AgentsRepository(conn)
-                agent = repo.get_by_id(ra.resource_id)
+                # Locked, so a Reset running at the same time ends wholly before or after this.
+                agent = repo.get_for_update(ra.resource_id)
                 if not agent:
                     return make_response(jsonify({"success": False, "message": "Agent not found"}), 404)
                 if agent.get("incoming_webhook_token"):
                     # Who pays stays, as when a public link is turned off: only Take over moves it.
-                    repo.update(str(agent["id"]), ra.owner_id, {"incoming_webhook_token": None})
+                    if not repo.update(str(agent["id"]), ra.owner_id, {"incoming_webhook_token": None}):
+                        # The agent changed owner since the access check: nothing was written.
+                        return make_response(
+                            jsonify({"success": False, "message": "Error turning off the webhook"}), 500
+                        )
                     record_event(
                         conn, "agent.webhook_turned_off", actor=user, agent_id=str(agent["id"]),
                         name=agent.get("name"),
@@ -201,8 +206,9 @@ class RegenerateAgentWebhook(Resource):
         who pays stays (one with none recorded gets the caller, as a key reset does).
 
         Returns:
-            Response: ``{"success": true, "webhook_url": ...}``; 400 without ``id`` or while the webhook is off,
-            403 or 404 when the caller may not manage the agent's access details.
+            Response: ``{"success": true, "webhook_url": ...}``; 400 without ``id`` or while the webhook is off
+            (a Turn off that commits while this runs counts), 403 or 404 when the caller may not manage the agent's
+            access details, 500 when nothing was written (the agent changed owner meanwhile).
         """
         if not (decoded_token := request.decoded_token):
             return make_response(jsonify({"success": False}), 401)
@@ -219,7 +225,8 @@ class RegenerateAgentWebhook(Resource):
                 except AccessDenied as denied:
                     return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
                 repo = AgentsRepository(conn)
-                agent = repo.get_by_id(ra.resource_id)
+                # Locked, so a Turn off committed meanwhile is seen here (the webhook is off) and never undone.
+                agent = repo.get_for_update(ra.resource_id)
                 if not agent:
                     return make_response(jsonify({"success": False, "message": "Agent not found"}), 404)
                 if not agent.get("incoming_webhook_token"):
@@ -228,11 +235,16 @@ class RegenerateAgentWebhook(Resource):
                         jsonify({"success": False, "message": "The webhook is off: generate its URL instead"}), 400
                     )
                 webhook_token = secrets.token_urlsafe(32)
-                repo.update(
+                updated = repo.update(
                     str(agent["id"]), ra.owner_id,
                     {"incoming_webhook_token": webhook_token,
                      **access_payer_fields(ra, agent, user, turning_on=False)},
                 )
+                if not updated:
+                    # The agent changed owner since the access check: the new URL was never stored.
+                    return make_response(
+                        jsonify({"success": False, "message": "Failed to reset the webhook URL"}), 500
+                    )
                 record_event(
                     conn, "agent.webhook_regenerated", actor=user, agent_id=str(agent["id"]),
                     name=agent.get("name"),

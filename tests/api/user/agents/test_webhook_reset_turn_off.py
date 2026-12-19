@@ -8,6 +8,8 @@ pays, as a key reset does; each change is audited. Uses real repositories on ``p
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -271,3 +273,87 @@ class TestReadOnlyOnOpen:
     def test_it_keeps_the_access_rule(self, app, pg_conn):
         agent_id, _token = _agent(pg_conn, OWNER)
         assert self._read(app, pg_conn, STRANGER, agent_id)[0] == 404
+
+
+class TestNothingWritten:
+    """An update that writes no row (the agent moved to another owner meanwhile) is an error, never a success."""
+
+    def test_a_reset_that_writes_nothing_returns_no_url_and_is_not_audited(self, app, pg_conn):
+        agent_id, old = _agent(pg_conn, OWNER)
+        with patch.object(AgentsRepository, "update", return_value=False):
+            status, body = _reset(app, pg_conn, OWNER, agent_id)
+        assert status == 500
+        assert body["success"] is False
+        assert "webhook_url" not in body
+        assert not _events(pg_conn, "agent.webhook_regenerated")
+        assert _row(pg_conn, agent_id)["incoming_webhook_token"] == old
+
+    def test_a_turn_off_that_writes_nothing_is_an_error_and_is_not_audited(self, app, pg_conn):
+        agent_id, old = _agent(pg_conn, OWNER)
+        with patch.object(AgentsRepository, "update", return_value=False):
+            status, body = _turn_off(app, pg_conn, OWNER, agent_id)
+        assert status == 500
+        assert body["success"] is False
+        assert not _events(pg_conn, "agent.webhook_turned_off")
+        assert _row(pg_conn, agent_id)["incoming_webhook_token"] == old
+
+
+def _waiting_on_a_row_lock(engine) -> bool:
+    with engine.connect() as conn:
+        return bool(conn.execute(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        )).scalar())
+
+
+@pytest.mark.fresh_db
+class TestResetAgainstATurnOff:
+    """Two admins at once: a Turn off that commits while a Reset runs is never undone by the Reset."""
+
+    def test_a_reset_started_during_a_turn_off_does_not_turn_the_webhook_back_on(self, app, pg_engine):
+        with pg_engine.begin() as conn:
+            agent_id, _old = _agent(conn, OWNER)
+
+        @contextmanager
+        def _own_transaction():
+            with pg_engine.begin() as conn:
+                yield conn
+
+        out: dict = {}
+
+        def reset() -> None:
+            from flask import request
+
+            from docsgpt.api.user.agents.webhooks import RegenerateAgentWebhook
+
+            with ExitStack() as stack:
+                for module in _DB_MODULES:
+                    for attr in ("db_session", "db_readonly"):
+                        stack.enter_context(patch(f"{module}.{attr}", _own_transaction))
+                stack.enter_context(app.test_request_context(
+                    "/api/agent_webhook/regenerate", method="POST", query_string={"id": agent_id},
+                ))
+                request.decoded_token = {"sub": OWNER}
+                resp = RegenerateAgentWebhook().post()
+                out["status"], out["body"] = resp.status_code, resp.get_json()
+
+        # The Turn off holds its write open while the Reset starts, then commits.
+        with pg_engine.begin() as conn:
+            assert AgentsRepository(conn).update(agent_id, OWNER, {"incoming_webhook_token": None})
+            thread = threading.Thread(target=reset)
+            thread.start()
+            deadline = time.monotonic() + 10
+            while thread.is_alive() and not _waiting_on_a_row_lock(pg_engine) and time.monotonic() < deadline:
+                time.sleep(0.02)
+        thread.join(10)
+        assert not thread.is_alive()
+
+        with pg_engine.connect() as conn:
+            token = AgentsRepository(conn).get_by_id(agent_id)["incoming_webhook_token"]
+            regenerated = conn.execute(
+                text("SELECT count(*) FROM auth_events WHERE event = 'agent.webhook_regenerated'")
+            ).scalar()
+        assert token is None, "the Reset turned the webhook back on after it was turned off"
+        assert out["status"] == 400, out
+        assert "webhook_url" not in out["body"]
+        assert regenerated == 0
