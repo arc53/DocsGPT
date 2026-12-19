@@ -47,6 +47,8 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
+**Tool rounds, Tool time limit and Knowledge searches:** Also under **Advanced settings**, the most tool-call rounds, seconds of tool calls and searches of the agent's sources in one answer. Off uses the instance's setting. See [Limits on a turn's tool calls](#tool-call-limits).
+
 **When a tool needs approval and nobody is in the chat:** The last row of **Advanced settings** decides what a scheduled run, a [webhook](/API/webhooks) run or a team agent's API key does when the agent calls a tool action marked **Needs approval**, with nobody in a chat to approve it. It applies to Classic and Agentic agents.
 
 - **Deny the action** (the default) refuses the call. The agent is told it can't run it and carries on without it.
@@ -114,7 +116,7 @@ A Classic or Agentic agent answers in rounds: the model calls tools, reads their
 - **Search calls.** A search past the limit isn't run: its result says the limit was reached, and the model answers without tools. A repeated call answered from an earlier one (below) doesn't count.
 - **Search timeout.** A search that takes longer returns an error result to the model, which can try something else or answer. 0 turns the timeout off.
 
-Set the per-agent values through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file; the agent form doesn't show them. A value left out uses the instance setting. `update_agent` replaces the whole `config`, so send the rest of it back too.
+Set the per-agent values in the agent form under **Advanced settings**: **Tool rounds**, **Tool time limit** (seconds) and **Knowledge searches**. Each is a switch with a number under it; off uses the instance setting, and switching it on starts from the instance's value, so **Tool time limit** starts at 0 (no deadline) unless the instance sets one. Like the context limit, changing them needs permission to edit the agent's policy. You can also set them through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file. A value left out uses the instance setting. `update_agent` replaces the whole `config`, so send the rest of it back too.
 
 ```json
 {

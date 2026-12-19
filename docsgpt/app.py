@@ -308,6 +308,11 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # The instance's per-turn limits, which an agent's Tool rounds, Tool
+        # time limit and Knowledge searches switch on at (0: none).
+        "max_tool_iterations": int(settings.MAX_TOOL_ITERATIONS),
+        "agent_turn_deadline_seconds": int(settings.AGENT_TURN_DEADLINE_SECONDS),
+        "internal_search_max_calls": int(settings.INTERNAL_SEARCH_MAX_CALLS),
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {

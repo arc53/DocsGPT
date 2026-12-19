@@ -38,6 +38,8 @@ const mockState = {
     sourceDocs: [],
     selectedAgent: null,
     prompts: [],
+    // The instance's per-turn limits (/api/config); null until it loads.
+    turnLimitDefaults: null as null | Record<string, number>,
   },
   agentPreview: { queries: [], status: 'idle' },
 };
@@ -1874,12 +1876,26 @@ describe('NewAgent form', () => {
       await click(trigger);
     }
   };
-  const limitInput = (key: 'contextLimitTokens' | 'historyLimitTokens') =>
+  const limitInput = (
+    key:
+      | 'contextLimitTokens'
+      | 'historyLimitTokens'
+      | 'toolRoundsCount'
+      | 'turnDeadlineSeconds'
+      | 'searchCallsCount',
+  ) =>
     container.querySelector<HTMLInputElement>(
       `input[aria-label="agents.form.advanced.${key}"]`,
     )!;
   // A row's Switch, found through its label's `for`.
-  const limitSwitch = (key: 'contextLimit' | 'historyLimit') => {
+  const limitSwitch = (
+    key:
+      | 'contextLimit'
+      | 'historyLimit'
+      | 'toolRounds'
+      | 'turnDeadline'
+      | 'searchCalls',
+  ) => {
     const label = Array.from(container.querySelectorAll('label')).find(
       (el) => el.textContent === `agents.form.advanced.${key}`,
     )!;
@@ -2052,6 +2068,100 @@ describe('NewAgent form', () => {
     expect(limitInput('historyLimitTokens').disabled).toBe(true);
     expect(limitSwitch('contextLimit').disabled).toBe(true);
     expect(limitSwitch('historyLimit').disabled).toBe(true);
+  });
+
+  it("switches the per-turn limits on at the instance's values and saves them", async () => {
+    mockState.preference.turnLimitDefaults = {
+      max_tool_rounds: 40,
+      turn_deadline_seconds: 0,
+      max_search_calls: 5,
+    };
+    try {
+      await renderEdit({
+        allowed_actions: ['edit', 'view', 'edit_policy'],
+        config: { api_write_allowlist: ['t:a'] },
+      });
+      await openAdvanced();
+      // Off keeps the instance's setting, and says so.
+      for (const key of [
+        'toolRoundsCount',
+        'turnDeadlineSeconds',
+        'searchCallsCount',
+      ] as const) {
+        expect(limitInput(key).disabled).toBe(true);
+        expect(limitInput(key).placeholder).toBe(
+          'agents.form.placeholders.instanceDefault',
+        );
+      }
+      await click(limitSwitch('toolRounds'));
+      await click(limitSwitch('turnDeadline'));
+      await click(limitSwitch('searchCalls'));
+      expect(limitInput('toolRoundsCount').value).toBe('40');
+      // The instance sets no deadline: on, the field shows 0, "none".
+      expect(limitInput('turnDeadlineSeconds').value).toBe('0');
+      expect(limitInput('searchCallsCount').value).toBe('5');
+      await type(limitInput('toolRoundsCount'), '10');
+      await type(limitInput('turnDeadlineSeconds'), '120');
+      await click(buttonByText('agents.form.buttons.save'));
+      expect(sentConfig()).toMatchObject({
+        api_write_allowlist: ['t:a'],
+        max_tool_rounds: 10,
+        turn_deadline_seconds: 120,
+        max_search_calls: 5,
+      });
+    } finally {
+      mockState.preference.turnLimitDefaults = null;
+    }
+  });
+
+  it('switches a per-turn limit on at the shipped default before the config loads', async () => {
+    await renderEdit({ allowed_actions: ['edit', 'view', 'edit_policy'] });
+    await openAdvanced();
+    await click(limitSwitch('toolRounds'));
+    expect(limitInput('toolRoundsCount').value).toBe('25');
+  });
+
+  it('refuses a per-turn limit out of range, and saves off as null', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      config: { max_search_calls: 10, max_tool_rounds: 30 },
+    });
+    await openAdvanced();
+    const input = limitInput('searchCallsCount');
+    expect(input.value).toBe('10');
+    expect(limitSwitch('searchCalls').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    const save = buttonByText('agents.form.buttons.save');
+    await type(input, '1500');
+    expect(save.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(container.textContent).toContain(
+      'agents.form.advanced.searchCallsRange',
+    );
+    // 0 is no limit, a valid value.
+    await type(input, '0');
+    expect(save.disabled).toBe(false);
+    await type(limitInput('toolRoundsCount'), '0');
+    expect(save.disabled).toBe(true);
+    expect(container.textContent).toContain(
+      'agents.form.advanced.toolRoundsRange',
+    );
+    await click(limitSwitch('toolRounds'));
+    expect(save.disabled).toBe(false);
+    await click(save);
+    expect(sentConfig()).toMatchObject({
+      max_search_calls: 0,
+      max_tool_rounds: null,
+    });
+  });
+
+  it('shows the per-turn limits read-only without edit_policy', async () => {
+    await renderEdit({ config: { turn_deadline_seconds: 60 } });
+    await openAdvanced();
+    expect(limitInput('turnDeadlineSeconds').value).toBe('60');
+    expect(limitInput('turnDeadlineSeconds').disabled).toBe(true);
+    expect(limitSwitch('turnDeadline').disabled).toBe(true);
   });
 
   it('edits the starters and saves them cleaned', async () => {

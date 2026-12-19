@@ -88,6 +88,7 @@ import {
   selectSourceDocs,
   selectToken,
   selectPrompts,
+  selectTurnLimitDefaults,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import { PRESET_PROMPT_IDS } from '../prompts/promptAccess';
@@ -144,6 +145,7 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import TurnLimitRows from './components/TurnLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
   offersUnattendedApprovals,
@@ -157,6 +159,7 @@ import {
   isHistoryLimitInvalid,
   largestModelWindow,
 } from './contextLimit';
+import { isTurnLimitInvalid } from './turnLimits';
 import { useAnalyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import AgentPreview from './AgentPreview';
 import AllowedOriginsSetting, {
@@ -244,6 +247,9 @@ type PublishBlocker =
   | 'agentType'
   | 'jsonSchema'
   | 'contextLimit'
+  | 'toolRounds'
+  | 'turnDeadline'
+  | 'searchCalls'
   | 'origins'
   | 'unattendedApprovals'
   | 'guardrails';
@@ -255,6 +261,9 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   agentType: 'agents.form.sections.agentType',
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
+  toolRounds: 'agents.form.advanced.toolRounds',
+  turnDeadline: 'agents.form.advanced.turnDeadline',
+  searchCalls: 'agents.form.advanced.searchCalls',
   origins: 'agents.form.advanced.origins.label',
   unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
@@ -267,6 +276,9 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
 const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
   'guardrails',
@@ -275,6 +287,9 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
 const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
 ];
@@ -315,6 +330,9 @@ function agentSavePayload(agent: Agent, jsonSchemaText: string) {
       analytics: analyticsOf(agent.config?.analytics),
       context_window_limit: agent.config?.context_window_limit ?? null,
       history_token_limit: agent.config?.history_token_limit ?? null,
+      max_tool_rounds: agent.config?.max_tool_rounds ?? null,
+      turn_deadline_seconds: agent.config?.turn_deadline_seconds ?? null,
+      max_search_calls: agent.config?.max_search_calls ?? null,
     },
   };
 }
@@ -338,6 +356,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const token = useSelector(selectToken);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const analyticsAvailability = useAnalyticsAvailability();
+  // What the Tool rounds, Tool time limit and Knowledge searches rows switch on at.
+  const turnLimitDefaults = useSelector(selectTurnLimitDefaults);
   const sourceDocs = useSelector(selectSourceDocs);
 
   const prompts = useSelector(selectPrompts);
@@ -583,6 +603,21 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['agentType', !agent.agent_type],
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
+      [
+        'toolRounds',
+        isTurnLimitInvalid('max_tool_rounds', agent.config?.max_tool_rounds),
+      ],
+      [
+        'turnDeadline',
+        isTurnLimitInvalid(
+          'turn_deadline_seconds',
+          agent.config?.turn_deadline_seconds,
+        ),
+      ],
+      [
+        'searchCalls',
+        isTurnLimitInvalid('max_search_calls', agent.config?.max_search_calls),
+      ],
       ['origins', originsIncomplete(agent.config)],
       [
         'unattendedApprovals',
@@ -3089,6 +3124,22 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                                 ...(prev.config ?? {}),
                                 history_token_limit: limit,
                               },
+                            }))
+                          }
+                        />
+                        <TurnLimitRows
+                          values={{
+                            max_tool_rounds: agent.config?.max_tool_rounds,
+                            turn_deadline_seconds:
+                              agent.config?.turn_deadline_seconds,
+                            max_search_calls: agent.config?.max_search_calls,
+                          }}
+                          defaults={turnLimitDefaults}
+                          disabled={!canEditPolicy}
+                          onChange={(key, limit) =>
+                            setAgent((prev) => ({
+                              ...prev,
+                              config: { ...(prev.config ?? {}), [key]: limit },
                             }))
                           }
                         />
