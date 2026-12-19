@@ -921,8 +921,9 @@ def pinned_fetch_bytes(
             twice ``timeout``, at least ``_MIN_TOTAL_TIMEOUT``.
 
     Returns:
-        Tuple of the body bytes and the (already-closed) ``Response``,
-        kept for its status code and headers.
+        Tuple of the body bytes (``b""`` for a 3xx or an error status, whose
+        body is not read) and the (already-closed) ``Response``, kept for
+        its status code and headers.
 
     Raises:
         UnsafeUserUrlError: If the URL fails the SSRF guard.
@@ -995,10 +996,10 @@ def _read_pinned(
         stream=True,
     )
     try:
-        # An error response's body is never used (callers
-        # raise_for_status) — skip the transfer and let the caller
-        # surface the more informative HTTP-status error.
-        if response.status_code >= 400:
+        # A redirect's or an error response's body is never used (callers
+        # follow the Location or raise_for_status) — skip the transfer, so a
+        # large one neither fails the fetch nor is held in memory.
+        if response.status_code >= 300:
             return b"", response
         return _read_body(response, max_bytes=max_bytes, truncate=truncate, watchdog=watchdog), response
     finally:

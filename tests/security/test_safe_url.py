@@ -1927,18 +1927,6 @@ def test_pinned_request_keeps_a_redirect_body_within_the_cap(monkeypatch):
     assert result.content == b"moved here"
 
 
-@pytest.mark.unit
-def test_pinned_fetch_bytes_reads_a_redirect_body_only_to_the_cap(monkeypatch):
-    redirect = _redirect_with_body([b"x" * 1000] * 50)
-    _adapter_returning(monkeypatch, redirect)
-    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
-        content, response = pinned_fetch_bytes("http://example.com/moved", max_bytes=1000, truncate=True)
-    assert response.status_code == 302
-    assert response.headers["Location"] == "/elsewhere"
-    assert content == b"x" * 1000
-    assert _unread_pieces(redirect) > 0
-
-
 def _gzip_of_random_bytes(size: int) -> tuple[bytes, bytes]:
     """``size`` incompressible bytes and their gzip, which is longer on the wire."""
     import gzip
@@ -1990,3 +1978,16 @@ def test_pinned_request_refuses_an_identity_body_by_its_declared_length(monkeypa
     with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
         with pytest.raises(ResponseTooLargeError, match="declares 4000 bytes"):
             pinned_request("GET", "http://example.com/big", timeout=5, max_bytes=2500, total_timeout=60)
+
+
+@pytest.mark.unit
+def test_pinned_fetch_bytes_follows_a_redirect_with_an_over_cap_chunked_body(monkeypatch):
+    # No Content-Length: the body runs past the cap, and it is never read.
+    redirect = _redirect_with_body([b"x" * 1000] * 50)
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        content, response = pinned_fetch_bytes("http://example.com/moved", max_bytes=1000)
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/elsewhere"
+    assert content == b""
+    assert _unread_pieces(redirect) == 50
