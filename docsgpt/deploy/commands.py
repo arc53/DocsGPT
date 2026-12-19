@@ -1679,6 +1679,46 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
     return Check("analytics", "ok", f"on; {held}")
 
 
+#: RedBeat's keys for this app: ``celeryconfig.redbeat_key_prefix`` plus the ``:lock`` and ``:schedule`` RedBeat
+#: adds. The lock lives ``redbeat_lock_timeout`` (90 s) and each beat tick extends it, so it is the heartbeat.
+BEAT_LOCK_KEY = "redbeat:docsgpt::lock"
+BEAT_SCHEDULE_KEY = "redbeat:docsgpt::schedule"
+
+
+def _check_beat(broker_url: Optional[str]) -> Check:
+    """Whether a beat scheduler runs, and with entries, read from RedBeat's keys on the broker; never a failure.
+
+    Beat fires scheduled agent runs, source syncs, background-job sweeps and retention cleanups; without it they
+    silently never happen. The lock key exists only while a beat holds it (it expires 90 s after the last tick), so
+    a missing lock means no scheduler runs; the schedule set outlives a dead beat, so it alone proves nothing. A
+    lock over an empty set is the beat embedded in a worker (``-B``) on macOS, which starts with no entries.
+
+    Args:
+        broker_url: The broker the redis row pinged; RedBeat keeps its keys there.
+
+    Returns:
+        The ``beat`` row: ok with the entry count, or a warning that says which case it is.
+    """
+    if not broker_url:
+        return Check("beat", "warn", "not checked: no Redis is configured (CELERY_BROKER_URL)")
+    try:
+        import redis
+
+        client = redis.Redis.from_url(broker_url, socket_connect_timeout=3, socket_timeout=3)
+        locked = bool(client.exists(BEAT_LOCK_KEY))
+        entries = int(client.zcard(BEAT_SCHEDULE_KEY) or 0)
+    except Exception as exc:  # noqa: BLE001 - the redis row reports a broker that does not answer
+        return Check("beat", "warn", f"the scheduler's keys cannot be read on {_endpoint(broker_url)}: "
+                                     f"{_scrub(str(exc).strip(), broker_url)}")
+    if not locked:
+        return Check("beat", "warn", "no beat scheduler is running, so scheduled agents, source syncs and sweeps "
+                                     "don't run: start `docsgpt beat`, or a worker with -B")
+    if not entries:
+        return Check("beat", "warn", "a beat holds the lock but has no schedule entries, as the beat embedded in a "
+                                     "worker (-B) does on macOS: run `docsgpt beat` next to the worker instead")
+    return Check("beat", "ok", f"running, {entries} schedule entr{'y' if entries == 1 else 'ies'}")
+
+
 # Settings that ask the vector store for a capability (vectorstore/base.py CAPABILITIES): name -> capability.
 STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
 
@@ -1877,6 +1917,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
             settings_file=other_settings,
         ),
         _check_redis(redis_urls),
+        _check_beat(redis_urls.get("broker")),
         _check_provider(env),
         _check_model(env),
         _check_decisions(env, docker),

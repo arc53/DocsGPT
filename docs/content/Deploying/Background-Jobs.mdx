@@ -7,7 +7,7 @@ lastUpdated: 2026-12-16
 
 # Background Jobs and Data Retention
 
-Besides the API and the worker, DocsGPT needs a **Celery beat scheduler**. Beat puts periodic tasks on the queue, and the worker runs them: source syncs, scheduled agent runs, the reconciliation of stuck work, and the cleanups that keep Postgres from growing without bound. Without beat none of this happens, and nothing tells you so.
+Besides the API and the worker, DocsGPT needs a **Celery beat scheduler**. Beat puts periodic tasks on the queue, and the worker runs them: source syncs, scheduled agent runs, the reconciliation of stuck work, and the cleanups that keep Postgres from growing without bound. Without beat none of this happens, and the app doesn't tell you so; `docsgpt doctor` does (see [Running beat](#running-beat)).
 
 ## Running beat
 
@@ -28,6 +28,8 @@ If you write your own worker command, keep `-B` on it or run `celery -A docsgpt.
 - A request stuck after a crash is never marked failed.
 - In [Activity](/Using/activity), **Now** shows items under **Up next** as **Overdue**, and the **Calendar** marks the times schedules should have run as **Missed**.
 - Knowledge syncs stop: sources show as **Overdue** under **Up next**. When beat is back they are queued a few at a time, the longest overdue first.
+
+`docsgpt doctor` checks beat on the broker. It warns when no beat holds the RedBeat lock: no scheduler is running. The lock expires 90 seconds after the beat holding it last ticked, so a beat that just stopped still passes for that long. It also warns when a beat holds the lock but the schedule has no entries, which is how the beat embedded in a worker (`-B`) starts on macOS; run `docsgpt beat` next to the worker then. The schedule entries stay in Redis after beat stops, so the lock, not the entries, is what shows a live scheduler.
 
 ## Periodic tasks
 

@@ -1666,7 +1666,114 @@ class TestDoctorAnalytics:
         assert _run(["doctor", "--dir", str(tmp_path)], _context()) == 0, "a backlog is a warning, not a failure"
         lines = capsys.readouterr().out.splitlines()
         assert any(line.startswith("[warn] analytics 9 messages") for line in lines), lines
-        assert broker.urls == ["redis://localhost:6379/3"]
+        assert set(broker.urls) == {"redis://localhost:6379/3"}
+
+
+class FakeBeatRedis:
+    """A Redis client holding RedBeat's lock key and schedule set; ``down`` fails every call."""
+
+    def __init__(self, lock=False, entries=0, down=False):
+        self.lock = lock
+        self.entries = entries
+        self.down = down
+        self.read = []
+
+    def _reachable(self):
+        if self.down:
+            raise ConnectionError("Error 61 connecting to localhost:6379. Connection refused.")
+
+    def exists(self, key):
+        self._reachable()
+        self.read.append(key)
+        return 1 if self.lock and key == commands.BEAT_LOCK_KEY else 0
+
+    def zcard(self, key):
+        self._reachable()
+        self.read.append(key)
+        return self.entries if key == commands.BEAT_SCHEDULE_KEY else 0
+
+
+class TestDoctorBeat:
+    """The beat row: the RedBeat lock says a scheduler lives, the schedule set says it has entries; a warning at most."""
+
+    BROKER = "redis://localhost:6379/0"
+
+    @pytest.fixture
+    def beat_redis(self, monkeypatch):
+        """Route doctor's Redis client to a FakeBeatRedis."""
+        import redis
+
+        fake = FakeBeatRedis()
+        fake.urls = []
+
+        def from_url(cls, url, **kwargs):
+            fake.urls.append(url)
+            return fake
+
+        monkeypatch.setattr(redis.Redis, "from_url", classmethod(from_url))
+        return fake
+
+    def test_the_keys_are_the_ones_redbeat_uses_for_this_app(self):
+        from redbeat.schedulers import RedBeatConfig
+
+        from docsgpt.celery_init import celery
+
+        conf = RedBeatConfig(celery)
+        assert commands.BEAT_LOCK_KEY == conf.lock_key
+        assert commands.BEAT_SCHEDULE_KEY == conf.schedule_key
+
+    def test_no_lock_means_no_scheduler_runs(self, beat_redis):
+        """Entries stay in Redis after beat dies, so a filled set without the lock is still no scheduler."""
+        beat_redis.entries = 12
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "warn"
+        assert "no beat scheduler is running" in check.detail
+        assert "scheduled agents" in check.detail
+        assert "`docsgpt beat`" in check.detail
+
+    def test_a_lock_with_an_empty_schedule_is_the_macos_embedded_beat(self, beat_redis):
+        beat_redis.lock = True
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "warn"
+        assert "-B" in check.detail and "macOS" in check.detail
+        assert "`docsgpt beat`" in check.detail
+        assert "no beat scheduler is running" not in check.detail
+
+    def test_a_lock_and_entries_is_ok(self, beat_redis):
+        beat_redis.lock = True
+        beat_redis.entries = 12
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "ok"
+        assert "12" in check.detail
+        assert set(beat_redis.read) == {commands.BEAT_LOCK_KEY, commands.BEAT_SCHEDULE_KEY}
+
+    def test_the_broker_url_is_the_one_given(self, beat_redis):
+        commands._check_beat("redis://given:6379/4")
+        assert beat_redis.urls == ["redis://given:6379/4"]
+
+    def test_without_a_broker_nothing_is_read(self, beat_redis):
+        """The redis row already fails when no Redis is configured."""
+        check = commands._check_beat(None)
+        assert check.level == "warn"
+        assert beat_redis.urls == []
+
+    def test_a_broker_that_does_not_answer_is_not_a_second_failure(self, beat_redis):
+        beat_redis.down = True
+        check = commands._check_beat("redis://user:sUpErSeCrEt@localhost:6379/0")
+        assert check.level == "warn"
+        assert "cannot be read" in check.detail
+        assert "sUpErSeCrEt" not in check.detail
+
+    def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch, beat_redis):
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
+        (tmp_path / ".env").write_text(
+            "LLM_PROVIDER=docsgpt\nCELERY_BROKER_URL=redis://localhost:6379/3\n", encoding="utf-8"
+        )
+        assert _run(["doctor", "--dir", str(tmp_path)], _context()) == 0, "no beat is a warning, not a failure"
+        lines = capsys.readouterr().out.splitlines()
+        assert any(line.startswith("[warn] beat ") for line in lines), lines
+        assert beat_redis.urls == ["redis://localhost:6379/3"]
 
 
 class TestAnalyticsConsumers:
