@@ -3837,6 +3837,7 @@
         "mcp_miro": "尋找 Miro 白板、閱讀內容和留言、建立圖表並回覆留言。",
         "mcp_neon": "查看 Neon Postgres 專案、分支和結構描述，並執行 SQL。",
         "mcp_notion": "搜尋、閱讀和更新 Notion 頁面與資料庫。",
+        "mcp_posthog": "查詢 PostHog 分析，並管理功能旗標、實驗和錯誤。",
         "mcp_resend": "傳送電子郵件並管理聯絡人、受眾和網域。",
         "mcp_sentry": "查看 Sentry 問題、事件和發行版本。",
         "mcp_stripe": "查看 Stripe 中的客戶、付款和訂閱。",

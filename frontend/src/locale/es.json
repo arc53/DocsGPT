@@ -4019,6 +4019,7 @@
         "mcp_miro": "Busca tableros de Miro, lee contenido y comentarios, crea diagramas y responde a comentarios.",
         "mcp_neon": "Explora proyectos, ramas y esquemas de Postgres en Neon, y ejecuta SQL.",
         "mcp_notion": "Busca, lee y actualiza páginas y bases de datos de Notion.",
+        "mcp_posthog": "Consulta analíticas de PostHog y gestiona banderas de funcionalidad, experimentos y errores.",
         "mcp_resend": "Envía correos electrónicos y gestiona contactos, audiencias y dominios.",
         "mcp_sentry": "Consulta incidencias, eventos y versiones de Sentry.",
         "mcp_stripe": "Consulta clientes, pagos y suscripciones en Stripe.",
