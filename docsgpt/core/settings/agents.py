@@ -48,7 +48,13 @@ class AgentSettings(SettingsGroup):
             "origin; an empty value keeps the default."
         ),
     )
-    ENABLE_TOOL_PREFETCH: bool = Field(default=True, description="Pre-fetch retrieval before the agent's first turn.")
+    ENABLE_TOOL_PREFETCH: bool = Field(
+        default=True,
+        description=(
+            "Run the tool actions a prompt template names before the agent's first turn, so its tools "
+            "variables render with their results. Does not affect document retrieval."
+        ),
+    )
     TOOL_RESULT_MAX_TOKENS: int = Field(
         default=20000,
         ge=0,
