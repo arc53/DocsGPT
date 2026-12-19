@@ -72,6 +72,18 @@ def _tool(conn, name="read_webpage", actions=None, config=None):
     )
 
 
+def _api_actions(header_value):
+    """An api_tool config's actions with one secret header carrying ``header_value``."""
+    return {"get_vendor": {
+        "url": "https://api.example.com/vendors", "method": "GET", "description": "Look a vendor up",
+        "active": True,
+        "headers": {"type": "object", "properties": {"X-API-Key": {"type": "string", "value": header_value,
+                                                                   "filled_by_llm": False}}},
+        "query_params": {"type": "object", "properties": {}},
+        "body": {"type": "object", "properties": {}},
+    }}
+
+
 class TestPromptEvents:
     def test_creating_a_prompt_records_its_id_and_name_not_its_text(self, app, pg_conn):
         from docsgpt.api.user.prompts.routes import CreatePrompt
@@ -171,6 +183,37 @@ class TestToolEvents:
         assert detail["fields"] == ["chat_id", "token"]
         assert SECRET not in json.dumps(detail)
         assert "42" not in json.dumps(detail)
+
+    @staticmethod
+    def _api_tool(conn, header_value):
+        from docsgpt.api.user.tools.routes import _seal_api_tool_secrets
+
+        config = _seal_api_tool_secrets({"actions": _api_actions(header_value)}, {}, OWNER)
+        return _tool(conn, name="api_tool", actions=[], config=config)
+
+    @pytest.mark.parametrize("route", ["UpdateToolConfig", "UpdateTool"])
+    def test_replacing_an_api_tool_header_secret_names_it_never_its_value(self, app, pg_conn, route):
+        from docsgpt.api.user.tools import routes
+
+        tool = self._api_tool(pg_conn, "old-key-value")
+        body = {"id": str(tool["id"]), "config": {"actions": _api_actions(SECRET)}}
+        resp = _call(app, pg_conn, getattr(routes, route), json_body=body)
+        assert resp.status_code == 200, resp.json
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == ("tool.config_changed" if route == "UpdateToolConfig" else "tool.updated")
+        named = detail["fields"] if route == "UpdateToolConfig" else detail["config_fields"]
+        assert named == ["actions.get_vendor.headers.X-API-Key"]
+        assert SECRET not in json.dumps(detail)
+
+    def test_keeping_an_api_tool_secret_records_nothing(self, app, pg_conn):
+        from docsgpt.api.user.tools.routes import UpdateToolConfig
+
+        tool = self._api_tool(pg_conn, "old-key-value")
+        kept = _api_actions("")
+        kept["get_vendor"]["headers"]["properties"]["X-API-Key"]["has_value"] = True
+        body = {"id": str(tool["id"]), "config": {"actions": kept}}
+        assert _call(app, pg_conn, UpdateToolConfig, json_body=body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
 
     def test_switching_a_tool_off_is_recorded(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateToolStatus

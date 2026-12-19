@@ -18,7 +18,7 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import Connection
 
-from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
+from docsgpt.agents.tool_executor import API_TOOL_SECRET_SECTIONS, API_TOOL_SECRETS_KEY
 from docsgpt.api.audit import record_event
 from docsgpt.connectors.permissions import tool_actions
 from docsgpt.workspaces.principal import team_of_principal
@@ -100,7 +100,8 @@ def changed_config_fields(
     """Names of the top-level config fields a write changed; never a value.
 
     A secret is sealed away by the write, so its stored form can't be compared:
-    one the request carried a value for is named as changed.
+    one the request carried a value for is named as changed (an api_tool
+    header or query secret by its path, ``actions.<action>.<section>.<param>``).
 
     Args:
         before: The config as stored before the write.
@@ -124,7 +125,38 @@ def changed_config_fields(
     for key, value in (submitted or {}).items():
         if key not in after and key not in _UNCOMPARED_CONFIG_KEYS and _has_value(value):
             names.add(key)
+    names.update(_entered_action_secrets((submitted or {}).get("actions")))
     return sorted(str(name) for name in names)
+
+
+def _entered_action_secrets(actions: Any) -> list[str]:
+    """Paths of the api_tool header and query secrets a request entered a value for.
+
+    The save blanks each one and seals its value away, so the stored config
+    reads the same whether a key was kept or replaced: a value sent is a new one.
+
+    Args:
+        actions: The ``actions`` of the config the request sent.
+
+    Returns:
+        ``actions.<action>.<section>.<param>`` for each, never the value.
+    """
+    if not isinstance(actions, dict):
+        return []
+    paths = []
+    for name, action in actions.items():
+        if not isinstance(action, dict):
+            continue
+        for section in API_TOOL_SECRET_SECTIONS:
+            block = action.get(section)
+            props = block.get("properties") if isinstance(block, dict) else None
+            if not isinstance(props, dict):
+                continue
+            paths.extend(
+                f"actions.{name}.{section}.{param}" for param, spec in props.items()
+                if isinstance(spec, dict) and _has_value(spec.get("value"))
+            )
+    return paths
 
 
 def changed_tool_fields(
