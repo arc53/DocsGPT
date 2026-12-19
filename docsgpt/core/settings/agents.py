@@ -74,6 +74,35 @@ class AgentSettings(SettingsGroup):
             "overrides this."
         ),
     )
+    RESEARCH_MAX_STEPS: int = Field(
+        default=6,
+        ge=1,
+        description=(
+            "Research steps a Research agent's plan may run for a complex question. Simple and moderate questions "
+            "get a third and two thirds of it (2 and 4 at the default), at least 1."
+        ),
+    )
+    RESEARCH_MAX_STEP_ROUNDS: int = Field(
+        default=5,
+        ge=1,
+        description="Tool-call rounds one Research agent step may run before it writes its findings.",
+    )
+    RESEARCH_TIMEOUT_SECONDS: int = Field(
+        default=300,
+        ge=1,
+        description=(
+            "Wall-clock seconds a Research agent's research may take. Checked before each step and each round, "
+            "so a running call is never cut; past it the agent writes its report from what it found."
+        ),
+    )
+    RESEARCH_TOKEN_BUDGET: int = Field(
+        default=100_000,
+        ge=1,
+        description=(
+            "Tokens a Research agent may use before its report (clarifying, planning and the research steps). "
+            "Checked before each step and each round; past it the agent writes its report from what it found."
+        ),
+    )
     INTERNAL_SEARCH_TIMEOUT_SECONDS: int = Field(
         default=60,
         ge=0,

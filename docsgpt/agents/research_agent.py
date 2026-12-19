@@ -22,14 +22,14 @@ from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
 
 logger = logging.getLogger(__name__)
 
-# Defaults (can be overridden via constructor)
+# Defaults of the RESEARCH_* settings (a constructor argument overrides the setting)
 DEFAULT_MAX_STEPS = 6
 DEFAULT_MAX_SUB_ITERATIONS = 5
 DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes
 DEFAULT_TOKEN_BUDGET = 100_000
 DEFAULT_PARALLEL_WORKERS = 3
 
-# Adaptive depth caps per complexity level
+# Adaptive depth caps per complexity level at DEFAULT_MAX_STEPS; they scale with the agent's max_steps
 COMPLEXITY_CAPS = {
     "simple": 2,
     "moderate": 4,
@@ -140,21 +140,38 @@ class ResearchAgent(BaseAgent):
         self,
         retriever_config: Optional[Dict] = None,
         wiki_config: Optional[Dict] = None,
-        max_steps: int = DEFAULT_MAX_STEPS,
-        max_sub_iterations: int = DEFAULT_MAX_SUB_ITERATIONS,
-        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
-        token_budget: int = DEFAULT_TOKEN_BUDGET,
+        max_steps: Optional[int] = None,
+        max_sub_iterations: Optional[int] = None,
+        timeout_seconds: Optional[int] = None,
+        token_budget: Optional[int] = None,
         parallel_workers: int = DEFAULT_PARALLEL_WORKERS,
         *args,
         **kwargs,
     ):
+        """Build the agent; a budget left as None takes its instance setting.
+
+        Args:
+            retriever_config: The agent's retrieval settings.
+            wiki_config: The agent's wiki settings.
+            max_steps: Research steps for a complex question (``RESEARCH_MAX_STEPS``).
+            max_sub_iterations: Tool-call rounds per step (``RESEARCH_MAX_STEP_ROUNDS``).
+            timeout_seconds: Wall-clock seconds for the research (``RESEARCH_TIMEOUT_SECONDS``).
+            token_budget: Tokens for the research (``RESEARCH_TOKEN_BUDGET``).
+            parallel_workers: Steps researched at once.
+            *args: Passed to :class:`BaseAgent`.
+            **kwargs: Passed to :class:`BaseAgent`.
+        """
+        from docsgpt.core.settings import settings
+
         super().__init__(*args, **kwargs)
         self.retriever_config = retriever_config or {}
         self.wiki_config = wiki_config or {}
-        self.max_steps = max_steps
-        self.max_sub_iterations = max_sub_iterations
-        self.timeout_seconds = timeout_seconds
-        self.token_budget = token_budget
+        self.max_steps = int(settings.RESEARCH_MAX_STEPS if max_steps is None else max_steps)
+        self.max_sub_iterations = int(
+            settings.RESEARCH_MAX_STEP_ROUNDS if max_sub_iterations is None else max_sub_iterations
+        )
+        self.timeout_seconds = int(settings.RESEARCH_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds)
+        self.token_budget = int(settings.RESEARCH_TOKEN_BUDGET if token_budget is None else token_budget)
         self.parallel_workers = parallel_workers
         self.citations = CitationManager()
         self._start_time: float = 0
@@ -172,6 +189,25 @@ class ResearchAgent(BaseAgent):
         step and in the final report, so a shared registry would only make
         the tools' labels disagree with it.
         """
+
+    def _complexity_cap(self, complexity: str) -> int:
+        """Return how many planned steps a question of ``complexity`` may run.
+
+        ``COMPLEXITY_CAPS`` holds the caps at ``DEFAULT_MAX_STEPS``; they scale in proportion to ``max_steps``, so
+        the default gives 2, 4 and 6 and a higher setting gives a complex question more steps. An unknown
+        complexity gets ``max_steps``.
+
+        Args:
+            complexity: The planner's assessment: simple, moderate or complex.
+
+        Returns:
+            The cap, from 1 to ``max_steps``.
+        """
+        base = COMPLEXITY_CAPS.get(complexity)
+        if base is None:
+            return self.max_steps
+        scaled = round(base * self.max_steps / DEFAULT_MAX_STEPS)
+        return max(1, min(scaled, self.max_steps))
 
     def _is_timed_out(self) -> bool:
         return (time.monotonic() - self._start_time) >= self.timeout_seconds
@@ -468,8 +504,7 @@ class ResearchAgent(BaseAgent):
                 steps = plan_data
 
             # Adaptive depth: cap steps based on assessed complexity
-            cap = COMPLEXITY_CAPS.get(complexity, self.max_steps)
-            cap = min(cap, self.max_steps)
+            cap = self._complexity_cap(complexity)
             steps = steps[:cap]
 
             logger.info(
