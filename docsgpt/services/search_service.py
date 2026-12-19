@@ -26,6 +26,10 @@ from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger(__name__)
 
+# The most hits one search returns (the chat path allows 500), and what a ``chunks`` that is no number reads as.
+SEARCH_MAX_CHUNKS = 50
+SEARCH_DEFAULT_CHUNKS = 5
+
 
 class InvalidAPIKey(Exception):
     """The supplied ``api_key`` does not resolve to an agent."""
@@ -450,7 +454,8 @@ def search(
         api_key: Agent API key (the opaque string stored on
             ``agents.key`` in Postgres).
         query: Free-text search query.
-        chunks: Max number of hits to return.
+        chunks: Max number of hits to return, clamped to ``SEARCH_MAX_CHUNKS``;
+            one that is no number reads as ``SEARCH_DEFAULT_CHUNKS``.
         source: Trace source name: ``search`` for ``/api/search``, ``mcp``
             for the MCP ``search_docs`` tool.
 
@@ -464,6 +469,14 @@ def search(
         AgentPausedError: if the agent's owner is deactivated.
         SearchFailed: on unexpected DB / infrastructure errors.
     """
+    # The chat path's clamp, with the search's smaller cap: a key holder sets ``chunks``.
+    from docsgpt.api.answer.services.stream_processor import _clamp_chunks
+
+    try:
+        chunks = _clamp_chunks(chunks, cap=SEARCH_MAX_CHUNKS)
+    except (ValueError, TypeError):
+        logger.warning("Invalid search chunks value %r, using %d", chunks, SEARCH_DEFAULT_CHUNKS)
+        chunks = SEARCH_DEFAULT_CHUNKS
     if chunks <= 0:
         return []
 

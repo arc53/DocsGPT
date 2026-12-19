@@ -469,7 +469,7 @@ S3 storage.
 | --- | --- | --- | --- |
 | `question` | `string` | Yes | The search query. |
 | `api_key` | `string` | Yes | The agent's API key; the agent's sources are searched. |
-| `chunks` | `number` | No | Maximum number of results, default `5`. `0` or less returns an empty list without checking the key. |
+| `chunks` | `number` | No | Maximum number of results, default `5`, at most `50`: a larger number is read as `50`. `0` or less returns an empty list without checking the key. |
 
 ```bash
 curl -X POST http://localhost:7091/api/search \

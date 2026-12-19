@@ -20,7 +20,7 @@ This is the opposite direction from [MCP tools](/Tools/mcp-tools), where a DocsG
 | **Authentication** | `Authorization: Bearer <agent API key>` |
 | **Tool** | `search_docs(query: string, chunks: integer = 5)` |
 
-`search_docs` searches the sources attached to the agent the key belongs to and returns at most `chunks` passages. It calls no model, so it uses no LLM tokens, unless the agent has a model-backed [guardrail](/Agents/guardrails) at `retrieval`: a `policy` control costs one model call per search, and an `injection_model` control asks the decision model about each passage it has no stored score for. Each result is an object with:
+`search_docs` searches the sources attached to the agent the key belongs to and returns at most `chunks` passages, and never more than 50. It calls no model, so it uses no LLM tokens, unless the agent has a model-backed [guardrail](/Agents/guardrails) at `retrieval`: a `policy` control costs one model call per search, and an `injection_model` control asks the decision model about each passage it has no stored score for. Each result is an object with:
 
 - `text`: the passage.
 - `title`: the file or page title.

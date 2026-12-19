@@ -114,6 +114,45 @@ class TestSearchEmptyWhenNoSources:
 
 
 @pytest.mark.unit
+class TestSearchChunksBound:
+    """``chunks`` comes from a key holder: bounded before any source is asked."""
+
+    @staticmethod
+    def _asked(chunks):
+        """The ``chunks`` ``search`` hands ``_search_sources`` for ``chunks``."""
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service._search_sources", return_value=[]
+        ) as searched:
+            search("k", "q", chunks)
+        return searched.call_args.args[2]
+
+    def test_a_huge_chunks_is_capped(self):
+        from docsgpt.services.search_service import SEARCH_MAX_CHUNKS
+
+        assert SEARCH_MAX_CHUNKS == 50
+        assert self._asked(1_000_000) == SEARCH_MAX_CHUNKS
+
+    def test_a_chunks_within_the_cap_is_kept(self):
+        assert self._asked(50) == 50
+        assert self._asked(7) == 7
+
+    def test_a_numeric_string_is_read_as_a_number(self):
+        assert self._asked("7") == 7
+
+    @pytest.mark.parametrize("value", ["many", None, [3]])
+    def test_a_chunks_that_is_no_number_falls_back_to_the_default(self, value):
+        assert self._asked(value) == 5
+
+    def test_the_chat_path_keeps_its_own_cap(self):
+        from docsgpt.api.answer.services.stream_processor import _clamp_chunks
+
+        assert _clamp_chunks(1_000_000) == 500
+        assert _clamp_chunks(1_000_000, cap=50) == 50
+        assert _clamp_chunks(-3, cap=50) == 0
+
+
+@pytest.mark.unit
 class TestSearchResults:
     def test_returns_hit_shape(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
