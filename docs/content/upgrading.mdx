@@ -181,6 +181,14 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### Delete all conversations is a `DELETE` and keeps agent chats
+
+`/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
+only the chats in the caller's chat list in the current workspace: conversations made through an agent's API
+key, widget or share link are kept, with their traces and artifacts, in that agent's **Logs**. A script or
+personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
+an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
+
 #### `openai_text-embedding-3-small` is a built-in model
 
 With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
