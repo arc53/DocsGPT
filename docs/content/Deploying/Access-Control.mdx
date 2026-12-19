@@ -55,7 +55,7 @@ There are four ways an account becomes an admin:
 
 Granting admin through the dashboard itself requires *already being* an admin, which creates a chicken-and-egg problem on a fresh deployment. Break it one of these ways:
 
-- **Run `docsgpt grant-admin <user_id>`**, where `user_id` is the user's OIDC `sub`. The grant is written to `user_roles` with `source='manual'` and takes effect on the user's next request. It only matters under `AUTH_TYPE=oidc`, and the user must have signed in once first (or pass `--force`). Use `--list` to see current admins and `--revoke` to remove a manual grant.
+- **Run `docsgpt grant-admin <user_id>`**, where `user_id` is the user's OIDC `sub`. The grant is written to `user_roles` with `source='manual'` and takes effect on the user's next request. It only matters under `AUTH_TYPE=oidc`; under any other `AUTH_TYPE` the command still writes the grant but prints a warning that it makes nobody an admin. The user must have signed in once first (or pass `--force`). Use `--list` to see current admins and `--revoke` to remove a manual grant.
 - Set `OIDC_ADMIN_GROUPS` to a group you belong to, and sign in — you become an admin automatically.
 - For a no-auth local install, use `LOCAL_MODE_ADMIN=true`.
 
