@@ -433,6 +433,17 @@ class TestGitHubLoaderNormalizeRepo:
         ("http://github.com/owner/repo.git/", "owner/repo"),
         ("owner/repo", "owner/repo"),
         ("https://github.com/owner/repo/tree/main/sub", "owner/repo"),
+        # A clone URL's ".git" before a branch path is not the end of the
+        # address, so the name segment drops it itself.
+        ("https://github.com/owner/repo.git/tree/main", "owner/repo"),
+        ("git@github.com:owner/repo.git", "owner/repo"),
+        # An SSH address on another host is not a GitHub repository.
+        ("git@gitlab.com:owner/repo.git", ""),
+        ("https://gitlab.com/owner/repo", ""),
+        # A bare host with a port has no owner segment.
+        ("localhost:3000/owner", ""),
+        ("owner", ""),
+        ("", ""),
     ])
     def test_normalizes(self, raw, expected):
         assert GitHubLoader.normalize_repo(raw) == expected
@@ -443,6 +454,9 @@ class TestGitHubLoaderNormalizeRepo:
         ("https://github.com/owner/repo/blob/main/README.md", True),
         ("www.github.com/owner/repo/TREE/main", True),
         ("owner/repo/blob/main/a.md", True),
+        ("https://github.com/owner/repo.git/tree/main", True),
+        ("git@github.com:owner/repo.git", False),
+        ("git@gitlab.com:owner/repo/tree/main", False),
         ("https://github.com/owner/repo", False),
         ("https://github.com/owner/repo.git/", False),
         ("owner/repo", False),
