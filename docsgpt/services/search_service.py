@@ -26,6 +26,10 @@ from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger(__name__)
 
+# The most hits one search returns (the chat path allows 500), and what a ``chunks`` that is no number reads as.
+SEARCH_MAX_CHUNKS = 50
+SEARCH_DEFAULT_CHUNKS = 5
+
 
 class InvalidAPIKey(Exception):
     """The supplied ``api_key`` does not resolve to an agent."""
@@ -149,9 +153,25 @@ def _fetch_sources(
 
     Shares :func:`~docsgpt.retriever.fanout.fetch_per_source` with
     ``ClassicRAG`` so the search route and the answer path order, embed and
-    degrade identically.
+    degrade identically. A source that fails on its own (one with no index
+    yet, say) comes back ``None`` and is skipped; but when the query could not
+    be embedded and so no source answered, as with no worker consuming
+    ``EMBEDDINGS_QUEUE``, the search fails rather than reading as "no results".
+
+    Args:
+        query: The query.
+        source_ids: The sources, in order.
+        k: Hits to ask each source for.
+
+    Returns:
+        list: Each source's hits, in ``source_ids`` order; ``None`` for a
+        source whose search failed.
+
+    Raises:
+        SearchFailed: The query embed failed and no source answered.
     """
-    return fetch_per_source(
+    degraded: List[BaseException] = []
+    fetched = fetch_per_source(
         source_ids,
         lambda source_id: VectorCreator.create_vectorstore(
             settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
@@ -160,7 +180,11 @@ def _fetch_sources(
             source_id, docsearch, query, k, query_vector
         ),
         lambda _source_id: query,
+        on_degraded=degraded.append,
     )
+    if degraded:
+        raise SearchFailed("the query could not be embedded") from degraded[0]
+    return fetched
 
 
 def _search_sources(
@@ -169,7 +193,8 @@ def _search_sources(
     """Search across each source's vectorstore and return up to ``chunks`` hits.
 
     Per-source errors are logged and skipped so one broken index doesn't
-    take down the whole search. Results are de-duplicated by content hash.
+    take down the whole search; a query that can't be embedded fails it
+    (:func:`_fetch_sources`). Results are de-duplicated by content hash.
     A hit's link follows its source's "Link to the original files" as a
     chat citation's does (:func:`_apply_links`).
 
@@ -178,6 +203,9 @@ def _search_sources(
         source_ids: The sources, in order.
         chunks: Max number of hits.
         origins: When given, filled with each hit's source id, in the hits' order.
+
+    Raises:
+        SearchFailed: The query could not be embedded, so no source answered.
     """
     if chunks <= 0 or not source_ids:
         return []
@@ -450,7 +478,8 @@ def search(
         api_key: Agent API key (the opaque string stored on
             ``agents.key`` in Postgres).
         query: Free-text search query.
-        chunks: Max number of hits to return.
+        chunks: Max number of hits to return, clamped to ``SEARCH_MAX_CHUNKS``;
+            one that is no number reads as ``SEARCH_DEFAULT_CHUNKS``.
         source: Trace source name: ``search`` for ``/api/search``, ``mcp``
             for the MCP ``search_docs`` tool.
 
@@ -464,6 +493,14 @@ def search(
         AgentPausedError: if the agent's owner is deactivated.
         SearchFailed: on unexpected DB / infrastructure errors.
     """
+    # The chat path's clamp, with the search's smaller cap: a key holder sets ``chunks``.
+    from docsgpt.api.answer.services.stream_processor import _clamp_chunks
+
+    try:
+        chunks = _clamp_chunks(chunks, cap=SEARCH_MAX_CHUNKS)
+    except (ValueError, TypeError):
+        logger.warning("Invalid search chunks value %r, using %d", chunks, SEARCH_DEFAULT_CHUNKS)
+        chunks = SEARCH_DEFAULT_CHUNKS
     if chunks <= 0:
         return []
 

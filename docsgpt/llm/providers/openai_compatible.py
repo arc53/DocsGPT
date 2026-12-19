@@ -65,26 +65,35 @@ class OpenAICompatibleProvider(Provider):
     def _materialize_yaml_catalog(self, catalog) -> List[AvailableModel]:
         """Resolve one openai_compatible YAML into ready-to-dispatch models.
 
-        Skipped (with an INFO-level log) if ``api_key_env`` resolves to
+        Skipped (with an INFO-level log) if a named ``api_key_env`` resolves to
         nothing — no point publishing models the user can't actually
         call. INFO rather than WARNING because operators may legitimately
         drop multiple provider YAMLs as templates and only set the env
         vars for the ones they actually use; a missing key is ambiguous,
         not necessarily a misconfig.
+
+        A YAML without ``api_key_env`` describes a server that takes no key
+        (Ollama, llama.cpp, vLLM): its models are always published and are
+        sent no key at dispatch.
+
+        Args:
+            catalog: One parsed ``openai_compatible`` YAML file.
+
+        Returns:
+            The catalog's models, each carrying its endpoint and key.
+
+        Raises:
+            ValueError: The YAML has no ``base_url``.
         """
         if not catalog.base_url:
             raise ValueError(
                 f"{catalog.source_path}: openai_compatible YAML must set "
                 "'base_url'."
             )
-        if not catalog.api_key_env:
-            raise ValueError(
-                f"{catalog.source_path}: openai_compatible YAML must set "
-                "'api_key_env'."
-            )
-
-        api_key = os.environ.get(catalog.api_key_env)
-        if not api_key:
+        api_key: Optional[str] = None
+        if catalog.api_key_env:
+            api_key = os.environ.get(catalog.api_key_env)
+        if catalog.api_key_env and not api_key:
             logger.info(
                 "openai_compatible catalog %s skipped: env var %s is not set",
                 catalog.source_path,
@@ -129,7 +138,7 @@ class OpenAICompatibleProvider(Provider):
 
     @staticmethod
     def _with_endpoint(
-        model: AvailableModel, base_url: str, api_key: str
+        model: AvailableModel, base_url: str, api_key: Optional[str]
     ) -> AvailableModel:
         """Return a copy of ``model`` carrying the catalog's endpoint config.
 
