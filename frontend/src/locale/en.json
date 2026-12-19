@@ -3329,6 +3329,7 @@
       },
       "showAll": "Show all {{formatted}}",
       "showFewer": "Show fewer",
+      "showMore": "Show more",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Paid by the people chatting",

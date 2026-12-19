@@ -3271,6 +3271,7 @@
       },
       "showAll": "显示全部（{{formatted}}）",
       "showFewer": "收起",
+      "showMore": "显示更多",
       "stats": {
         "chats": "聊天",
         "chatsDetail": "由聊天的人付费",

@@ -3273,6 +3273,7 @@
       },
       "showAll": "すべて表示（{{formatted}}）",
       "showFewer": "表示を減らす",
+      "showMore": "さらに表示",
       "stats": {
         "chats": "チャット",
         "chatsDetail": "チャットした人が支払い",

@@ -3427,6 +3427,7 @@
       },
       "showAll": "Tout afficher ({{formatted}})",
       "showFewer": "Afficher moins",
+      "showMore": "Afficher plus",
       "stats": {
         "chats": "Conversations",
         "chatsDetail": "Payées par les personnes qui discutent",

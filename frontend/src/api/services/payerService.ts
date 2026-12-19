@@ -11,7 +11,7 @@ import type {
 } from '../../payer/types';
 import apiClient from '../client';
 import { ApiError, apiErrorFrom } from './apiError';
-import endpoints from '../endpoints';
+import endpoints, { type TeamUsageOffsets } from '../endpoints';
 
 /** One budget of a quota bucket; `limit` null is unlimited. */
 export type QuotaBudget = { limit: number | null; used: number };
@@ -111,7 +111,10 @@ export type TeamUsage = {
   };
   totals: Amount & { people: number };
   split: { chats: Amount; runs: Amount };
-  /** `role` null: the person left the team. */
+  /**
+   * At most 200 rows from `by_person_offset`; `by_person_total` counts them
+   * all (absent from an older server). The same for `by_agent`.
+   */
   by_person: (Amount & {
     user_id: string;
     label?: string | null;
@@ -130,6 +133,8 @@ export type TeamUsage = {
     /** Another team's agent shared with this one: its members' chats with it count here. */
     shared_from?: { team_id: string; name: string | null } | null;
   })[];
+  by_person_total?: number;
+  by_agent_total?: number;
   paused: TeamUsagePausedItem[];
 };
 
@@ -247,14 +252,21 @@ const payerService = {
     return { outside_access: body.outside_access, changed: body.changed };
   },
 
-  /** A team's Usage report for this period or the one before. */
+  /**
+   * A team's Usage report for this period or the one before; `offsets` reads
+   * a list's next rows (`{ by_person_offset: 200 }`).
+   */
   getTeamUsage: async (
     teamId: string,
     period: 'current' | 'previous',
     token: string | null,
+    offsets?: TeamUsageOffsets,
   ): Promise<TeamUsage> =>
     json<TeamUsage>(
-      await apiClient.get(endpoints.USER.TEAM_USAGE(teamId, period), token),
+      await apiClient.get(
+        endpoints.USER.TEAM_USAGE(teamId, period, offsets),
+        token,
+      ),
     ),
 
   /**

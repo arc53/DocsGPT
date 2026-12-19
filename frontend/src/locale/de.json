@@ -3308,6 +3308,7 @@
       },
       "showAll": "Alle {{formatted}} anzeigen",
       "showFewer": "Weniger anzeigen",
+      "showMore": "Mehr anzeigen",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Bezahlt von den Personen, die chatten",

@@ -8,7 +8,7 @@ import {
   Repeat,
   type LucideIcon,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -18,6 +18,7 @@ import payerService, {
   type TeamUsage,
   type TeamUsagePausedItem,
 } from '../../api/services/payerService';
+import type { TeamUsageOffsets } from '../../api/endpoints';
 import { canManageTeam, type TeamRole } from '../../api/services/teamsService';
 import SkeletonLoader from '../../components/SkeletonLoader';
 import StatCard from '../../components/StatCard';
@@ -28,6 +29,7 @@ import { EmptyState } from '../../components/ui/empty-state';
 import { ListRow, ListRows } from '../../components/ui/list-row';
 import { SectionHeader } from '../../components/ui/section-header';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group';
+import { showActionToast } from '../../notifications/actionToastSlice';
 import {
   formatPayerDate,
   payerOf,
@@ -95,12 +97,17 @@ function AmountCell({ value, sub }: { value: string; sub?: string }) {
 }
 
 /**
- * A titled list that shows its first rows and the rest on "Show all".
+ * A titled list that shows its first rows and the rest on "Show all". The
+ * server sends a page of a longer list: `total` counts every row, "Show all"
+ * opens the rows loaded, and "Show more" beside "Show fewer" loads the next
+ * page until there is none.
  */
 function ReportList<T>({
   testId,
   title,
   rows,
+  total = rows.length,
+  onMore,
   renderRow,
   empty,
   footnote,
@@ -108,16 +115,29 @@ function ReportList<T>({
   testId: string;
   title: string;
   rows: T[];
+  total?: number;
+  /** Loads and appends the next page; resolves once it is in. */
+  onMore?: () => Promise<void>;
   renderRow: (row: T) => ReactNode;
   empty: string;
   footnote?: string;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const shown = expanded ? rows : rows.slice(0, PREVIEW_ROWS);
+  const more = async () => {
+    if (!onMore) return;
+    setLoadingMore(true);
+    try {
+      await onMore();
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   return (
     <section data-testid={testId} className="flex min-w-0 flex-col gap-3">
-      <SectionHeader as="h4" size="sm" title={title} count={rows.length} />
+      <SectionHeader as="h4" size="sm" title={title} count={total} />
       {rows.length === 0 ? (
         <EmptyState size="xs" illustration="none" title={empty} />
       ) : (
@@ -126,18 +146,29 @@ function ReportList<T>({
         </Card>
       )}
       {rows.length > PREVIEW_ROWS && (
-        <Button
-          variant="link"
-          size="inline"
-          className="self-start"
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {expanded
-            ? t('payer.team.showFewer')
-            : t('payer.team.showAll', {
-                formatted: formatCount(rows.length),
-              })}
-        </Button>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {expanded && onMore && rows.length < total && (
+            <Button
+              variant="link"
+              size="inline"
+              loading={loadingMore}
+              onClick={more}
+            >
+              {t('payer.team.showMore')}
+            </Button>
+          )}
+          <Button
+            variant="link"
+            size="inline"
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded
+              ? t('payer.team.showFewer')
+              : t('payer.team.showAll', {
+                  formatted: formatCount(Math.max(total, rows.length)),
+                })}
+          </Button>
+        </div>
       )}
       {footnote ? (
         <p className="text-muted-foreground text-xs">{footnote}</p>
@@ -169,11 +200,14 @@ export default function UsageTab({ team, role }: UsageTabProps) {
     'loading',
   );
   const [reload, setReload] = useState(0);
+  // Bumped by each report load, so a page asked for before it is dropped.
+  const loadId = useRef(0);
   const allowed = canManageTeam(role);
 
   useEffect(() => {
     if (!allowed) return;
     let cancelled = false;
+    loadId.current += 1;
     setStatus('loading');
     payerService
       .getTeamUsage(team.id, period, token)
@@ -192,6 +226,57 @@ export default function UsageTab({ team, role }: UsageTabProps) {
   }, [allowed, team.id, token, period, reload]);
 
   if (!allowed) return null;
+
+  // The next page of one list, appended to the rows loaded; a row the page
+  // repeats (a live period can reorder) is kept once.
+  const loadMore = async (list: 'by_person' | 'by_agent') => {
+    if (!report) return;
+    const asked = loadId.current;
+    const offsets: TeamUsageOffsets =
+      list === 'by_person'
+        ? { by_person_offset: report.by_person.length }
+        : { by_agent_offset: report.by_agent.length };
+    try {
+      const page = await payerService.getTeamUsage(
+        team.id,
+        period,
+        token,
+        offsets,
+      );
+      if (asked !== loadId.current) return;
+      setReport((prev) => {
+        if (!prev) return prev;
+        if (list === 'by_person') {
+          const known = new Set(prev.by_person.map((row) => row.user_id));
+          return {
+            ...prev,
+            by_person: [
+              ...prev.by_person,
+              ...page.by_person.filter((row) => !known.has(row.user_id)),
+            ],
+            by_person_total: page.by_person_total ?? prev.by_person_total,
+          };
+        }
+        const known = new Set(prev.by_agent.map((row) => row.agent_id));
+        return {
+          ...prev,
+          by_agent: [
+            ...prev.by_agent,
+            ...page.by_agent.filter((row) => !known.has(row.agent_id)),
+          ],
+          by_agent_total: page.by_agent_total ?? prev.by_agent_total,
+        };
+      });
+    } catch {
+      if (asked === loadId.current)
+        dispatch(
+          showActionToast({
+            variant: 'destructive',
+            message: t('payer.team.loadError'),
+          }),
+        );
+    }
+  };
 
   // Dollars when any model used here has rates, tokens otherwise, as quotas
   // count.
@@ -537,6 +622,8 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           testId="usage-by-person"
           title={t('payer.team.byPerson.title')}
           rows={report.by_person}
+          total={report.by_person_total}
+          onMore={() => loadMore('by_person')}
           renderRow={personRow}
           empty={t('payer.team.empty')}
         />
@@ -544,6 +631,8 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           testId="usage-by-agent"
           title={t('payer.team.byAgent.title')}
           rows={report.by_agent}
+          total={report.by_agent_total}
+          onMore={() => loadMore('by_agent')}
           renderRow={agentRow}
           empty={t('payer.team.byAgent.empty')}
           footnote={t('payer.team.byAgent.totalsOnly')}

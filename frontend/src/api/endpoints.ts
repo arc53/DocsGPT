@@ -1,3 +1,9 @@
+/** Where a team Usage list's rows start (`GET /api/teams/<id>/usage`). */
+export type TeamUsageOffsets = {
+  by_person_offset?: number;
+  by_agent_offset?: number;
+};
+
 const endpoints = {
   USER: {
     CONFIG: '/api/config',
@@ -63,8 +69,17 @@ const endpoints = {
     TEAM_OUTSIDE: (id: string) =>
       `/api/teams/${encodeURIComponent(id)}/outside`,
     // Owner and Admins of the team only; closed to access tokens.
-    TEAM_USAGE: (id: string, period: 'current' | 'previous' = 'current') =>
-      `/api/teams/${encodeURIComponent(id)}/usage?period=${period}`,
+    // Each list from its own offset (`by_person_offset`, `by_agent_offset`).
+    TEAM_USAGE: (
+      id: string,
+      period: 'current' | 'previous' = 'current',
+      offsets: TeamUsageOffsets = {},
+    ) => {
+      const params = new URLSearchParams({ period });
+      for (const [name, value] of Object.entries(offsets))
+        if (value) params.set(name, String(value));
+      return `/api/teams/${encodeURIComponent(id)}/usage?${params.toString()}`;
+    },
     // 404 while TEAM_CHAT_EXPORT_ENABLED is off.
     TEAM_CHATS_EXPORT: (id: string) =>
       `/api/teams/${encodeURIComponent(id)}/chats/export`,

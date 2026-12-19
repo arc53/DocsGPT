@@ -3273,6 +3273,7 @@
       },
       "showAll": "顯示全部（{{formatted}}）",
       "showFewer": "收合",
+      "showMore": "顯示更多",
       "stats": {
         "chats": "聊天",
         "chatsDetail": "由聊天的人付費",

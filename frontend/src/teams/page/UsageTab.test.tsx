@@ -371,6 +371,116 @@ describe('UsageTab', () => {
     expect(rows('usage-by-person')).toHaveLength(7);
   });
 
+  it("counts the server's full list, and Show all opens the rows loaded", async () => {
+    getTeamUsage.mockResolvedValue(
+      usage({
+        by_person: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id, i) =>
+          person(id, 'viewer', 10 - i),
+        ),
+        by_person_total: 312,
+      }),
+    );
+    await render();
+    expect(
+      section('usage-by-person').querySelector('[data-slot="count"]')
+        ?.textContent,
+    ).toBe('312');
+    expect(
+      button('payer.team.showMore', section('usage-by-person')),
+    ).toBeUndefined();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=312)',
+        section('usage-by-person'),
+      )!.click(),
+    );
+    await flush();
+    expect(rows('usage-by-person')).toHaveLength(7);
+    expect(
+      button('payer.team.showFewer', section('usage-by-person')),
+    ).toBeDefined();
+    expect(
+      button('payer.team.showMore', section('usage-by-person')),
+    ).toBeDefined();
+  });
+
+  it('appends the next page on Show more, and drops Show more at the end', async () => {
+    const people = (ids: string[], from: number) =>
+      ids.map((id, i) => person(id, 'viewer', 100 - from - i));
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_person: people(['a', 'b', 'c', 'd', 'e', 'f'], 0),
+        by_person_total: 8,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=8)',
+        section('usage-by-person'),
+      )!.click(),
+    );
+    // The next page repeats "f", as a live period can: it is listed once.
+    getTeamUsage.mockResolvedValueOnce(
+      usage({ by_person: people(['f', 'g', 'h'], 5), by_person_total: 8 }),
+    );
+    act(() =>
+      button('payer.team.showMore', section('usage-by-person'))!.click(),
+    );
+    await flush();
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      by_person_offset: 6,
+    });
+    expect(
+      rows('usage-by-person').map(
+        (row) => row.textContent?.match(/(\w)@x\.io/)?.[1],
+      ),
+    ).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+    expect(
+      button('payer.team.showMore', section('usage-by-person')),
+    ).toBeUndefined();
+    // The other list and the totals stay as they were.
+    expect(rows('usage-by-agent')).toHaveLength(4);
+  });
+
+  it('says in a toast when the next page fails, keeping the rows', async () => {
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_agent: usage()
+          .by_agent.concat(usage().by_agent)
+          .map((agent, i) => ({
+            ...agent,
+            agent_id: `a${i}`,
+          })),
+        by_agent_total: 20,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=20)',
+        section('usage-by-agent'),
+      )!.click(),
+    );
+    getTeamUsage.mockRejectedValueOnce(new Error('offline'));
+    act(() =>
+      button('payer.team.showMore', section('usage-by-agent'))!.click(),
+    );
+    await flush();
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      by_agent_offset: 8,
+    });
+    expect(mockDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: { variant: 'destructive', message: 'payer.team.loadError' },
+      }),
+    );
+    expect(rows('usage-by-agent')).toHaveLength(8);
+    expect(
+      button('payer.team.showMore', section('usage-by-agent')),
+    ).toBeDefined();
+  });
+
   it('lists what is paused, with the reason and Take over links', async () => {
     await render();
     const [schedule, access, sync] = rows('usage-paused');
