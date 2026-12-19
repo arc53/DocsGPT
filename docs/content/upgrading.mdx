@@ -191,6 +191,15 @@ result now has `"status": "failed"`, with `error_type` and `error`, and keeps wh
 `result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
 one that read only `result.result.answer` gets the same answer as before.
 
+#### A Code node's Timeout above 60 seconds now takes effect
+
+A workflow Code node's **Timeout** used to be cut to `SANDBOX_EXEC_TIMEOUT` (60 seconds by default). It now
+takes the same maximum as the Code Executor tool, `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds by default). A node
+without a timeout still gets 60 seconds, but a saved node that asked for more now gets it, so its runs can take
+longer and hold a sandbox session for that time. Scheduled and webhook runs are still stopped at their own limits
+(`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
+timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

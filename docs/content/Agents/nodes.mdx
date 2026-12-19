@@ -521,8 +521,11 @@ The **Code Node** runs a Python script in a sandboxed session bound to the workf
   a model's `[D#:L#]` citations without parsing the files itself.
 - **Output variable**: an extra name for the node's output, which is always
   saved as `node_<node_id>_output`.
-- **Timeout (seconds)**: optional. It can't exceed `SANDBOX_EXEC_TIMEOUT`, which
-  is also the default.
+- **Timeout (seconds)**: optional. Without it a run gets `SANDBOX_EXEC_TIMEOUT`
+  (60 by default); a larger value is honoured up to `SANDBOX_EXEC_MAX_TIMEOUT`
+  (1000 by default), the same maximum as the Code Executor tool. A scheduled or
+  webhook run still stops at its own limit (`SCHEDULE_RUN_TIMEOUT`,
+  `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default).
 - **Step details in the chat stream**: see
   [Step details in the stream](#step-details-in-the-stream).
 - **Structured output (JSON schema)**: optional; see the output rules below.

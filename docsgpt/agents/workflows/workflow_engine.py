@@ -2175,17 +2175,29 @@ class WorkflowEngine:
         return None
 
     def _resolve_code_timeout(self, requested: Optional[int]) -> float:
-        """Return the stricter of the node's requested timeout and the sandbox cap."""
+        """Return the wall-clock cap a Code node's run gets.
+
+        The node takes the same bounds as the Code Executor tool: no timeout, or one that is not a positive
+        whole number, gets ``SANDBOX_EXEC_TIMEOUT``; an explicit one is honoured up to
+        ``SANDBOX_EXEC_MAX_TIMEOUT`` (never below the default).
+
+        Args:
+            requested: The node's ``timeout`` setting, or None.
+
+        Returns:
+            The cap in seconds.
+        """
         from docsgpt.core.settings import settings
 
-        cap = float(settings.SANDBOX_EXEC_TIMEOUT)
+        default = float(settings.SANDBOX_EXEC_TIMEOUT)
+        most = max(float(settings.SANDBOX_EXEC_MAX_TIMEOUT), default)
         if requested is None:
-            return cap
+            return default
         try:
             parsed = int(requested)
         except (TypeError, ValueError):
-            return cap
-        return float(min(parsed, cap)) if parsed > 0 else cap
+            return default
+        return float(min(parsed, most)) if parsed > 0 else default
 
     def _execute_state_node(
         self, node: WorkflowNode
