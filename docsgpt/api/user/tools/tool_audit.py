@@ -37,6 +37,8 @@ _PERMISSION_FLAGS = ("active", "require_approval")
 _UNCOMPARED_CONFIG_KEYS = frozenset({
     "encrypted_credentials", "has_encrypted_credentials", API_TOOL_SECRETS_KEY, "require_approval",
 })
+# An MCP server's sign-in handle: a new value is a new sign-in, an empty one is none.
+_SIGN_IN_KEYS = frozenset({"oauth_task_id"})
 # Row fields compared as they are; ``actions`` and ``config`` have their own diff.
 _PLAIN_FIELDS = ("display_name", "custom_name", "description", "status", "connection_id")
 
@@ -117,6 +119,9 @@ def changed_config_fields(
         if key in _UNCOMPARED_CONFIG_KEYS:
             continue
         old, new = before.get(key), after.get(key)
+        if key in _SIGN_IN_KEYS and not _has_value(new):
+            # A re-save without signing in again sends it empty; the sign-in stands.
+            continue
         if key == "actions" and isinstance(old, dict) and isinstance(new, dict):
             old = {name: _without_permission(action) for name, action in old.items()}
             new = {name: _without_permission(action) for name, action in new.items()}

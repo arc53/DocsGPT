@@ -110,6 +110,34 @@ def _extract_auth_credentials(config):
     return auth_credentials
 
 
+# Stored secrets are never shown, so the server form sends one only when it is typed.
+_MCP_SECRET_FIELDS = frozenset({"api_key", "bearer_token", "password"})
+
+
+def _credentials_changed_by(config: dict, before: Optional[dict], owner_id: str) -> dict:
+    """The credentials a save changes, for its audit event (which names them, never shows them).
+
+    The save keeps them off the tool's config (sealed, or on its connection),
+    so a config diff can't see them. A secret sent with a value is a new one;
+    a header name or username, which the form sends on every save, counts
+    only when it differs from the stored one. ``redirect_uri`` is derived by
+    the client and never stored.
+
+    Args:
+        config: The config the request sent.
+        before: The stored tool the save updates, or None for a new one.
+        owner_id: The tool's owner, whose key opens its stored credentials.
+
+    Returns:
+        The changed credentials, by key.
+    """
+    submitted = _extract_auth_credentials(config)
+    if before is None or set(submitted) <= _MCP_SECRET_FIELDS:
+        return submitted
+    stored, _unreadable = _stored_mcp_credentials(before, owner_id)
+    return {key: value for key, value in submitted.items() if key in _MCP_SECRET_FIELDS or stored.get(key) != value}
+
+
 class InvalidServerUrl(ValueError):
     """The MCP server URL is refused by the outbound URL check; the message is safe to show the user."""
 
@@ -887,6 +915,10 @@ class MCPServerSave(Resource):
             updated_message = (
                 f"MCP server updated successfully! Discovered {len(transformed_actions)} tools."
             )
+            # Read before the save rewrites the connection's credentials.
+            changed_credentials = (
+                _credentials_changed_by(config, existing_doc, owner_id) if existing_doc is not None else None
+            )
 
             with db_session() as conn:
                 # The connection is the owner's: an editor's save stores the
@@ -941,7 +973,8 @@ class MCPServerSave(Resource):
                     # A re-save starts each action from its default permission.
                     record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
                     record_tool_update(
-                        conn, actor=user, before=existing_doc, written=fields_out, submitted_config=config,
+                        conn, actor=user, before=existing_doc, written=fields_out,
+                        submitted_config=changed_credentials,
                     )
                     saved_id = str(existing_doc["id"])
                     response_data = {
@@ -981,7 +1014,8 @@ class MCPServerSave(Resource):
                         repo.update(str(existing_by_name["id"]), owner_id, fields_out)
                         record_permission_changes(conn, actor=user, before=existing_by_name, after=fields_out)
                         record_tool_update(
-                            conn, actor=user, before=existing_by_name, written=fields_out, submitted_config=config,
+                            conn, actor=user, before=existing_by_name, written=fields_out,
+                            submitted_config=_credentials_changed_by(config, existing_by_name, owner_id),
                         )
                         saved_id = str(existing_by_name["id"])
                         response_data = {

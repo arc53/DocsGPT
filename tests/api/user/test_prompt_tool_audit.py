@@ -268,6 +268,42 @@ class TestMCPSaveEvents:
         assert [event for event, _d in events] == ["tool.updated"]
         assert {"custom_name", "display_name"} <= set(events[0][1]["fields"])
 
+    @staticmethod
+    def _api_key_config(api_key, header="X-API-Key"):
+        # What the server form sends: the key only when typed, the header name every time.
+        return {"server_url": "https://mcp.example.com/mcp", "auth_type": "api_key", "timeout": 30,
+                "api_key": api_key, "api_key_header": header}
+
+    def _saved_server(self, app, conn):
+        resp = self._save(app, conn, {"displayName": "Tracker", "config": self._api_key_config(SECRET)})
+        assert resp.status_code == 200, resp.json
+        conn.execute(text("DELETE FROM auth_events"))
+        return resp.json["id"]
+
+    def test_a_resave_that_changes_nothing_records_nothing(self, app, pg_conn):
+        tool_id = self._saved_server(app, pg_conn)
+        body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("")}
+        assert self._save(app, pg_conn, body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
+    def test_a_resave_with_a_new_header_name_or_key_names_them(self, app, pg_conn):
+        tool_id = self._saved_server(app, pg_conn)
+        body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("new-key", "X-Tracker-Key")}
+        assert self._save(app, pg_conn, body).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.updated"
+        assert detail["config_fields"] == ["api_key", "api_key_header"]
+        assert "new-key" not in json.dumps(detail)
+
+
+@pytest.mark.parametrize("sent,expected", [("", []), ("task-1", []), ("task-2", ["oauth_task_id"])])
+def test_a_sign_in_server_resaved_without_signing_in_again_changes_nothing(sent, expected):
+    # The form sends an empty task id unless the server was signed in to again.
+    from docsgpt.api.user.tools.tool_audit import changed_config_fields
+
+    before = {"server_url": "https://mcp.example.com/mcp", "auth_type": "oauth", "oauth_task_id": "task-1"}
+    assert changed_config_fields(before, {**before, "oauth_task_id": sent}) == expected
+
 
 @pytest.mark.parametrize("event,expected", [
     ("prompt.created", "data"),
