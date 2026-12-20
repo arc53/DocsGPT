@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from itertools import islice
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 
@@ -41,7 +41,9 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
         spec_content: Raw specification content as string
 
     Returns:
-        Tuple of (metadata dict, list of action dicts)
+        Tuple of (metadata dict, list of action dicts). The metadata's ``warnings`` lists
+        ``{"action": name, "parameter": name}`` for each action whose required authentication
+        couldn't be imported because a query API key shares its name with a path parameter.
 
     Raises:
         ValueError: If the spec is invalid or uses an unsupported format
@@ -51,7 +53,9 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
 
     is_swagger = "swagger" in spec
     metadata = _extract_metadata(spec, is_swagger)
-    actions = _extract_actions(spec, is_swagger)
+    warnings: List[Dict[str, str]] = []
+    actions = _extract_actions(spec, is_swagger, warnings)
+    metadata["warnings"] = warnings
 
     return metadata, actions
 
@@ -115,8 +119,19 @@ def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
     return ""
 
 
-def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, Any]]:
-    """Extract all API operations as action definitions."""
+def _extract_actions(
+    spec: Dict[str, Any], is_swagger: bool, warnings: Optional[List[Dict[str, str]]] = None
+) -> List[Dict[str, Any]]:
+    """Extract all API operations as action definitions.
+
+    Args:
+        spec: The whole specification.
+        is_swagger: Whether the spec is Swagger 2.0.
+        warnings: Receives the import warnings of the actions kept, if given.
+
+    Returns:
+        The action definitions.
+    """
     actions = []
     paths = spec.get("paths", {})
     base_url = _get_base_url(spec, is_swagger)
@@ -140,6 +155,7 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
                     base_url=base_url,
                     spec=spec,
                     is_swagger=is_swagger,
+                    warnings=warnings,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
                 if returns:
@@ -161,24 +177,48 @@ def _build_action(
     base_url: str,
     spec: Dict[str, Any],
     is_swagger: bool,
+    warnings: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """Build a single action from an API operation."""
+    """Build a single action from an API operation.
+
+    Path and query parameters share the action's ``query_params``; the tool fills each
+    ``{name}`` in the URL from the entry of that name. A query API key named like a path
+    parameter or a URL placeholder would replace it, so such a key is never imported (see
+    :func:`_security_entries`).
+
+    Args:
+        path: The operation's path template.
+        method: The HTTP method, lower-case.
+        operation: The operation object.
+        path_params: The parameters declared on the path item.
+        base_url: The spec's server URL, without a trailing slash.
+        spec: The whole specification.
+        is_swagger: Whether the spec is Swagger 2.0.
+        warnings: Receives ``{"action", "parameter"}`` when the operation's required
+            authentication can't be imported because of such a name, if given.
+
+    Returns:
+        The action definition.
+    """
     action_name = _generate_action_name(operation, method, path)
     full_url = f"{base_url}{path}" if base_url else path
 
     all_params = path_params + operation.get("parameters", [])
     query_params, headers = _categorize_parameters(all_params, spec)
-    auth_query, auth_headers = _security_entries(operation, spec, is_swagger)
+    reserved = set(re.findall(r"\{([^}]+)\}", full_url)) | _path_parameter_names(all_params, spec)
+    auth_query, auth_headers, collision = _security_entries(operation, spec, is_swagger, reserved)
     # An auth entry replaces a parameter of the same name, which the model might be asked to fill.
     auth_names = {name.lower() for name in auth_headers}
     headers = {name: prop for name, prop in headers.items() if name.lower() not in auth_names}
     headers.update(auth_headers)
-    query_params.update(auth_query)
+    query_params.update({name: entry for name, entry in auth_query.items() if name not in reserved})
 
     body, body_content_type = _extract_request_body(operation, spec, is_swagger)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
+    if collision is not None and warnings is not None:
+        warnings.append({"action": action_name, "parameter": collision})
     return {
         "name": action_name,
         "url": full_url,
@@ -277,6 +317,24 @@ def _categorize_parameters(parameters: List[Dict], spec: Dict[str, Any]) -> Tupl
     return query_params, headers
 
 
+def _path_parameter_names(parameters: List[Dict], spec: Dict[str, Any]) -> Set[str]:
+    """Names of the ``in: path`` parameters among ``parameters``, refs resolved.
+
+    Args:
+        parameters: The path item's and the operation's parameters.
+        spec: The whole specification.
+
+    Returns:
+        The path parameter names.
+    """
+    names: Set[str] = set()
+    for param in parameters:
+        resolved = _resolve_ref(param, spec)
+        if resolved and resolved.get("in") == "path" and isinstance(resolved.get("name"), str):
+            names.add(resolved["name"])
+    return names
+
+
 def _param_to_property(param: Dict) -> Dict[str, Any]:
     """Convert an API parameter to an action property definition."""
     schema = param.get("schema", {})
@@ -294,26 +352,35 @@ def _param_to_property(param: Dict) -> Dict[str, Any]:
 
 
 def _security_entries(
-    operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    operation: Dict[str, Any],
+    spec: Dict[str, Any],
+    is_swagger: bool,
+    reserved: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[str]]:
     """Empty query and header entries for the credentials an operation's security asks for.
 
     The operation's own ``security`` wins over the spec's, an empty list included (no auth).
     Of its alternatives the first whose schemes can all be mapped is used: ``apiKey`` in a
     header or the query, and HTTP ``bearer`` or ``basic`` as an ``Authorization`` header.
-    OAuth, OpenID Connect, cookie keys and external refs can't be mapped. Each entry has an
-    empty value for the person to fill in and is never filled by the model. An empty
-    alternative (``{}``) allows anonymous calls wherever it is listed, since any one
-    alternative is enough: the entries are then still added but not required.
+    OAuth, OpenID Connect, cookie keys, external refs and a query key named in ``reserved``
+    can't be mapped; an alternative is used whole or not at all. Each entry has an empty
+    value for the person to fill in and is never filled by the model. An empty alternative
+    (``{}``) allows anonymous calls wherever it is listed, since any one alternative is
+    enough: the entries are then still added but not required.
 
     Args:
         operation: The operation object.
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0 (``securityDefinitions``).
+        reserved: Names a query key must not take: the URL's ``{placeholders}`` and the
+            path parameters, which share the query entries.
 
     Returns:
-        ``(query entries, header entries)``, keyed by parameter name.
+        ``(query entries, header entries, collision)``, entries keyed by parameter name.
+        ``collision`` names the reserved query key when authentication is required, no
+        alternative was used, and one was passed over only because of that name; else None.
     """
+    reserved = reserved or set()
     requirements = operation["security"] if "security" in operation else spec.get("security")
     if is_swagger:
         schemes = spec.get("securityDefinitions")
@@ -321,9 +388,10 @@ def _security_entries(
         components = spec.get("components")
         schemes = components.get("securitySchemes") if isinstance(components, dict) else None
     if not isinstance(requirements, list) or not isinstance(schemes, dict):
-        return {}, {}
+        return {}, {}, None
     alternatives = requirements[:MAX_SECURITY_ALTERNATIVES]
     optional = any(isinstance(requirement, dict) and not requirement for requirement in alternatives)
+    collision: Optional[str] = None
     for requirement in alternatives:
         if not isinstance(requirement, dict) or not requirement:
             continue
@@ -331,14 +399,19 @@ def _security_entries(
         if len(names) > MAX_SECURITY_ALTERNATIVES:
             continue
         mapped = [_scheme_entry(str(name), _resolve_ref(schemes.get(name), spec)) for name in names]
-        if all(mapped):
-            query: Dict[str, Any] = {}
-            headers: Dict[str, Any] = {}
-            for location, param, entry in mapped:
-                entry["required"] = not optional
-                (query if location == "query" else headers)[param] = entry
-            return query, headers
-    return {}, {}
+        if not all(mapped):
+            continue
+        clashing = [param for location, param, _entry in mapped if location == "query" and param in reserved]
+        if clashing:
+            collision = collision or clashing[0]
+            continue
+        query: Dict[str, Any] = {}
+        headers: Dict[str, Any] = {}
+        for location, param, entry in mapped:
+            entry["required"] = not optional
+            (query if location == "query" else headers)[param] = entry
+        return query, headers, None
+    return {}, {}, None if optional else collision
 
 
 def _scheme_entry(name: str, scheme: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, Dict[str, Any]]]:

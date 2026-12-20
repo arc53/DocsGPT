@@ -1217,6 +1217,36 @@ class TestParseSpec:
         assert response.json["metadata"] == metadata
         assert response.json["actions"] == actions
 
+    def test_returns_the_parser_warnings_in_the_metadata(self, app):
+        import json
+
+        from docsgpt.api.user.tools.routes import ParseSpec
+
+        spec = {
+            "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {"/pets/{id}": {"get": {
+                "operationId": "getPet",
+                "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                "responses": {"200": {"description": "OK"}},
+            }}},
+            "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "query", "name": "id"}}},
+            "security": [{"key": []}],
+        }
+        with app.test_request_context(
+            "/api/parse_spec",
+            method="POST",
+            json={"spec_content": json.dumps(spec)},
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "user1"}
+            response = ParseSpec().post()
+
+        assert response.status_code == 200
+        assert response.json["metadata"]["warnings"] == [{"action": "getPet", "parameter": "id"}]
+        assert response.json["actions"][0]["query_params"]["properties"]["id"]["filled_by_llm"] is True
+
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.tools.routes import ParseSpec
 

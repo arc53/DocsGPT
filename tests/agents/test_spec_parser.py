@@ -1191,3 +1191,97 @@ class TestSecuritySchemes:
         action = _only_action(_secured_spec())
 
         assert action["headers"]["properties"] == {}
+
+    def test_a_spec_without_collisions_has_no_warnings(self):
+        metadata, _actions = parse_spec(_secured_spec(security=[{"queryKey": []}]))
+
+        assert metadata["warnings"] == []
+
+
+def _colliding_spec(security):
+    """A ``GET /pets/{id}`` spec whose query API key ``key`` is also named ``id``."""
+    spec = {
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {"/pets/{id}": {"get": {
+            "operationId": "getPet",
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "OK"}},
+        }}},
+        "components": {"securitySchemes": {
+            "key": {"type": "apiKey", "in": "query", "name": "id"},
+            "bearer": {"type": "http", "scheme": "bearer"},
+        }},
+        "security": security,
+    }
+    return json.dumps(spec)
+
+
+@pytest.mark.unit
+class TestQueryKeyNamedLikeAPathParameter:
+    """A query API key named like a URL placeholder never replaces the path parameter."""
+
+    @staticmethod
+    def _assert_id_is_the_path_parameter(action):
+        assert action["query_params"]["properties"]["id"] == {
+            "type": "string", "description": "", "value": "", "filled_by_llm": True, "required": True,
+        }
+
+    def test_the_collision_alone_keeps_the_path_parameter_and_warns(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "getPet", "parameter": "id"}]
+
+    def test_a_later_usable_alternative_is_imported_without_a_warning(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}, {"bearer": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        authorization = actions[0]["headers"]["properties"]["Authorization"]
+        assert authorization["filled_by_llm"] is False
+        assert authorization["required"] is True
+        assert metadata["warnings"] == []
+
+    def test_a_multi_credential_requirement_adds_neither_credential_and_warns(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": [], "bearer": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "getPet", "parameter": "id"}]
+
+    def test_optional_auth_adds_nothing_and_does_not_warn(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}, {}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == []
+
+    def test_a_placeholder_in_the_server_url_is_reserved_too(self):
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["servers"] = [{"url": "https://{id}.example.com"}]
+        spec["paths"] = {"/pets": {"get": {"operationId": "listPets", "responses": {"200": {"description": "OK"}}}}}
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["query_params"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "listPets", "parameter": "id"}]
+
+    def test_an_unmappable_alternative_with_a_collision_does_not_warn(self):
+        spec = json.loads(_colliding_spec([{"key": [], "oauth": []}]))
+        spec["components"]["securitySchemes"]["oauth"] = SCHEMES["oauth"]
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert metadata["warnings"] == []
+
+    def test_a_query_key_named_like_a_plain_query_parameter_still_replaces_it(self):
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["paths"] = {"/pets": {"get": {
+            "operationId": "listPets",
+            "parameters": [{"name": "id", "in": "query", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "OK"}},
+        }}}
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["query_params"]["properties"]["id"]["filled_by_llm"] is False
+        assert metadata["warnings"] == []
