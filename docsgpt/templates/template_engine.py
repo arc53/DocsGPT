@@ -1150,6 +1150,8 @@ class TemplateEngine:
         except TemplateSyntaxError as again:
             line, message = again.lineno, again.message
         except Exception:
+            # A failed recompile leaves the original line and any static filter name usable.
+            # Omit the message because only a reproduced syntax error can supply it safely.
             pass
         if ast is not None and line is not None:
             line_nodes = _on_line(ast, line)

@@ -55,10 +55,20 @@ class TestSyntax:
         diagnosis = engine.diagnose(info.value.__cause__, source)
         assert (diagnosis.category, diagnosis.line) == ("syntax", 2)
 
+    @pytest.mark.parametrize(
+        "source, expected",
+        [
+            ("a\n{{ 1 + }}", RenderDiagnosis(category="syntax", line=2, message=None)),
+            (
+                "Summary\n{{ agent.name | summarise }}",
+                RenderDiagnosis(category="unknown_filter", line=2, name="summarise"),
+            ),
+        ],
+    )
     def test_message_only_from_compiling_the_source_again(
-        self, engine: TemplateEngine, monkeypatch: pytest.MonkeyPatch
+        self, engine: TemplateEngine, monkeypatch: pytest.MonkeyPatch, source: str, expected: RenderDiagnosis
     ) -> None:
-        source = "a\n{{ 1 + }}"
+        """A failed recompile leaves the source line and any parsed filter name available."""
         with pytest.raises(TemplateRenderError) as info:
             engine.render(source, {})
 
@@ -67,7 +77,7 @@ class TestSyntax:
 
         monkeypatch.setattr(engine._env, "from_string", broken)
         diagnosis = engine.diagnose(info.value, source)
-        assert diagnosis == RenderDiagnosis(category="syntax", line=2, message=None)
+        assert diagnosis == expected
 
 
 @pytest.mark.unit
