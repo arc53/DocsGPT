@@ -433,7 +433,7 @@
         "toolRoundsDescription": "Nombre maximal de tours d’appels d’outils par réponse. Au-delà, l’agent répond sans outils. Désactivé, le réglage de cette instance s’applique.",
         "toolRoundsRange": "Saisissez entre {{min, number}} et {{max, number}} tours.",
         "turnDeadline": "Durée limite des outils",
-        "turnDeadlineDescription": "Nombre maximal de secondes d’appels d’outils par réponse, vérifié entre les tours pour ne pas couper un outil en cours. Au-delà, l’agent répond sans outils. 0 n’en fixe aucune. Désactivée, le réglage de cette instance s’applique.",
+        "turnDeadlineDescription": "Limite le temps dont dispose l’agent pour appeler des outils, y compris le temps d’attente de la réponse du modèle. L’agent termine le tour en cours, puis répond sans outils. Saisissez 0 pour ne fixer aucune limite. Si vous désactivez cette option, le réglage de l’instance s’applique.",
         "turnDeadlineRange": "Saisissez entre {{min, number}} et {{max, number}} secondes.",
         "turnDeadlineSeconds": "Durée limite des outils en secondes",
         "unattended": {

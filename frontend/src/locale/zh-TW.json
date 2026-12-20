@@ -414,7 +414,7 @@
         "toolRoundsDescription": "一次回答中工具呼叫的最大輪數。超過後，代理不再使用工具直接回答。關閉則使用此執行個體的設定。",
         "toolRoundsRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的輪數。",
         "turnDeadline": "工具時間上限",
-        "turnDeadlineDescription": "一次回答中工具呼叫的最長秒數，在輪次之間檢查，因此不會中斷正在執行的工具。超過後，代理不再使用工具直接回答。0 表示不設上限。關閉則使用此執行個體的設定。",
+        "turnDeadlineDescription": "限制代理可呼叫工具的時間，包括等待模型回應的時間。代理會先完成目前的回合，再直接回答，不再呼叫工具。設為 0 表示不限時。關閉後使用執行個體的設定。",
         "turnDeadlineRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的秒數。",
         "turnDeadlineSeconds": "工具時間上限（秒）",
         "unattended": {

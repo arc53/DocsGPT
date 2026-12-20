@@ -414,7 +414,7 @@
         "toolRoundsDescription": "一次回答中工具调用的最大轮数。超过后，智能体不再使用工具直接回答。关闭则使用此实例的设置。",
         "toolRoundsRange": "请输入 {{min, number}} 到 {{max, number}} 之间的轮数。",
         "turnDeadline": "工具时间上限",
-        "turnDeadlineDescription": "一次回答中工具调用的最长秒数，在轮次之间检查，因此不会中断正在运行的工具。超过后，智能体不再使用工具直接回答。0 表示不设上限。关闭则使用此实例的设置。",
+        "turnDeadlineDescription": "限制智能体可以调用工具的时长，包括等待模型响应的时间。智能体会先完成当前轮次，再直接回答，不再调用工具。设为 0 表示不限时。关闭后使用实例设置。",
         "turnDeadlineRange": "请输入 {{min, number}} 到 {{max, number}} 之间的秒数。",
         "turnDeadlineSeconds": "工具时间上限（秒）",
         "unattended": {

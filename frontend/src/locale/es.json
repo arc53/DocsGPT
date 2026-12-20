@@ -433,7 +433,7 @@
         "toolRoundsDescription": "Máximo de rondas de llamadas a herramientas en una respuesta. Al superarlo, el agente responde sin herramientas. Desactivado, se usa el ajuste de esta instancia.",
         "toolRoundsRange": "Introduce entre {{min, number}} y {{max, number}} rondas.",
         "turnDeadline": "Tiempo límite de herramientas",
-        "turnDeadlineDescription": "Máximo de segundos de llamadas a herramientas en una respuesta, comprobado entre rondas para no cortar una herramienta en curso. Al superarlo, el agente responde sin herramientas. 0 no fija ninguno. Desactivado, se usa el ajuste de esta instancia.",
+        "turnDeadlineDescription": "Limita el tiempo durante el que el agente puede llamar a herramientas, incluida la espera de la respuesta del modelo. El agente termina la ronda en curso y luego responde sin herramientas. Usa 0 para no establecer un límite. Si desactivas la opción, se aplica el ajuste de la instancia.",
         "turnDeadlineRange": "Introduce entre {{min, number}} y {{max, number}} segundos.",
         "turnDeadlineSeconds": "Tiempo límite de herramientas en segundos",
         "unattended": {

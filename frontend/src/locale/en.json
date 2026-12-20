@@ -436,7 +436,7 @@
         "toolRoundsDescription": "Most rounds of tool calls in one answer. Past it, the agent answers without tools. Off uses this instance's setting.",
         "toolRoundsRange": "Enter {{min, number}} to {{max, number}} rounds.",
         "turnDeadline": "Tool time limit",
-        "turnDeadlineDescription": "Most seconds of tool calls in one answer, checked between rounds so a running tool isn't cut. Past it, the agent answers without tools. 0 sets none. Off uses this instance's setting.",
+        "turnDeadlineDescription": "Limits how long the agent can call tools, including time spent waiting for the model. The current round finishes before the agent answers without tools. Set to 0 for no limit. Off uses the instance setting.",
         "turnDeadlineRange": "Enter {{min, number}} to {{max, number}} seconds.",
         "turnDeadlineSeconds": "Tool time limit in seconds",
         "unattended": {

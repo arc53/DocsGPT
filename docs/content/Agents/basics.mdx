@@ -47,7 +47,7 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
-**Tool rounds, Tool time limit and Knowledge searches:** Also under **Advanced settings**, the most tool-call rounds, seconds of tool calls and searches of the agent's sources in one answer. Off uses the instance's setting. See [Limits on a turn's tool calls](#tool-call-limits).
+**Tool rounds, Tool time limit and Knowledge searches** appear under **Advanced settings** for Classic and Agentic agents. They limit the number of tool rounds, the time available to call tools and the number of searches of the agent's sources in one answer. The time limit includes time spent waiting for the model. Leaving a switch off uses the instance setting. See [Limits on a turn's tool calls](#tool-call-limits).
 
 **When a tool needs approval and nobody is in the chat:** The last row of **Advanced settings** decides what a scheduled run, a [webhook](/API/webhooks) run or a team agent's API key does when the agent calls a tool action marked **Needs approval**, with nobody in a chat to approve it. It applies to Classic and Agentic agents.
 
@@ -112,7 +112,7 @@ A Classic or Agentic agent answers in rounds: the model calls tools, reads their
 | Seconds per `internal_search` call | `INTERNAL_SEARCH_TIMEOUT_SECONDS` (60) | none |
 
 - **Rounds.** After the last allowed round the model answers without tools. A turn that repeats the same calls is warned once and then wrapped up early, whatever the limit.
-- **Deadline.** The clock starts when the turn's first model response arrives (after an approval or a client tool result, when the resumed turn's does). It is checked between rounds, so a tool that is running is never cut off; the round that crosses the deadline finishes, and the model then answers. It is off by default because coding and sandbox agents can legitimately run for many minutes.
+- **Deadline.** The tool time limit measures elapsed time, including time spent waiting for the model. When streaming, the clock starts before the first chunk arrives. Without streaming, it starts when the first model response arrives. The clock restarts when the turn resumes after an approval or a client tool result. The agent checks the deadline between rounds, so the current round finishes before the agent answers without tools. The deadline is off by default because coding and sandbox agents can run for many minutes.
 - **Search calls.** A search past the limit isn't run: its result says the limit was reached, and the model answers without tools. A repeated call answered from an earlier one (below) doesn't count.
 - **Search timeout.** A search that takes longer returns an error result to the model, which can try something else or answer. 0 turns the timeout off.
 

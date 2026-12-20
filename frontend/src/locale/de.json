@@ -415,7 +415,7 @@
         "toolRoundsDescription": "Höchstzahl an Runden mit Tool-Aufrufen pro Antwort. Darüber antwortet der Agent ohne Tools. Aus: die Einstellung dieser Instanz.",
         "toolRoundsRange": "Gib {{min, number}} bis {{max, number}} Runden ein.",
         "turnDeadline": "Zeitlimit für Tools",
-        "turnDeadlineDescription": "Höchstzahl an Sekunden mit Tool-Aufrufen pro Antwort, geprüft zwischen den Runden, damit kein laufendes Tool abgebrochen wird. Darüber antwortet der Agent ohne Tools. 0 setzt keins. Aus: die Einstellung dieser Instanz.",
+        "turnDeadlineDescription": "Legt fest, wie lange der Agent Tools aufrufen kann. Die Wartezeit auf das Modell zählt mit. Der Agent schließt die laufende Runde ab und antwortet dann ohne Tools. 0 bedeutet kein Zeitlimit. Ist der Schalter aus, gilt die Einstellung der Instanz.",
         "turnDeadlineRange": "Gib {{min, number}} bis {{max, number}} Sekunden ein.",
         "turnDeadlineSeconds": "Zeitlimit für Tools in Sekunden",
         "unattended": {
