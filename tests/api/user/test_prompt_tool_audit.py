@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -436,6 +436,32 @@ class TestMCPSaveEvents:
         assert self._save(app, pg_conn, body).status_code == 200
         assert _events(pg_conn, "tool.") == []
 
+    def test_a_resave_records_the_permission_change_it_wrote(self, app: Flask, pg_conn: Connection) -> None:
+        """Discovery resets an existing action to its default and records the change once."""
+        tool_id = self._saved_server(app, pg_conn)
+        repo = UserToolsRepository(pg_conn)
+        tool = repo.get(tool_id, OWNER)
+        _store(pg_conn, tool, {"actions": [{**tool["actions"][0], "active": False}]})
+
+        body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("")}
+        resp = self._save(app, pg_conn, body)
+        assert resp.status_code == 200, resp.json
+        assert repo.get(tool_id, OWNER)["actions"][0]["active"] is True
+        [(event, actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.action_permission_changed"
+        assert (actor, detail["tool_id"], detail["action"]) == (OWNER, tool_id, "get_issue")
+        assert (detail["from"], detail["to"]) == ("off", "always")
+
+    def test_a_resave_ignores_a_stale_permission_read(self, app: Flask, pg_conn: Connection) -> None:
+        """Another save already enabled the action before this transaction obtained the lock."""
+        tool_id = self._saved_server(app, pg_conn)
+        body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("")}
+        stale = {"actions": [{"name": "get_issue", "active": False}]}
+        with _stale_snapshot(UserToolsRepository, "get_any", stale):
+            resp = self._save(app, pg_conn, body)
+        assert resp.status_code == 200, resp.json
+        assert _events(pg_conn, "tool.") == []
+
     def test_a_resave_diffs_against_the_row_as_locked_not_as_read_before_discovery(self, app, pg_conn):
         # Read as "Tracker", renamed "Issues" by another save during discovery, saved back as "Tracker".
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
@@ -468,7 +494,7 @@ class TestMCPSaveEvents:
     def test_a_resave_that_reached_no_row_records_nothing(self, app, pg_conn, by_address):
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
         tool = _tool(pg_conn, name="mcp_tool", config=config,
-                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+                     actions=[{"name": "get_issue", "active": False, "require_approval": False}])
         body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
         with patch.object(UserToolsRepository, "update", return_value=False):
             assert self._save(app, pg_conn, body).status_code == 200
@@ -478,7 +504,7 @@ class TestMCPSaveEvents:
     def test_a_resave_of_a_row_gone_when_locked_writes_and_records_nothing(self, app, pg_conn, by_address):
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
         tool = _tool(pg_conn, name="mcp_tool", config=config,
-                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+                     actions=[{"name": "get_issue", "active": False, "require_approval": False}])
         body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
         real_get = UserToolsRepository.get
 

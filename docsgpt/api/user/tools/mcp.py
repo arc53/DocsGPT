@@ -177,11 +177,9 @@ def _update_and_audit(
 ) -> None:
     """Write a re-saved server's tool row and record what the save changed.
 
-    The row was read before discovery (or by an unlocked lookup), and another
-    save can have changed it since: the update event is diffed against the row
-    as locked for this write (see :func:`_locked_baseline`) and recorded only
-    when a row was written. The action permission changes are recorded from
-    ``tool_doc``, the row read to check the save, as before.
+    Another save may have changed the row since the initial read. Compare
+    both settings and action permissions with the row locked for this write
+    (see :func:`_locked_baseline`). Only a successful update records events.
 
     Args:
         conn: Open connection inside the save's transaction.
@@ -194,9 +192,9 @@ def _update_and_audit(
     repo = UserToolsRepository(conn)
     current, changed_credentials = baseline
     written = current is not None and repo.update(str(tool_doc["id"]), owner_id, fields_out)
-    # A re-save starts each action from its default permission.
-    record_permission_changes(conn, actor=user, before=tool_doc, after=fields_out)
     if written:
+        # A re-save starts each action from its default permission.
+        record_permission_changes(conn, actor=user, before=current, after=fields_out)
         record_tool_update(conn, actor=user, before=current, written=fields_out, submitted_config=changed_credentials)
 
 
