@@ -473,6 +473,209 @@ describe('Quotas paging', () => {
       ]);
     });
 
+    describe('instance default while a bucket loads', () => {
+      const stored = {
+        ...directInstance,
+        note: 'Pilot cap',
+        enabled: false,
+        cost_limit_usd: 5,
+        cost_unlimited: false,
+      };
+      const body = async (bucket: string) => ({
+        ...(await quotas(57, 0).json()),
+        ...(bucket === 'direct' ? { instance: [stored] } : {}),
+      });
+      // A GET that answers only when the test says so.
+      const hold = () => {
+        let answer!: () => void;
+        getQuotas.mockImplementationOnce(
+          (_token: unknown, opts: { bucket: string }) =>
+            new Promise((resolve) => {
+              answer = () => resolve({ json: () => body(opts.bucket) });
+            }),
+        );
+        return async () => {
+          await act(async () => answer());
+          for (let i = 0; i < 5; i += 1)
+            await act(async () => Promise.resolve());
+        };
+      };
+      const instanceButton = () =>
+        container.querySelector('section')!.querySelector('button')!;
+      const settle = async () => {
+        for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
+      };
+
+      beforeEach(() => {
+        setQuota.mockReset().mockResolvedValue({
+          ok: true,
+          json: async () => ({ success: true }),
+        });
+        getQuotas.mockImplementation(
+          async (_token: unknown, opts: { bucket: string }) => ({
+            json: () => body(opts.bucket),
+          }),
+        );
+      });
+
+      it('cannot be set while the picked bucket loads, then edits the stored default', async () => {
+        await render();
+        const answer = hold();
+        await pick('Direct traffic');
+        expect(instanceButton().disabled).toBe(true);
+        expect(container.querySelector('section')!.textContent).toContain(
+          'Loading…',
+        );
+        expect(container.textContent).not.toContain('No default');
+        await act(async () => instanceButton().click());
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+        await answer();
+        expect(instanceButton().disabled).toBe(false);
+        expect(instanceButton().textContent).toBe('Edit');
+        await act(async () => instanceButton().click());
+        expect(
+          document.querySelector<HTMLInputElement>('input[aria-label="Tokens"]')
+            ?.value,
+        ).toBe('250');
+        expect(
+          document.querySelector<HTMLInputElement>('input[aria-label="Note"]')
+            ?.value,
+        ).toBe('Pilot cap');
+        await click('Save');
+        expect(setQuota.mock.lastCall![2]).toMatchObject({
+          bucket: 'direct',
+          token_limit: 250,
+          cost_limit_usd: 5,
+          note: 'Pilot cap',
+          enabled: false,
+        });
+      });
+
+      it('a late answer for a bucket no longer picked does not unlock it', async () => {
+        await render();
+        const answerDirect = hold();
+        await pick('Direct traffic');
+        const answerAll = hold();
+        await pick('All traffic');
+        const answerDirectAgain = hold();
+        await pick('Direct traffic');
+
+        await answerDirect();
+        expect(instanceButton().disabled).toBe(true);
+        await answerAll();
+        expect(instanceButton().disabled).toBe(true);
+        await act(async () => instanceButton().click());
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+        await answerDirectAgain();
+        expect(instanceButton().disabled).toBe(false);
+        expect(instanceButton().textContent).toBe('Edit');
+      });
+
+      it('picking back the loaded bucket keeps its default usable', async () => {
+        await render();
+        hold();
+        await pick('Direct traffic');
+        hold();
+        await pick('All traffic');
+        // The All answer on screen is the picked bucket's own.
+        expect(instanceButton().disabled).toBe(false);
+        expect(instanceButton().textContent).toBe('Set default');
+      });
+
+      it('shows no default before the first answer', async () => {
+        const answer = hold();
+        await render();
+        expect(container.querySelector('section')).toBeNull();
+        await answer();
+        expect(instanceButton().disabled).toBe(false);
+        expect(instanceButton().textContent).toBe('Set default');
+      });
+
+      it('stays usable while another page or a search of the same bucket loads', async () => {
+        await render();
+        await pick('Direct traffic');
+        hold();
+        await act(async () =>
+          pagers()[0]
+            .querySelector<HTMLButtonElement>(
+              '[aria-label="pagination.goToPage"]:not([aria-current])',
+            )!
+            .click(),
+        );
+        await settle();
+        expect(getQuotas.mock.lastCall![1]).toMatchObject({
+          bucket: 'direct',
+          teamsPage: 2,
+        });
+        expect(instanceButton().disabled).toBe(false);
+        expect(instanceButton().textContent).toBe('Edit');
+
+        vi.useFakeTimers();
+        try {
+          hold();
+          const search = container.querySelector<HTMLInputElement>(
+            'input[placeholder="Search teams"]',
+          )!;
+          act(() => {
+            Object.getOwnPropertyDescriptor(
+              HTMLInputElement.prototype,
+              'value',
+            )!.set!.call(search, 'ops');
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          await act(async () => vi.advanceTimersByTime(400));
+        } finally {
+          vi.useRealTimers();
+        }
+        await settle();
+        expect(getQuotas.mock.lastCall![1]).toMatchObject({
+          bucket: 'direct',
+          teamsQ: 'ops',
+        });
+        expect(instanceButton().disabled).toBe(false);
+      });
+
+      it('after a save, waits for the reload before it can be opened again', async () => {
+        await render();
+        expect(instanceButton().textContent).toBe('Set default');
+        await act(async () => instanceButton().click());
+        await act(async () => {
+          const tokens = document.querySelector<HTMLButtonElement>(
+            'button[aria-label="Tokens mode"]',
+          )!;
+          tokens.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              pointerType: 'mouse',
+              button: 0,
+              bubbles: true,
+            }),
+          );
+        });
+        await act(async () =>
+          Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+            .find((el) => el.textContent === 'Unlimited')!
+            .click(),
+        );
+        const answer = hold();
+        await click('Save');
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        // The page still shows the answer from before the save.
+        const rowEdits = () =>
+          Array.from(
+            container.querySelectorAll<HTMLButtonElement>('tbody button'),
+          );
+        expect(instanceButton().disabled).toBe(true);
+        expect(rowEdits().length).toBeGreaterThan(0);
+        expect(rowEdits().every((b) => b.disabled)).toBe(true);
+
+        await answer();
+        expect(instanceButton().disabled).toBe(false);
+        expect(rowEdits().every((b) => !b.disabled)).toBe(true);
+      });
+    });
+
     it('looks for teams without an allowance in the picked bucket', async () => {
       byBucket();
       await render();

@@ -96,6 +96,9 @@ export default function Quotas() {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [data, setData] = useState<any | null>(null);
+  // The bucket `data` was read for, set with it; null once a save made it stale.
+  // Until it matches the picked bucket, no editor opens from `data`.
+  const [dataBucket, setDataBucket] = useState<QuotaBucket | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [teamPick, setTeamPick] = useState<PickedTeam | null>(null);
@@ -145,12 +148,16 @@ export default function Quotas() {
         if (teamsBack || usersBack) return;
       }
       setData(body);
+      setDataBucket(bucket);
       if (body?.success) {
         if (!teamsQ) setTeamsAll(body.teams_total ?? 0);
         if (!usersQ) setUsersAll(body.users_total ?? 0);
       }
     } catch {
-      if (id === requestId.current) setData({ success: false });
+      if (id === requestId.current) {
+        setData({ success: false });
+        setDataBucket(null);
+      }
     } finally {
       if (id === requestId.current) setLoading(false);
     }
@@ -164,8 +171,12 @@ export default function Quotas() {
   // bucket's rows, still shown while the new ones load, from being edited as
   // this bucket.
   const ofBucket = (p: QuotaPolicy) => p.bucket === bucket;
-  const instancePolicy: QuotaPolicy | null =
-    (data?.instance ?? []).find(ofBucket) ?? null;
+  // A missing instance policy means "none" only in an answer for this bucket;
+  // opening the editor on an older answer would overwrite the stored policy.
+  const current = dataBucket === bucket;
+  const instancePolicy: QuotaPolicy | null = current
+    ? ((data?.instance ?? []).find(ofBucket) ?? null)
+    : null;
   const teamPolicies: TeamPolicy[] = (data?.teams ?? []).filter(ofBucket);
   const userPolicies: UserPolicy[] = (data?.users ?? []).filter(ofBucket);
 
@@ -179,6 +190,7 @@ export default function Quotas() {
     onSaved: () => {
       setEditing(null);
       setTeamPick(null);
+      setDataBucket(null);
       load();
     },
     onCancel: () => setEditing(null),
@@ -241,6 +253,7 @@ export default function Quotas() {
             <Button
               place="row"
               variant="outline"
+              disabled={!current}
               onClick={() =>
                 setEditing({
                   scope: 'instance',
@@ -256,11 +269,13 @@ export default function Quotas() {
           }
         />
         <p className="text-muted-foreground mt-1 text-sm">
-          {instancePolicy
-            ? `${instancePolicy.enabled ? '' : 'Disabled · '}Tokens: ${describeBudget(instancePolicy.token_limit, instancePolicy.token_unlimited, 'tokens')} · Cost: ${describeBudget(instancePolicy.cost_limit_usd, instancePolicy.cost_unlimited, 'cost')}`
-            : bucket === 'all'
-              ? 'No default: users without a team allowance or override are unlimited.'
-              : `No default${inBucket}: users without a team allowance or override in it are limited only by All traffic.`}
+          {!current
+            ? 'Loading…'
+            : instancePolicy
+              ? `${instancePolicy.enabled ? '' : 'Disabled · '}Tokens: ${describeBudget(instancePolicy.token_limit, instancePolicy.token_unlimited, 'tokens')} · Cost: ${describeBudget(instancePolicy.cost_limit_usd, instancePolicy.cost_unlimited, 'cost')}`
+              : bucket === 'all'
+                ? 'No default: users without a team allowance or override are unlimited.'
+                : `No default${inBucket}: users without a team allowance or override in it are limited only by All traffic.`}
         </p>
       </section>
 
@@ -343,6 +358,7 @@ export default function Quotas() {
                       <Button
                         place="row"
                         variant="outline"
+                        disabled={!current}
                         onClick={() =>
                           setEditing({
                             scope: 'team',
@@ -426,6 +442,7 @@ export default function Quotas() {
                       <Button
                         place="row"
                         variant="outline"
+                        disabled={!current}
                         onClick={() =>
                           setEditing({
                             scope: 'user',
