@@ -188,6 +188,8 @@ class TestUndefined:
             ("{{ agent['values'].foo.bar() }}", None),
             ("{{ agent.items() }}{{ summary() }}", "summary"),
             ("{{ agent.name[0] }}{{ summary() }}", "summary"),
+            ("{{ agent.mro.foo.bar() }}", "agent.mro.foo.bar"),
+            ("{{ agent.name.mro() }}", "agent.name.mro"),
             ("{{ rows[0].get.foo() }}", None),
             ("{{ rows[0]['get'].foo() }}", "rows[0]['get'].foo"),
         ],
@@ -197,6 +199,7 @@ class TestUndefined:
     ) -> None:
         """A dotted method takes precedence, while brackets address the dictionary entry first."""
         context["agent"]["items"] = {"foo": {}}
+        context["agent"]["mro"] = {"foo": {}}
         context["rows"] = [{"get": {}}]
         assert _diagnose(engine, source, context) == RenderDiagnosis(category="undefined", line=1, name=name)
 

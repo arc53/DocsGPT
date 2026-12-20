@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator as IteratorABC, MappingView, Sized
 from contextvars import ContextVar
 from dataclasses import dataclass
+from inspect import getattr_static
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set
 
 from jinja2 import (
@@ -863,8 +864,9 @@ _LOOKUP_FILTERS = frozenset({
 })
 # Names a template defines for itself without assigning them.
 _IMPLICIT_LOCALS = frozenset({"caller", "kwargs", "loop", "self", "super", "varargs"})
-# Values whose attributes are looked up on their type, without running any code of the value's.
+# Inspect only plain data and never invoke descriptors to diagnose a lookup.
 _PLAIN_VALUES = (str, int, float, bool, type(None), list, tuple, dict)
+_NO_ATTRIBUTE = object()
 
 _PRESENT, _MISSING, _UNKNOWN = "present", "missing", "unknown"
 
@@ -964,7 +966,7 @@ def _resolve(path: List[_PathPart], context: Mapping[str, Any]) -> tuple[str, in
         if not isinstance(value, _PLAIN_VALUES):
             return _UNKNOWN, depth
         key = part.key
-        attribute = isinstance(key, str) and hasattr(type(value), key)
+        attribute = isinstance(key, str) and getattr_static(value, key, _NO_ATTRIBUTE) is not _NO_ATTRIBUTE
         if isinstance(value, dict) and key in value and not (part.dotted and attribute):
             value = value[key]
         elif isinstance(value, (list, tuple, str)) and isinstance(key, int) and -len(value) <= key < len(value):
@@ -985,7 +987,7 @@ def _path_text(path: List[_PathPart]) -> str:
     text = str(path[0].key)
     for part in path[1:]:
         key = part.key
-        use_dot = isinstance(key, str) and key.isidentifier() and (part.dotted or not hasattr(dict, key))
+        use_dot = isinstance(key, str) and key.isidentifier() and (part.dotted or not hasattr({}, key))
         text += f".{key}" if use_dot else f"[{key!r}]"
     return text
 
