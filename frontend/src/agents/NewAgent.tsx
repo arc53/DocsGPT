@@ -159,7 +159,11 @@ import {
   isHistoryLimitInvalid,
   largestModelWindow,
 } from './contextLimit';
-import { isTurnLimitInvalid } from './turnLimits';
+import {
+  isTurnLimitInvalid,
+  offersTurnLimits,
+  turnLimitsConfigToSave,
+} from './turnLimits';
 import { useAnalyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import AgentPreview from './AgentPreview';
 import AllowedOriginsSetting, {
@@ -589,6 +593,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       agent.config?.history_token_limit,
       agent.config?.context_window_limit,
     );
+  // Tool rounds, tool time limit and knowledge searches stop a turn's tool
+  // rounds; a research agent has none, so they show (and block) only where
+  // they apply.
+  const turnLimitsShown = offersTurnLimits(agent.agent_type);
 
   /**
    * What keeps Publish off, in form order: the drafter's done line names
@@ -605,18 +613,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['contextLimit', contextLimitInvalid],
       [
         'toolRounds',
-        isTurnLimitInvalid('max_tool_rounds', agent.config?.max_tool_rounds),
+        turnLimitsShown &&
+          isTurnLimitInvalid('max_tool_rounds', agent.config?.max_tool_rounds),
       ],
       [
         'turnDeadline',
-        isTurnLimitInvalid(
-          'turn_deadline_seconds',
-          agent.config?.turn_deadline_seconds,
-        ),
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'turn_deadline_seconds',
+            agent.config?.turn_deadline_seconds,
+          ),
       ],
       [
         'searchCalls',
-        isTurnLimitInvalid('max_search_calls', agent.config?.max_search_calls),
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'max_search_calls',
+            agent.config?.max_search_calls,
+          ),
       ],
       ['origins', originsIncomplete(agent.config)],
       [
@@ -1822,7 +1836,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     // What the server stores, kept as the saved config below: an allowlist
     // change saves onto it and must not send the pre-save approvals back.
     const savedConfig = unattendedApprovalsConfigToSave(
-      configToSave(agent.config),
+      turnLimitsConfigToSave(configToSave(agent.config), agent.agent_type),
       agent.agent_type,
       approvalsWorkspace,
     );
@@ -3127,22 +3141,27 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }))
                           }
                         />
-                        <TurnLimitRows
-                          values={{
-                            max_tool_rounds: agent.config?.max_tool_rounds,
-                            turn_deadline_seconds:
-                              agent.config?.turn_deadline_seconds,
-                            max_search_calls: agent.config?.max_search_calls,
-                          }}
-                          defaults={turnLimitDefaults}
-                          disabled={!canEditPolicy}
-                          onChange={(key, limit) =>
-                            setAgent((prev) => ({
-                              ...prev,
-                              config: { ...(prev.config ?? {}), [key]: limit },
-                            }))
-                          }
-                        />
+                        {turnLimitsShown && (
+                          <TurnLimitRows
+                            values={{
+                              max_tool_rounds: agent.config?.max_tool_rounds,
+                              turn_deadline_seconds:
+                                agent.config?.turn_deadline_seconds,
+                              max_search_calls: agent.config?.max_search_calls,
+                            }}
+                            defaults={turnLimitDefaults}
+                            disabled={!canEditPolicy}
+                            onChange={(key, limit) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  [key]: limit,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                         <DraftedSettingRow
                           label={t('agents.form.advanced.tokenLimiting')}
                           description={t(

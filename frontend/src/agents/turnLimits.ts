@@ -68,3 +68,54 @@ export function isTurnLimitInvalid(
   const { min, max } = TURN_LIMIT_BOUNDS[key];
   return !Number.isInteger(value) || value < min || value > max;
 }
+
+/**
+ * Agent types whose turn runs in tool rounds (`LLMHandler`), the loop these
+ * limits stop. A research agent runs its own steps and timeout; a workflow
+ * has its own editor.
+ */
+const ROUND_AGENT_TYPES = new Set(['', 'classic', 'react', 'agentic']);
+
+/**
+ * Whether the per-turn limits apply to an agent of this type.
+ *
+ * Args:
+ *   agentType: The agent's type; empty is classic.
+ */
+export function offersTurnLimits(
+  agentType: string | null | undefined,
+): boolean {
+  return ROUND_AGENT_TYPES.has((agentType ?? '').trim().toLowerCase());
+}
+
+const TURN_LIMIT_KEYS: TurnLimitKey[] = [
+  'max_tool_rounds',
+  'turn_deadline_seconds',
+  'max_search_calls',
+];
+
+/**
+ * The agent config a save sends. For a type the limits don't apply to, the
+ * form hides them, so a value the server would refuse is sent as null (the
+ * instance's setting) rather than refusing a save over a field nobody sees.
+ *
+ * Args:
+ *   config: The agent config as the form holds it.
+ *   agentType: The agent's type.
+ *
+ * Returns:
+ *   The config with its hidden invalid limits null; the same object when
+ *   nothing changes.
+ */
+export function turnLimitsConfigToSave<
+  T extends Partial<Record<TurnLimitKey, number | null>>,
+>(config: T, agentType: string | null | undefined): T {
+  if (offersTurnLimits(agentType)) return config;
+  const invalid = TURN_LIMIT_KEYS.filter((key) =>
+    isTurnLimitInvalid(key, config[key]),
+  );
+  if (invalid.length === 0) return config;
+  const next = { ...config };
+  for (const key of invalid) next[key] = null as T[TurnLimitKey];
+  return next;
+}

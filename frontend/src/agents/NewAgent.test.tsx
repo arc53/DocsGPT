@@ -2164,6 +2164,33 @@ describe('NewAgent form', () => {
     expect(limitSwitch('turnDeadline').disabled).toBe(true);
   });
 
+  // A research agent runs its own steps and timeout, so the per-turn limits
+  // don't reach it: the form hides them, and a stored value out of range
+  // neither keeps Publish off nor goes back to the server.
+  it('hides the per-turn limits on a research agent and publishes past a bad stored value', async () => {
+    await renderEdit({
+      status: 'draft',
+      agent_type: 'research',
+      allowed_actions: ['edit', 'view', 'edit_policy', 'publish'],
+      config: { max_tool_rounds: 0, max_search_calls: 5 },
+    });
+    await openAdvanced();
+    const labels = Array.from(container.querySelectorAll('label')).map(
+      (el) => el.textContent,
+    );
+    for (const key of ['toolRounds', 'turnDeadline', 'searchCalls']) {
+      expect(labels).not.toContain(`agents.form.advanced.${key}`);
+    }
+    expect(labels).toContain('agents.form.advanced.contextLimit');
+    const publish = buttonByText('agents.form.buttons.publish');
+    expect(publish.disabled).toBe(false);
+    await click(publish);
+    expect(sentConfig()).toMatchObject({
+      max_tool_rounds: null,
+      max_search_calls: 5,
+    });
+  });
+
   it('edits the starters and saves them cleaned', async () => {
     await renderEdit({ starters: ['Run due diligence on a new vendor'] });
     const fields = () =>

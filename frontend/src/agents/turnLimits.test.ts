@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   SHIPPED_TURN_LIMITS,
   isTurnLimitInvalid,
+  offersTurnLimits,
   turnLimitDefaults,
+  turnLimitsConfigToSave,
 } from './turnLimits';
 
 describe('turnLimitDefaults', () => {
@@ -58,5 +60,39 @@ describe('isTurnLimitInvalid', () => {
     ['max_search_calls', null, false],
   ] as const)('%s = %s is invalid: %s', (key, value, invalid) => {
     expect(isTurnLimitInvalid(key, value)).toBe(invalid);
+  });
+});
+
+describe('offersTurnLimits', () => {
+  it.each([
+    ['', true],
+    [null, true],
+    ['classic', true],
+    ['react', true],
+    ['Agentic', true],
+    ['research', false],
+    ['workflow', false],
+  ])('%s: %s', (agentType, offered) => {
+    expect(offersTurnLimits(agentType)).toBe(offered);
+  });
+});
+
+describe('turnLimitsConfigToSave', () => {
+  it('sends a hidden invalid limit as null and keeps the valid ones', () => {
+    expect(
+      turnLimitsConfigToSave(
+        { max_tool_rounds: 0, max_search_calls: 5, turn_deadline_seconds: 60 },
+        'research',
+      ),
+    ).toEqual({
+      max_tool_rounds: null,
+      max_search_calls: 5,
+      turn_deadline_seconds: 60,
+    });
+  });
+
+  it('leaves the config alone where the limits show', () => {
+    const config = { max_tool_rounds: 0 };
+    expect(turnLimitsConfigToSave(config, 'classic')).toBe(config);
   });
 });
