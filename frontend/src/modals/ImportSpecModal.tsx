@@ -37,8 +37,8 @@ interface ParsedResult {
     base_url: string;
     /**
      * Actions whose required authentication couldn't be imported: their
-     * query API key shares its name with a path parameter, which was kept.
-     * Missing from an older API.
+     * query API key shares its name with a path parameter or a placeholder in
+     * the server URL, which was kept. Missing from an older API.
      */
     warnings?: { action: string; parameter: string }[];
   };
@@ -163,6 +163,16 @@ export default function ImportSpecModal({
     }
   };
 
+  // Only the actions that will be imported: an unticked one's warning is moot.
+  const selectedNames = new Set(
+    parsedResult?.actions
+      .filter((_, i) => selectedActions.has(i))
+      .map((action) => action.name),
+  );
+  const warnings = (parsedResult?.metadata.warnings ?? []).filter((warning) =>
+    selectedNames.has(warning.action),
+  );
+
   const handleImport = () => {
     if (!parsedResult) return;
     const actionsToImport = parsedResult.actions
@@ -264,10 +274,10 @@ export default function ImportSpecModal({
               </FormField>
             </Card>
 
-            {parsedResult.metadata.warnings?.length ? (
+            {warnings.length ? (
               <Alert variant="warning">
                 <AlertDescription>
-                  {parsedResult.metadata.warnings.map((warning, index) => (
+                  {warnings.map((warning, index) => (
                     <p key={index}>
                       {t('modals.importSpec.authNotImported', {
                         action: warning.action,

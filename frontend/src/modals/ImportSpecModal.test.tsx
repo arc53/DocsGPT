@@ -295,6 +295,27 @@ describe('ImportSpecModal auth warnings', () => {
     ).toBeTruthy();
   });
 
+  // A warning only counts for an action that will be imported: unticking the
+  // warned action hides the Alert, ticking it again brings it back.
+  it('lists warnings only for the actions picked', async () => {
+    await parseWith({ warnings: [{ action: 'getPet', parameter: 'id' }] });
+    const toggle = async (index: number) =>
+      act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(`#import-spec-action-${index}`)!
+          .click(),
+      );
+    expect(document.querySelector('[data-slot="alert"]')).not.toBeNull();
+    await toggle(1);
+    expect(document.querySelector('[data-slot="alert"]')).not.toBeNull();
+    await toggle(0);
+    expect(document.querySelector('[data-slot="alert"]')).toBeNull();
+    await toggle(0);
+    expect(
+      document.querySelector('[data-slot="alert-description"]')?.textContent,
+    ).toBe('modals.importSpec.authNotImported:getPet:id');
+  });
+
   it('shows no Alert when there are no warnings', async () => {
     await parseWith({ warnings: [] });
     expect(document.querySelector('[data-slot="alert"]')).toBeNull();
