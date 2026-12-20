@@ -258,6 +258,9 @@ export default function AgentDetailsModal({
   // The newest call of each key: only it ends the spinner, so an earlier
   // opening's read that lands late doesn't stop this opening's wait.
   const latestRun = useRef({ publicLink: 0, apiKey: 0, webhook: 0 });
+  // Counts closings: a URL made or reset in an earlier opening that lands
+  // after closing isn't shown, so the next opening reads it again.
+  const opening = useRef(0);
 
   /**
    * Runs one of the modal's calls and reports its failure.
@@ -321,18 +324,20 @@ export default function AgentDetailsModal({
       },
     );
 
-  const handleGenerateWebhook = () =>
-    run(
+  const handleGenerateWebhook = () => {
+    const at = opening.current;
+    return run(
       'webhook',
       () => userService.getAgentWebhook(agent.id ?? '', token),
       (data) => {
-        setWebhookUrl(data.webhook_url);
-        // On now, so the next opening reads its URL, whatever the read of
-        // who pays brings back.
+        if (opening.current === at) setWebhookUrl(data.webhook_url);
+        // On now, so this or the next opening reads its URL, whatever the
+        // read of who pays brings back.
         setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
         void refreshOutside();
       },
     );
+  };
 
   const handleRegenerateKey = () =>
     run(
@@ -354,12 +359,13 @@ export default function AgentDetailsModal({
    * Replaces the webhook URL; the old one stops working. A failure stays in
    * the confirm, as a key reset's does.
    */
-  const handleRegenerateWebhook = () =>
-    run(
+  const handleRegenerateWebhook = () => {
+    const at = opening.current;
+    return run(
       'webhook',
       () => userService.regenerateAgentWebhook(agent.id ?? '', token),
       (data) => {
-        setWebhookUrl(data.webhook_url);
+        if (opening.current === at) setWebhookUrl(data.webhook_url);
         setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
         void refreshOutside();
       },
@@ -368,6 +374,7 @@ export default function AgentDetailsModal({
         throw new Error(message);
       },
     );
+  };
 
   /**
    * Turns the webhook off: its URL stops working and the section is back to
@@ -425,7 +432,9 @@ export default function AgentDetailsModal({
   // turned off elsewhere meanwhile: closing forgets it, so the next opening
   // reads it again.
   useEffect(() => {
-    if (modalState !== 'ACTIVE') setWebhookUrl(null);
+    if (modalState === 'ACTIVE') return;
+    opening.current += 1;
+    setWebhookUrl(null);
   }, [modalState]);
 
   // Each follows its own field: the page hands down a new copy of the agent

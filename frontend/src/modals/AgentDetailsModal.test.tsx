@@ -543,6 +543,59 @@ describe('AgentDetailsModal', () => {
         expect(document.body.textContent).toContain(URL1);
       });
 
+      // The URL may be reset elsewhere between the openings: a Generate that
+      // lands after closing doesn't stand in for the next opening's read.
+      it('reads the URL on the next opening when Generate lands after closing', async () => {
+        const agent = offAgent();
+        let land: (url: string) => void = () => undefined;
+        mocks.getAgentWebhook.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              land = (url) =>
+                resolve({
+                  ok: true,
+                  json: () => Promise.resolve({ webhook_url: url }),
+                });
+            }),
+        );
+        mocks.getAgent.mockReturnValue(respond({}));
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        await renderWith(agent, 'INACTIVE');
+        await act(async () => land(URL1));
+        mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL2 }));
+        await renderWith(agent, 'ACTIVE');
+        expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain(URL2);
+        expect(document.body.textContent).not.toContain(URL1);
+      });
+
+      it('reads the URL when Generate lands in the next opening', async () => {
+        const agent = offAgent();
+        let land: (url: string) => void = () => undefined;
+        mocks.getAgentWebhook.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              land = (url) =>
+                resolve({
+                  ok: true,
+                  json: () => Promise.resolve({ webhook_url: url }),
+                });
+            }),
+        );
+        mocks.getAgent.mockReturnValue(respond({}));
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        await renderWith(agent, 'INACTIVE');
+        await renderWith(agent, 'ACTIVE');
+        expect(mocks.readAgentWebhook).not.toHaveBeenCalled();
+        mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL2 }));
+        await act(async () => land(URL1));
+        expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain(URL2);
+        expect(document.body.textContent).not.toContain(URL1);
+      });
+
       it('reads the URL on the next opening after a new copy of the agent', async () => {
         const agent = offAgent();
         mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
@@ -559,6 +612,55 @@ describe('AgentDetailsModal', () => {
         expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
         expect(document.body.textContent).toContain(URL1);
       });
+    });
+
+    // The page may close the modal while a reset is out; the URL it brings
+    // back may be reset again elsewhere before the next opening.
+    it('reads the URL on the next opening when a reset lands after closing', async () => {
+      const URL3 = 'http://api.test/api/webhooks/agents/tok-3';
+      const agent = {
+        id: 'a1',
+        name: 'Bot',
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      } as Agent;
+      const renderIn = (modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={agent}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      let land: (url: string) => void = () => undefined;
+      mocks.regenerateAgentWebhook.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            land = (url) =>
+              resolve({
+                ok: true,
+                json: () => Promise.resolve({ webhook_url: url }),
+              });
+          }),
+      );
+      mocks.getAgent.mockReturnValue(respond({}));
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+      await renderIn('ACTIVE');
+      await act(async () =>
+        buttonNamed('modals.agentDetails.resetUrl')!.click(),
+      );
+      await submit();
+      await renderIn('INACTIVE');
+      await act(async () => land(URL2));
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL3 }));
+      await renderIn('ACTIVE');
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(2);
+      expect(document.body.textContent).toContain(URL3);
+      expect(document.body.textContent).not.toContain(URL2);
     });
 
     it("drops an earlier opening's read that lands after a turn off", async () => {
