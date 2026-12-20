@@ -359,10 +359,11 @@ def _offset(raw: Optional[str]) -> Optional[int]:
         return 0
     if not (raw.isascii() and raw.isdigit()):
         return None
-    # Too many digits for the cap: skip int(), which refuses over 4300 digits.
-    if len(raw.lstrip("0")) > len(str(MAX_OFFSET)):
+    # Read the digits past any leading zeros: int() refuses over 4300 digits, zeros included.
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_OFFSET)):
         return None
-    value = int(raw)
+    value = int(digits)
     return value if value <= MAX_OFFSET else None
 
 
