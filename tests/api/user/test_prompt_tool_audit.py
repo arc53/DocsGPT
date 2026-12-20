@@ -18,6 +18,7 @@ import pytest
 from flask import Flask
 from sqlalchemy import Connection, text
 
+from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 
@@ -436,6 +437,128 @@ class TestMCPSaveEvents:
         assert self._save(app, pg_conn, body).status_code == 200
         assert _events(pg_conn, "tool.") == []
 
+    def test_second_address_requires_a_choice_before_changing_anything(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """A, B, B finds B even with an older tool, other owners and other paths."""
+        first = self._saved_server(app, pg_conn)
+        config = {**self._api_key_config("second-key"), "server_url": "https://other.example/mcp"}
+        second = self._save(app, pg_conn, {"displayName": "Second", "config": config}).json["id"]
+        tools = UserToolsRepository(pg_conn)
+        sessions = ConnectorSessionsRepository(pg_conn)
+        tools.create("someone-else", "mcp_tool", config=config, display_name="Private")
+        tools.create(OWNER, "mcp_tool", config={"server_url": "https://other.example/mcp?project=one"})
+        tools.create(OWNER, "another_tool", config=config)
+        before = tools.list_for_user(OWNER), sessions.list_for_user(OWNER)
+        pg_conn.execute(text("DELETE FROM auth_events"))
+
+        response = self._save(app, pg_conn, {
+            "displayName": "New name", "config": {**config, "api_key": "replacement"},
+        })
+
+        assert response.status_code == 409
+        assert response.json["code"] == "mcp_server_exists"
+        assert response.json["matches"] == [
+            {"id": second, "display_name": "Second", "server_url": config["server_url"]}
+        ]
+        assert first not in response.get_data(as_text=True)
+        assert "second-key" not in response.get_data(as_text=True)
+        assert (tools.list_for_user(OWNER), sessions.list_for_user(OWNER)) == before
+        assert _events(pg_conn, "tool.") == []
+
+    @pytest.mark.parametrize("new_key", [SECRET, "a-different-key", None])
+    def test_create_new_keeps_both_servers_and_their_connections_independent(
+        self, app: Flask, pg_conn: Connection, new_key: str | None
+    ) -> None:
+        """A second tool for one address keeps its own connection, even on an unchanged edit."""
+        from docsgpt.connectors import service
+
+        tools = UserToolsRepository(pg_conn)
+        sessions = ConnectorSessionsRepository(pg_conn)
+        plain = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none"}
+        config = self._api_key_config(SECRET) if new_key else plain
+        original_id = self._save(app, pg_conn, {"displayName": "One", "config": config}).json["id"]
+        original = tools.get(original_id, OWNER)
+        _store(pg_conn, original, {"actions": [{**original["actions"][0], "active": False}]})
+        original = tools.get(original_id, OWNER)
+        account = sessions.get(str(original["connection_id"]))
+        pg_conn.execute(text("DELETE FROM auth_events"))
+
+        new_config = self._api_key_config(new_key) if new_key else plain
+        second = self._save(app, pg_conn, {
+            "displayName": "Two", "config": new_config, "on_duplicate": "create",
+        })
+        assert second.status_code == 200, second.json
+        new_id = second.json["id"]
+        new_account = second.json["connection_id"]
+        assert new_id != original_id
+        assert new_account and new_account != str(account["id"])
+        if new_key:
+            assert service.get_credentials(sessions.get(new_account))["api_key"] == new_key
+            assert service.get_credentials(account)["api_key"] == SECRET
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert (event, detail["tool_id"]) == ("tool.created", new_id)
+        pg_conn.execute(text("DELETE FROM auth_events"))
+
+        duplicate = self._save(app, pg_conn, {"displayName": "Three", "config": new_config})
+        assert duplicate.status_code == 409
+        assert {m["id"] for m in duplicate.json["matches"]} == {original_id, new_id}
+        update = {"displayName": "Two", "config": self._api_key_config("") if new_key else plain,
+                  "on_duplicate": "update", "id": new_id}
+        unchanged = self._save(app, pg_conn, update)
+        assert unchanged.status_code == 200, unchanged.json
+        assert unchanged.json["connection_id"] == new_account
+        assert _events(pg_conn, "tool.") == []
+        changed = self._save(app, pg_conn, {**update, "displayName": "Renamed"})
+        assert changed.status_code == 200
+        assert changed.json["id"] == new_id
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert (event, detail["tool_id"]) == ("tool.updated", new_id)
+        assert tools.get(original_id, OWNER) == original
+        assert sessions.get(str(account["id"])) == account
+        assert len(tools.list_for_user(OWNER)) == 2
+
+    @pytest.mark.parametrize(
+        "choice,with_id", [("create", True), ("update", False), ("update", True), ("anything", False), (True, False)]
+    )
+    def test_invalid_or_stale_choice_writes_nothing(
+        self, app: Flask, pg_conn: Connection, choice: str | bool, with_id: bool
+    ) -> None:
+        """A selected match can no longer be used after it moves to a different address."""
+        tool_id = self._saved_server(app, pg_conn)
+        body = {
+            "displayName": "Other",
+            "config": {"server_url": "https://other.example/mcp", "auth_type": "none"},
+            "on_duplicate": choice,
+            **({"id": tool_id} if with_id else {}),
+        }
+        response = self._save(app, pg_conn, body)
+        assert response.status_code == 400
+        assert _events(pg_conn, "tool.") == []
+
+    def test_update_selected_server_can_change_auth_without_borrowing_another_account(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """Dropping a key leaves the disabled tool off and the other configuration untouched."""
+        tools = UserToolsRepository(pg_conn)
+        sessions = ConnectorSessionsRepository(pg_conn)
+        tool_id = self._saved_server(app, pg_conn)
+        tools.update(tool_id, OWNER, {"status": False})
+        plain = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none"}
+        other = self._save(app, pg_conn, {"on_duplicate": "create", "displayName": "Other", "config": plain})
+        account = sessions.get(other.json["connection_id"])
+
+        response = self._save(app, pg_conn, {
+            "id": tool_id, "on_duplicate": "update", "displayName": "Tracker", "config": plain,
+        })
+
+        assert response.status_code == 200
+        updated = tools.get(tool_id, OWNER)
+        assert updated["status"] is False
+        assert updated["connection_id"] != account["id"]
+        assert sessions.get(str(updated["connection_id"]))["auth_kind"] == "none"
+        assert sessions.get(str(account["id"])) == account
+
     def test_a_resave_records_the_permission_change_it_wrote(self, app: Flask, pg_conn: Connection) -> None:
         """Discovery resets an existing action to its default and records the change once."""
         tool_id = self._saved_server(app, pg_conn)
@@ -482,8 +605,14 @@ class TestMCPSaveEvents:
                      actions=[{"name": "get_issue", "active": True, "require_approval": False}])
         _store(pg_conn, tool, {"display_name": "Issues", "custom_name": "Issues"})
         stale = {"display_name": "Tracker", "custom_name": "Tracker"}
-        with _stale_snapshot(UserToolsRepository, "find_by_user_and_name", stale):
-            resp = self._save(app, pg_conn, {"displayName": "Tracker", "config": config})
+        add = {"displayName": "Tracker", "config": config}
+        match = {"id": str(tool["id"]), "display_name": "Tracker", "server_url": config["server_url"]}
+        with patch.object(UserToolsRepository, "find_mcp_servers", return_value=[match]):
+            conflict = self._save(app, pg_conn, add)
+        assert conflict.status_code == 409
+        selected = conflict.json["matches"][0]["id"]
+        with _stale_snapshot(UserToolsRepository, "get_any", stale):
+            resp = self._save(app, pg_conn, {**add, "on_duplicate": "update", "id": selected})
         assert resp.status_code == 200, resp.json
         assert resp.json["id"] == str(tool["id"])
         [(event, _actor, detail)] = _events(pg_conn, "tool.")
@@ -495,7 +624,9 @@ class TestMCPSaveEvents:
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
         tool = _tool(pg_conn, name="mcp_tool", config=config,
                      actions=[{"name": "get_issue", "active": False, "require_approval": False}])
-        body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
+        body = {"displayName": "Issues", "config": config, "id": str(tool["id"])}
+        if by_address:
+            body["on_duplicate"] = "update"
         with patch.object(UserToolsRepository, "update", return_value=False):
             assert self._save(app, pg_conn, body).status_code == 200
         assert _events(pg_conn, "tool.") == []
@@ -505,7 +636,9 @@ class TestMCPSaveEvents:
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
         tool = _tool(pg_conn, name="mcp_tool", config=config,
                      actions=[{"name": "get_issue", "active": False, "require_approval": False}])
-        body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
+        body = {"displayName": "Issues", "config": config, "id": str(tool["id"])}
+        if by_address:
+            body["on_duplicate"] = "update"
         real_get = UserToolsRepository.get
 
         def get(self, *args, for_update=False, **kwargs):
@@ -513,7 +646,8 @@ class TestMCPSaveEvents:
             return None if for_update else real_get(self, *args, **kwargs)
 
         with patch.object(UserToolsRepository, "get", get), patch.object(UserToolsRepository, "update") as update:
-            assert self._save(app, pg_conn, body).status_code == 200
+            response = self._save(app, pg_conn, body)
+            assert response.status_code == (400 if by_address else 200)
         update.assert_not_called()
         assert _events(pg_conn, "tool.") == []
 
@@ -567,22 +701,29 @@ class TestMCPSaveEvents:
 
 @pytest.mark.fresh_db
 def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch):
-    # Both saves look the server up at once unless something holds the second back:
-    # without that, each finds no tool and adds its own.
+    """Both preflights see no match. The second locked lookup sees the first save."""
     from flask import request
 
     from docsgpt.api.user.tools.mcp import MCPServerSave
 
     monkeypatch.setattr("docsgpt.storage.db.session.get_engine", lambda: pg_engine)
-    barrier = threading.Barrier(2, timeout=0.5)
-    real_find = UserToolsRepository.find_by_user_and_name
+    barrier = threading.Barrier(2, timeout=5)
+    real_find = UserToolsRepository.find_mcp_servers
+    lookups = threading.local()
+    locked_lookups = []
 
-    def find(self, *args, **kwargs):
-        try:
+    def find(self: UserToolsRepository, user_id: str, server_url: str) -> list[dict]:
+        """Hold both preflight responses until both reads have finished."""
+        matches = real_find(self, user_id, server_url)
+        if not getattr(lookups, "checked", False):
+            lookups.checked = True
             barrier.wait()
-        except threading.BrokenBarrierError:
-            pass
-        return real_find(self, *args, **kwargs)
+        else:
+            locked_lookups.append(self._conn.execute(text(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' "
+                "AND granted AND pid = pg_backend_pid())"
+            )).scalar())
+        return matches
 
     fake = MagicMock()
     fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
@@ -590,7 +731,8 @@ def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch
             "config": {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}}
     statuses, errors = [], []
 
-    def save():
+    def save() -> None:
+        """Run one concurrent save inside its own request."""
         try:
             with app.test_request_context("/api/x", method="POST", json=body):
                 request.decoded_token = {"sub": OWNER}
@@ -598,7 +740,7 @@ def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch
         except Exception as exc:  # surfaced by the assertion below
             errors.append(exc)
 
-    with patch.object(UserToolsRepository, "find_by_user_and_name", find), patch(
+    with patch.object(UserToolsRepository, "find_mcp_servers", find), patch(
         "docsgpt.api.user.tools.mcp.MCPTool", return_value=fake
     ), patch("docsgpt.api.user.tools.mcp.validate_url"), patch("docsgpt.api.user.tools.routes.validate_url"):
         threads = [threading.Thread(target=save) for _ in range(2)]
@@ -606,11 +748,13 @@ def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch
             thread.start()
         for thread in threads:
             thread.join(timeout=10)
-    assert errors == [] and statuses == [200, 200]
+    assert errors == [] and sorted(statuses) == [200, 409]
+    assert locked_lookups == [True, True]
     with pg_engine.connect() as conn:
         count = conn.execute(
             text("SELECT count(*) FROM user_tools WHERE user_id = :u AND name = 'mcp_tool'"), {"u": OWNER}
         ).scalar()
+        assert [event for event, _, _ in _events(conn, "tool.")] == ["tool.created"]
     assert count == 1
 
 

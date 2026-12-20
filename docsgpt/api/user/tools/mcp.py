@@ -3,7 +3,7 @@
 from typing import NamedTuple, Optional
 from urllib.parse import urlencode, urlparse
 
-from flask import current_app, jsonify, make_response, redirect, request
+from flask import current_app, jsonify, make_response, redirect, request, Response
 from flask_restx import Namespace, Resource, fields
 from sqlalchemy import Connection
 
@@ -216,6 +216,66 @@ def _validate_mcp_server_url(config: dict) -> None:
         validate_url(server_url)
     except SSRFError as exc:
         raise InvalidServerUrl(f"Invalid server URL: {exc}") from exc
+    config["server_url"] = server_url
+
+
+def _check_server_choice(data: dict, user: str, owner_id: str, tool: Optional[dict]) -> None:
+    """Check an explicit response to a personal server match.
+
+    Args:
+        data: The request, including the selected tool ID for an update.
+        user: Person adding the server.
+        owner_id: Owner resolved by the normal tool and workspace access checks.
+        tool: The selected tool, checked again when locked for the write.
+
+    Raises:
+        ValueError: A conflicting choice or a selection no longer at this address.
+    """
+    choice = data.get("on_duplicate")
+    if choice is None:
+        return
+    if user == owner_id and not is_principal_id(owner_id):
+        if choice == "create" and not data.get("id"):
+            return
+        if choice == "update" and tool is not None:
+            url = (tool.get("config") or {}).get("server_url")
+            if tool["name"] == "mcp_tool" and url and url.strip() == data["config"]["server_url"]:
+                return
+    raise ValueError("Invalid MCP server choice")
+
+
+def _needs_new_account(data: dict, tool: Optional[dict]) -> bool:
+    """Whether this choice needs an independent connection and fresh credentials.
+
+    Args:
+        data: The requested configuration and personal server choice.
+        tool: The selected tool, if updating one.
+
+    Returns:
+        True for a separate copy or a selected tool changing how it authenticates.
+    """
+    if data.get("on_duplicate") == "create":
+        return True
+    if data.get("on_duplicate") != "update" or tool is None:
+        return False
+    return (tool.get("config") or {}).get("auth_type", "none") != data["config"].get("auth_type", "none")
+
+
+def _server_conflict(repo: UserToolsRepository, owner_id: str, server_url: str) -> Optional[Response]:
+    """Ask which personal server to save before touching any tool or connection.
+
+    Args:
+        repo: Tool repository in the current transaction.
+        owner_id: Personal owner of the server.
+        server_url: Full address being added.
+
+    Returns:
+        A conflict naming the matching tools, or None for a new address.
+    """
+    matches = repo.find_mcp_servers(owner_id, server_url)
+    if not matches:
+        return None
+    return make_response(jsonify({"success": False, "code": "mcp_server_exists", "matches": matches}), 409)
 
 
 def _invalid_server_url_response(exc: InvalidServerUrl):
@@ -240,7 +300,9 @@ def _url_parameters_error(config: dict):
     return None
 
 
-def _mcp_connection_revision(user: str, config: dict, auth_type: str) -> dict | None:
+def _mcp_connection_revision(
+    user: str, config: dict, auth_type: str, existing_doc: Optional[dict] = None,
+) -> dict | None:
     """Capture the no-auth connection revision before remote discovery.
 
     A connection can be disconnected while discovery is in flight. The save
@@ -255,7 +317,9 @@ def _mcp_connection_revision(user: str, config: dict, auth_type: str) -> dict | 
         return None
     host = base.split("://")[-1]
     with db_readonly() as conn:
-        row = ConnectorSessionsRepository(conn).find_account(
+        repo = ConnectorSessionsRepository(conn)
+        previous = _previous_connection(conn, existing_doc, config, user)
+        row = repo.get(previous) if previous else repo.find_account(
             user,
             "custom_mcp",
             server_url=base,
@@ -278,6 +342,9 @@ def _mcp_connection(
     auth_credentials: dict,
     display_name: str,
     no_auth_revision: dict | None = None,
+    *,
+    existing_doc: Optional[dict] = None,
+    separate: bool = False,
 ) -> str | None:
     """The connection an MCP tool runs with; created on first save.
 
@@ -289,26 +356,42 @@ def _mcp_connection(
     discovery was running. The caller owns the transaction so connection
     recovery and tool persistence commit or roll back together. Returns None
     when a multi-user install runs on the default encryption key, which keeps
-    the legacy per-tool secret.
+    the legacy per-tool secret. A personal "Create new" (``separate``) gets a
+    connection of its own. Edits prefer the saved tool's matching connection.
     """
     from docsgpt.connectors import catalog, service
 
     base = catalog.base_url(config.get("server_url"))
     if not base:
         return None
+    previous = _previous_connection(conn, existing_doc, config, user)
     if auth_type == "oauth":
+        if previous:
+            return previous
         row = service._mcp_row(conn, user, base, None)
         return str(row["id"]) if row else None
     definition = catalog.get_definition("custom_mcp")
     host = base.split("://")[-1]
+    repo = ConnectorSessionsRepository(conn)
+    account = repo.get(previous) if previous else None
     try:
         if auth_credentials:
+            if account:
+                try:
+                    separate = service.read_secrets(account).get("credentials") != auth_credentials
+                except CredentialDecryptionError:
+                    separate = True
             row, _ = service.create_api_key_connection(
                 conn, user, definition, auth_credentials, server_url=base, display_name=display_name,
+                label=account.get("account_label") if account and not separate else None, separate=separate,
+            )
+        elif separate:
+            row = repo.create_separate(
+                user, "custom_mcp", connector_key="custom_mcp", auth_kind="none",
+                display_name=display_name, account_label=host, server_url=base,
             )
         else:
-            repo = ConnectorSessionsRepository(conn)
-            row = repo.find_account(user, "custom_mcp", server_url=base, account_label=host)
+            row = account or repo.find_account(user, "custom_mcp", server_url=base, account_label=host)
             if row is None:
                 row = repo.create(
                     user, "custom_mcp", connector_key="custom_mcp", auth_kind="none",
@@ -811,6 +894,10 @@ class MCPServerSave(Resource):
                 "id": fields.String(
                     required=False, description="Tool ID for updates (optional)"
                 ),
+                "on_duplicate": fields.String(
+                    enum=["create", "update"],
+                    description="After a personal address match, create separately or update the selected id.",
+                ),
                 "displayName": fields.String(
                     required=True, description="Display name for the MCP server"
                 ),
@@ -843,7 +930,9 @@ class MCPServerSave(Resource):
             "`injection: {p, scorer}`; the response's `injection` is `{flagged: [names], unscored: [names]}` "
             "(null while the warnings are off). Nothing is deactivated. The response's `connection_id` is the "
             "connection the server runs on. With owner=team, the tool is the team's, on the team connection "
-            "the caller's finished sign-in wrote; signing in again updates that tool."
+            "the caller's finished sign-in wrote; signing in again updates that tool. Adding an existing "
+            "personal address without a choice returns 409 mcp_server_exists with matches. To continue, "
+            "send on_duplicate=create without an id or on_duplicate=update with a matching id."
         )
     )
     def post(self):
@@ -889,14 +978,26 @@ class MCPServerSave(Resource):
                 if not isinstance(ctx, tuple):
                     return ctx
                 existing_doc, owner_id, is_owner, _moved, merged_credentials = ctx
+            _check_server_choice(data, user, owner_id, existing_doc)
             filing = _mcp_filing(data, user, owner_id)
             # A team's server (owned by its principal) keeps a key-based secret on
             # the tool, sealed under the principal; a sign-in server is on a team connection.
             team_owned = is_principal_id(owner_id)
             auth_type = config.get("auth_type", "none")
+            separate = _needs_new_account(data, existing_doc)
+            if separate:
+                merged_credentials = _extract_auth_credentials(config)
             mcp_config = config.copy()
             mcp_config["auth_credentials"] = merged_credentials
-            connection_revision = None if team_owned else _mcp_connection_revision(owner_id, config, auth_type)
+            personal_add = not team_owned and existing_doc is None
+            if personal_add and not separate:
+                with db_readonly() as conn:
+                    conflict = _server_conflict(UserToolsRepository(conn), owner_id, config["server_url"])
+                if conflict is not None:
+                    return conflict
+            connection_revision = (
+                None if team_owned or separate else _mcp_connection_revision(owner_id, config, auth_type, existing_doc)
+            )
             oauth_result: dict = {}
 
             if team is not None and not config.get("oauth_task_id"):
@@ -987,23 +1088,18 @@ class MCPServerSave(Resource):
                 # secret on the owner's account, as the tool runs as its owner.
                 # Connection recovery and tool persistence share this transaction.
                 repo = UserToolsRepository(conn)
-                # The tool a re-save updates is locked, and its credentials read, before
-                # the connection below is rewritten with this save's own.
-                update_target = existing_doc
-                if existing_doc is None and team is None and not team_owned:
-                    # A new server in a team is added, never matched by its address: the team's tool
-                    # there may run on an Admin's sign-in, which a member's save must not take over.
-                    # Otherwise fall back to find_by_user_and_name, as the original dual-write path
-                    # also ran an existence check before deciding between insert and update.
-                    # Taken first in this transaction, so it never waits while holding a row:
-                    # a concurrent first save of the same server waits here and then finds this one's tool.
-                    repo.lock_server_save(owner_id, storage_config.get("server_url"))
-                    found = repo.find_by_user_and_name(owner_id, "mcp_tool")
-                    if found and (found.get("config") or {}).get("server_url") == storage_config.get("server_url"):
-                        update_target = found
+                if personal_add:
+                    # Discovery runs without a lock. Another first save may have finished since the check above.
+                    repo.lock_server_save(owner_id, config["server_url"])
+                    if not separate:
+                        conflict = _server_conflict(repo, owner_id, config["server_url"])
+                        if conflict is not None:
+                            return conflict
                 baseline = (
-                    _locked_baseline(conn, update_target, owner_id, config) if update_target is not None else None
+                    _locked_baseline(conn, existing_doc, owner_id, config) if existing_doc is not None else None
                 )
+                if baseline is not None:
+                    _check_server_choice(data, user, owner_id, baseline[0])
                 team_row = None
                 if team is not None:
                     team_row = _team_signed_in_connection(conn, team, user, storage_config, oauth_result)
@@ -1017,6 +1113,8 @@ class MCPServerSave(Resource):
                         merged_credentials,
                         display_name,
                         connection_revision,
+                        existing_doc=existing_doc,
+                        separate=separate,
                     ) or _previous_connection(conn, existing_doc, storage_config, owner_id))
                 if auth_type == "oauth" and not connection_id:
                     # A sign-in server's tokens live on its connection. Without one
@@ -1044,7 +1142,7 @@ class MCPServerSave(Resource):
                 if existing_doc is not None:
                     # ``status`` is the owner's own chat switch; an editor's
                     # save doesn't flip it.
-                    if is_owner:
+                    if is_owner and (data.get("on_duplicate") != "update" or "status" in data):
                         fields_out["status"] = status_bool
                     # Fixed values the owner set survive a re-save.
                     fields_out["actions"] = carry_pins_between(existing_doc.get("actions"), transformed_actions)
@@ -1061,22 +1159,22 @@ class MCPServerSave(Resource):
                         # A team server's ``status`` stays off: each member switches it
                         # into their own chats (the creator's choice is set below).
                         fields_out["status"] = status_bool
-                    existing_by_name = update_target
+                    team_tool = None
                     if team is not None:
                         # Signing in to the team's server again updates its tool. Its sign-in
                         # keeps no key-based credentials, so nothing above rewrote what this reads.
-                        existing_by_name = next((
+                        team_tool = next((
                             t for t in repo.list_for_user(owner_id)
                             if t.get("name") == "mcp_tool" and str(t.get("connection_id") or "") == connection_id
                         ), None)
-                        if existing_by_name is not None:
-                            baseline = _locked_baseline(conn, existing_by_name, owner_id, config)
-                    if existing_by_name is not None:
+                        if team_tool is not None:
+                            baseline = _locked_baseline(conn, team_tool, owner_id, config)
+                    if team_tool is not None:
                         fields_out["actions"] = carry_pins_between(
-                            existing_by_name.get("actions"), transformed_actions,
+                            team_tool.get("actions"), transformed_actions,
                         )
-                        _update_and_audit(conn, user, existing_by_name, owner_id, fields_out, baseline)
-                        saved_id = str(existing_by_name["id"])
+                        _update_and_audit(conn, user, team_tool, owner_id, fields_out, baseline)
+                        saved_id = str(team_tool["id"])
                         response_data = {
                             "success": True,
                             "id": saved_id,

@@ -9,7 +9,7 @@ Covers every operation the legacy Mongo code performs on
 4. ``update_one`` in tools/routes.py and mcp.py (update fields)
 5. ``delete_one`` in tools/routes.py (delete)
 6. ``find`` by user+status in stream_processor.py and tool_executor.py (active tools)
-7. ``find_one`` by user+name in mcp.py (upsert check)
+7. Look up personal MCP tools by owner and full server address.
 """
 
 from __future__ import annotations
@@ -283,8 +283,35 @@ class UserToolsRepository:
             {"key": f"user_tools:mcp_server:{user_id}:{server_url or ''}"},
         )
 
+    def find_mcp_servers(self, user_id: str, server_url: str) -> list[dict]:
+        """List the owner's matching MCP tools for the add-server choice.
+
+        Args:
+            user_id: Personal owner, excluding tools shared with them.
+            server_url: Full address. Paths and query parameters can select different projects.
+
+        Returns:
+            Matching names, addresses and IDs in stable order, without stored credentials.
+        """
+        result = self._conn.execute(
+            text(
+                "SELECT id, custom_name, display_name FROM user_tools "
+                "WHERE user_id = :user_id AND name = 'mcp_tool' "
+                "AND btrim(config->>'server_url') = :server_url ORDER BY created_at, id"
+            ),
+            {"user_id": user_id, "server_url": server_url},
+        )
+        return [
+            {
+                "id": str(row.id),
+                "display_name": row.custom_name or row.display_name or server_url,
+                "server_url": server_url,
+            }
+            for row in result
+        ]
+
     def find_by_user_and_name(self, user_id: str, name: str) -> Optional[dict]:
-        """Used by the MCP save flow to decide between insert and update."""
+        """Return a tool of this type, for example when seeding built-in tools."""
         result = self._conn.execute(
             text(
                 "SELECT * FROM user_tools "

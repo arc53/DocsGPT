@@ -1376,6 +1376,7 @@ def create_api_key_connection(
     server_url: Optional[str] = None,
     display_name: Optional[str] = None,
     connected_by: Optional[str] = None,
+    separate: bool = False,
 ) -> tuple[dict, bool]:
     """Store a connection for pasted credentials, or reuse the matching one.
 
@@ -1394,6 +1395,8 @@ def create_api_key_connection(
         connected_by: The person connecting a team's account; None for a
             personal one. A reused team row keeps who connected it (the same
             key changes nothing about whose it is), unless it names nobody.
+        separate: Create a distinct account when adding another personal MCP
+            configuration, even when the credentials match.
 
     Returns:
         ``(row, created)``.
@@ -1414,9 +1417,12 @@ def create_api_key_connection(
     ensure_can_store_credentials()
     secret_values = {k: v for k, v in credentials.items() if (fields.get(k).secret if fields.get(k) else True)}
     repo = ConnectorSessionsRepository(conn)
-    existing, account_label = _api_key_account(
-        repo, user_id, definition.key, server_url, label or credential_hint(secret_values or credentials), credentials,
-    )
+    account_label = label or credential_hint(secret_values or credentials)
+    existing = None
+    if not separate:
+        existing, account_label = _api_key_account(
+            repo, user_id, definition.key, server_url, account_label, credentials,
+        )
     if existing is not None:
         named = {"connected_by": connected_by} if connected_by and not existing.get("connected_by") else {}
         write_secrets(
@@ -1426,7 +1432,8 @@ def create_api_key_connection(
         return repo.get(str(existing["id"])), False
     from docsgpt.security.encryption import encrypt_json
 
-    row = repo.create(
+    create = repo.create_separate if separate else repo.create
+    row = create(
         user_id,
         definition.key,
         connector_key=definition.key,
