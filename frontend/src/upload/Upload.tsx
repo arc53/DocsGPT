@@ -837,6 +837,32 @@ function Upload({
     onDrop(accepted, rejections);
   };
 
+  // Both pickers check against the default caps until /api/config answers.
+  // When the caps change, files picked meanwhile that are now over theirs
+  // leave the list and join the refusal.
+  const checkedCaps = useRef({ maxFileBytes, maxAudioBytes });
+  useEffect(() => {
+    const checked = checkedCaps.current;
+    if (
+      checked.maxFileBytes === maxFileBytes &&
+      checked.maxAudioBytes === maxAudioBytes
+    )
+      return;
+    checkedCaps.current = { maxFileBytes, maxAudioBytes };
+    const over = files.filter(
+      (file) => file.size > uploadCapFor(file, uploadLimits),
+    );
+    if (over.length === 0) return;
+    setPickedFiles(files.filter((file) => !over.includes(file)));
+    setRejectedFiles((prev) => [
+      ...prev,
+      ...over.map((file) => ({
+        path: getUploadPath(file),
+        audio: isAudioUpload(file),
+      })),
+    ]);
+  }, [maxFileBytes, maxAudioBytes]);
+
   const uploadFile = (clientTaskId: string) => {
     const formData = new FormData();
     files.forEach((file) => {

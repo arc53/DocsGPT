@@ -135,14 +135,20 @@ vi.mock('../preferences/preferenceApi', async (importOriginal) => ({
 const sourceDefaults = vi.hoisted(() =>
   vi.fn(() => Promise.resolve({ ok: false, json: async () => ({}) })),
 );
-// What /api/config answers (the website page limits, the upload cap).
-const appConfig = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+// What /api/config answers (the website page limits, the upload cap), and
+// a gate that holds the answer back while set.
+const appConfig = vi.hoisted(() => ({
+  value: {} as Record<string, unknown>,
+  held: null as Promise<void> | null,
+}));
 // POST /api/create_wiki.
 const createWiki = vi.hoisted(() => vi.fn());
 vi.mock('../api/services/userService', () => ({
   default: {
     getConfig: () =>
-      Promise.resolve({ json: () => Promise.resolve(appConfig.value) }),
+      (appConfig.held ?? Promise.resolve()).then(() => ({
+        json: () => Promise.resolve(appConfig.value),
+      })),
     getSourceDefaults: () => sourceDefaults(),
     createWiki: (...args: unknown[]) => createWiki(...args),
   },
@@ -1738,6 +1744,7 @@ describe('Upload local file step', () => {
   describe("the server's upload cap", () => {
     afterEach(() => {
       appConfig.value = {};
+      appConfig.held = null;
     });
 
     const rejected = () =>
@@ -1786,6 +1793,38 @@ describe('Upload local file step', () => {
       ]);
       expect(listed()).toHaveLength(1);
       expect(listed()[0]).toContain('Handbook/ok.md');
+    });
+
+    // Files picked on the default caps, before /api/config answers with
+    // lower ones: those now over the cap leave the list, from either picker.
+    it('turns away files picked before a lower cap arrived', async () => {
+      const sent = stubXhr();
+      let answer: () => void = () => undefined;
+      appConfig.held = new Promise((resolve) => {
+        answer = resolve;
+      });
+      appConfig.value = { upload_max_file_bytes: 20 * MB };
+      await openLocalFile();
+      await pick([
+        sized(makeFile('report.pdf', 'application/pdf'), 70 * MB),
+        sized(makeFile('small.pdf', 'application/pdf'), 1 * MB),
+      ]);
+      await pickFolder([
+        sized(inFolder('Handbook/scans.pdf', 'application/pdf'), 70 * MB),
+      ]);
+      expect(listed()).toHaveLength(3);
+      expect(rejected()).toBeUndefined();
+      await act(async () => answer());
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('small.pdf');
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(20 MB: report.pdf, Handbook/scans.pdf)',
+      );
+      await act(async () => trainButton().click());
+      expect(sent).toHaveLength(1);
+      expect(
+        sent[0].body.getAll('file').map((entry) => (entry as File).name),
+      ).toEqual(['small.pdf']);
     });
 
     it('checks the bytes, not the size it shows in whole megabytes', async () => {
