@@ -9,8 +9,8 @@ import secrets
 import threading
 import time
 import weakref
-from collections.abc import Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
@@ -225,6 +225,7 @@ _ANNOTATION_HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openW
 # 5-minute wait for the callback, plus time spent queued.
 OAUTH_TASK_KEY_TTL = 900
 OAUTH_CANCELLED = "1"
+_CLAIMED_ACCOUNT = "claimed"
 
 
 # Salts the tokens that stand for secrets in cache keys; random per process, never stored.
@@ -1970,34 +1971,63 @@ class MCPOAuthManager:
             {"task_id": task_id, "server_url": server_url, "secrets": secrets}, user_id,
         )
         cancelled = f"{self.redis_prefix}cancel:{task_id}"
+        account = f"{self.redis_prefix}account:{task_id}"
 
         def stage(pipe: Pipeline) -> None:
-            """Recheck the flag if Cancel wins between WATCH and EXEC."""
-            if pipe.get(cancelled):
+            """Recheck both keys if Cancel or Save wins between WATCH and EXEC."""
+            if pipe.get(cancelled) or pipe.get(account) in (_CLAIMED_ACCOUNT, _CLAIMED_ACCOUNT.encode()):
                 raise ValueError("Sign-in expired or cancelled")
             pipe.multi()
-            pipe.setex(f"{self.redis_prefix}account:{task_id}", OAUTH_TASK_KEY_TTL, sealed)
+            pipe.setex(account, OAUTH_TASK_KEY_TTL, sealed)
 
-        self.redis_client.transaction(stage, cancelled)
+        self.redis_client.transaction(stage, cancelled, account)
 
-    def take_account(self, task_id: str, user_id: str, server_url: str) -> Optional[dict]:
-        """Consume the owner's completed sign-in from inside the locked save.
+    @contextmanager
+    def reserve_account(self, task_id: str, user_id: str, server_url: str) -> Iterator[Optional[dict]]:
+        """Claim a staged sign-in under the save lock until the database transaction exits.
+
+        The encrypted value is replaced by a single-use marker with the same
+        expiry. A successful commit leaves only this marker, so a second save
+        or late worker cannot reuse the sign-in. On rollback, restore the
+        original value only if the attempt has not expired or been cancelled.
 
         Args:
             task_id: Completed OAuth attempt from this person's event stream.
             user_id: Personal account owner.
             server_url: Full endpoint being saved.
 
-        Returns:
+        Yields:
             The secrets once, or None for a stale, cancelled or mismatched attempt.
         """
-        if not self._owns_task(task_id, user_id) or self.redis_client.get(f"{self.redis_prefix}cancel:{task_id}"):
-            return None
-        blob = self.redis_client.getdel(f"{self.redis_prefix}account:{task_id}")
-        data = decrypt_tool_credentials(blob.decode() if isinstance(blob, bytes) else blob, user_id)
-        if data.get("task_id") != task_id or data.get("server_url") != server_url:
-            return None
-        return data.get("secrets")
+        if not self._owns_task(task_id, user_id):
+            yield None
+            return
+        cancelled = f"{self.redis_prefix}cancel:{task_id}"
+        account = f"{self.redis_prefix}account:{task_id}"
+
+        def claim(pipe: Pipeline) -> tuple[bytes | str, dict] | None:
+            """Replace only an active sign-in for this exact server and task."""
+            blob = pipe.get(account)
+            if not blob or blob in (_CLAIMED_ACCOUNT, _CLAIMED_ACCOUNT.encode()) or pipe.get(cancelled):
+                return None
+            data = decrypt_tool_credentials(blob.decode() if isinstance(blob, bytes) else blob, user_id)
+            if data.get("task_id") != task_id or data.get("server_url") != server_url or not data.get("secrets"):
+                return None
+            pipe.multi()
+            pipe.set(account, _CLAIMED_ACCOUNT, keepttl=True)
+            return blob, data["secrets"]
+
+        claimed = self.redis_client.transaction(claim, cancelled, account, value_from_callable=True)
+        if claimed is None:
+            yield None
+            return
+        blob, credentials = claimed
+        try:
+            yield credentials
+        except BaseException:
+            # Cancel deletes the marker. XX also prevents recreating an expired key.
+            self.redis_client.set(account, blob, xx=True, keepttl=True)
+            raise
 
     def _owns_task(self, task_id: str, user_id: str) -> bool:
         """Check the owner registered by the sign-in route before cancelling or consuming a task."""

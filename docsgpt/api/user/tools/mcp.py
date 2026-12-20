@@ -1,5 +1,6 @@
 """Tool management MCP server integration."""
 
+from contextlib import ExitStack
 from typing import NamedTuple, Optional
 from urllib.parse import urlencode, urlparse
 
@@ -1132,7 +1133,8 @@ class MCPServerSave(Resource):
             updated_message = (
                 f"MCP server updated successfully! Discovered {len(transformed_actions)} tools."
             )
-            with db_session() as conn:
+            # Release a staged sign-in on rollback, including a failure at commit.
+            with ExitStack() as sign_in, db_session() as conn:
                 # The connection is the owner's: an editor's save stores the
                 # secret on the owner's account, as the tool runs as its owner.
                 # Connection recovery and tool persistence share this transaction.
@@ -1163,7 +1165,9 @@ class MCPServerSave(Resource):
                         raise ValueError("Use the selected sign-in when saving")
                     # A concurrent add can finish sign-in after another tab
                     # saved this address. Claim tokens only after the locked check.
-                    credentials = manager.take_account(config["oauth_task_id"], user, config["server_url"])
+                    credentials = sign_in.enter_context(
+                        manager.reserve_account(config["oauth_task_id"], user, config["server_url"])
+                    )
                     connection_id = (
                         service.create_mcp_account(conn, user, config["server_url"], credentials)
                         if credentials else None

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -532,6 +532,75 @@ class TestPersonalServerChoices:
         assert UserToolsRepository(pg_conn).list_for_user("zoe") == []
         assert _rows(pg_conn, "zoe") == []
 
+    def test_a_sign_in_can_only_be_claimed_once_for_its_own_address(self) -> None:
+        """Reject a second save and a late token refresh during and after the first save."""
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+
+        manager = MCPOAuthManager(_Redis())
+        manager.register_task("pending", "zoe")
+        tokens = {"tokens": {"access_token": "synthetic"}}
+        manager.stage_account("pending", "zoe", URL, tokens)
+        with manager.reserve_account("pending", "zoe", f"{URL}/different") as mismatch:
+            assert mismatch is None
+        with manager.reserve_account("pending", "zoe", URL) as claimed:
+            assert claimed == tokens
+            with manager.reserve_account("pending", "zoe", URL) as concurrent:
+                assert concurrent is None
+            with pytest.raises(ValueError):
+                manager.stage_account("pending", "zoe", URL, tokens)
+        with pytest.raises(ValueError):
+            manager.stage_account("pending", "zoe", URL, tokens)
+        with manager.reserve_account("pending", "zoe", URL) as replay:
+            assert replay is None
+
+    @pytest.mark.parametrize("interruption", ["rollback", "cancel", "expire"])
+    def test_a_rolled_back_save_can_retry_only_a_still_active_sign_in(
+        self, app: Flask, pg_conn: Connection, interruption: str
+    ) -> None:
+        """Repeated commit failures preserve a sign-in until success, cancellation or expiry."""
+        from flask import request
+
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        redis = _Redis()
+        manager = MCPOAuthManager(redis)
+        manager.register_task("pending", "zoe")
+        manager.stage_account("pending", "zoe", URL, {"tokens": {"access_token": "synthetic"}})
+        account_key = "mcp_oauth:account:pending"
+        original = redis.get(account_key)
+        body = {"displayName": "New", "on_duplicate": "create", "config": _config(oauth_task_id="pending")}
+        done = _completed(None, separate_account=True)
+
+        @contextmanager
+        def fail_commit() -> Iterator[Connection]:
+            """Exercise a failure on transaction exit, after both writes succeeded."""
+            with pg_conn.begin_nested():
+                yield pg_conn
+                if interruption == "cancel":
+                    manager.cancel("pending", "zoe")
+                elif interruption == "expire":
+                    redis.delete(account_key)
+                raise RuntimeError("Commit failed")
+
+        for _ in range(2 if interruption == "rollback" else 1):
+            with _db(pg_conn), app.test_request_context("/api/x", method="POST", json=body), \
+                    patch("docsgpt.api.user.tools.mcp.db_session", fail_commit), \
+                    patch("docsgpt.api.user.tools.mcp.get_redis_instance", return_value=redis), \
+                    patch.object(MCPOAuthManager, "get_oauth_status", return_value=done):
+                request.decoded_token = {"sub": "zoe"}
+                failed = MCPServerSave().post()
+            assert failed.status_code == 500
+            assert _rows(pg_conn, "zoe") == []
+            assert UserToolsRepository(pg_conn).list_for_user("zoe") == []
+            assert redis.get(account_key) == (original if interruption == "rollback" else None)
+
+        retry = _save_attempt(app, pg_conn, redis, body, done)
+        assert retry.status_code == (200 if interruption == "rollback" else 400)
+        replay = _save_attempt(app, pg_conn, redis, body, done)
+        assert replay.status_code == 400
+        assert len(_rows(pg_conn, "zoe")) == (1 if interruption == "rollback" else 0)
+
     def test_no_task_never_falls_back_to_an_earlier_sign_in(self, app: Flask, pg_conn: Connection) -> None:
         """A direct create request cannot silently use a stored account."""
         _mcp_row(pg_conn, "zoe")
@@ -736,17 +805,19 @@ class _Redis:
     def __init__(self):
         self.data = {}
 
-    def transaction(self, callback: Callable, *watched: str) -> None:
+    def transaction(self, callback: Callable, *watched: str, value_from_callable: bool = False) -> object:
         """Run reads immediately, retry on a watched change, then apply queued writes."""
         while True:
             before = {key: self.data.get(key) for key in watched}
             pipe = MagicMock()
             pipe.get.side_effect = self.get
-            callback(pipe)
+            result = callback(pipe)
             if all(self.data.get(key) == value for key, value in before.items()):
                 for call in pipe.setex.call_args_list:
                     self.setex(*call.args)
-                return
+                for call in pipe.set.call_args_list:
+                    self.set(*call.args, **call.kwargs)
+                return result if value_from_callable else None
 
     def setex(self, key, _ttl, value):
         self.data[key] = value.encode() if isinstance(value, str) else value
@@ -754,9 +825,11 @@ class _Redis:
     def get(self, key):
         return self.data.get(key)
 
-    def getdel(self, key: str) -> bytes | None:
-        """Take a single-use pending sign-in."""
-        return self.data.pop(key, None)
+    def set(self, key: str, value: str | bytes, *, keepttl: bool, xx: bool = False) -> None:
+        """Keep an existing expiry and enforce the rollback's conditional write."""
+        assert keepttl
+        if not xx or key in self.data:
+            self.data[key] = value.encode() if isinstance(value, str) else value
 
     def delete(self, key: str) -> None:
         """Discard a pending sign-in."""
