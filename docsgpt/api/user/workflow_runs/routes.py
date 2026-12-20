@@ -4,7 +4,8 @@ A run is read by the person who started it, with a session or a personal
 access token holding ``runs:read``; the files themselves download through
 ``download.py`` (``artifacts:read``). The id to ask for is the
 ``workflow_run_id`` a chat stream sends first. A failed step prompt's
-``error_detail`` comes back only to a reader who may open the workflow.
+``error_detail`` comes back only to a reader who may open the workflow, and
+for a saved prompt read that prompt's text too.
 """
 
 from __future__ import annotations
@@ -20,13 +21,7 @@ from docsgpt.agents.workflows.schemas import ExecutionStatus
 from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.user.utils import get_user_id
-from docsgpt.api.user.workflow_runs.access import (
-    holds_error_detail,
-    may_read_error_detail,
-    run_agent_id,
-    visible_run,
-    without_error_detail,
-)
+from docsgpt.api.user.workflow_runs.access import ErrorDetailFilter, run_agent_id, visible_run
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
@@ -129,9 +124,9 @@ def _item(item: dict) -> Dict[str, Any]:
 def _readable_steps(conn, run: dict, user_id: str) -> List[Dict[str, Any]]:
     """The run's saved steps as this reader may read them.
 
-    A failed step prompt's ``error_detail`` quotes the workflow's prompt source, so it stays only
-    for a reader who may open the workflow (:func:`may_read_error_detail`); everyone else gets
-    ``error`` alone.
+    A failed step prompt's ``error_detail`` describes the prompt's source, so it stays only for a
+    reader who may open the workflow and, for a saved prompt, read that prompt's text
+    (:class:`ErrorDetailFilter`); everyone else gets ``error`` alone.
 
     Args:
         conn: A database connection.
@@ -142,11 +137,7 @@ def _readable_steps(conn, run: dict, user_id: str) -> List[Dict[str, Any]]:
         The step entries, without any ``error_detail`` unless the reader may have it.
     """
     steps = [step for step in run.get("steps") or [] if isinstance(step, dict)]
-    if not holds_error_detail(steps):
-        return steps
-    if may_read_error_detail(conn, request, run.get("workflow_id"), user_id):
-        return steps
-    return without_error_detail(steps)
+    return ErrorDetailFilter(conn, request, user_id).steps(run.get("workflow_id"), steps)
 
 
 def _json_size(value: Any) -> int:

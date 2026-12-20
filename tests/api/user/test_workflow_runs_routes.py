@@ -608,6 +608,7 @@ VIEWER = "runs-viewer"
 EDITOR = "runs-editor"
 _PUBLIC = "Summarize: This step failed because its prompt uses a filter that doesn't exist."
 _DETAIL = "Summarize, prompt line 3. Unknown filter 'summarise'."
+_INLINE_DETAIL = "Summarize, prompt line 1. Undefined variable 'topic'."
 
 
 def _share_agent(conn, agent_id, member, level):
@@ -725,12 +726,89 @@ class TestErrorDetail:
         assert _body(scoped)["step"]["error_detail"] == _DETAIL
 
     def test_steps_without_a_detail_skip_the_check(self, client, db, monkeypatch):
+        from docsgpt.api.user.workflow_runs import access
+
         run_id = _run(db, status="failed", steps=[dict(s) for s in _STEPS])
-        monkeypatch.setattr(run_routes, "may_read_error_detail", lambda *a: pytest.fail("checked"))
+        monkeypatch.setattr(access, "may_read_error_detail", lambda *a: pytest.fail("checked"))
+        monkeypatch.setattr(access, "may_read_prompt_text", lambda *a: pytest.fail("checked"))
 
         run = _body(_get(client, f"/api/workflow_runs/{run_id}?include=steps", {"sub": OWNER}))["run"]
 
         assert self._details(run["steps"]) == []
+
+    def _prompt_run(self, conn, starter, level, prompt_id):
+        """A failed run whose prompt steps rendered the saved prompt ``prompt_id``, next to one inline step.
+
+        Steps: an ordinary step, the saved prompt's failed step, a loop whose item (and its step) failed on
+        the same saved prompt, and a failed step of the step's own text (no ``error_prompt_id``).
+        """
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        steps = _failed_prompt_steps()
+        steps[1]["error_prompt_id"] = prompt_id
+        item = steps[2]["items"][0]
+        item["error_prompt_id"] = prompt_id
+        item["steps"][0]["error_prompt_id"] = prompt_id
+        inline = {key: value for key, value in steps[1].items() if key != "error_prompt_id"}
+        steps.append(dict(inline, node_id="inline", error_detail=_INLINE_DETAIL))
+        wf = _workflow(conn)
+        agent_id = str(
+            AgentsRepository(conn).create(OWNER, "flow", "published", agent_type="workflow", workflow_id=wf)["id"]
+        )
+        if starter != OWNER:
+            _share_agent(conn, agent_id, starter, level)
+        row = WorkflowRunsRepository(conn).create(
+            wf, starter, "failed", inputs={"query": "q", "agent_id": agent_id}, steps=steps
+        )
+        return str(row["id"])
+
+    @staticmethod
+    def _saved_prompt(conn, user=OWNER):
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+
+        return str(PromptsRepository(conn).create(user, "Private", "{{ foo secretword }}")["id"])
+
+    def _read_all(self, client, run_id, claims):
+        """The run with its steps, then each step on its own."""
+        run = _body(_get(client, f"/api/workflow_runs/{run_id}?include=steps", claims))["run"]
+        steps = [_body(_get(client, f"/api/workflow_runs/{run_id}/steps/{i}", claims))["step"] for i in range(4)]
+        return run["steps"], steps
+
+    def test_a_saved_prompts_detail_needs_access_to_that_prompt(self, client, db):
+        """A workflow editor who can't open the step's saved prompt gets its public error; inline detail stays."""
+        run_id = self._prompt_run(db, EDITOR, "editor", self._saved_prompt(db))
+
+        for listed in self._read_all(client, run_id, {"sub": EDITOR}):
+            assert self._details(listed) == [_INLINE_DETAIL]
+            assert listed[1]["error"] == _PUBLIC and "error_detail" not in listed[1]
+            assert "error_prompt_id" not in json.dumps(listed)
+
+    def test_a_reader_who_can_open_the_workflow_and_the_prompt_gets_its_detail(self, client, db):
+        run_id = self._prompt_run(db, OWNER, None, self._saved_prompt(db))
+
+        for listed in self._read_all(client, run_id, {"sub": OWNER}):
+            assert self._details(listed) == [_DETAIL] * 3 + [_INLINE_DETAIL]
+            assert "error_prompt_id" not in json.dumps(listed)
+
+    def test_a_deleted_prompts_detail_is_withheld(self, client, db):
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+
+        prompt_id = self._saved_prompt(db)
+        run_id = self._prompt_run(db, OWNER, None, prompt_id)
+        PromptsRepository(db).delete(prompt_id, OWNER)
+
+        listed, _ = self._read_all(client, run_id, {"sub": OWNER})
+
+        assert self._details(listed) == [_INLINE_DETAIL]
+
+    def test_a_token_needs_prompts_read_for_a_saved_prompts_detail(self, client, db):
+        run_id = self._prompt_run(db, OWNER, None, self._saved_prompt(db))
+
+        without, _ = self._read_all(client, run_id, _pat(["runs:read", "workflows:read"]))
+        scoped, _ = self._read_all(client, run_id, _pat(["runs:read", "workflows:read", "prompts:read"]))
+
+        assert self._details(without) == [_INLINE_DETAIL]
+        assert self._details(scoped) == [_DETAIL] * 3 + [_INLINE_DETAIL]
 
 
 @pytest.mark.unit
@@ -751,6 +829,20 @@ class TestErrorDetailHelpers:
             "odd",
             {"node_id": "n", "items": ["odd", {"item_index": 0, "steps": None}]},
         ]
+
+    def test_a_prompt_outside_a_tokens_allowlist_or_unnamed_reads_as_not_allowed(self, db):
+        from docsgpt.api.user.workflow_runs.access import may_read_prompt_text
+
+        prompt_id = TestErrorDetail._saved_prompt(db)
+        other = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+
+        def _request(claims):
+            return type("Request", (), {"decoded_token": claims})()
+
+        allowed = _request(_pat(["prompts:read"], {"prompts": [prompt_id]}))
+        assert may_read_prompt_text(db, allowed, prompt_id, OWNER) is True
+        assert may_read_prompt_text(db, _request(_pat(["prompts:read"], {"prompts": [other]})), prompt_id, OWNER) is False
+        assert may_read_prompt_text(db, _request({"sub": OWNER}), None, OWNER) is False
 
     def test_a_run_without_a_workflow_or_reader_gets_no_detail(self, db):
         from docsgpt.api.user.workflow_runs.access import may_read_error_detail

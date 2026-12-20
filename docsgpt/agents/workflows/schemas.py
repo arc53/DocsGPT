@@ -526,18 +526,23 @@ class _ErrorDetailLog(BaseModel):
 
     ``error`` is what any reader of the run gets. ``error_detail`` is set only
     when the step's prompt failed to render: the step, the prompt line and the
-    error, as the builder's Preview showed them. It is left out of the saved
-    JSON when there is none, so other steps keep their shape.
+    error, as the builder's Preview showed them. ``error_prompt_id`` names the
+    saved prompt the detail describes, when the step rendered one, so a reader
+    also needs that prompt's text to get the detail. Each is left out of the
+    saved JSON when there is none, so other steps keep their shape.
     """
 
     error: Optional[str] = None
     error_detail: Optional[str] = None
+    error_prompt_id: Optional[str] = None
 
     @model_serializer(mode="wrap")
     def _drop_empty_error_detail(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
         data = handler(self)
-        if isinstance(data, dict) and data.get("error_detail") is None:
-            data.pop("error_detail", None)
+        if isinstance(data, dict):
+            for key in ("error_detail", "error_prompt_id"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 

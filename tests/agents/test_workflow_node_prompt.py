@@ -440,3 +440,115 @@ class TestRenderErrorAudience:
         # The saved JSON validates against the step schema it is read back with.
         assert [NodeExecutionLog.model_validate(step).model_dump(mode="json") for step in steps] == steps
         assert _run_error({"status": "failed", "steps": steps}) == _PUBLIC["undefined"]
+
+
+class TestSavedPromptErrorDetail:
+    """A saved prompt's detail describes that prompt's text, which someone who can open the workflow may not be
+    allowed to read: the saved step names the prompt, and the Preview shows the detail only to a caller who may
+    read it."""
+
+    _PID = "22222222-2222-2222-2222-222222222222"
+    _TEXT = "Hello\n{{ agent.query | summarise }}"
+    _DETAIL = "Summarize, prompt line 2. Unknown filter 'summarise'."
+
+    def _setup(self, monkeypatch, may_read):
+        """A saved prompt that fails to render, and a stand-in for the prompt read check."""
+        from contextlib import contextmanager
+
+        monkeypatch.setattr(f"{_STREAM_PROCESSOR}.authorized_prompt_id", lambda p, *_a, **_k: p)
+        monkeypatch.setattr(f"{_STREAM_PROCESSOR}.get_prompt", lambda p, *_a: {self._PID: self._TEXT}[p])
+        calls: List[tuple] = []
+
+        def _may_read(conn, request, prompt_id, user_id):
+            calls.append((conn, request.decoded_token, prompt_id, user_id))
+            if isinstance(may_read, Exception):
+                raise may_read
+            return may_read
+
+        @contextmanager
+        def _conn():
+            yield "conn"
+
+        monkeypatch.setattr("docsgpt.api.user.workflow_runs.access.may_read_prompt_text", _may_read)
+        monkeypatch.setattr("docsgpt.storage.db.session.db_readonly", _conn)
+        return calls
+
+    def _step(self, **config) -> WorkflowNode:
+        step = _node(system_prompt="inline", prompt_id=self._PID, **config)
+        step.title = "Summarize"
+        return step
+
+    def test_the_saved_step_names_the_prompt_it_rendered(self, monkeypatch):
+        calls = self._setup(monkeypatch, True)
+        engine, _built = _engine(monkeypatch)
+        _with_graph(engine, self._step())
+        events = list(engine.execute({}, "q"))
+
+        saved = next(step for step in _saved_steps(engine) if step["node_id"] == "step")
+        assert saved["error"] == _PUBLIC["unknown_filter"]
+        assert saved["error_detail"] == self._DETAIL
+        assert saved["error_prompt_id"] == self._PID
+        assert NodeExecutionLog.model_validate(saved).model_dump(mode="json") == saved
+        # A chat run shows the short reason and never asks who may read the prompt.
+        assert _failed_step(events)["error"] == f"Summarize: {_PUBLIC['unknown_filter']}"
+        assert calls == []
+
+    def test_an_inline_prompts_step_names_no_prompt(self, monkeypatch):
+        engine, _built = _engine(monkeypatch)
+        _with_graph(engine, _node(system_prompt=self._TEXT))
+        list(engine.execute({}, "q"))
+        saved = next(step for step in _saved_steps(engine) if step["node_id"] == "step")
+        assert saved["error_detail"] == "Step, prompt line 2. Unknown filter 'summarise'."
+        assert "error_prompt_id" not in saved
+
+    @pytest.mark.parametrize("may_read,shows_detail", [
+        (True, True), (False, False), (RuntimeError("db down"), False),
+    ], ids=["may-read", "may-not", "check-failed"])
+    def test_preview_shows_the_detail_only_to_a_caller_who_may_read_the_prompt(
+        self, monkeypatch, may_read, shows_detail
+    ):
+        calls = self._setup(monkeypatch, may_read)
+        engine, _built = _engine(monkeypatch)
+        engine.show_prompt_detail = True
+        _with_graph(engine, self._step())
+        events = list(engine.execute({}, "q"))
+
+        shown = self._DETAIL if shows_detail else f"Summarize: {_PUBLIC['unknown_filter']}"
+        assert _failed_step(events)["error"] == shown
+        assert _final_error(events)["error"] == shown
+        if not shows_detail:
+            assert "summarise" not in json.dumps(events, default=str)
+        # Asked as the Preview's caller, about the prompt the step rendered.
+        assert [call[1:] for call in calls] == [({"sub": "runner"}, self._PID, "runner")]
+        assert calls[0][0] == "conn" or isinstance(may_read, Exception)
+
+    @pytest.mark.parametrize("may_read", [True, False], ids=["may-read", "may-not"])
+    def test_a_preview_loop_item_follows_the_same_rule(self, monkeypatch, may_read):
+        self._setup(monkeypatch, may_read)
+        engine, _built = _engine(monkeypatch)
+        engine.show_prompt_detail = True
+        engine.graph = WorkflowGraph(
+            workflow=Workflow(name="Loop"),
+            nodes=[
+                _plain("start", NodeType.START, "Start"),
+                _plain("each", NodeType.LOOP, "Each", items="extracted.items"),
+                _plain("end", NodeType.END, "End"),
+                _plain(
+                    "summarize", NodeType.AGENT, "Summarize", agent_type="classic", stream_to_user=False,
+                    parent_id="each", system_prompt="inline", prompt_id=self._PID,
+                ),
+            ],
+            edges=[
+                WorkflowEdge(id="e1", workflow_id="wf", source="start", target="each"),
+                WorkflowEdge(id="e2", workflow_id="wf", source="each", target="end"),
+            ],
+        )
+        events = list(engine.execute({"extracted": {"items": [{"name": "a"}]}}, "q"))
+
+        shown = self._DETAIL if may_read else f"Summarize: {_PUBLIC['unknown_filter']}"
+        assert _failed_step(events, "summarize")["error"] == shown
+        item = next(e for e in events if e.get("type") == "workflow_loop_item" and e.get("status") == "failed")
+        assert item["error"] == shown
+        saved_item = next(step for step in _saved_steps(engine) if step["node_id"] == "each")["items"][0]
+        assert saved_item["error_prompt_id"] == self._PID
+        assert saved_item["steps"][0]["error_prompt_id"] == self._PID

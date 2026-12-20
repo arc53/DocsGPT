@@ -246,6 +246,19 @@ def get_prompt(prompt_id: str, prompts_collection=None) -> str:
 
 _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 
+
+def is_preset_prompt_id(prompt_id: Any) -> bool:
+    """Whether ``prompt_id`` names a built-in prompt (a composed chat preset or ``reduce``), not a saved one.
+
+    Args:
+        prompt_id: A prompt id or preset name.
+
+    Returns:
+        True for a preset, whose text is the same for everyone.
+    """
+    pid = str(prompt_id)
+    return is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW
+
 # Tools whose approval is decided per call from live state, not the stored
 # ``require_approval`` flags (see ``ToolExecutor.check_pause``).
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
@@ -275,7 +288,7 @@ def authorized_prompt_id(
     if prompt_id is None or prompt_id == "":
         return prompt_id
     pid = str(prompt_id)
-    if is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW:
+    if is_preset_prompt_id(pid):
         return prompt_id
     from docsgpt.api.user.resource_access import (
         REASON_OWNER_LOST_ACCESS,

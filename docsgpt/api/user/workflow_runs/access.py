@@ -15,11 +15,11 @@ may not see.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from sqlalchemy import text
 
-from docsgpt.api.pat.rules import missing_scope_response
+from docsgpt.api.pat.rules import filter_listing, missing_scope_response
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
@@ -133,11 +133,24 @@ def holds_error_detail(steps: Any) -> bool:
     return False
 
 
-def without_error_detail(steps: Any) -> Any:
-    """Saved run steps with every ``error_detail`` left out, in loop items and their steps too.
+def _readable_entry(entry: dict, keep: Optional[Callable[[dict], bool]]) -> dict:
+    """A step or loop item without ``error_prompt_id``, and without ``error_detail`` unless ``keep`` allows it."""
+    drop = {"error_prompt_id"}
+    if entry.get("error_detail") is not None and (keep is None or not keep(entry)):
+        drop.add("error_detail")
+    return {key: value for key, value in entry.items() if key not in drop}
+
+
+def without_error_detail(steps: Any, keep: Optional[Callable[[dict], bool]] = None) -> Any:
+    """Saved run steps with each ``error_detail`` left out, in loop items and their steps too.
+
+    ``error_prompt_id``, which names the saved prompt a detail describes, is for the server's
+    check alone and is always left out.
 
     Args:
         steps: A run's saved steps; anything else is returned as it is.
+        keep: Given a step or loop item holding a detail, True to leave that detail in. None
+            leaves every detail out.
 
     Returns:
         A copy of the steps, the rest of each entry unchanged.
@@ -147,12 +160,12 @@ def without_error_detail(steps: Any) -> Any:
     out = []
     for step in steps:
         if isinstance(step, dict):
-            step = {key: value for key, value in step.items() if key != "error_detail"}
+            step = _readable_entry(step, keep)
             if isinstance(step.get("items"), list):
                 step["items"] = [
                     {
-                        **{key: value for key, value in item.items() if key != "error_detail"},
-                        "steps": without_error_detail(item.get("steps")),
+                        **_readable_entry(item, keep),
+                        "steps": without_error_detail(item.get("steps"), keep),
                     }
                     if isinstance(item, dict)
                     else item
@@ -160,6 +173,89 @@ def without_error_detail(steps: Any) -> Any:
                 ]
         out.append(step)
     return out
+
+
+def may_read_prompt_text(conn, request: Any, prompt_id: Any, user_id: Optional[str]) -> bool:
+    """Whether ``user_id`` may read a saved prompt's text, as ``GET /api/get_single_prompt`` decides.
+
+    That is ``use`` on the prompt, and for a personal access token the ``prompts:read`` scope
+    and a prompt allowlist, if the token has one, that holds it. A prompt that no longer exists
+    reads as not allowed.
+
+    Args:
+        conn: A database connection.
+        request: The current request, or anything with its ``decoded_token``.
+        prompt_id: The saved prompt.
+        user_id: The reader.
+
+    Returns:
+        True when the reader may read the prompt's text.
+    """
+    if not prompt_id or not user_id or missing_scope_response(request, "prompts:read") is not None:
+        return False
+    if not filter_listing(request, "prompts", [{"id": str(prompt_id)}]):
+        return False
+    from docsgpt.api.user.resource_access import AccessDenied, require
+
+    try:
+        require(conn, "prompt", str(prompt_id), user_id, "use")
+    except AccessDenied:
+        return False
+    return True
+
+
+class ErrorDetailFilter:
+    """Leaves in a reader's copy of saved run steps only the error details that reader may have.
+
+    A failed step prompt's ``error_detail`` describes the prompt's source, so it goes to a reader
+    who may open the run's workflow (:func:`may_read_error_detail`). A step that rendered a saved
+    prompt records it as ``error_prompt_id``, and its detail also needs the reader to be allowed
+    that prompt's text (:func:`may_read_prompt_text`), which a workflow's viewers and editors are
+    not always: the builder names a saved prompt to them without its text. Each workflow and
+    prompt is checked once per filter.
+    """
+
+    def __init__(self, conn, request: Any, user_id: Optional[str]):
+        """Bind the filter to one reader.
+
+        Args:
+            conn: A database connection.
+            request: The current request (its ``decoded_token`` names a token's scopes).
+            user_id: The reader.
+        """
+        self._conn = conn
+        self._request = request
+        self._user_id = user_id
+        self._workflows: dict = {}
+        self._prompts: dict = {}
+
+    def _may_read(self, workflow_id: Any, entry: dict) -> bool:
+        """Whether the reader may have ``entry``'s detail, a step or loop item of ``workflow_id``'s run."""
+        key = str(workflow_id)
+        if key not in self._workflows:
+            self._workflows[key] = may_read_error_detail(self._conn, self._request, workflow_id, self._user_id)
+        prompt_id = entry.get("error_prompt_id")
+        if not self._workflows[key] or prompt_id is None:
+            return self._workflows[key]
+        prompt_key = str(prompt_id)
+        if prompt_key not in self._prompts:
+            self._prompts[prompt_key] = may_read_prompt_text(self._conn, self._request, prompt_id, self._user_id)
+        return self._prompts[prompt_key]
+
+    def steps(self, workflow_id: Any, steps: Any) -> Any:
+        """A run's saved steps as this reader may read them.
+
+        Args:
+            workflow_id: The run's workflow.
+            steps: The run's saved steps.
+
+        Returns:
+            The steps unchanged when none holds a detail, else a copy keeping only the details
+            this reader may have.
+        """
+        if not holds_error_detail(steps):
+            return steps
+        return without_error_detail(steps, lambda entry: self._may_read(workflow_id, entry))
 
 
 def may_read_error_detail(conn, request: Any, workflow_id: Any, user_id: Optional[str]) -> bool:

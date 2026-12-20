@@ -230,7 +230,11 @@ filter, a syntax error) fails the step, and the run ends there. Chat, the chat
 widget, shared links and the API show a short reason, such as "This step failed
 because its prompt references an undefined variable." The builder's **Preview**
 names the step, the prompt line and the error, such as "Summarize, prompt line
-3. Unknown filter 'summarise'." Neither shows the run's values.
+3. Unknown filter 'summarise'." So do the **Logs** view and the
+[run API](/API/personal-access-tokens#reading-workflow-runs), for people who
+can view the workflow. When the step uses a saved prompt, the Preview, Logs and
+the run API show this detail only to someone who can read that prompt. Neither
+the short reason nor the detail shows the run's values.
 
 In the stored graph, a step's saved prompt is its `prompt_id`: a prompt's id,
 or `default`, `creative` or `strict`. When `prompt_id` is `null`, the step runs

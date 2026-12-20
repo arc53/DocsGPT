@@ -5,6 +5,7 @@ Uses the ephemeral ``pg_conn`` fixture so analytics SQL runs against a real
 """
 
 import datetime
+import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -1201,6 +1202,7 @@ class TestUnifiedLogsWorkflowBranch:
 
 _PROMPT_PUBLIC = "Summarize: This step failed because its prompt uses a filter that doesn't exist."
 _PROMPT_DETAIL = "Summarize, prompt line 3. Unknown filter 'summarise'."
+_INLINE_DETAIL = "Summarize, prompt line 1. Undefined variable 'topic'."
 
 
 def _detail_steps():
@@ -1308,6 +1310,43 @@ class TestLogsWorkflowErrorDetail:
 
         assert _logged_details(_logs(["analytics:read"])[0]["steps"]) == []
         assert _logged_details(_logs(["analytics:read", "workflows:read"])[0]["steps"]) == [_PROMPT_DETAIL] * 3
+
+    def _saved_prompt_run(self, pg_conn, wf, agent_id):
+        """A failed run whose steps rendered the owner's private saved prompt, next to one inline step."""
+        import datetime as _dt
+
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+
+        prompt_id = str(PromptsRepository(pg_conn).create("wf-owner", "Private", "{{ foo secretword }}")["id"])
+        steps = _detail_steps()
+        steps[0]["error_prompt_id"] = prompt_id
+        item = steps[1]["items"][0]
+        item["error_prompt_id"] = prompt_id
+        item["steps"][0]["error_prompt_id"] = prompt_id
+        steps.append({
+            "node_id": "inline", "node_type": "agent", "status": "failed",
+            "error": _PROMPT_PUBLIC, "error_detail": _INLINE_DETAIL,
+        })
+        now = _dt.datetime.now(_dt.timezone.utc)
+        WorkflowRunsRepository(pg_conn).create(
+            wf, "wf-owner", "failed", inputs={"query": "q", "agent_id": agent_id},
+            steps=steps, started_at=now, ended_at=now,
+        )
+
+    def test_a_saved_prompts_detail_needs_access_to_that_prompt(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-editor", "editor")
+        self._saved_prompt_run(pg_conn, wf, agent_id)
+
+        editor = _post_logs(
+            app, pg_conn, "wf-editor", {"event_type": "workflow", "api_key_id": agent_id}
+        ).json["logs"]
+        owner = _post_logs(app, pg_conn, "wf-owner", {"event_type": "workflow"}).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in editor] == [[_INLINE_DETAIL]]
+        assert [_logged_details(log["steps"]) for log in owner] == [[_PROMPT_DETAIL] * 3 + [_INLINE_DETAIL]]
+        assert "error_prompt_id" not in json.dumps(editor + owner)
 
 
 class TestSharedAgentVisibility:
