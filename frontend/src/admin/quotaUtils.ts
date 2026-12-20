@@ -27,7 +27,7 @@ export const QUOTA_BUCKETS: { value: QuotaBucket; label: string }[] = [
 
 /** How the buckets combine, as the server checks them (``QuotaService.check``). */
 export const BUCKET_COMBINE_HINT =
-  'Every request counts toward All traffic and toward its own bucket: Direct is usage without an agent (such as chat and graph extraction) and all OCR, even OCR during an agent run; Agent is the rest of what runs through an agent, so an Agent limit does not count OCR. A request must fit both.';
+  'Every request counts toward All traffic and toward its own bucket: Direct is usage without an agent (such as chat and graph extraction) and all OCR, even OCR during an agent run; Agent is the rest of what runs through an agent, so an Agent limit does not count OCR. A request must fit both, but OCR is checked against the run that sends it: Agent and All when an agent run sends it inline, otherwise Direct and All.';
 
 export const bucketLabel = (bucket: QuotaBucket): string =>
   QUOTA_BUCKETS.find((b) => b.value === bucket)?.label ?? bucket;
