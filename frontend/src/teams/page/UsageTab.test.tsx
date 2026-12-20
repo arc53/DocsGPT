@@ -593,6 +593,40 @@ describe('UsageTab', () => {
     ).toBeDefined();
   });
 
+  it('says nothing when the next page fails after the tab is gone', async () => {
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_agent: usage()
+          .by_agent.concat(usage().by_agent)
+          .map((agent, i) => ({
+            ...agent,
+            agent_id: `a${i}`,
+          })),
+        by_agent_total: 20,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=20)',
+        section('usage-by-agent'),
+      )!.click(),
+    );
+    let fail: (error: Error) => void = () => undefined;
+    getTeamUsage.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    act(() =>
+      button('payer.team.showMore', section('usage-by-agent'))!.click(),
+    );
+    act(() => root.render(null));
+    fail(new Error('offline'));
+    await flush();
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
   it('lists what is paused, with the reason and Take over links', async () => {
     await render();
     const [schedule, access, sync] = rows('usage-paused');

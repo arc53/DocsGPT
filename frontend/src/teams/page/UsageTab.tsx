@@ -244,6 +244,8 @@ export default function UsageTab({ team, role }: UsageTabProps) {
       });
     return () => {
       cancelled = true;
+      // A page asked for this report lands nowhere, the tab gone included.
+      loadId.current += 1;
     };
   }, [allowed, team.id, token, period, reload]);
 
