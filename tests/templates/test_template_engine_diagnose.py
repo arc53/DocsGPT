@@ -195,6 +195,17 @@ class TestUndefined:
         diagnosis = _diagnose(engine, source, context)
         assert diagnosis == RenderDiagnosis(category="undefined", line=3, name=None)
 
+    @pytest.mark.parametrize(
+        "expression, name",
+        [("greet.missing()", None), ("summary()", "summary")],
+    )
+    def test_a_macro_is_local_to_the_template(
+        self, engine: TemplateEngine, context: Dict[str, Any], expression: str, name: str | None
+    ) -> None:
+        """A macro is already defined, but unrelated context variables can still be missing."""
+        source = "{% macro greet() %}Hello{% endmacro %}\n{{ " + expression + " }}"
+        assert _diagnose(engine, source, context) == RenderDiagnosis(category="undefined", line=2, name=name)
+
 
 @pytest.mark.unit
 class TestSecurity:

@@ -907,9 +907,10 @@ def _has_dynamic_lookup(line_nodes: List[nodes.Node]) -> bool:
 
 
 def _template_locals(ast: nodes.Template) -> Set[str]:
-    """Every name the template binds itself (``set``, loop and ``with`` targets, macro arguments, imports)."""
+    """Names bound by assignments, loops, macros, their arguments and imports."""
     names = set(_IMPLICIT_LOCALS)
     names.update(node.name for node in ast.find_all(nodes.Name) if node.ctx in ("store", "param"))
+    names.update(node.name for node in ast.find_all(nodes.Macro))
     for node in ast.find_all(nodes.Import):
         names.add(node.target)
     for node in ast.find_all(nodes.FromImport):
