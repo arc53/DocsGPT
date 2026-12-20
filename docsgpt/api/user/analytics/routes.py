@@ -21,6 +21,11 @@ from docsgpt.api.user.base import (
     generate_minute_range,
 )
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.workflow_runs.access import (
+    holds_error_detail,
+    may_read_error_detail,
+    without_error_detail,
+)
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid
 from docsgpt.storage.db.redaction import redact_secrets
@@ -120,6 +125,35 @@ def _resolve_agent(conn, api_key_id, user_id):
     api_key = (agent or {}).get("key") or None
     agent_pg_id = str(agent["id"]) if agent else None
     return agent, api_key, agent_pg_id
+
+
+def _error_detail_workflows(conn, rows: Iterable, user_id: str) -> set:
+    """The workflows whose runs on this Logs page keep a failed step prompt's ``error_detail``.
+
+    The detail quotes the workflow's prompt source, so a run's steps keep it only for a reader who
+    may open that workflow (``may_read_error_detail``): its owner, or someone with ``view`` on an
+    agent that runs it. Anyone else who sees the run here, such as a person who started it through
+    an agent shared with them to use, or an agent viewer allowed its logs, gets the steps' public
+    errors alone. Only workflows whose runs hold a detail are checked, once each.
+
+    Args:
+        conn: A database connection.
+        rows: The page's rows of the merged timeline.
+        user_id: The reader.
+
+    Returns:
+        The workflow ids, as text, whose runs' details this reader may see.
+    """
+    checked: dict = {}
+    for row in rows:
+        m = row._mapping
+        payload = m["payload"] or {}
+        if m["event_type"] != "workflow" or not holds_error_detail(payload.get("steps")):
+            continue
+        workflow_id = str(payload.get("workflow_id"))
+        if workflow_id not in checked:
+            checked[workflow_id] = may_read_error_detail(conn, request, payload.get("workflow_id"), user_id)
+    return {workflow_id for workflow_id, allowed in checked.items() if allowed}
 
 
 def _denied(err: AccessDenied):
@@ -2141,6 +2175,7 @@ class GetUserLogs(Resource):
                                    'workflow_name', w.name,
                                    'result', wr.result,
                                    'steps', wr.steps,
+                                   'workflow_id', wr.workflow_id,
                                    'progress', wr.progress,
                                    'started_at', wr.started_at,
                                    'finished_at', wr.ended_at
@@ -2286,6 +2321,7 @@ class GetUserLogs(Resource):
                 # A row filter no branch of the chosen type has (a label on
                 # scheduled runs) matches nothing.
                 rows = conn.execute(_sql_text(sql), params).fetchall() if branch_sqls else []
+                detail_workflows = _error_detail_workflows(conn, rows[:page_size], user)
 
             has_more = len(rows) > page_size
             results = []
@@ -2359,7 +2395,11 @@ class GetUserLogs(Resource):
                             "status": payload.get("status"),
                             "workflow_name": payload.get("workflow_name"),
                             "result": payload.get("result"),
-                            "steps": payload.get("steps"),
+                            "steps": (
+                                payload.get("steps")
+                                if str(payload.get("workflow_id")) in detail_workflows
+                                else without_error_detail(payload.get("steps"))
+                            ),
                             "workflow_progress": payload.get("progress"),
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),

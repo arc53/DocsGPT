@@ -15,10 +15,11 @@ may not see.
 from __future__ import annotations
 
 import uuid
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from sqlalchemy import text
 
+from docsgpt.api.pat.rules import missing_scope_response
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
@@ -108,6 +109,88 @@ def _shared_agent_in_reach(conn, run: dict, workflow_id: str, user_id: Optional[
 
     access = resolve(conn, "agent", agent_id, user_id)
     return access is not None and access.can("use")
+
+
+def holds_error_detail(steps: Any) -> bool:
+    """Whether saved run steps carry a failed step prompt's ``error_detail`` anywhere.
+
+    Args:
+        steps: A run's saved steps: step entries, each possibly with loop ``items`` and their ``steps``.
+
+    Returns:
+        True when a step, a loop item or a step inside an item holds one.
+    """
+    for step in steps if isinstance(steps, list) else ():
+        if not isinstance(step, dict):
+            continue
+        if step.get("error_detail") is not None:
+            return True
+        for item in step.get("items") or ():
+            if isinstance(item, dict) and (
+                item.get("error_detail") is not None or holds_error_detail(item.get("steps"))
+            ):
+                return True
+    return False
+
+
+def without_error_detail(steps: Any) -> Any:
+    """Saved run steps with every ``error_detail`` left out, in loop items and their steps too.
+
+    Args:
+        steps: A run's saved steps; anything else is returned as it is.
+
+    Returns:
+        A copy of the steps, the rest of each entry unchanged.
+    """
+    if not isinstance(steps, list):
+        return steps
+    out = []
+    for step in steps:
+        if isinstance(step, dict):
+            step = {key: value for key, value in step.items() if key != "error_detail"}
+            if isinstance(step.get("items"), list):
+                step["items"] = [
+                    {
+                        **{key: value for key, value in item.items() if key != "error_detail"},
+                        "steps": without_error_detail(item.get("steps")),
+                    }
+                    if isinstance(item, dict)
+                    else item
+                    for item in step["items"]
+                ]
+        out.append(step)
+    return out
+
+
+def may_read_error_detail(conn, request: Any, workflow_id: Any, user_id: Optional[str]) -> bool:
+    """Whether ``user_id`` may read the detail of a run's failed step prompts.
+
+    The detail names a step, a prompt line and a filter or variable of the workflow's own prompt
+    source, so it goes to whoever may open that workflow, as ``GET /api/workflows/<id>`` decides:
+    the workflow's ``view`` check, and for a personal access token the ``workflows:read`` scope.
+    Someone who only reads the run, such as a person who started it through an agent shared with
+    them to use, gets the step's public error alone.
+
+    Args:
+        conn: A database connection.
+        request: The current request (its ``decoded_token`` names a token's scopes).
+        workflow_id: The run's workflow; a run without one gets no detail.
+        user_id: The reader.
+
+    Returns:
+        True when the reader may open the workflow.
+    """
+    if not workflow_id or not user_id or missing_scope_response(request, "workflows:read") is not None:
+        return False
+    # Imported here, as in _shared_agent_in_reach: the access module loads the workflow API only when asked.
+    from docsgpt.api.user.resource_access import AccessDenied
+    from docsgpt.api.user.workflows.routes import _workflow_access
+
+    try:
+        _workflow_access(conn, str(workflow_id), user_id, "view")
+    except AccessDenied:
+        return False
+    return True
 
 
 def visible_run(conn, run_id: str, user_id: Optional[str], allowed_agents: Optional[Iterable[str]]) -> Optional[dict]:
