@@ -482,8 +482,9 @@ class MCPTool(Tool):
         return f"{settings.API_URL.rstrip('/')}/api/mcp_server/callback"
 
     def _generate_cache_key(self) -> str:
-        """Generate a unique cache key for this MCP server configuration."""
+        """Identify the account and transport without putting header contents in the cache key."""
         auth_key = ""
+        key_header = None
         if self.auth_type == "oauth":
             scopes_str = ",".join(self.oauth_scopes) if self.oauth_scopes else "none"
             # A connection-backed tool shares a client only with calls that
@@ -499,6 +500,7 @@ class MCPTool(Tool):
             auth_key = f"bearer:{_secret_token(token)}" if token else "bearer:none"
         elif self.auth_type == "api_key":
             api_key = self.auth_credentials.get("api_key", "")
+            key_header = self.auth_credentials.get("api_key_header", "X-API-Key")
             auth_key = f"apikey:{_secret_token(api_key)}" if api_key else "apikey:none"
         elif self.auth_type == "basic":
             username = self.auth_credentials.get("username", "")
@@ -508,6 +510,12 @@ class MCPTool(Tool):
             auth_key = f"basic:{username}:{_secret_token(password)}" if password else f"basic:{username}"
         else:
             auth_key = "none"
+        # A cached client keeps its transport's original headers. Two tools
+        # can use the same key at one address but send it in different headers.
+        account = self.connection_id if self.auth_type != "oauth" else None
+        if account or key_header or self.custom_headers:
+            scope = json.dumps((str(account or ""), key_header, self.custom_headers), sort_keys=True)
+            auth_key += f":{_secret_token(scope)}"
         return f"{self.server_url}#{self.transport_type}#{auth_key}"
 
     def _setup_client(self):
