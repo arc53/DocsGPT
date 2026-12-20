@@ -1691,7 +1691,7 @@ def _check_beat(broker_url: Optional[str]) -> Check:
     Beat fires scheduled agent runs, source syncs, background-job sweeps and retention cleanups; without it they
     silently never happen. The lock key exists only while a beat holds it (it expires 90 s after the last tick), so
     a missing lock means no scheduler runs; the schedule set outlives a dead beat, so it alone proves nothing. A
-    lock over an empty set is the beat embedded in a worker (``-B``) on macOS, which starts with no entries.
+    lock over an empty set is a live beat with nothing to fire.
 
     Args:
         broker_url: The broker the redis row pinged; RedBeat keeps its keys there.
@@ -1714,8 +1714,8 @@ def _check_beat(broker_url: Optional[str]) -> Check:
         return Check("beat", "warn", "no beat scheduler is running, so scheduled agents, source syncs and sweeps "
                                      "don't run: start `docsgpt beat`, or a worker with -B")
     if not entries:
-        return Check("beat", "warn", "a beat holds the lock but has no schedule entries, as the beat embedded in a "
-                                     "worker (-B) does on macOS: run `docsgpt beat` next to the worker instead")
+        return Check("beat", "warn", "a beat holds the lock but has no schedule entries, so nothing is scheduled: "
+                                     "restart it, or run `docsgpt beat`")
     return Check("beat", "ok", f"running, {entries} schedule entr{'y' if entries == 1 else 'ies'}")
 
 

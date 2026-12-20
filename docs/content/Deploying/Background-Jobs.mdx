@@ -29,7 +29,7 @@ If you write your own worker command, keep `-B` on it or run `celery -A docsgpt.
 - In [Activity](/Using/activity), **Now** shows items under **Up next** as **Overdue**, and the **Calendar** marks the times schedules should have run as **Missed**.
 - Knowledge syncs stop: sources show as **Overdue** under **Up next**. When beat is back they are queued a few at a time, the longest overdue first.
 
-`docsgpt doctor` checks beat on the broker. It warns when no beat holds the RedBeat lock: no scheduler is running. The lock expires 90 seconds after the beat holding it last ticked, so a beat that just stopped still passes for that long. It also warns when a beat holds the lock but the schedule has no entries, which is how the beat embedded in a worker (`-B`) starts on macOS; run `docsgpt beat` next to the worker then. The schedule entries stay in Redis after beat stops, so the lock, not the entries, is what shows a live scheduler.
+`docsgpt doctor` checks beat on the broker. It warns when no beat holds the RedBeat lock: no scheduler is running. The lock expires 90 seconds after the beat holding it last ticked, so a beat that just stopped still passes for that long. It also warns when a beat holds the lock but the schedule has no entries, so nothing is scheduled; restart that beat, or run `docsgpt beat`. The schedule entries stay in Redis after beat stops, so the lock, not the entries, is what shows a live scheduler.
 
 ## Periodic tasks
 

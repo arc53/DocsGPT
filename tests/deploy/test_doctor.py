@@ -1731,11 +1731,14 @@ class TestDoctorBeat:
         assert "scheduled agents" in check.detail
         assert "`docsgpt beat`" in check.detail
 
-    def test_a_lock_with_an_empty_schedule_is_the_macos_embedded_beat(self, beat_redis):
+    def test_a_lock_with_an_empty_schedule_is_a_beat_with_no_entries(self, beat_redis):
+        """A live beat with nothing to fire; the message names the condition, not a platform as its cause."""
         beat_redis.lock = True
         check = commands._check_beat(self.BROKER)
         assert check.level == "warn"
-        assert "-B" in check.detail and "macOS" in check.detail
+        assert "holds the lock but has no schedule entries" in check.detail
+        assert "macOS" not in check.detail and "-B" not in check.detail
+        assert "restart" in check.detail
         assert "`docsgpt beat`" in check.detail
         assert "no beat scheduler is running" not in check.detail
 
