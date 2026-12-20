@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+const i18n = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (
@@ -10,7 +11,7 @@ vi.mock('react-i18next', () => ({
         account?: string;
         address?: string;
         size?: number | string;
-        audioSize?: number;
+        audioSize?: number | string;
         files?: string;
         repo?: string;
       },
@@ -23,12 +24,14 @@ vi.mock('react-i18next', () => ({
             ? `${key}(${opts.account})`
             : opts?.address
               ? `${key}(${opts.address})`
-              : typeof opts?.audioSize === 'number'
+              : opts?.audioSize !== undefined
                 ? `${key}(${opts.size} MB, audio ${opts.audioSize} MB)`
-                : typeof opts?.size === 'number'
+                : opts?.size !== undefined &&
+                    (key === 'modals.uploadDoc.dropzoneHint' ||
+                      key === 'modals.uploadDoc.filesRejected')
                   ? `${key}(${opts.size} MB${opts.files ? `: ${opts.files}` : ''})`
                   : key,
-    i18n: { language: 'en' },
+    i18n,
   }),
 }));
 
@@ -1722,7 +1725,7 @@ describe('Upload local file step', () => {
     expect(rows[0].textContent).toContain('ok.pdf');
     const zone = document.body.querySelector('[data-slot="dropzone"]')!;
     expect(zone.parentElement!.querySelector('p')?.textContent).toBe(
-      'modals.uploadDoc.filesRejected(100 MB: huge.pdf, setup.exe)',
+      'modals.uploadDoc.filesRejected(100 MB: huge.pdf and setup.exe)',
     );
     // A clean drop clears the message.
     await pick([makeFile('next.pdf', 'application/pdf')]);
@@ -1751,6 +1754,7 @@ describe('Upload local file step', () => {
     afterEach(() => {
       appConfig.value = {};
       appConfig.held = null;
+      i18n.language = 'en';
     });
 
     const rejected = () =>
@@ -1824,7 +1828,7 @@ describe('Upload local file step', () => {
       expect(listed()).toHaveLength(1);
       expect(listed()[0]).toContain('small.pdf');
       expect(rejected()).toBe(
-        'modals.uploadDoc.filesRejected(20 MB: report.pdf, Handbook/scans.pdf)',
+        'modals.uploadDoc.filesRejected(20 MB: report.pdf and Handbook/scans.pdf)',
       );
       await act(async () => trainButton().click());
       expect(sent).toHaveLength(1);
@@ -1867,7 +1871,7 @@ describe('Upload local file step', () => {
       expect(listed()).toHaveLength(1);
       expect(listed()[0]).toContain('Handbook/ok.md');
       expect(rejected()).toBe(
-        'modals.uploadDoc.filesRejected(20 MB: report.pdf, Handbook/huge.pdf)',
+        'modals.uploadDoc.filesRejected(20 MB: report.pdf and Handbook/huge.pdf)',
       );
     });
 
@@ -1938,6 +1942,44 @@ describe('Upload local file step', () => {
       expect(
         document.body.querySelector('[data-slot="dropzone"]')!.textContent,
       ).toContain('modals.uploadDoc.dropzoneHint(0.9 MB)');
+    });
+
+    it('formats a fractional cap and the rejected file list in German', async () => {
+      i18n.language = 'de';
+      const cap = 960 * 1024;
+      appConfig.value = { upload_max_file_bytes: cap };
+      await openLocalFile();
+      expect(
+        document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+      ).toContain('modals.uploadDoc.dropzoneHint(0,9 MB)');
+      await pick([
+        sized(makeFile('ok.pdf', 'application/pdf'), cap),
+        sized(makeFile('a.pdf', 'application/pdf'), cap + 1),
+        sized(makeFile('b.pdf', 'application/pdf'), MB),
+      ]);
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('ok.pdf');
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(0,9 MB: a.pdf und b.pdf)',
+      );
+    });
+
+    it('groups large file and audio caps in German', async () => {
+      i18n.language = 'de';
+      appConfig.value = {
+        upload_max_file_bytes: 2048 * MB,
+        upload_max_audio_bytes: 1024 * MB,
+      };
+      await openLocalFile();
+      expect(
+        document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+      ).toContain(
+        'modals.uploadDoc.dropzoneHintAudioCap(2.048 MB, audio 1.024 MB)',
+      );
+      await pick([sized(makeFile('call.wav', 'audio/wav'), 1024 * MB + 1)]);
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(1.024 MB: call.wav)',
+      );
     });
 
     describe('the audio cap', () => {

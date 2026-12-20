@@ -43,6 +43,7 @@ import { Dropzone } from '../components/ui/dropzone';
 import { ListRow, ListRows } from '../components/ui/list-row';
 import { formatBytes } from '../components/artifactViewUtils';
 import { ActiveState, Doc } from '../models/misc';
+import { formatCount, intlLocale } from '../utils/dateTimeUtils';
 
 import {
   selectSelectedDocs,
@@ -433,11 +434,11 @@ function Upload({
               description={
                 audioCapApplies
                   ? t('modals.uploadDoc.dropzoneHintAudioCap', {
-                      size: wholeMegabytes(maxFileBytes),
-                      audioSize: wholeMegabytes(maxAudioBytes),
+                      size: formatCap(maxFileBytes),
+                      audioSize: formatCap(maxAudioBytes),
                     })
                   : t('modals.uploadDoc.dropzoneHint', {
-                      size: wholeMegabytes(maxFileBytes),
+                      size: formatCap(maxFileBytes),
                     })
               }
               error={
@@ -533,7 +534,9 @@ function Upload({
     ingestor.type === 'wiki' &&
     wikiPageTooLarge(ingestor.config.initial_content);
 
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const formatCap = (bytes: number) =>
+    formatCount(wholeMegabytes(bytes), i18n.language);
   // The refused files, one line per cap that turned them away.
   const rejectionGroups = [
     {
@@ -547,8 +550,10 @@ function Upload({
   ].filter((group) => group.files.length > 0);
   const rejectionLine = (group: (typeof rejectionGroups)[number]) =>
     t('modals.uploadDoc.filesRejected', {
-      files: group.files.map((f) => f.path).join(', '),
-      size: wholeMegabytes(group.cap),
+      files: new Intl.ListFormat(intlLocale(i18n.language), {
+        type: 'conjunction',
+      }).format(group.files.map((f) => f.path)),
+      size: formatCap(group.cap),
       // React escapes the text; i18next must not do it twice.
       interpolation: { escapeValue: false },
     });
