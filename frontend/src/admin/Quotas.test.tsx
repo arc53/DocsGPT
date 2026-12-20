@@ -351,7 +351,7 @@ describe('Quotas paging', () => {
   });
   describe('bucket picker', () => {
     const COMBINE =
-      'Every request counts toward All traffic and toward its own bucket: Direct is chat without an agent, Agent is anything that runs through an agent. A request must fit both.';
+      'Every request counts toward All traffic and toward its own bucket: Direct is usage without an agent (such as chat, OCR and graph extraction), Agent is anything that runs through an agent. A request must fit both.';
     const directInstance = {
       ...policy(0, 'team'),
       scope: 'instance',

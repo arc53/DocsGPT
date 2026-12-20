@@ -27,7 +27,7 @@ export const QUOTA_BUCKETS: { value: QuotaBucket; label: string }[] = [
 
 /** How the buckets combine, as the server checks them (``QuotaService.check``). */
 export const BUCKET_COMBINE_HINT =
-  'Every request counts toward All traffic and toward its own bucket: Direct is chat without an agent, Agent is anything that runs through an agent. A request must fit both.';
+  'Every request counts toward All traffic and toward its own bucket: Direct is usage without an agent (such as chat, OCR and graph extraction), Agent is anything that runs through an agent. A request must fit both.';
 
 export const bucketLabel = (bucket: QuotaBucket): string =>
   QUOTA_BUCKETS.find((b) => b.value === bucket)?.label ?? bucket;
