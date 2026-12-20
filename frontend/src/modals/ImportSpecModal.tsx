@@ -280,9 +280,9 @@ export default function ImportSpecModal({
 
             {warnings.length ? (
               <Alert variant="warning">
-                <AlertDescription>
+                <AlertDescription className="min-w-0">
                   {warnings.map((warning, index) => (
-                    <p key={index}>
+                    <p key={index} className="wrap-anywhere">
                       {t(
                         warning.reason === 'duplicate_credential'
                           ? 'modals.importSpec.authConflict'

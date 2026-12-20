@@ -346,6 +346,19 @@ describe('ImportSpecModal auth warnings', () => {
     expect(document.querySelector('[data-slot="alert"]')).toBeNull();
   });
 
+  it('allows a long credential name to wrap within the warning', async () => {
+    const parameter = 'a'.repeat(256);
+    await parseWith({ warnings: [{ action: 'getPet', parameter }] });
+    const description = document.querySelector(
+      '[data-slot="alert-description"]',
+    )!;
+    expect(description.textContent).toContain(parameter);
+    expect(description.classList.contains('min-w-0')).toBe(true);
+    expect(
+      description.querySelector('p')?.classList.contains('wrap-anywhere'),
+    ).toBe(true);
+  });
+
   it('explains when two credentials need the same destination', async () => {
     await parseWith({
       warnings: [
