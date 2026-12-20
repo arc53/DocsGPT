@@ -366,7 +366,10 @@ def _security_entries(
     can't be mapped; an alternative is used whole or not at all. Each entry has an empty
     value for the person to fill in and is never filled by the model. An empty alternative
     (``{}``) allows anonymous calls wherever it is listed, since any one alternative is
-    enough: the entries are then still added but not required.
+    enough: the entries are then still added but not required. A required entry also
+    carries ``spec_required``: ``required`` follows who fills the field once the person
+    switches it, while ``spec_required`` keeps what the spec asked for, so the settings
+    page can still say the key needs a value. It never reaches the model's schema.
 
     Args:
         operation: The operation object.
@@ -409,6 +412,8 @@ def _security_entries(
         headers: Dict[str, Any] = {}
         for location, param, entry in mapped:
             entry["required"] = not optional
+            if not optional:
+                entry["spec_required"] = True
             (query if location == "query" else headers)[param] = entry
         return query, headers, None
     return {}, {}, None if optional else collision

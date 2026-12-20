@@ -483,6 +483,24 @@ class TestMergeSecretsOnUpdate:
             result[API_TOOL_SECRETS_KEY], "user1"
         ) == {"get_users": {"headers": {"X-Key": "sk-new"}}}
 
+    def test_a_credential_the_spec_requires_keeps_its_marker_through_save_and_mask(self):
+        from docsgpt.api.user.tools.routes import _seal_api_tool_secrets, mask_api_tool_config
+
+        key = {"type": "string", "value": "", "filled_by_llm": False, "required": False, "spec_required": True}
+        actions = {
+            "get_users": {
+                "url": "https://api.example.com/users",
+                "headers": {"type": "object", "properties": {}},
+                "query_params": {"type": "object", "properties": {"api_key": key}},
+            }
+        }
+
+        stored = _seal_api_tool_secrets({"actions": actions}, {"actions": copy.deepcopy(actions)}, "user1")
+        shown = mask_api_tool_config(stored)["actions"]["get_users"]["query_params"]["properties"]["api_key"]
+
+        assert shown["spec_required"] is True
+        assert shown["has_value"] is False
+
 
 # ---------------------------------------------------------------------------
 # Helper: check_token_tool_untouched

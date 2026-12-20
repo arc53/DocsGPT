@@ -1088,7 +1088,15 @@ class TestSecuritySchemes:
 
         entry = action["query_params"]["properties"]["api_key"]
         assert entry == {"type": "string", "description": "API key (queryKey).", "value": "",
-                         "filled_by_llm": False, "required": True}
+                         "filled_by_llm": False, "required": True, "spec_required": True}
+
+    def test_a_required_credential_is_marked_as_the_spec_requires_it(self):
+        # ``required`` follows who fills the field once the person switches it;
+        # ``spec_required`` keeps what the spec said, for the "Needs a value" tag.
+        action = _only_action(_secured_spec(security=[{"headerKey": [], "queryKey": []}]))
+
+        assert action["headers"]["properties"]["X-Api-Key"]["spec_required"] is True
+        assert action["query_params"]["properties"]["api_key"]["spec_required"] is True
 
     def test_an_operation_security_overrides_the_global_one(self):
         action = _only_action(_secured_spec(security=[{"bearerAuth": []}], op_security=[{"queryKey": []}]))
@@ -1139,6 +1147,7 @@ class TestSecuritySchemes:
         assert entry["value"] == ""
         assert entry["filled_by_llm"] is False
         assert entry["required"] is False
+        assert "spec_required" not in entry
 
     def test_only_optional_auth_adds_nothing(self):
         action = _only_action(_secured_spec(security=[{}]))
