@@ -23,7 +23,10 @@ export type McpOAuthOwner = { owner?: 'team'; connection_id?: string };
  * What the sign-in tests: whose it is, and `id`, the saved tool being signed
  * in again, so the server can test with the settings it keeps for it.
  */
-export type McpOAuthTarget = McpOAuthOwner & { id?: string };
+export type McpOAuthTarget = McpOAuthOwner & {
+  id?: string;
+  on_duplicate?: 'create' | 'update';
+};
 
 /** A tool the server listed once signed in. */
 export type McpOAuthTool = { name: string; description?: string };

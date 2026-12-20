@@ -6077,6 +6077,13 @@
         "defaultServerName": "我的 MCP 伺服器",
         "discoveredTools_one": "找到 {{formatted}} 個動作",
         "discoveredTools_other": "找到 {{formatted}} 個動作",
+        "duplicate": {
+          "create": "新增",
+          "description": "建立獨立的連線或更新已儲存的伺服器。更新會取代伺服器設定，並將動作權限重設為預設值。",
+          "select": "選取要更新的伺服器。",
+          "title": "此伺服器位址已儲存",
+          "update": "更新現有伺服器"
+        },
         "errors": {
           "apiKeyRequired": "API 金鑰為必填",
           "invalidUrl": "輸入有效的 URL",

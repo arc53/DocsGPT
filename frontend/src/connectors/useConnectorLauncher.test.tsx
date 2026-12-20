@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
+import type { McpSaved } from '../modals/MCPServerModal';
 
 // The wizard is tested on its own; here only what it is opened with matters.
 const wizardProps = vi.hoisted(() => ({
@@ -54,10 +55,7 @@ vi.mock('./ConnectWizard', () => ({
   },
 }));
 // The MCP server form, as a stub that saves on demand.
-type McpSavedStub = (
-  toolId?: string,
-  saved?: { connectionId: string | null },
-) => void;
+type McpSavedStub = (toolId?: string, saved?: McpSaved) => void;
 const mcpForm = vi.hoisted(() => ({
   onServerSaved: null as null | McpSavedStub,
   server: undefined as Record<string, unknown> | undefined,
@@ -298,6 +296,34 @@ describe('useConnectorLauncher', () => {
     await act(async () => mcpForm.onServerSaved!('mcp-1'));
     expect(onConnected).toHaveBeenCalledWith(['mcp-1']);
   });
+
+  it.each(['create', 'update'] as const)(
+    'uses the connection named by a personal %s and reports only newly created tools',
+    async (personalChoice) => {
+      const custom = {
+        ...DRAWIO,
+        key: 'custom_mcp',
+        mcp_url: null,
+        publisher: 'custom',
+      } as ConnectorDefinition;
+      await act(async () => launchRef!(custom));
+      await act(async () =>
+        mcpForm.onServerSaved!('chosen', {
+          connectionId: 'specific',
+          personalChoice,
+        }),
+      );
+      expect(wizard()).toBe('done:specific');
+      expect(
+        container.querySelector<HTMLElement>('[data-testid="wizard"]')?.dataset
+          .owner,
+      ).toBe('');
+      await closeWith('connected');
+      expect(onConnected).toHaveBeenCalledWith(
+        personalChoice === 'create' ? ['chosen'] : [],
+      );
+    },
+  );
 
   it('opens the API tool editor through its opener', async () => {
     const OPENAPI = {

@@ -229,29 +229,29 @@ export default function useConnectorLauncher({
     [navigate],
   );
 
-  const afterMcpSave = async (toolId?: string, teamSave?: McpSaved) => {
+  const afterMcpSave = async (toolId?: string, details?: McpSaved) => {
     if (active?.kind !== 'mcp') return;
     const connector = active.connector;
     mcpSaved.current = true;
     // Signing an existing server in again creates no tool.
     const existing =
+      details?.personalChoice === 'update' ||
       typeof active.server?.id === 'string' ||
       typeof active.server?.connection_id === 'string';
     mcpToolId.current = existing ? undefined : toolId;
-    // A save in a team names the connection it runs on, or none for a tool
-    // on each person's own sign-in: the caller's own list would name theirs.
-    if (teamSave) {
+    // Multiple personal servers can share an address. Their most recent
+    // connection may belong to another tool. Use the saved account by ID.
+    if (details) {
       // The form closes right after this yields; the summary comes after.
       await Promise.resolve();
-      if (teamSave.connectionId) {
-        // The summary names the new account from the team's list.
+      if (details.connectionId) {
         refresh();
         setActive({
           kind: 'wizard',
           connector,
           mode: 'done',
-          connectionId: teamSave.connectionId,
-          owner: 'team',
+          connectionId: details.connectionId,
+          owner: details.personalChoice ? undefined : 'team',
         });
       } else end(true);
       return;

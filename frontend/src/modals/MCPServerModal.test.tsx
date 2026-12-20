@@ -64,10 +64,12 @@ const json = (body: unknown, ok = true, status = 200) =>
 describe('MCPServerModal', () => {
   let container: HTMLDivElement;
   let root: Root;
+  const onServerSaved = vi.fn();
 
   beforeEach(() => {
     testMCPConnection.mockReset();
     saveMCPServer.mockReset();
+    onServerSaved.mockReset();
     cancelMCPOAuth.mockReset().mockResolvedValue({});
     events.recent = [];
     container = document.createElement('div');
@@ -90,7 +92,7 @@ describe('MCPServerModal', () => {
             modalState="ACTIVE"
             setModalState={() => {}}
             server={shown}
-            onServerSaved={() => {}}
+            onServerSaved={onServerSaved}
           />
         </MemoryRouter>,
       );
@@ -117,6 +119,215 @@ describe('MCPServerModal', () => {
     document.body.querySelector<HTMLInputElement>(
       'input[placeholder="https://example.com/mcp"]',
     )!;
+
+  describe('adding a matching personal server', () => {
+    const adding = {
+      ...server,
+      id: '',
+      auth_type: 'none',
+      has_encrypted_credentials: false,
+    };
+    const match = {
+      id: 'saved-1',
+      display_name: 'Earlier rates',
+      server_url: server.server_url,
+    };
+    const conflict = (matches = [match]) =>
+      json({ success: false, code: 'mcp_server_exists', matches }, false, 409);
+    const click = async (label: string) =>
+      act(async () => button(`settings.tools.mcp.${label}`).click());
+    const testAndSave = async () => {
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      await renderServer(adding);
+      await click('test');
+      await click('save');
+    };
+
+    it('shows the name and address, then creates separately without an id', async () => {
+      saveMCPServer
+        .mockReturnValueOnce(conflict())
+        .mockReturnValueOnce(
+          json({ success: true, id: 'new', connection_id: 'fresh' }),
+        );
+      await testAndSave();
+      expect(text()).toContain(match.display_name);
+      expect(text()).toContain(match.server_url);
+      expect(saveMCPServer).toHaveBeenCalledTimes(1);
+      await click('duplicate.create');
+      const [initial, chosen] = saveMCPServer.mock.calls;
+      expect(chosen[0]).toEqual({ ...initial[0], on_duplicate: 'create' });
+      expect(chosen[0]).not.toHaveProperty('id');
+      expect(onServerSaved).toHaveBeenCalledWith('new', {
+        connectionId: 'fresh',
+        personalChoice: 'create',
+      });
+    });
+
+    it('requires the exact target even when the matches share a name', async () => {
+      saveMCPServer
+        .mockReturnValueOnce(conflict([match, { ...match, id: 'saved-2' }]))
+        .mockReturnValueOnce(json({ success: true, id: 'saved-2' }));
+      await testAndSave();
+      const update = button('settings.tools.mcp.duplicate.update');
+      expect(update.disabled).toBe(true);
+      expect(text()).toContain('saved-1');
+      expect(text()).toContain('saved-2');
+      const radios =
+        document.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      await act(async () => radios[1].click());
+      await click('duplicate.update');
+      const payload = saveMCPServer.mock.calls[1][0];
+      expect(payload).toMatchObject({ id: 'saved-2', on_duplicate: 'update' });
+      expect(payload).not.toHaveProperty('status');
+      expect(onServerSaved).toHaveBeenCalledWith('saved-2', {
+        connectionId: null,
+        personalChoice: 'update',
+      });
+    });
+
+    it('cancels without saving a choice and keeps the form as entered', async () => {
+      saveMCPServer.mockReturnValue(conflict());
+      await testAndSave();
+      expect(text()).toContain(match.display_name);
+      await act(async () => button('cancel').click());
+      expect(text()).not.toContain(match.display_name);
+      expect(urlInput().value).toBe(match.server_url);
+      expect(saveMCPServer).toHaveBeenCalledTimes(1);
+      await click('save');
+      expect(saveMCPServer.mock.calls[1][0]).not.toHaveProperty('on_duplicate');
+    });
+
+    it('discards a late save conflict after a newer address has been tested', async () => {
+      let resolve!: (result: unknown) => void;
+      saveMCPServer.mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      await testAndSave();
+      await typeInto(urlInput(), 'https://other.example/mcp');
+      expect(button('settings.tools.mcp.save').disabled).toBe(true);
+      await click('test');
+      await act(async () => resolve(await conflict()));
+      expect(text()).not.toContain('settings.tools.mcp.duplicate.title');
+      expect(text()).not.toContain('settings.tools.mcp.errors.saveFailed');
+      expect(button('settings.tools.mcp.save').disabled).toBe(false);
+    });
+
+    it('ignores an older test that answers after the newly opened form', async () => {
+      let resolve!: (result: unknown) => void;
+      testMCPConnection
+        .mockReturnValueOnce(
+          new Promise((done) => {
+            resolve = done;
+          }),
+        )
+        .mockReturnValueOnce(json({ success: true, message: 'Latest result' }));
+      await renderServer(adding);
+      await click('test');
+      await click('cancel');
+      await renderServer({ ...adding, server_url: 'https://next.example/mcp' });
+      await click('test');
+      await act(async () =>
+        resolve(await json({ success: false, message: 'Old result' })),
+      );
+      expect(text()).toContain('Latest result');
+      expect(text()).not.toContain('Old result');
+      expect(button('settings.tools.mcp.save').disabled).toBe(false);
+    });
+
+    it('asks before OAuth and carries the selected id from Test to Save only for that address', async () => {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      testMCPConnection
+        .mockReturnValueOnce(conflict())
+        .mockReturnValueOnce(json({ success: true }))
+        .mockReturnValueOnce(json({ success: true }));
+      saveMCPServer.mockReturnValue(json({ success: false }, false, 400));
+      await renderServer({ ...adding, auth_type: 'oauth' });
+      await click('test');
+      expect(text()).toContain(match.display_name);
+      expect(saveMCPServer).not.toHaveBeenCalled();
+      await click('duplicate.update');
+      await click('save');
+      const selection = { id: match.id, on_duplicate: 'update' };
+      expect(testMCPConnection.mock.calls[1][0]).toMatchObject(selection);
+      expect(saveMCPServer.mock.calls[0][0]).toMatchObject(selection);
+      await typeInto(urlInput(), 'https://next.example/mcp');
+      await click('test');
+      await click('save');
+      expect(testMCPConnection.mock.calls[2][0]).not.toHaveProperty('id');
+      expect(saveMCPServer.mock.calls[1][0]).not.toHaveProperty('on_duplicate');
+    });
+
+    it('can dismiss the OAuth choice before any second request', async () => {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      testMCPConnection.mockReturnValueOnce(conflict());
+      await renderServer({ ...adding, auth_type: 'oauth' });
+      await click('test');
+      expect(text()).toContain('settings.tools.mcp.duplicate.title');
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(text()).not.toContain('settings.tools.mcp.duplicate.title');
+      expect(urlInput().value).toBe(match.server_url);
+      expect(testMCPConnection).toHaveBeenCalledTimes(1);
+      expect(saveMCPServer).not.toHaveBeenCalled();
+    });
+
+    it('ignores a cancelled OAuth conflict that arrives after the next test', async () => {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      let resolve!: (result: unknown) => void;
+      testMCPConnection
+        .mockReturnValueOnce(
+          new Promise((done) => {
+            resolve = done;
+          }),
+        )
+        .mockReturnValueOnce(
+          json({ success: true, message: 'Current sign-in' }),
+        );
+      await renderServer({ ...adding, auth_type: 'oauth' });
+      await click('test');
+      await typeInto(urlInput(), 'https://next.example/mcp');
+      await click('test');
+      await act(async () => resolve(await conflict()));
+      expect(text()).toContain('Current sign-in');
+      expect(text()).not.toContain('settings.tools.mcp.duplicate.title');
+      expect(saveMCPServer).not.toHaveBeenCalled();
+    });
+
+    it('starts a fresh OAuth test if another tab saved the address after Test', async () => {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      testMCPConnection
+        .mockReturnValueOnce(json({ success: true }))
+        .mockReturnValueOnce(json({ requires_oauth: true, task_id: 'fresh' }));
+      saveMCPServer.mockReturnValueOnce(conflict());
+      await renderServer({ ...adding, auth_type: 'oauth' });
+      await click('test');
+      await click('save');
+      await click('duplicate.create');
+      expect(testMCPConnection.mock.calls[1][0]).toMatchObject({
+        on_duplicate: 'create',
+        config: { oauth_task_id: '' },
+      });
+      expect(button('settings.tools.mcp.save').disabled).toBe(true);
+      expect(saveMCPServer).toHaveBeenCalledTimes(1);
+      await click('cancel');
+      expect(cancelMCPOAuth).toHaveBeenCalledWith('fresh', 'token');
+    });
+
+    it('rejects matches that do not belong to the submitted address', async () => {
+      saveMCPServer.mockReturnValueOnce(
+        conflict([{ ...match, server_url: 'https://other.example/mcp' }]),
+      );
+      await testAndSave();
+      expect(text()).not.toContain(match.display_name);
+      expect(saveMCPServer).toHaveBeenCalledTimes(1);
+      expect(onServerSaved).not.toHaveBeenCalled();
+    });
+  });
 
   it('tells an editor whose tool it is and that their entry replaces it for everyone', async () => {
     await render({ access: 'editor', owner_label: 'Lena Fischer' });
