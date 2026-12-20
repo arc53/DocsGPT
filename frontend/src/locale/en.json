@@ -3893,6 +3893,7 @@
         "mcp_excalidraw": "Draw diagrams and get an editable Excalidraw link.",
         "mcp_linear": "Sync issues and documents into Knowledge, and let agents find, create and update issues.",
         "mcp_miro": "Find Miro boards, read content and comments, create diagrams, and reply to comments.",
+        "mcp_motherduck": "Browse MotherDuck databases and schemas, and run SQL.",
         "mcp_neon": "Explore Neon Postgres projects, branches and schemas, and run SQL.",
         "mcp_notion": "Search, read and update Notion pages and databases.",
         "mcp_resend": "Send emails and manage contacts, audiences and domains.",

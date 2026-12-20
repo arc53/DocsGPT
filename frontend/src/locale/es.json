@@ -4017,6 +4017,7 @@
         "mcp_excalidraw": "Dibuja diagramas y obtén un enlace para editarlos en Excalidraw.",
         "mcp_linear": "Sincroniza incidencias y documentos con Conocimiento y deja que los agentes busquen, creen y actualicen incidencias.",
         "mcp_miro": "Busca tableros de Miro, lee contenido y comentarios, crea diagramas y responde a comentarios.",
+        "mcp_motherduck": "Explora bases de datos y esquemas de MotherDuck, y ejecuta SQL.",
         "mcp_neon": "Explora proyectos, ramas y esquemas de Postgres en Neon, y ejecuta SQL.",
         "mcp_notion": "Busca, lee y actualiza páginas y bases de datos de Notion.",
         "mcp_resend": "Envía correos electrónicos y gestiona contactos, audiencias y dominios.",
