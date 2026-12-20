@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
+from flask import Flask, Response
 from sqlalchemy import Connection, text
 
 from docsgpt.connectors import service
@@ -267,8 +267,81 @@ def _completed(connection_id, tools=({"name": "search", "description": "Search"}
             **extra}
 
 
+def _save_attempt(app: Flask, conn: Connection, redis: _Redis, body: dict, status: dict) -> Response:
+    """Supply only the event, exercising the real Redis handoff for a synthetic sign-in."""
+    from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+    from docsgpt.api.user.tools.mcp import MCPServerSave
+
+    with patch("docsgpt.api.user.tools.mcp.get_redis_instance", return_value=redis), \
+            patch.object(MCPOAuthManager, "get_oauth_status", return_value=status):
+        return _call(app, conn, MCPServerSave, "zoe", body)
+
+
 class TestPersonalServerChoices:
     """A duplicate address never borrows a different personal server's sign-in."""
+
+    def test_staggered_first_sign_ins_cannot_change_the_winner_on_late_completion_or_cancel(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """Two initial tests finish in different tabs. Only the first account is saved."""
+        from docsgpt import worker
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager, MCPTool
+        from docsgpt.api.user.tools.mcp import MCPServerSave, TestMCPServerConfig
+
+        redis = _Redis()
+        manager = MCPOAuthManager(redis)
+        attempts: dict[str, dict] = {}
+        capture = _Capture()
+
+        async def discover(tool: MCPTool, name: str) -> list:
+            """Finish OAuth locally, with a unique synthetic token for each tab."""
+            assert name == "list_tools"
+            storage = tool._oauth_provider.token_storage
+            await storage.set_client_info(_client_info())
+            await storage.set_tokens(_token().model_copy(update={"access_token": f"for-{tool.oauth_task_id}"}))
+            return []
+
+        def complete(task_id: str) -> dict:
+            """Run the actual worker and read the completion payload without a network connection."""
+            task = MagicMock()
+            task.request.id = task_id
+            result = worker.mcp_oauth(task, attempts[task_id], "zoe")
+            assert result["success"] is True, result
+            assert capture.calls[-1][1] == "mcp.oauth.completed"
+            return {"status": "completed", **capture.calls[-1][2]}
+
+        def save(task_id: str, status: dict) -> Response:
+            """Save one of the tested servers using that tab's task."""
+            body = {"displayName": task_id, "config": _config(oauth_task_id=task_id)}
+            with patch.object(manager, "get_oauth_status", return_value=status):
+                return _call(app, pg_conn, MCPServerSave, "zoe", body)
+
+        with _db(pg_conn), patch("docsgpt.agents.tools.mcp_tool.validate_user_base_url"), \
+                patch("docsgpt.agents.tools.mcp_tool.get_redis_instance", return_value=redis), \
+                patch("docsgpt.api.user.tools.mcp.get_redis_instance", return_value=redis), \
+                patch("docsgpt.api.user.tools.mcp.MCPOAuthManager", return_value=manager), \
+                patch("docsgpt.agents.tools.mcp_tool.mcp_oauth_task.delay") as queue, \
+                patch.object(worker, "publish_user_event", capture), \
+                patch.object(MCPTool, "_execute_with_client", discover), \
+                patch.object(MCPTool, "get_actions_metadata", return_value=[]):
+            for task_id in ("first", "late"):
+                queue.return_value.id = task_id
+                response = _call(app, pg_conn, TestMCPServerConfig, "zoe", {"config": _config()})
+                assert response.json["task_id"] == task_id
+                attempts[task_id] = queue.call_args.args[0]
+            winner = save("first", complete("first"))
+            assert winner.status_code == 200, winner.json
+            [original] = _rows(pg_conn, "zoe")
+            assert service.read_secrets(original)["tokens"]["access_token"] == "for-first"
+            delayed = complete("late")
+            assert _rows(pg_conn, "zoe") == [original]
+            assert save("late", delayed).status_code == 409
+            assert redis.get("mcp_oauth:account:late")
+            assert "for-late" not in repr(redis.data) + repr(capture.calls)
+            assert manager.cancel("late", "zoe") is True
+            assert redis.get("mcp_oauth:account:late") is None
+            assert _rows(pg_conn, "zoe") == [original]
+            assert len(UserToolsRepository(pg_conn).list_for_user("zoe")) == 1
 
     def test_choice_comes_before_sign_in_and_update_uses_the_selected_connection(
         self, app: Flask, pg_conn: Connection
@@ -304,6 +377,34 @@ class TestPersonalServerChoices:
         assert response.json["connection_id"] == original
         assert client.call_args.kwargs["config"]["connection_id"] == original
 
+    def test_another_project_can_test_a_stored_account_but_signs_in_separately_if_it_fails(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """A first add at a different path keeps the existing non-interactive sign-in check."""
+        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.api.user.tools.mcp import TestMCPServerConfig
+
+        original = _mcp_row(pg_conn, "zoe")
+        UserToolsRepository(pg_conn).create("zoe", "mcp_tool", config=_config(), connection_id=original)
+        before = _rows(pg_conn, "zoe")
+        body = {"config": _config(server_url=f"{URL}?project=other")}
+        with patch("docsgpt.agents.tools.mcp_tool.validate_user_base_url"), \
+                patch("docsgpt.agents.tools.mcp_tool.get_redis_instance", return_value=_Redis()), \
+                patch("docsgpt.api.user.tools.mcp.get_redis_instance", return_value=_Redis()), \
+                patch("docsgpt.agents.tools.mcp_tool.mcp_oauth_task.delay") as queue, \
+                patch.object(MCPTool, "discover_tools", autospec=True, side_effect=[[], ValueError("expired")]) as test:
+            response = _call(app, pg_conn, TestMCPServerConfig, "zoe", body)
+            assert response.json["success"] is True
+            assert test.call_args.args[0].connection_id == original
+            queue.assert_not_called()
+            queue.return_value.id = "new-task"
+            response = _call(app, pg_conn, TestMCPServerConfig, "zoe", body)
+            assert response.json["task_id"] == "new-task"
+            config, _ = queue.call_args.args
+            assert config["oauth_separate_account"] is True
+            assert "connection_id" not in config
+        assert _rows(pg_conn, "zoe") == before
+
     def test_an_update_without_a_connection_starts_a_fresh_sign_in(self, app: Flask, pg_conn: Connection) -> None:
         """A selected tool without an account cannot borrow another saved server's sign-in."""
         _mcp_row(pg_conn, "zoe")
@@ -314,19 +415,21 @@ class TestPersonalServerChoices:
         client.assert_not_called()
         assert task.delay.call_args.args[0]["oauth_separate_account"] is True
 
-    def test_separate_accounts_require_a_new_personal_sign_in(self, team: tuple[str, str]) -> None:
-        """Server-side account creation never overrides team or explicit connection ownership."""
+    def test_separate_accounts_require_a_new_personal_sign_in(
+        self, team: tuple[str, str], pg_conn: Connection
+    ) -> None:
+        """Server-side account creation requires personal ownership and a completed sign-in."""
         _, principal = team
-        with pytest.raises(ValueError, match="new personal"):
-            service.update_mcp_secrets(principal, SERVER, {}, separate=True)
-        with pytest.raises(ValueError, match="new personal"):
-            service.update_mcp_secrets("zoe", SERVER, {}, separate=True, connection_id="current")
+        with pytest.raises(ValueError, match="personal"):
+            service.create_mcp_account(pg_conn, principal, URL, {"tokens": {"access_token": "token"}})
+        with pytest.raises(ValueError, match="personal"):
+            service.create_mcp_account(pg_conn, "zoe", URL, {})
 
     def test_separate_sign_in_waits_for_tokens_and_save_uses_that_exact_account(
         self, app: Flask, pg_conn: Connection
     ) -> None:
         """A new registration and tokens stay independent of any earlier sign-in at this address."""
-        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager, MCPTool
 
         original = _mcp_row(pg_conn, "zoe")
         repo = UserToolsRepository(pg_conn)
@@ -339,7 +442,9 @@ class TestPersonalServerChoices:
         manager.register_task.assert_called_once_with("task-1", "zoe")
         config, owner = task.delay.call_args.args
         assert owner == "zoe" and config["oauth_separate_account"] is True
-        with _db(pg_conn), patch("docsgpt.agents.tools.mcp_tool.get_redis_instance"), \
+        redis = _Redis()
+        MCPOAuthManager(redis).register_task("task-1", owner)
+        with _db(pg_conn), patch("docsgpt.agents.tools.mcp_tool.get_redis_instance", return_value=redis), \
                 patch("docsgpt.agents.tools.mcp_tool.validate_user_base_url"):
             tool = MCPTool({**config, "oauth_task_id": "task-1"}, owner)
             tool._setup_client()
@@ -349,40 +454,55 @@ class TestPersonalServerChoices:
             assert len(_rows(pg_conn, owner)) == 1
             asyncio.run(storage.set_tokens(_token()))
             asyncio.run(storage.set_tokens(_token()))
-        fresh = storage.connection_id
+        assert storage.connection_id is None
+        assert len(_rows(pg_conn, owner)) == 1
+        assert "new-at" not in repr(redis.data)
+        save = {**add, "displayName": "New", "config": _config(oauth_task_id="task-1")}
+        done = _completed(None, separate_account=True)
+        saved = _save_attempt(app, pg_conn, redis, save, done)
+        assert saved.status_code == 200, saved.json
+        fresh = saved.json["connection_id"]
         assert fresh and fresh != original
         assert len(_rows(pg_conn, owner)) == 2
         assert ConnectorSessionsRepository(pg_conn).get(original) == old_account
         account = ConnectorSessionsRepository(pg_conn).get(fresh)
         assert service.read_secrets(account)["tokens"]["access_token"] == "new-at"
-        save = {**add, "displayName": "New", "config": _config(oauth_task_id="task-1")}
-        statuses = {("task-1", owner): _completed(fresh, separate_account=True)}
-        saved, _ = _save(app, pg_conn, owner, save, None, statuses)
-        assert saved.status_code == 200, saved.json
-        assert saved.json["connection_id"] == fresh
         assert repo.get(saved.json["id"], owner)["connection_id"] == fresh
-        replayed, _ = _save(app, pg_conn, owner, save, None, statuses)
+        replayed = _save_attempt(app, pg_conn, redis, save, done)
         assert replayed.status_code == 400
         redirected = {**save, "on_duplicate": "update", "id": saved.json["id"]}
-        response, _ = _save(app, pg_conn, owner, redirected, None, statuses)
+        response = _save_attempt(app, pg_conn, redis, redirected, done)
         assert response.status_code == 400
         assert len(repo.list_for_user(owner)) == 2
 
-    @pytest.mark.parametrize("case", ["missing", "wrong-owner", "other-server", "ordinary", "disconnected"])
+    @pytest.mark.parametrize("case", ["expired", "wrong-owner", "other-project", "ordinary", "cancelled", "other-task"])
     def test_create_new_requires_its_own_completed_sign_in(
         self, app: Flask, pg_conn: Connection, case: str
     ) -> None:
-        """An old, missing, disconnected or mismatched sign-in cannot back a separate tool."""
-        cid = _mcp_row(
-            pg_conn, "other" if case == "wrong-owner" else "zoe",
-            server="https://other.example.com" if case == "other-server" else SERVER,
-            status="disconnected" if case == "disconnected" else "connected",
-        )
+        """Only an exact, current, single-use sign-in for this person and project can back the new tool."""
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+
+        redis = _Redis()
+        manager = MCPOAuthManager(redis)
+        owner = "other" if case == "wrong-owner" else "zoe"
+        manager.register_task("task", owner)
+        address = f"{URL}?project=two" if case == "other-project" else URL
+        manager.stage_account("task", owner, address, {"tokens": {"access_token": "synthetic"}})
+        if case == "expired":
+            redis.delete("mcp_oauth:account:task")
+        if case == "cancelled":
+            assert manager.cancel("task", owner)
+            with pytest.raises(ValueError, match="cancelled"):
+                manager.stage_account("task", owner, address, {"tokens": {"access_token": "late"}})
+        if case == "other-task":
+            manager.stage_account("second", owner, address, {"tokens": {"access_token": "other"}})
+            redis.data["mcp_oauth:account:task"] = redis.get("mcp_oauth:account:second")
         save = {"displayName": "New", "on_duplicate": "create", "config": _config(oauth_task_id="task")}
-        done = _completed(None if case == "missing" else cid, separate_account=case != "ordinary")
-        response, _ = _save(app, pg_conn, "zoe", save, None, {("task", "zoe"): done})
+        done = _completed(None, separate_account=case != "ordinary")
+        response = _save_attempt(app, pg_conn, redis, save, done)
         assert response.status_code == 400
         assert UserToolsRepository(pg_conn).list_for_user("zoe") == []
+        assert _rows(pg_conn, "zoe") == []
 
     def test_no_task_never_falls_back_to_an_earlier_sign_in(self, app: Flask, pg_conn: Connection) -> None:
         """A direct create request cannot silently use a stored account."""
@@ -549,11 +669,11 @@ def _run_task(monkeypatch, config, user_id, actor_id=None, connection_id="conn-1
 
 
 class TestSignInTask:
-    def test_a_fresh_personal_sign_in_names_only_its_new_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The save can select the account without receiving tokens or relying on recency."""
+    def test_a_fresh_personal_sign_in_reports_a_pending_account(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Only the task marker is needed until the locked save."""
         result, capture, _ = _run_task(monkeypatch, _config(oauth_separate_account=True), "zoe")
         assert result["success"] is True
-        assert capture.calls[-1][2]["connection_id"] == "conn-1"
+        assert "connection_id" not in capture.calls[-1][2]
         assert capture.calls[-1][2]["separate_account"] is True
 
     def test_a_team_sign_in_reports_to_the_admin_and_names_them(self, monkeypatch, team):
@@ -593,6 +713,14 @@ class _Redis:
 
     def get(self, key):
         return self.data.get(key)
+
+    def getdel(self, key: str) -> bytes | None:
+        """Take a single-use pending sign-in."""
+        return self.data.pop(key, None)
+
+    def delete(self, key: str) -> None:
+        """Discard a pending sign-in."""
+        self.data.pop(key, None)
 
 
 class TestOnlyTheAdminFollowsTheirSignIn:

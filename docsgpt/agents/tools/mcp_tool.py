@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from http import HTTPStatus
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
@@ -68,7 +69,7 @@ from docsgpt.api.user.tasks import mcp_oauth_task
 from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
 from docsgpt.events.keys import stream_key
-from docsgpt.security.encryption import decrypt_tool_credentials
+from docsgpt.security.encryption import decrypt_tool_credentials, encrypt_tool_credentials
 from docsgpt.security.safe_url import UnsafeUserUrlError, guarded_async_client, validate_user_base_url
 
 logger = logging.getLogger(__name__)
@@ -1181,6 +1182,8 @@ class MCPTool(Tool):
         }
 
     def _test_oauth_connection(self) -> Dict:
+        if self.oauth_separate_account and not self.connection_id:
+            return self._start_oauth_task()
         storage = DBTokenStorage(
             server_url=self.server_url, user_id=self.user_id, connection_id=self.connection_id,
         )
@@ -1219,6 +1222,11 @@ class MCPTool(Tool):
     def _start_oauth_task(self) -> Dict:
         task_config = self.config.copy()
         task_config.pop("query_mode", None)
+        if self.oauth_separate_account:
+            # A new personal sign-in cannot refresh another account if one
+            # appears between the test and the worker receiving its tokens.
+            task_config.pop("connection_id", None)
+            task_config["oauth_separate_account"] = True
         result = mcp_oauth_task.delay(task_config, self.user_id)
         return {
             "success": False,
@@ -1422,13 +1430,17 @@ class DocsGPTOAuth(OAuthClientProvider):
             **(additional_client_metadata or {}),
         )
 
+        stage_account = None
+        if separate_account and task_id:
+            manager = MCPOAuthManager(redis_client, redis_prefix)
+            stage_account = partial(manager.stage_account, task_id, user_id, mcp_url)
         storage = DBTokenStorage(
             server_url=self.server_base_url,
             user_id=self.user_id,
             expected_redirect_uri=None if skip_redirect_validation else redirect_uri,
             connection_id=connection_id,
             connected_by=connected_by,
-            separate_account=separate_account,
+            stage_account=stage_account,
         )
         self.token_storage = storage
 
@@ -1711,9 +1723,9 @@ class DBTokenStorage(TokenStorage):
     for the server's base URL is used.
 
     A team's sign-in (``connected_by``, the Admin signing in) and a new
-    personal account (``separate_account``) start empty. Registration stays
-    in memory until the server sends tokens. Subsequent writes use that
-    connection's ID. An abandoned sign-in leaves earlier accounts intact.
+    personal sign-in (``stage_account``) start empty. Registration stays
+    in memory until the server sends tokens. A new personal account waits
+    for the tool save. A team sign-in writes the team's connection by ID.
     """
 
     def __init__(
@@ -1723,14 +1735,15 @@ class DBTokenStorage(TokenStorage):
         expected_redirect_uri: Optional[str] = None,
         connection_id: Optional[str] = None,
         connected_by: Optional[str] = None,
-        separate_account: bool = False,
+        stage_account: Optional[Callable[[dict], None]] = None,
     ):
         self.server_url = server_url
         self.user_id = user_id
         self.expected_redirect_uri = expected_redirect_uri
         self.connection_id = connection_id
         self.connected_by = connected_by
-        self._unsaved: Optional[dict] = {} if connected_by or separate_account else None
+        self._stage_account = stage_account
+        self._unsaved: Optional[dict] = {} if connected_by or stage_account else None
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
 
@@ -1782,7 +1795,7 @@ class DBTokenStorage(TokenStorage):
         )
 
     def _save_fresh_sign_in(self, patch: dict) -> None:
-        """Wait for tokens before writing the new personal account or the team's sign-in.
+        """Wait for tokens before staging a personal sign-in or writing the team's connection.
 
         Args:
             patch: Secrets to merge; ``None`` drops a key.
@@ -1796,6 +1809,9 @@ class DBTokenStorage(TokenStorage):
                 self._unsaved[key] = value
         if not self._unsaved.get("tokens"):
             return
+        if self._stage_account:
+            self._stage_account(dict(self._unsaved))
+            return
         row = service.update_mcp_secrets(
             self.user_id,
             self.get_base_url(self.server_url),
@@ -1803,7 +1819,6 @@ class DBTokenStorage(TokenStorage):
             connection_id=self.connection_id,
             status=service.STATUS_CONNECTED,
             connected_by=self.connected_by,
-            separate=not self.connected_by and not self.connection_id,
         )
         self.connection_id = str(row["id"])
 
@@ -1939,6 +1954,48 @@ class MCPOAuthManager:
         except Exception as e:
             logger.warning("Could not record the owner of OAuth task %s: %s", task_id, e)
 
+    def stage_account(self, task_id: str, user_id: str, server_url: str, secrets: dict) -> None:
+        """Keep a fresh sign-in encrypted and private to its attempt until the tool is saved.
+
+        Args:
+            task_id: OAuth attempt receiving the tokens.
+            user_id: Personal account owner.
+            server_url: Full endpoint being tested, including the project, if any.
+            secrets: Registration and tokens from this attempt only.
+        """
+        if not self.redis_client or self.redis_client.get(f"{self.redis_prefix}cancel:{task_id}"):
+            raise ValueError("Sign-in expired or cancelled")
+        sealed = encrypt_tool_credentials(
+            {"task_id": task_id, "server_url": server_url, "secrets": secrets}, user_id,
+        )
+        self.redis_client.setex(f"{self.redis_prefix}account:{task_id}", OAUTH_TASK_KEY_TTL, sealed)
+
+    def take_account(self, task_id: str, user_id: str, server_url: str) -> Optional[dict]:
+        """Consume the owner's completed sign-in from inside the locked save.
+
+        Args:
+            task_id: Completed OAuth attempt from this person's event stream.
+            user_id: Personal account owner.
+            server_url: Full endpoint being saved.
+
+        Returns:
+            The secrets once, or None for a stale, cancelled or mismatched attempt.
+        """
+        if not self._owns_task(task_id, user_id) or self.redis_client.get(f"{self.redis_prefix}cancel:{task_id}"):
+            return None
+        blob = self.redis_client.getdel(f"{self.redis_prefix}account:{task_id}")
+        data = decrypt_tool_credentials(blob.decode() if isinstance(blob, bytes) else blob, user_id)
+        if data.get("task_id") != task_id or data.get("server_url") != server_url:
+            return None
+        return data.get("secrets")
+
+    def _owns_task(self, task_id: str, user_id: str) -> bool:
+        """Check the owner registered by the sign-in route before cancelling or consuming a task."""
+        if not self.redis_client or not task_id or not user_id:
+            return False
+        owner = self.redis_client.get(f"{self.redis_prefix}owner:{task_id}")
+        return (owner.decode() if isinstance(owner, bytes) else owner) == user_id
+
     def cancel(self, task_id: str, user_id: str) -> bool:
         """Mark ``user_id``'s sign-in ``task_id`` cancelled.
 
@@ -1953,14 +2010,10 @@ class MCPOAuthManager:
         Returns:
             True when the sign-in was the user's and is now marked cancelled.
         """
-        if not self.redis_client or not task_id or not user_id:
-            return False
-        owner = self.redis_client.get(f"{self.redis_prefix}owner:{task_id}")
-        if isinstance(owner, bytes):
-            owner = owner.decode()
-        if owner != user_id:
+        if not self._owns_task(task_id, user_id):
             return False
         self.redis_client.setex(f"{self.redis_prefix}cancel:{task_id}", OAUTH_TASK_KEY_TTL, OAUTH_CANCELLED)
+        self.redis_client.delete(f"{self.redis_prefix}account:{task_id}")
         return True
 
     def handle_oauth_callback(

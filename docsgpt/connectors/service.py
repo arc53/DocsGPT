@@ -1847,6 +1847,37 @@ def read_mcp_secrets(user_id: str, base_url: str, connection_id: Optional[str] =
     return load_secrets(row) or {}
 
 
+def create_mcp_account(conn: Connection, user_id: str, server_url: str, secrets: dict) -> str:
+    """Create the personal account inside the transaction saving its tool.
+
+    Args:
+        conn: Locked save transaction.
+        user_id: Personal account owner.
+        server_url: Full address of the tested server.
+        secrets: This attempt's registration and tokens.
+
+    Returns:
+        The ID of the new connection, independent of earlier sign-ins.
+
+    Raises:
+        ValueError: A team owner or an incomplete sign-in.
+    """
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if is_principal_id(user_id) or not secrets.get("tokens"):
+        raise ValueError("A completed personal sign-in is required")
+    base = catalog.base_url(server_url)
+    preset = catalog.preset_for_url(server_url)
+    host = base.split("://")[-1]
+    row = ConnectorSessionsRepository(conn).create_separate(
+        user_id, mcp_provider(base), server_url=base, account_label=host,
+        connector_key=preset.key if preset else "custom_mcp", auth_kind="mcp_oauth",
+        display_name=preset.name if preset else host, status=STATUS_PENDING,
+    )
+    write_secrets(conn, row, secrets, status=STATUS_CONNECTED)
+    return str(row["id"])
+
+
 def update_mcp_secrets(
     user_id: str,
     base_url: str,
@@ -1855,7 +1886,6 @@ def update_mcp_secrets(
     connection_id: Optional[str] = None,
     status: Optional[str] = None,
     connected_by: Optional[str] = None,
-    separate: bool = False,
 ) -> dict:
     """Merge ``patch`` into an MCP connection's secrets (``None`` drops a key).
 
@@ -1878,7 +1908,6 @@ def update_mcp_secrets(
         status: A status to set.
         connected_by: For a team's connection only, the person whose
             sign-in this is.
-        separate: Create a fresh personal connection instead of reusing an account at this address.
 
     Returns:
         The connection row after the update.
@@ -1889,7 +1918,7 @@ def update_mcp_secrets(
             row is written by neither id nor person, or the connection is a
             paused team account (also when ``connected_by`` can't connect
             for the team).
-        ValueError: A team sign-in for a personal account or a separate sign-in for a team or existing account.
+        ValueError: ``connected_by`` for a person's own connection.
     """
     from docsgpt.security.encryption import CredentialDecryptionError
     from docsgpt.workspaces.principal import is_principal_id
@@ -1897,20 +1926,9 @@ def update_mcp_secrets(
     team = is_principal_id(user_id)
     if connected_by is not None and not team:
         raise ValueError("Only a team's connection names who connected it")
-    if separate and (team or connection_id):
-        raise ValueError("Only a new personal sign-in can create a separate account")
     with db_session() as conn:
         repo = ConnectorSessionsRepository(conn)
-        if separate:
-            preset = catalog.preset_for_url(base_url)
-            host = base_url.split("://")[-1]
-            row = repo.create_separate(
-                user_id, mcp_provider(base_url), server_url=base_url, account_label=host,
-                connector_key=preset.key if preset else "custom_mcp", auth_kind="mcp_oauth",
-                display_name=preset.name if preset else host, status=STATUS_PENDING,
-            )
-        else:
-            row = _mcp_row(conn, user_id, base_url, connection_id, lock=True)
+        row = _mcp_row(conn, user_id, base_url, connection_id, lock=True)
         if (row is None and connection_id) or (
             row is not None and connected_by is not None and row.get("user_id") != user_id
         ):

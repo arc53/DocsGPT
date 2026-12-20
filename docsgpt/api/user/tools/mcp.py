@@ -454,38 +454,6 @@ def _use_tool_sign_in(config: dict, tool: dict, owner_id: str) -> None:
         config["connection_id"] = connection_id
 
 
-def _separate_signed_in_connection(conn: Connection, user: str, config: dict, result: dict) -> str | None:
-    """Claim the fresh account from this person's completed sign-in exactly once.
-
-    Args:
-        conn: Transaction saving the tool.
-        user: Personal server owner.
-        config: Server being saved.
-        result: Completed sign-in from the owner's event stream.
-
-    Returns:
-        An unused connection to this server, or None when a new sign-in is required.
-    """
-    from docsgpt.connectors import catalog, service
-
-    connection_id = result.get("connection_id")
-    if not connection_id or result.get("separate_account") is not True:
-        return None
-    repo = ConnectorSessionsRepository(conn)
-    row = repo.get_for_update(str(connection_id))
-    if (
-        row is None
-        or row["user_id"] != user
-        or row["provider"] != service.mcp_provider(catalog.base_url(config["server_url"]))
-        or row["auth_kind"] != "mcp_oauth"
-        or service.normalize_status(row) != service.STATUS_CONNECTED
-        or not service.has_credentials(row)
-        or repo.list_tools(str(connection_id))
-    ):
-        return None
-    return str(connection_id)
-
-
 def _mcp_policy_error(config: dict):
     """A 403 when an admin turned this MCP server's connector off, else None.
 
@@ -891,10 +859,18 @@ class TestMCPServerConfig(Resource):
                 if existing_doc is not None:
                     _use_tool_sign_in(test_config, existing_doc, owner_id)
                 else:
+                    from docsgpt.connectors import catalog, service
+
                     with db_readonly() as conn:
                         conflict = _server_conflict(UserToolsRepository(conn), owner_id, config["server_url"])
-                    if conflict is not None:
-                        return conflict
+                        if conflict is not None:
+                            return conflict
+                        # Another project at this origin may already be signed in.
+                        # Only test that account. A fresh sign-in waits for Save.
+                        account = service._mcp_row(conn, owner_id, catalog.base_url(config["server_url"]), None)
+                    if account is not None:
+                        test_config["connection_id"] = str(account["id"])
+                    test_config["oauth_separate_account"] = True
 
             mcp_tool = MCPTool(config=test_config, user_id=owner_id)
             result = mcp_tool.test_connection()
@@ -1182,10 +1158,18 @@ class MCPServerSave(Resource):
                 if team is not None:
                     team_row = _team_signed_in_connection(conn, team, user, storage_config, oauth_result)
                     connection_id = str(team_row["id"]) if team_row is not None else None
+                elif oauth_result.get("separate_account") is True:
+                    if not (personal_add or separate):
+                        raise ValueError("Use the selected sign-in when saving")
+                    # A concurrent add can finish sign-in after another tab
+                    # saved this address. Claim tokens only after the locked check.
+                    credentials = manager.take_account(config["oauth_task_id"], user, config["server_url"])
+                    connection_id = (
+                        service.create_mcp_account(conn, user, config["server_url"], credentials)
+                        if credentials else None
+                    )
                 elif auth_type == "oauth" and separate:
-                    connection_id = _separate_signed_in_connection(conn, user, config, oauth_result)
-                elif oauth_result.get("separate_account"):
-                    raise ValueError("Use the selected sign-in when saving")
+                    connection_id = None
                 else:
                     connection_id = None if team_owned else _mcp_connection(
                         conn,
