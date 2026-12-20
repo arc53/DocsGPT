@@ -197,6 +197,58 @@ describe('MCPServerModal', () => {
       expect(saveMCPServer.mock.calls[1][0]).not.toHaveProperty('on_duplicate');
     });
 
+    it.each(['none', 'oauth'])(
+      'keeps Test from superseding a pending %s save and allows retry on failure',
+      async (auth_type) => {
+        vi.spyOn(window, 'open').mockReturnValue(null);
+        testMCPConnection.mockReturnValue(json({ success: true }));
+        let finish!: (result: unknown) => void;
+        saveMCPServer.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        await renderServer({ ...adding, auth_type });
+        await click('test');
+        await click('save');
+        expect(saveMCPServer).toHaveBeenCalledTimes(1);
+        expect(button('settings.tools.mcp.test').disabled).toBe(true);
+        await click('test');
+        expect(testMCPConnection).toHaveBeenCalledTimes(1);
+
+        await act(async () =>
+          finish(await json({ success: false }, false, 500)),
+        );
+        expect(button('settings.tools.mcp.test').disabled).toBe(false);
+        expect(button('settings.tools.mcp.save').disabled).toBe(false);
+        await click('test');
+        expect(testMCPConnection).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it.each(['cancel', 'switch'])(
+      'ignores a save finishing after %s and allows testing another server',
+      async (action) => {
+        let finish!: (result: unknown) => void;
+        saveMCPServer.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        await testAndSave();
+        if (action === 'cancel') await click('cancel');
+        await renderServer({
+          ...adding,
+          server_url: 'https://next.example/mcp',
+        });
+        await click('test');
+        await act(async () => finish(await json({ success: true, id: 'old' })));
+        expect(onServerSaved).not.toHaveBeenCalled();
+        expect(urlInput().value).toBe('https://next.example/mcp');
+        expect(button('settings.tools.mcp.save').disabled).toBe(false);
+      },
+    );
+
     it('discards a late save conflict after a newer address has been tested', async () => {
       let resolve!: (result: unknown) => void;
       saveMCPServer.mockReturnValueOnce(

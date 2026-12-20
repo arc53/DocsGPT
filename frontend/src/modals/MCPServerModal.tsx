@@ -739,6 +739,7 @@ export default function MCPServerModal({
                   label: t('settings.tools.mcp.test'),
                   icon: ACTIONS.test.icon,
                   onClick: testConnection,
+                  disabled: loading,
                   loading: testing || oauth.pending,
                 }
           }
