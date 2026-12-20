@@ -352,7 +352,9 @@ export default function MCPServerModal({
       config.bearer_token = formData.bearer_token.trim();
     } else if (formData.auth_type === 'basic') {
       config.username = formData.username.trim();
-      config.password = formData.password.trim();
+      // Spaces can be part of a password: send it as typed. Spaces alone
+      // count as empty, which keeps the saved password.
+      config.password = formData.password.trim() ? formData.password : '';
     } else if (formData.auth_type === 'oauth') {
       config.oauth_scopes = formData.oauth_scopes
         .split(',')

@@ -609,5 +609,40 @@ describe('MCPServerModal', () => {
       expect(text()).toContain('settings.tools.mcp.errors.usernameRequired');
       expect(text()).toContain('settings.tools.mcp.errors.passwordRequired');
     });
+
+    it('saves a new Basic password exactly as typed, spaces included', async () => {
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      saveMCPServer.mockReturnValue(json({ success: true, id: 'tool-1' }));
+      await render({ auth_type: 'basic', has_encrypted_credentials: false });
+      await typeInto(usernameInput(), ' dana ');
+      await typeInto(passwordInput(), ' secret ');
+      await act(async () => button('settings.tools.mcp.test').click());
+      await act(async () => button('settings.tools.mcp.save').click());
+      expect(testMCPConnection.mock.calls[0][0].config).toMatchObject({
+        username: 'dana',
+        password: ' secret ',
+      });
+      expect(saveMCPServer.mock.calls[0][0].config).toMatchObject({
+        username: 'dana',
+        password: ' secret ',
+      });
+    });
+
+    it('keeps the saved password when only spaces are typed', async () => {
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      saveMCPServer.mockReturnValue(json({ success: true, id: 'tool-1' }));
+      await render({ auth_type: 'basic' });
+      await typeInto(passwordInput(), '   ');
+      await act(async () => button('settings.tools.mcp.test').click());
+      await act(async () => button('settings.tools.mcp.save').click());
+      expect(text()).not.toContain(
+        'settings.tools.mcp.errors.passwordRequired',
+      );
+      expect(text()).not.toContain('settings.tools.mcp.errors.saveFailed');
+      expect(saveMCPServer.mock.calls[0][0].config).toMatchObject({
+        username: '',
+        password: '',
+      });
+    });
   });
 });
