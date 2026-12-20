@@ -278,6 +278,33 @@ class TestFindByUserAndName:
         assert repo.find_by_user_and_name("bob", "shared_name") is None
 
 
+class TestLockServerSave:
+    @staticmethod
+    def _try_lock(conn, user_id, server_url) -> bool:
+        return conn.execute(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"user_tools:mcp_server:{user_id}:{server_url}"},
+        ).scalar()
+
+    def test_is_reentrant_within_a_transaction(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.lock_server_save("u", "https://mcp.example.com/mcp")
+        repo.lock_server_save("u", "https://mcp.example.com/mcp")
+
+    @pytest.mark.fresh_db
+    def test_holds_one_owners_server_until_the_transaction_ends(self, pg_engine):
+        url = "https://mcp.example.com/mcp"
+        with pg_engine.connect() as saving:
+            with saving.begin():
+                _repo(saving).lock_server_save("u", url)
+                with pg_engine.connect() as other, other.begin():
+                    assert self._try_lock(other, "u", url) is False
+                    assert self._try_lock(other, "u", "https://other.example.com/mcp") is True
+                    assert self._try_lock(other, "someone-else", url) is True
+            with pg_engine.connect() as other, other.begin():
+                assert self._try_lock(other, "u", url) is True
+
+
 class TestDelete:
     def test_deletes_tool(self, pg_conn):
         repo = _repo(pg_conn)

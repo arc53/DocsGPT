@@ -996,6 +996,9 @@ class MCPServerSave(Resource):
                     # there may run on an Admin's sign-in, which a member's save must not take over.
                     # Otherwise fall back to find_by_user_and_name, as the original dual-write path
                     # also ran an existence check before deciding between insert and update.
+                    # Taken first in this transaction, so it never waits while holding a row:
+                    # a concurrent first save of the same server waits here and then finds this one's tool.
+                    repo.lock_server_save(owner_id, storage_config.get("server_url"))
                     found = repo.find_by_user_and_name(owner_id, "mcp_tool")
                     if found and (found.get("config") or {}).get("server_url") == storage_config.get("server_url"):
                         update_target = found

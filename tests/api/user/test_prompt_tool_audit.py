@@ -10,6 +10,7 @@ a save that changes only that records nothing more.
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -536,6 +537,55 @@ class TestMCPSaveEvents:
         assert resp.status_code == 200, resp.json
         assert nested and True not in nested
         assert [detail["config_fields"] for _e, _a, detail in _events(pg_conn, "tool.updated")] == expected
+
+
+@pytest.mark.fresh_db
+def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch):
+    # Both saves look the server up at once unless something holds the second back:
+    # without that, each finds no tool and adds its own.
+    from flask import request
+
+    from docsgpt.api.user.tools.mcp import MCPServerSave
+
+    monkeypatch.setattr("docsgpt.storage.db.session.get_engine", lambda: pg_engine)
+    barrier = threading.Barrier(2, timeout=0.5)
+    real_find = UserToolsRepository.find_by_user_and_name
+
+    def find(self, *args, **kwargs):
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return real_find(self, *args, **kwargs)
+
+    fake = MagicMock()
+    fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
+    body = {"displayName": "Tracker",
+            "config": {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}}
+    statuses, errors = [], []
+
+    def save():
+        try:
+            with app.test_request_context("/api/x", method="POST", json=body):
+                request.decoded_token = {"sub": OWNER}
+                statuses.append(MCPServerSave().post().status_code)
+        except Exception as exc:  # surfaced by the assertion below
+            errors.append(exc)
+
+    with patch.object(UserToolsRepository, "find_by_user_and_name", find), patch(
+        "docsgpt.api.user.tools.mcp.MCPTool", return_value=fake
+    ), patch("docsgpt.api.user.tools.mcp.validate_url"), patch("docsgpt.api.user.tools.routes.validate_url"):
+        threads = [threading.Thread(target=save) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+    assert errors == [] and statuses == [200, 200]
+    with pg_engine.connect() as conn:
+        count = conn.execute(
+            text("SELECT count(*) FROM user_tools WHERE user_id = :u AND name = 'mcp_tool'"), {"u": OWNER}
+        ).scalar()
+    assert count == 1
 
 
 @pytest.mark.parametrize("sent,expected", [("", []), ("task-1", []), ("task-2", ["oauth_task_id"])])

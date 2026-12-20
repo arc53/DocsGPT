@@ -266,6 +266,23 @@ class UserToolsRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def lock_server_save(self, user_id: str, server_url: Optional[str]) -> None:
+        """Hold one owner's saves of one MCP server address one after the other until the transaction ends.
+
+        A save of a server with no tool id looks the tool up by its address and
+        adds one when none is found; two overlapping saves would each find none
+        and add a tool each. Taken before that lookup, this lock makes the second
+        save wait, so its lookup sees the tool the first one committed.
+
+        Args:
+            user_id: The tool's owner.
+            server_url: The server address the save looks the tool up by.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"user_tools:mcp_server:{user_id}:{server_url or ''}"},
+        )
+
     def find_by_user_and_name(self, user_id: str, name: str) -> Optional[dict]:
         """Used by the MCP save flow to decide between insert and update."""
         result = self._conn.execute(
