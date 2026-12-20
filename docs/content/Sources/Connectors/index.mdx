@@ -2,7 +2,7 @@
 title: Connectors
 sidebarTitle: 🔌 Connectors Overview
 description: Connect DocsGPT to the services your team uses. One connection can sync content into Knowledge and give agents tools, with credentials encrypted on the server.
-lastUpdated: 2026-12-16
+lastUpdated: 2026-12-20
 ---
 
 import Image from 'next/image'
@@ -345,6 +345,8 @@ Each post becomes one document with its title, subreddit, score, author and link
 ### MCP presets
 
 The presets are remote MCP servers that need no server settings. Those that sign in with OAuth support dynamic client registration, and members sign in with their own account; the rest need no sign-in at all. Each preset is one file in `docsgpt/connectors/presets/mcp/`, and this table is generated from those files.
+
+PostHog is an OAuth preset for querying analytics, insights, feature flags, experiments and other PostHog data. Connect it by signing in to your PostHog account; no API key or manual server setup is needed. Some tools require **AI data processing** to be enabled in your PostHog organization.
 
 <McpPresetTable />
 
