@@ -98,6 +98,56 @@ class TestGet:
         assert repo.get(created["id"], "user-other") is None
 
 
+def _row_locks(conn) -> int:
+    """The ``RowShareLock`` this connection holds on ``user_tools``: taken by ``FOR UPDATE``, not a plain read."""
+    return conn.execute(
+        text(
+            "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+            "WHERE c.relname = 'user_tools' AND l.mode = 'RowShareLock' AND l.pid = pg_backend_pid()"
+        )
+    ).scalar()
+
+
+class TestGetForUpdate:
+    def test_a_plain_read_takes_no_row_lock(self, pg_conn):
+        repo = _repo(pg_conn)
+        created = repo.create("user-1", "t")
+        assert repo.get(str(created["id"]), "user-1")["id"] == created["id"]
+        assert _row_locks(pg_conn) == 0
+
+    def test_get_locks_the_row(self, pg_conn):
+        repo = _repo(pg_conn)
+        created = repo.create("user-1", "t")
+        assert repo.get(str(created["id"]), "user-1", for_update=True)["id"] == created["id"]
+        assert _row_locks(pg_conn) >= 1
+
+    @pytest.mark.parametrize("by_legacy_id", [False, True])
+    def test_get_any_locks_the_row_by_either_id(self, pg_conn, by_legacy_id):
+        repo = _repo(pg_conn)
+        created = repo.create("user-1", "t", legacy_mongo_id="507f1f77bcf86cd799439011")
+        tool_id = "507f1f77bcf86cd799439011" if by_legacy_id else str(created["id"])
+        assert repo.get_any(tool_id, "user-1", for_update=True)["id"] == created["id"]
+        assert _row_locks(pg_conn) >= 1
+
+    def test_another_users_row_is_not_returned(self, pg_conn):
+        repo = _repo(pg_conn)
+        created = repo.create("user-1", "t")
+        assert repo.get_any(str(created["id"]), "user-other", for_update=True) is None
+
+    @pytest.mark.fresh_db
+    def test_another_save_waits_for_the_locked_row(self, pg_engine):
+        from sqlalchemy.exc import OperationalError
+
+        with pg_engine.connect() as setup, setup.begin():
+            tool_id = str(_repo(setup).create("user-1", "t")["id"])
+        lock = "SELECT 1 FROM user_tools WHERE id = CAST(:id AS uuid) FOR NO KEY UPDATE NOWAIT"
+        with pg_engine.connect() as saving, saving.begin():
+            assert str(_repo(saving).get(tool_id, "user-1", for_update=True)["id"]) == tool_id
+            with pg_engine.connect() as other, other.begin():
+                with pytest.raises(OperationalError):
+                    other.execute(text(lock), {"id": tool_id})
+
+
 class TestListForUser:
     def test_lists_only_own_tools(self, pg_conn):
         repo = _repo(pg_conn)

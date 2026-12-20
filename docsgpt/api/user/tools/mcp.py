@@ -138,6 +138,34 @@ def _credentials_changed_by(config: dict, before: Optional[dict], owner_id: str)
     return {key: value for key, value in submitted.items() if key in _MCP_SECRET_FIELDS or stored.get(key) != value}
 
 
+def _update_and_audit(
+    conn: Connection, user: str, tool_doc: dict, owner_id: str, fields_out: dict, config: dict,
+) -> None:
+    """Write a re-saved server's tool row and record what the save changed.
+
+    The row was read before discovery (or by an unlocked lookup), and another
+    save can have changed it since: the change is diffed against the row as
+    locked for this write, and nothing is recorded when no row was written.
+
+    Args:
+        conn: Open connection inside the save's transaction.
+        user: Who saves.
+        tool_doc: The tool row as read to check the save.
+        owner_id: The tool's owner.
+        fields_out: The fields the save writes.
+        config: The config the request sent.
+    """
+    repo = UserToolsRepository(conn)
+    current = repo.get(str(tool_doc["id"]), owner_id, for_update=True)
+    # The connection's credentials as committed, not as this save rewrote them.
+    changed_credentials = _credentials_changed_by(config, current, owner_id) if current is not None else None
+    written = current is not None and repo.update(str(tool_doc["id"]), owner_id, fields_out)
+    # A re-save starts each action from its default permission.
+    record_permission_changes(conn, actor=user, before=tool_doc, after=fields_out)
+    if written:
+        record_tool_update(conn, actor=user, before=current, written=fields_out, submitted_config=changed_credentials)
+
+
 class InvalidServerUrl(ValueError):
     """The MCP server URL is refused by the outbound URL check; the message is safe to show the user."""
 
@@ -915,11 +943,6 @@ class MCPServerSave(Resource):
             updated_message = (
                 f"MCP server updated successfully! Discovered {len(transformed_actions)} tools."
             )
-            # Read before the save rewrites the connection's credentials.
-            changed_credentials = (
-                _credentials_changed_by(config, existing_doc, owner_id) if existing_doc is not None else None
-            )
-
             with db_session() as conn:
                 # The connection is the owner's: an editor's save stores the
                 # secret on the owner's account, as the tool runs as its owner.
@@ -969,13 +992,7 @@ class MCPServerSave(Resource):
                         fields_out["status"] = status_bool
                     # Fixed values the owner set survive a re-save.
                     fields_out["actions"] = carry_pins_between(existing_doc.get("actions"), transformed_actions)
-                    repo.update(str(existing_doc["id"]), owner_id, fields_out)
-                    # A re-save starts each action from its default permission.
-                    record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
-                    record_tool_update(
-                        conn, actor=user, before=existing_doc, written=fields_out,
-                        submitted_config=changed_credentials,
-                    )
+                    _update_and_audit(conn, user, existing_doc, owner_id, fields_out, config)
                     saved_id = str(existing_doc["id"])
                     response_data = {
                         "success": True,
@@ -1011,12 +1028,7 @@ class MCPServerSave(Resource):
                         fields_out["actions"] = carry_pins_between(
                             existing_by_name.get("actions"), transformed_actions,
                         )
-                        repo.update(str(existing_by_name["id"]), owner_id, fields_out)
-                        record_permission_changes(conn, actor=user, before=existing_by_name, after=fields_out)
-                        record_tool_update(
-                            conn, actor=user, before=existing_by_name, written=fields_out,
-                            submitted_config=_credentials_changed_by(config, existing_by_name, owner_id),
-                        )
+                        _update_and_audit(conn, user, existing_by_name, owner_id, fields_out, config)
                         saved_id = str(existing_by_name["id"])
                         response_data = {
                             "success": True,

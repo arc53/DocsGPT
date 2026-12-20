@@ -120,39 +120,53 @@ class UserToolsRepository:
         )
         return row_to_dict(result.fetchone())
 
-    def get(self, tool_id: str, user_id: str) -> Optional[dict]:
+    def get(self, tool_id: str, user_id: str, *, for_update: bool = False) -> Optional[dict]:
+        """Fetch a user's tool; ``for_update`` row-locks it until the transaction ends.
+
+        Args:
+            tool_id: The tool's id.
+            user_id: Its owner.
+            for_update: Lock the row, so no other save changes it before this transaction's write.
+
+        Returns:
+            The row, or None when the user has no such tool.
+        """
+        sql = "SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"
         result = self._conn.execute(
-            text("SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
+            text(sql + (" FOR UPDATE" if for_update else "")),
             {"id": tool_id, "user_id": user_id},
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
     def get_by_legacy_id(
-        self, legacy_mongo_id: str, user_id: Optional[str] = None,
+        self, legacy_mongo_id: str, user_id: Optional[str] = None, *, for_update: bool = False,
     ) -> Optional[dict]:
-        """Fetch a user_tool by the original Mongo ObjectId string."""
+        """Fetch a user_tool by the original Mongo ObjectId string; ``for_update`` row-locks it."""
         legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
         sql = "SELECT * FROM user_tools WHERE legacy_mongo_id = :legacy_id"
         params: dict = {"legacy_id": legacy_mongo_id}
         if user_id is not None:
             sql += " AND user_id = :user_id"
             params["user_id"] = user_id
+        if for_update:
+            sql += " FOR UPDATE"
         result = self._conn.execute(text(sql), params)
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
-    def get_any(self, tool_id: str, user_id: str) -> Optional[dict]:
+    def get_any(self, tool_id: str, user_id: str, *, for_update: bool = False) -> Optional[dict]:
         """Resolve a user_tool by PG UUID or legacy Mongo ObjectId string.
 
         Cutover helper: route handlers may receive either shape from
         older clients. Always returns a row scoped to ``user_id``.
+        ``for_update`` row-locks it until the transaction ends.
         """
         if looks_like_uuid(tool_id):
-            row = self.get(tool_id, user_id)
+            row = self.get(tool_id, user_id, for_update=for_update)
             if row is not None:
                 return row
-        return self.get_by_legacy_id(tool_id, user_id)
+        return self.get_by_legacy_id(tool_id, user_id, for_update=for_update)
 
     def get_by_id(self, tool_id: str) -> Optional[dict]:
         """Fetch a user_tool by id with NO ownership scoping.

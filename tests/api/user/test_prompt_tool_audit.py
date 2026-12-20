@@ -72,6 +72,36 @@ def _tool(conn, name="read_webpage", actions=None, config=None):
     )
 
 
+def _store(conn, tool, fields):
+    """Save ``fields`` on the tool, as another user's save would have; ``description`` is its action's."""
+    fields = dict(fields)
+    if "description" in fields:
+        fields["actions"] = [{**tool["actions"][0], "description": fields.pop("description")}]
+    UserToolsRepository(conn).update(str(tool["id"]), OWNER, fields)
+
+
+@contextmanager
+def _stale_snapshot(repo_cls, method, stale):
+    """Make each unlocked read of ``method`` return the row as it was before another save: ``stale`` on top.
+
+    A read that locks the row (``for_update=True``) gets the row as stored.
+    """
+    real = getattr(repo_cls, method)
+
+    def read(self, *args, for_update=False, **kwargs):
+        if for_update:
+            return real(self, *args, for_update=True, **kwargs)
+        row = real(self, *args, **kwargs)
+        if row is None:
+            return row
+        if "description" in stale:
+            return {**row, "actions": [{**row["actions"][0], "description": stale["description"]}]}
+        return {**row, **stale}
+
+    with patch.object(repo_cls, method, read):
+        yield
+
+
 def _api_actions(header_value):
     """An api_tool config's actions with one secret header carrying ``header_value``."""
     return {"get_vendor": {
@@ -299,6 +329,52 @@ class TestToolEvents:
         assert _call(app, pg_conn, getattr(routes, route), json_body=body).status_code == 200
         assert _events(pg_conn, "tool.") == []
 
+    # Each route reads the tool, then writes it. Another save can land in between, so the
+    # diff must be against the row as locked for the write, not as first read.
+    @pytest.mark.parametrize("route,stored,stale,body,expected", [
+        ("UpdateToolStatus", {"status": False}, {"status": True}, {"status": True},
+         ("tool.status_changed", {"status": True})),
+        ("UpdateTool", {"status": False}, {"status": True}, {"status": True},
+         ("tool.updated", {"fields": ["status"]})),
+        ("UpdateToolConfig", {"config": {"note": "b"}}, {"config": {"note": "a"}}, {"config": {"note": "a"}},
+         ("tool.config_changed", {"fields": ["note"]})),
+        ("UpdateToolActions", {"description": "Look up B"}, {"description": "Look up A"},
+         {"actions": [{"name": "act", "active": True, "require_approval": True, "description": "Look up A"}]},
+         ("tool.actions_changed", {"actions": ["act"]})),
+        ("DeleteTool", {"display_name": "Vendor search"}, {"display_name": "Vendor lookup"}, {},
+         ("tool.deleted", {"tool_name": "Vendor search"})),
+    ])
+    def test_the_diff_is_against_the_row_as_locked_for_the_write(
+        self, app, pg_conn, route, stored, stale, body, expected,
+    ):
+        from docsgpt.api.user.tools import routes
+
+        tool = _tool(pg_conn, config={"note": "b"})
+        _store(pg_conn, tool, stored)
+        with _stale_snapshot(UserToolsRepository, "get_any", stale):
+            resp = _call(app, pg_conn, getattr(routes, route), json_body={"id": str(tool["id"]), **body})
+        assert resp.status_code == 200, resp.json
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == expected[0]
+        assert {key: detail.get(key) for key in expected[1]} == expected[1]
+
+    @pytest.mark.parametrize("route,method,body", [
+        ("UpdateToolStatus", "update", {"status": False}),
+        ("UpdateTool", "update", {"status": False}),
+        ("UpdateToolConfig", "update", {"config": {"note": "a"}}),
+        ("UpdateToolActions", "update",
+         {"actions": [{"name": "act", "active": True, "require_approval": True, "description": "Look up A"}]}),
+        ("DeleteTool", "delete", {}),
+    ])
+    def test_a_write_that_reached_no_row_records_nothing(self, app, pg_conn, route, method, body):
+        from docsgpt.api.user.tools import routes
+
+        tool = _tool(pg_conn, config={"note": "b"})
+        with patch.object(UserToolsRepository, method, return_value=False):
+            resp = _call(app, pg_conn, getattr(routes, route), json_body={"id": str(tool["id"]), **body})
+        assert resp.status_code == 200, resp.json
+        assert _events(pg_conn, "tool.") == []
+
     def test_deleting_a_tool_records_which_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import DeleteTool
 
@@ -357,6 +433,44 @@ class TestMCPSaveEvents:
         tool_id = self._saved_server(app, pg_conn)
         body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("")}
         assert self._save(app, pg_conn, body).status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
+    def test_a_resave_diffs_against_the_row_as_locked_not_as_read_before_discovery(self, app, pg_conn):
+        # Read as "Tracker", renamed "Issues" by another save during discovery, saved back as "Tracker".
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config,
+                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+        _store(pg_conn, tool, {"display_name": "Issues", "custom_name": "Issues"})
+        stale = {"display_name": "Tracker", "custom_name": "Tracker"}
+        with _stale_snapshot(UserToolsRepository, "get_any", stale):
+            resp = self._save(app, pg_conn, {"id": str(tool["id"]), "displayName": "Tracker", "config": config})
+        assert resp.status_code == 200, resp.json
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.updated"
+        assert {"custom_name", "display_name"} <= set(detail["fields"])
+
+    def test_a_resave_matched_by_address_diffs_against_the_locked_row(self, app, pg_conn):
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config,
+                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+        _store(pg_conn, tool, {"display_name": "Issues", "custom_name": "Issues"})
+        stale = {"display_name": "Tracker", "custom_name": "Tracker"}
+        with _stale_snapshot(UserToolsRepository, "find_by_user_and_name", stale):
+            resp = self._save(app, pg_conn, {"displayName": "Tracker", "config": config})
+        assert resp.status_code == 200, resp.json
+        assert resp.json["id"] == str(tool["id"])
+        [(event, _actor, detail)] = _events(pg_conn, "tool.")
+        assert event == "tool.updated"
+        assert {"custom_name", "display_name"} <= set(detail["fields"])
+
+    @pytest.mark.parametrize("by_address", [False, True])
+    def test_a_resave_that_reached_no_row_records_nothing(self, app, pg_conn, by_address):
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config,
+                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+        body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
+        with patch.object(UserToolsRepository, "update", return_value=False):
+            assert self._save(app, pg_conn, body).status_code == 200
         assert _events(pg_conn, "tool.") == []
 
     def test_a_resave_with_a_new_header_name_or_key_names_them(self, app, pg_conn):
