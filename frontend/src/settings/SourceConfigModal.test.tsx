@@ -899,6 +899,7 @@ describe('SourceConfigModal first section, by kind', () => {
       syncFrequency: 'weekly',
     });
     await render(site);
+    await pickSchedule('daily');
     await act(async () => button('settings.sources.website.restore')!.click());
     await act(async () => saveButton().click());
     await render(site, 'INACTIVE');
@@ -919,7 +920,14 @@ describe('SourceConfigModal first section, by kind', () => {
       (call) => call[0],
     );
     expect(earlier.entries).toEqual(WEBSITE.entries);
+    expect(earlier.sync_frequency).toBe('daily');
     expect(later.entries).toEqual([WEBSITE.entries[0]]);
+    // The second opening still loaded Weekly. Removing a page must leave
+    // the first save's Daily in place, both on the server and in the list.
+    expect(later).not.toHaveProperty('sync_frequency');
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { syncFrequency: 'daily' },
+    ]);
   });
 
   it.each([
@@ -1102,13 +1110,23 @@ describe('SourceConfigModal first section, by kind', () => {
     expect(button('settings.sources.syncNow')).toBeDefined();
   });
 
-  it('a website saves removed entries, restored skips and the schedule', async () => {
+  it('a website edit leaves a schedule set to Never in another tab alone', async () => {
     await render(
       doc({
         website: { hosts: ['docs.x.io'], pages: 9 },
-        syncFrequency: 'weekly',
+        // The list is stale. The website settings loaded Weekly.
+        syncFrequency: 'daily',
       }),
     );
+    expect(scheduleTrigger()?.textContent).toBe(
+      'settings.sources.syncFrequency.weekly',
+    );
+    // Another tab changes the schedule after this form loads.
+    let stored = 'never';
+    service.saveWebsite.mockImplementationOnce(async (data) => {
+      if ('sync_frequency' in data) stored = data.sync_frequency;
+      return { ok: true };
+    });
     const removeButtons = () =>
       buttons().filter((b) =>
         b
@@ -1127,14 +1145,33 @@ describe('SourceConfigModal first section, by kind', () => {
         entries: [WEBSITE.entries[0]],
         skip: ['https://docs.x.io/Deploying/*'],
         keep_links: false,
-        sync_frequency: 'weekly',
       },
+      null,
+    );
+    expect(stored).toBe('never');
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(service.manageSync).not.toHaveBeenCalled();
+    expect(updateSourceConfig).not.toHaveBeenCalled();
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  it('saves a deliberate website schedule change against the loaded settings', async () => {
+    await render(
+      doc({
+        website: { hosts: ['docs.x.io'], pages: 9 },
+        syncFrequency: 'never',
+      }),
+    );
+    await pickSchedule('never');
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledWith(
+      { source_id: 'src-1', ...WEBSITE, sync_frequency: 'never' },
       null,
     );
     expect(service.manageSync).not.toHaveBeenCalled();
     expect(updateSourceConfig).not.toHaveBeenCalled();
     expect(onSaved).toHaveBeenCalledWith(
-      { syncFrequency: 'weekly' },
+      { syncFrequency: 'never' },
       expect.objectContaining({ id: 'src-1' }),
     );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');

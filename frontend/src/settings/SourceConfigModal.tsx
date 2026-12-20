@@ -305,7 +305,9 @@ export default function SourceConfigModal({
           entries: settings.entries,
           skip: settings.skip,
           keep_links: settings.keepLinks,
-          sync_frequency: settings.syncFrequency,
+          ...(website.scheduleChanged && {
+            sync_frequency: settings.syncFrequency,
+          }),
         },
         token,
       );
@@ -319,7 +321,9 @@ export default function SourceConfigModal({
         return null;
       }
       if (stillOpen()) website.markSaved();
-      return { syncFrequency: settings.syncFrequency };
+      return website.scheduleChanged
+        ? { syncFrequency: settings.syncFrequency }
+        : {};
     }
     if (scheduleChanged) {
       const response = await userService.manageSync(
