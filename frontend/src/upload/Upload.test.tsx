@@ -1642,13 +1642,19 @@ describe('Upload local file step', () => {
    * entry whose reader yields its files (react-dropzone's file-selector walks
    * it and gives each file a `path`).
    */
-  const dropFolder = async (name: string, files: File[]) => {
+  const dropFolder = async (
+    name: string,
+    files: File[],
+    // Holds each file's read until it settles, like a slow folder.
+    held?: Promise<void>,
+  ) => {
     const fileEntry = (file: File) => ({
       isFile: true,
       isDirectory: false,
       name: file.name,
       fullPath: `/${name}/${file.name}`,
-      file: (resolve: (f: File) => void) => resolve(file),
+      file: (resolve: (f: File) => void) =>
+        held ? held.then(() => resolve(file)) : resolve(file),
     });
     let read = false;
     const directory = {
@@ -1825,6 +1831,75 @@ describe('Upload local file step', () => {
       expect(
         sent[0].body.getAll('file').map((entry) => (entry as File).name),
       ).toEqual(['small.pdf']);
+    });
+
+    // A folder drop still being read when the lower cap arrives finishes on
+    // the drop's old cap and the list it started from: its files over the
+    // new cap, and any it brings back, leave the list and are named once.
+    it('turns away files a slow folder drop adds after a lower cap arrived', async () => {
+      let answer: () => void = () => undefined;
+      appConfig.held = new Promise((resolve) => {
+        answer = resolve;
+      });
+      appConfig.value = { upload_max_file_bytes: 20 * MB };
+      await openLocalFile();
+      await pick([sized(makeFile('report.pdf', 'application/pdf'), 70 * MB)]);
+      let finishDrop: () => void = () => undefined;
+      await dropFolder(
+        'Handbook',
+        [
+          sized(makeFile('huge.pdf', 'application/pdf'), 70 * MB),
+          makeFile('ok.md', 'text/markdown'),
+        ],
+        new Promise((resolve) => {
+          finishDrop = resolve;
+        }),
+      );
+      await act(async () => answer());
+      expect(listed()).toHaveLength(0);
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(20 MB: report.pdf)',
+      );
+      await act(async () => finishDrop());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(listed()).toHaveLength(1);
+      expect(listed()[0]).toContain('Handbook/ok.md');
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(20 MB: report.pdf, Handbook/huge.pdf)',
+      );
+    });
+
+    it('names a file once when a slow drop refuses it and brings it back', async () => {
+      let answer: () => void = () => undefined;
+      appConfig.held = new Promise((resolve) => {
+        answer = resolve;
+      });
+      appConfig.value = { upload_max_file_bytes: 20 * MB };
+      await openLocalFile();
+      await pickFolder([
+        sized(inFolder('Handbook/huge.pdf', 'application/pdf'), 70 * MB),
+      ]);
+      let finishDrop: () => void = () => undefined;
+      // The drop's own copy is over even the default cap, so the drop refuses
+      // it, and it starts from the list that still held the earlier pick.
+      await dropFolder(
+        'Handbook',
+        [sized(makeFile('huge.pdf', 'application/pdf'), 150 * MB)],
+        new Promise((resolve) => {
+          finishDrop = resolve;
+        }),
+      );
+      await act(async () => answer());
+      await act(async () => finishDrop());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(listed()).toHaveLength(0);
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(20 MB: Handbook/huge.pdf)',
+      );
     });
 
     it('checks the bytes, not the size it shows in whole megabytes', async () => {

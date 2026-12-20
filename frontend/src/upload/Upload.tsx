@@ -838,31 +838,31 @@ function Upload({
     onDrop(accepted, rejections);
   };
 
-  // Both pickers check against the default caps until /api/config answers.
-  // When the caps change, files picked meanwhile that are now over theirs
-  // leave the list and join the refusal.
-  const checkedCaps = useRef({ maxFileBytes, maxAudioBytes });
+  // Both pickers check against the default caps until /api/config answers,
+  // and a folder drop still being read finishes on the caps and the list it
+  // started with. So every change to the list or the caps checks the list
+  // again: files now over their cap leave it and join the refusal, once.
   useEffect(() => {
-    const checked = checkedCaps.current;
-    if (
-      checked.maxFileBytes === maxFileBytes &&
-      checked.maxAudioBytes === maxAudioBytes
-    )
-      return;
-    checkedCaps.current = { maxFileBytes, maxAudioBytes };
     const over = files.filter(
-      (file) => file.size > uploadCapFor(file, uploadLimits),
+      (file) => file.size > uploadCapFor(file, { maxFileBytes, maxAudioBytes }),
     );
     if (over.length === 0) return;
     setPickedFiles(files.filter((file) => !over.includes(file)));
-    setRejectedFiles((prev) => [
-      ...prev,
-      ...over.map((file) => ({
-        path: getUploadPath(file),
-        audio: isAudioUpload(file),
-      })),
-    ]);
-  }, [maxFileBytes, maxAudioBytes]);
+    setRejectedFiles((prev) => {
+      const named = new Set(prev.map((entry) => entry.path));
+      const added = over
+        .map((file) => ({
+          path: getUploadPath(file),
+          audio: isAudioUpload(file),
+        }))
+        .filter((entry) => {
+          if (named.has(entry.path)) return false;
+          named.add(entry.path);
+          return true;
+        });
+      return added.length > 0 ? [...prev, ...added] : prev;
+    });
+  }, [files, maxFileBytes, maxAudioBytes, setPickedFiles]);
 
   const uploadFile = (clientTaskId: string) => {
     const formData = new FormData();
