@@ -243,10 +243,8 @@ def github_repository_for_import(repo_url: Any) -> str | Response:
         The normalized repository name or a 400 response. For a path
         inside a repository the response includes the root to paste.
     """
-    repo = GitHubLoader.normalize_repo(repo_url) if isinstance(repo_url, str) else ""
-    if not repo or any(
-        part in {".", ".."} or not re.fullmatch(r"[a-zA-Z0-9_.-]+", part) for part in repo.split("/")
-    ):
+    repo = GitHubLoader.normalize_repo(repo_url, for_import=True) if isinstance(repo_url, str) else ""
+    if not repo:
         return error_response(
             "Enter a GitHub repository URL such as https://github.com/owner/repo.", code="invalid_config",
         )

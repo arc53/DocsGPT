@@ -58,6 +58,8 @@ def _loader(monkeypatch, **kwargs):
 class TestArchiveIngest:
     @pytest.mark.parametrize("address", [
         "https://github.com/owner/repo.git?tab=readme-ov-file#readme",
+        "https://github.com/%6Fwner/r%65po%2Egit",
+        "https://github.com/owner/repo.git.git",
         "https://github.com/owner/repo/tree/dev/docs",
     ])
     def test_root_and_legacy_path_fetch_the_same_archive(self, monkeypatch: pytest.MonkeyPatch, address: str) -> None:

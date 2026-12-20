@@ -9,6 +9,7 @@ import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import unquote
 
 import requests
 import urllib3
@@ -385,7 +386,7 @@ class GitHubLoader(BaseRemote):
             return 536_870_912
 
     @staticmethod
-    def normalize_repo(repo_url: str) -> str:
+    def normalize_repo(repo_url: str, *, for_import: bool = False) -> str:
         """Reduce a user-pasted repo URL to ``owner/name``.
 
         Drop the scheme, host, clone suffix, query and fragment. Older
@@ -395,6 +396,7 @@ class GitHubLoader(BaseRemote):
         Args:
             repo_url: Anything from ``owner/name`` to
                 ``https://github.com/owner/name.git/``.
+            for_import: Require an unambiguous name when adding a new source.
 
         Returns:
             The ``owner/name`` segment.
@@ -402,12 +404,20 @@ class GitHubLoader(BaseRemote):
         parts = GitHubLoader._path_parts(repo_url)
         if len(parts) < 2:
             return ""
-        owner, name = parts[0], parts[1]
+        # Decode each component once, after splitting. An encoded slash
+        # cannot introduce another component or change the owner.
+        owner, name = unquote(parts[0]), unquote(parts[1])
+        if name.lower().endswith(".git.git"):
+            # A connection normalizes before queuing and the loader normalizes
+            # again. Refuse ambiguous new names. For saved roots, the old
+            # loader stripped a suffix from both the URL and the name.
+            if for_import:
+                return ""
+            if len(parts) == 2:
+                name = name[: -len(".git")]
         if name.lower().endswith(".git"):
             name = name[: -len(".git")]
-        # A bare host slipping through ("suat-handbook.netlify.app") has no
-        # owner segment, so require both halves to look like path segments.
-        if not owner or not name or ":" in owner or ":" in name:
+        if any(part in {".", ".."} or not re.fullmatch(r"[a-zA-Z0-9_.-]+", part) for part in (owner, name)):
             return ""
         return f"{owner}/{name}"
 

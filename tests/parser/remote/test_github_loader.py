@@ -434,12 +434,15 @@ class TestGitHubLoaderNormalizeRepo:
         ("owner/repo", "owner/repo"),
         ("https://github.com/owner/repo?tab=readme-ov-file", "owner/repo"),
         ("https://github.com/owner/repo#readme", "owner/repo"),
+        ("https://github.com/my%2Dorg/Docs%2EGPT", "my-org/Docs.GPT"),
+        ("https://github.com/my%2dorg/Docs%2eGPT%2Egit/wiki", "my-org/Docs.GPT"),
         ("github.com/owner/repo.git/?tab=files#readme", "owner/repo"),
         ("owner/repo?next=https://example.com/file", "owner/repo"),
         ("owner/repo#links/to/examples", "owner/repo"),
         # Saved sources with extra path segments still read the whole repository.
         ("https://github.com/owner/repo/tree/main/sub", "owner/repo"),
         ("https://github.com/owner/repo/wiki/Home", "owner/repo"),
+        ("https://github.com/owner/repo.git.git", "owner/repo"),
         # A clone URL's ".git" before a branch path is not the end of the
         # address, so the name segment drops it itself.
         ("https://github.com/owner/repo.git/tree/main", "owner/repo"),

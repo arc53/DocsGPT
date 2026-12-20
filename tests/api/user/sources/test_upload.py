@@ -823,6 +823,7 @@ class TestUploadRemote:
         "https://github.com/acme/handbook/pull/12?diff=split",
         "https://github.com/acme/handbook/tags",
         "https://github.com/acme/handbook/%2574ree/main",
+        "https://github.com/%61cme/hand%62ook/wiki/Home",
         "git@github.com:acme/handbook.git/extra",
     ])
     def test_a_github_address_past_the_root_is_refused(self, app: Flask, repo_url: str) -> None:
@@ -843,6 +844,12 @@ class TestUploadRemote:
         "https://example.com/acme/handbook",
         "https://github.com/acme",
         "https://github.com/acme/handbook%2Fwiki",
+        "https://github.com/acme%2Frepo/handbook",
+        "https://github.com/acme/%2E%2e",
+        "https://github.com/%2e/handbook",
+        "https://github.com/acme/hand%252Dbook",
+        "acme/handbook.git.git",
+        "acme/handbook.GIT%2Egit/",
         "acme/..",
         "",
         None,
@@ -859,6 +866,7 @@ class TestUploadRemote:
         "https://github.com/acme/handbook.git/",
         "https://github.com/acme/handbook?tab=readme-ov-file",
         "https://github.com/acme/handbook/#links/intro",
+        "https://github.com/my%2Dorg/Docs%2EGPT",
         "git@github.com:acme/handbook.git",
         "ssh://git@github.com/acme/handbook.git",
         "acme/handbook",

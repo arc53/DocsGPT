@@ -304,6 +304,7 @@ class TestSetup:
     @pytest.mark.parametrize("address", [
         "https://github.com/octocat/private.git",
         "https://github.com/octocat/private?tab=readme-ov-file#readme",
+        "https://github.com/octoc%61t/privat%65%2Egit",
     ])
     def test_sync_queues_the_repository_with_the_connection(
         self, app: Flask, pg_conn: Connection, address: str,
@@ -344,15 +345,18 @@ class TestSetup:
         apply.assert_not_called()
         discover.assert_not_called()
 
-    def test_not_a_repository_is_a_bad_request(self, app, pg_conn):
+    @pytest.mark.parametrize("address", ["https://example.com/x", "octocat/private.git.git", "octocat/priv%2Fate"])
+    def test_not_a_repository_is_a_bad_request(self, app: Flask, pg_conn: Connection, address: str) -> None:
+        """Do not start a sync with a missing or ambiguous repository name."""
         from docsgpt.api.connector.connections import ConnectionSetup
 
         cid = _connection(pg_conn)
-        with _db(pg_conn):
+        with _db(pg_conn), patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
             resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
-                "create_tools": False, "sync": {"items": {"repo_url": "https://example.com/x"}},
+                "create_tools": False, "sync": {"items": {"repo_url": address}},
             }, args=[cid])
         assert resp.status_code == 400
+        apply.assert_not_called()
 
     def test_a_repository_already_added_is_refused_before_any_tool_is_made(self, app, pg_conn):
         """A refusal answers with no tools, so none may have been made by the time it is given."""
