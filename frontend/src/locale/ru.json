@@ -2969,7 +2969,7 @@
       "actionsFound_many": "найдено {{count}} действий",
       "actionsFound_one": "найдено {{count}} действие",
       "actionsFound_other": "найдено {{count}} действий",
-      "authNotImported": "Не удалось импортировать аутентификацию для {{action}}: у его API-ключа и параметра пути одно имя «{{parameter}}».",
+      "authNotImported": "Не удалось импортировать аутентификацию для {{action}}: у его API-ключа и параметра пути или заполнителя в URL одно имя «{{parameter}}».",
       "baseUrl": "Базовый URL",
       "cancel": "Отмена",
       "description": "Загрузите файл спецификации OpenAPI 3.x или Swagger 2.0 для автоматического создания действий.",

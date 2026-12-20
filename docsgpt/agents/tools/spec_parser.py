@@ -43,7 +43,8 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
     Returns:
         Tuple of (metadata dict, list of action dicts). The metadata's ``warnings`` lists
         ``{"action": name, "parameter": name}`` for each action whose required authentication
-        couldn't be imported because a query API key shares its name with a path parameter.
+        couldn't be imported because a query API key shares its name with a path parameter or
+        a placeholder in the server URL.
 
     Raises:
         ValueError: If the spec is invalid or uses an unsupported format

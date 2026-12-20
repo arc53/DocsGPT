@@ -2862,7 +2862,7 @@
       "actionsFound_many": "{{count}} actions trouvées",
       "actionsFound_one": "{{count}} action trouvée",
       "actionsFound_other": "{{count}} actions trouvées",
-      "authNotImported": "Impossible d’importer l’authentification de {{action}} : sa clé d’API et un paramètre de chemin portent le même nom, « {{parameter}} ».",
+      "authNotImported": "Impossible d’importer l’authentification de {{action}} : sa clé d’API et un paramètre de chemin ou un espace réservé de l’URL portent le même nom, « {{parameter}} ».",
       "baseUrl": "URL de base",
       "cancel": "Annuler",
       "description": "Importez un fichier de spécification OpenAPI 3.x ou Swagger 2.0 pour générer automatiquement des actions.",

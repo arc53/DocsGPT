@@ -2720,7 +2720,7 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 个操作",
-      "authNotImported": "无法导入 {{action}} 的身份验证，因为它的 API 密钥与一个路径参数同名“{{parameter}}”。",
+      "authNotImported": "无法导入 {{action}} 的身份验证，因为它的 API 密钥与一个路径参数或 URL 占位符同名“{{parameter}}”。",
       "baseUrl": "基础 URL",
       "cancel": "取消",
       "description": "上传 OpenAPI 3.x 或 Swagger 2.0 规范文件以自动生成操作。",
