@@ -189,9 +189,14 @@ type AgentDetailsModalProps = {
   openApiWrites?: boolean;
 };
 
-export default function AgentDetailsModal({
+export default function AgentDetailsModal(props: AgentDetailsModalProps) {
+  // Keep local changes across openings, never across agents. Late responses
+  // then belong to the previous instance, including its URLs and confirms.
+  return <AgentDetails key={props.agent.id} {...props} />;
+}
+
+function AgentDetails({
   agent,
-  mode,
   modalState,
   setModalState,
   onKeyRegenerated,
@@ -221,9 +226,17 @@ export default function AgentDetailsModal({
 
   // Who pays for the key, link and webhook, and why they are paused: only
   // for a reader who manages them (the server leaves it out otherwise).
-  const [outside, setOutside] = useState<OutsideAccess | null>(
+  const [access, setAccess] = useState<OutsideAccess | null>(
     agent.outside_access ?? null,
   );
+  // Generate works before a newly published agent has a payer record. Keep
+  // it on until Turn off or an empty URL read. Until either source tells us,
+  // leave the state unknown so the modal doesn't claim the webhook is off.
+  const [localWebhook, setLocalWebhook] = useState<boolean>();
+  const outside =
+    access && localWebhook ? { ...access, webhook: true } : access;
+  const webhookOn = outside?.webhook ?? localWebhook;
+  const latestOutside = useRef(0);
 
   const [sharedToken, setSharedToken] = useState<string | null>(
     agent.shared_token ?? null,
@@ -247,20 +260,32 @@ export default function AgentDetailsModal({
     publicLink: false,
     apiKey: false,
     webhook: false,
+    webhookRead: false,
   });
 
-  const setLoading = (
-    key: 'publicLink' | 'apiKey' | 'webhook',
-    state: boolean,
-  ) => {
+  const setLoading = (key: keyof typeof loadingStates, state: boolean) => {
     setLoadingStates((prev) => ({ ...prev, [key]: state }));
   };
   // The newest call of each key: only it ends the spinner, so an earlier
   // opening's read that lands late doesn't stop this opening's wait.
-  const latestRun = useRef({ publicLink: 0, apiKey: 0, webhook: 0 });
+  const latestRun = useRef({
+    publicLink: 0,
+    apiKey: 0,
+    webhook: 0,
+    webhookRead: 0,
+  });
   // Counts closings: a URL made or reset in an earlier opening that lands
   // after closing isn't shown, so the next opening reads it again.
   const opening = useRef(0);
+  // An operation that completes after switching agents must not start a
+  // payer refresh or forward a regenerated key to the new form.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   /**
    * Runs one of the modal's calls and reports its failure.
@@ -271,7 +296,7 @@ export default function AgentDetailsModal({
    * @param onFailure Receives the failure message; the modal's Alert by default.
    */
   const run = async (
-    key: 'publicLink' | 'apiKey' | 'webhook',
+    key: keyof typeof loadingStates,
     request: () => Promise<Response>,
     onSuccess: (data: Record<string, string>) => void,
     onFailure: (message: string) => void = setError,
@@ -282,17 +307,20 @@ export default function AgentDetailsModal({
     let failure: string | null = null;
     try {
       const response = await request();
-      if (response.ok) onSuccess(await response.json());
-      else
+      if (response.ok) {
+        const data = await response.json();
+        if (mounted.current) onSuccess(data);
+      } else
         failure =
           (await errorMessage(response, t)) ??
           t('modals.agentDetails.actionFailed');
     } catch {
       failure = t('modals.agentDetails.actionFailed');
     } finally {
-      if (latestRun.current[key] === call) setLoading(key, false);
+      if (mounted.current && latestRun.current[key] === call)
+        setLoading(key, false);
     }
-    if (failure !== null) onFailure(failure);
+    if (mounted.current && failure !== null) onFailure(failure);
   };
 
   /**
@@ -300,17 +328,18 @@ export default function AgentDetailsModal({
    * Admin who turns it on pays for it, which may end a pause.
    */
   const refreshOutside = async () => {
-    if (!outside || !agent.id) return;
+    if (!agent.id) return;
+    const read = ++latestOutside.current;
     try {
       const response = await userService.getAgent(agent.id, token);
       if (!response.ok) return;
       const body = (await response.json()) as Partial<Agent>;
-      if (body.outside_access) {
-        setOutside(body.outside_access);
+      if (read === latestOutside.current && body.outside_access) {
+        setAccess(body.outside_access);
         rememberOutsideAccess(agent.id, body.outside_access);
       }
     } catch {
-      // The line keeps what it said; the next open reads it again.
+      // Keep the last known payer. The webhook's own response still applies.
     }
   };
 
@@ -331,9 +360,7 @@ export default function AgentDetailsModal({
       () => userService.getAgentWebhook(agent.id ?? '', token),
       (data) => {
         if (opening.current === at) setWebhookUrl(data.webhook_url);
-        // On now, so this or the next opening reads its URL, whatever the
-        // read of who pays brings back.
-        setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
+        setLocalWebhook(true);
         void refreshOutside();
       },
     );
@@ -366,7 +393,7 @@ export default function AgentDetailsModal({
       () => userService.regenerateAgentWebhook(agent.id ?? '', token),
       (data) => {
         if (opening.current === at) setWebhookUrl(data.webhook_url);
-        setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
+        setLocalWebhook(true);
         void refreshOutside();
       },
       (message) => {
@@ -374,6 +401,14 @@ export default function AgentDetailsModal({
         throw new Error(message);
       },
     );
+  };
+
+  // A Turn off or an empty URL read supersedes any earlier payer lookup.
+  const forgetWebhook = () => {
+    latestOutside.current += 1;
+    setWebhookUrl(null);
+    setLocalWebhook(false);
+    setAccess((prev) => (prev ? { ...prev, webhook: false } : prev));
   };
 
   /**
@@ -385,8 +420,7 @@ export default function AgentDetailsModal({
       'webhook',
       () => userService.turnOffAgentWebhook(agent.id ?? '', token),
       () => {
-        setWebhookUrl(null);
-        setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
+        forgetWebhook();
         // What is still on, and so who pays and whether it is paused.
         void refreshOutside();
       },
@@ -400,23 +434,27 @@ export default function AgentDetailsModal({
   // reset or turned off. The read never makes a URL: `webhook: true` may be
   // stale (the page keeps the agent it loaded), and Generate's call would
   // turn a webhook that is off by now back on.
-  const webhookOn = outside?.webhook === true;
   useEffect(() => {
-    if (modalState !== 'ACTIVE' || !webhookOn || webhookUrl || !agent.id)
+    // A reset may still be in flight from the last opening. Read only
+    // once the write has settled, so the old URL cannot win that race.
+    if (
+      modalState !== 'ACTIVE' ||
+      !webhookOn ||
+      webhookUrl ||
+      loadingStates.webhook ||
+      !agent.id
+    )
       return;
     // A read that lands after closing, or after a turn off, says nothing
     // about the URL now.
     let live = true;
     void run(
-      'webhook',
+      'webhookRead',
       () => userService.readAgentWebhook(agent.id ?? '', token),
       (data) => {
         if (!live) return;
         if (data.webhook_url) setWebhookUrl(data.webhook_url);
-        else {
-          setWebhookUrl(null);
-          setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
-        }
+        else forgetWebhook();
       },
       (message) => {
         if (live) setError(message);
@@ -425,8 +463,7 @@ export default function AgentDetailsModal({
     return () => {
       live = false;
     };
-    // Read once per opening; webhookUrl is set by the read itself.
-  }, [modalState, webhookOn, agent.id]);
+  }, [modalState, webhookOn, webhookUrl, loadingStates.webhook, agent.id]);
 
   // The modal stays mounted between openings, and the URL may be reset or
   // turned off elsewhere meanwhile: closing forgets it, so the next opening
@@ -446,7 +483,10 @@ export default function AgentDetailsModal({
     setApiKey(agent.key ?? null);
   }, [agent.id, agent.key]);
   useEffect(() => {
-    setOutside(agent.outside_access ?? null);
+    setAccess(agent.outside_access ?? null);
+    return () => {
+      latestOutside.current += 1;
+    };
   }, [agent.id, agent.outside_access]);
 
   // A locked team's agents are reached from nowhere outside it: nothing can
@@ -490,7 +530,7 @@ export default function AgentDetailsModal({
               <OutsidePayer
                 agent={agent}
                 outside={outside}
-                onChange={setOutside}
+                onChange={setAccess}
               />
             ) : null}
             <div className="flex flex-col gap-3">
@@ -620,7 +660,9 @@ export default function AgentDetailsModal({
                         type="button"
                         variant="outline"
                         onClick={handleGenerateWebhook}
-                        loading={loadingStates.webhook}
+                        loading={
+                          loadingStates.webhook || loadingStates.webhookRead
+                        }
                       >
                         <ACTIONS.generate.icon />
                         {t('modals.agentDetails.generate')}
@@ -684,7 +726,7 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : outside?.webhook === false ? (
+              ) : webhookOn === false ? (
                 <p className="text-muted-foreground text-sm">
                   {t('modals.agentDetails.notGenerated')}
                 </p>

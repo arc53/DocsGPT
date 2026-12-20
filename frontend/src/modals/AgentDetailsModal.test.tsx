@@ -529,6 +529,240 @@ describe('AgentDetailsModal', () => {
         });
       const generate = () => act(async () => generateButtons().at(-1)!.click());
 
+      // The form opens details immediately after Publish, before it has
+      // outside_access. The payer response is independent of the URL read.
+      const published = (id = 'a1'): Agent => ({
+        ...offAgent(),
+        id,
+        outside_access: undefined,
+        workspace: { kind: 'team', team_id: 't1' },
+      });
+      const paid = {
+        ...outside(true),
+        paid_by: { user_id: 'u1', label: 'Admin' },
+      };
+
+      it.each([
+        ['success', { outside_access: paid }, true],
+        ['failure', {}, false],
+        ['missing', {}, true],
+        ['stale', { outside_access: outside(false) }, true],
+      ] as const)(
+        "restores a new agent's controls after payer refresh (%s)",
+        async (result, body, ok) => {
+          const agent = published();
+          mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+          mocks.getAgent.mockReturnValue(respond(body, ok));
+          await renderWith(agent, 'ACTIVE');
+          await generate();
+          expect(document.body.textContent).toContain(URL1);
+          expect(mocks.readAgentWebhook).not.toHaveBeenCalled();
+          expect(mocks.getAgent).toHaveBeenCalledWith('a1', null);
+          if (result === 'success')
+            expect(document.body.textContent).toContain('payer.common.paidBy');
+
+          await renderWith(agent, 'INACTIVE');
+          mocks.readAgentWebhook.mockReturnValue(
+            respond({ webhook_url: URL2 }),
+          );
+          await renderWith({ ...agent }, 'ACTIVE');
+          expect(mocks.getAgentWebhook).toHaveBeenCalledTimes(1);
+          expect(mocks.readAgentWebhook).toHaveBeenCalledWith('a1', null);
+          expect(document.querySelector(`a[href="${URL2}"]`)).not.toBeNull();
+          expect(buttonNamed('modals.agentDetails.resetUrl')).toBeDefined();
+          await openMenu();
+          expect(turnOffItem()).toBeDefined();
+        },
+      );
+
+      it.each(['closed', 'reopened'])(
+        "reads a new agent's current URL when Generate finishes while %s",
+        async (state) => {
+          const agent = published();
+          const pending = Promise.withResolvers<unknown>();
+          mocks.getAgentWebhook.mockReturnValue(pending.promise);
+          mocks.getAgent.mockRejectedValue(new Error('offline'));
+          mocks.readAgentWebhook.mockReturnValue(
+            respond({ webhook_url: URL2 }),
+          );
+          await renderWith(agent, 'ACTIVE');
+          await generate();
+          await renderWith(agent, 'INACTIVE');
+          if (state === 'reopened') await renderWith(agent, 'ACTIVE');
+          expect(mocks.readAgentWebhook).not.toHaveBeenCalled();
+          await act(async () =>
+            pending.resolve(respond({ webhook_url: URL1 })),
+          );
+          if (state === 'closed') await renderWith(agent, 'ACTIVE');
+          expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+          expect(document.body.textContent).toContain(URL2);
+          expect(document.body.textContent).not.toContain(URL1);
+        },
+      );
+
+      it.each(['turn off', 'empty read'])(
+        'forgets a generated webhook after %s even if the payer response arrives late',
+        async (action) => {
+          const agent = { ...published(), shared_token: 'link' };
+          const payer = Promise.withResolvers<unknown>();
+          mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+          mocks.getAgent
+            .mockReturnValueOnce(payer.promise)
+            .mockReturnValue(respond({}, false));
+          mocks.readAgentWebhook.mockReturnValue(
+            respond({ webhook_url: null }),
+          );
+          await renderWith(agent, 'ACTIVE');
+          await generate();
+          if (action === 'turn off') {
+            mocks.turnOffAgentWebhook.mockReturnValue(
+              respond({ success: true }),
+            );
+            await openMenu();
+            await act(async () => turnOffItem()!.click());
+            await submit();
+          } else {
+            await renderWith(agent, 'INACTIVE');
+            await renderWith(agent, 'ACTIVE');
+          }
+          await act(async () =>
+            payer.resolve(respond({ outside_access: paid })),
+          );
+          await renderWith(agent, 'INACTIVE');
+          await renderWith(agent, 'ACTIVE');
+          expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
+            action === 'empty read' ? 1 : 0,
+          );
+          expect(document.body.textContent).not.toContain(
+            'payer.common.paidBy',
+          );
+          expect(buttonNamed('modals.agentDetails.resetUrl')).toBeUndefined();
+          expect(generateButtons()).toHaveLength(1);
+          expect(document.body.textContent).toContain(
+            'modals.agentDetails.notGenerated',
+          );
+        },
+      );
+
+      it('retries a failed URL read on the next opening without generating again', async () => {
+        const agent = published();
+        mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        mocks.getAgent.mockReturnValue(respond({}, false));
+        mocks.readAgentWebhook
+          .mockReturnValueOnce(respond({}, false))
+          .mockReturnValueOnce(respond({ webhook_url: URL2 }));
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        await renderWith(agent, 'INACTIVE');
+        await renderWith(agent, 'ACTIVE');
+        expect(document.querySelector('[role="alert"]')).not.toBeNull();
+        await renderWith(agent, 'INACTIVE');
+        await renderWith(agent, 'ACTIVE');
+        expect(mocks.getAgentWebhook).toHaveBeenCalledTimes(1);
+        expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(2);
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(document.body.textContent).toContain(URL2);
+      });
+
+      it.each(['generating', 'generated', 'reading'])(
+        'keeps the URL and pending calls with the original agent when switching while %s',
+        async (stage) => {
+          const agent = published();
+          const pending = Promise.withResolvers<unknown>();
+          const payer = Promise.withResolvers<unknown>();
+          mocks.getAgentWebhook.mockReturnValue(
+            stage === 'generating'
+              ? pending.promise
+              : respond({ webhook_url: URL1 }),
+          );
+          mocks.getAgent.mockReturnValue(payer.promise);
+          mocks.readAgentWebhook.mockReturnValue(pending.promise);
+          await renderWith(agent, 'ACTIVE');
+          await generate();
+          if (stage === 'reading') {
+            await renderWith(agent, 'INACTIVE');
+            await renderWith(agent, 'ACTIVE');
+            expect(mocks.readAgentWebhook).toHaveBeenCalledWith('a1', null);
+          }
+          await renderWith(published('a2'), 'ACTIVE');
+          expect(generateButtons().at(-1)!.disabled).toBe(false);
+          await act(async () =>
+            pending.resolve(respond({ webhook_url: URL1 })),
+          );
+          await act(async () =>
+            payer.resolve(respond({ outside_access: paid })),
+          );
+          expect(document.body.textContent).not.toContain(URL1);
+          expect(document.body.textContent).not.toContain(
+            'payer.common.paidBy',
+          );
+          expect(mocks.readAgentWebhook).not.toHaveBeenCalledWith('a2', null);
+          if (stage === 'generating')
+            expect(mocks.getAgent).not.toHaveBeenCalled();
+          expect(generateButtons()).toHaveLength(2);
+        },
+      );
+
+      it('accepts a fresh on flag after an empty read cleared the generated URL', async () => {
+        const agent = published();
+        mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        mocks.getAgent.mockReturnValue(respond({}, false));
+        mocks.readAgentWebhook
+          .mockReturnValueOnce(respond({ webhook_url: null }))
+          .mockReturnValueOnce(respond({ webhook_url: URL2 }));
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        await renderWith(agent, 'INACTIVE');
+        await renderWith(agent, 'ACTIVE');
+        expect(buttonNamed('modals.agentDetails.resetUrl')).toBeUndefined();
+        await renderWith({ ...agent, outside_access: outside(true) }, 'ACTIVE');
+        expect(document.body.textContent).toContain(URL2);
+        expect(mocks.getAgentWebhook).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['reset', 'turn off'])(
+        'waits for a pending %s before reading the URL on reopen',
+        async (action) => {
+          const agent = offAgent();
+          const write = Promise.withResolvers<unknown>();
+          mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+          mocks.getAgent.mockReturnValue(respond({}, false));
+          mocks.regenerateAgentWebhook.mockReturnValue(write.promise);
+          mocks.turnOffAgentWebhook.mockReturnValue(write.promise);
+          mocks.readAgentWebhook.mockReturnValue(
+            respond({ webhook_url: URL2 }),
+          );
+          await renderWith(agent, 'ACTIVE');
+          await generate();
+          if (action === 'reset') {
+            await act(async () =>
+              buttonNamed('modals.agentDetails.resetUrl')!.click(),
+            );
+          } else {
+            await openMenu();
+            await act(async () => turnOffItem()!.click());
+          }
+          await submit();
+          await renderWith(agent, 'INACTIVE');
+          await renderWith(agent, 'ACTIVE');
+          expect(mocks.readAgentWebhook).not.toHaveBeenCalled();
+          await act(async () =>
+            write.resolve(
+              respond(
+                action === 'reset' ? { webhook_url: URL1 } : { success: true },
+              ),
+            ),
+          );
+          expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
+            action === 'reset' ? 1 : 0,
+          );
+          expect(document.body.textContent?.includes(URL2)).toBe(
+            action === 'reset',
+          );
+          expect(document.body.textContent).not.toContain(URL1);
+        },
+      );
+
       it('reads the URL on the next opening when the payer read fails', async () => {
         const agent = offAgent();
         mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
