@@ -1819,9 +1819,9 @@ class UploadRemote(Resource):
             "connector account, files, folders and subfolder setting; the same repository; the same bucket "
             "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
             "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true. "
-            "A GitHub address that names a branch, a folder or a file (/tree/... or /blob/...) is refused with "
-            "400, code github_branch_or_folder and repo (owner/name): a repository is read whole, at its default "
-            "branch."
+            "A GitHub address that names a branch, a tag, a commit, a folder or a file (/tree/..., /blob/..., "
+            "/commit/..., /releases/tag/..., /compare/..., /archive/... and the like) is refused with 400, code "
+            "github_branch_or_folder and repo (owner/name): a repository is read whole, at its default branch."
         ),
     )
     def post(self):

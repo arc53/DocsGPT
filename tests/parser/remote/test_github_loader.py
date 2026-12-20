@@ -464,6 +464,15 @@ class TestGitHubLoaderNormalizeRepo:
         ("https://github.com/owner/repo/raw/main/a.md", True),
         ("https://github.com/owner/repo/commits/main", True),
         ("https://github.com/owner/repo/edit/main/a.md", True),
+        # A tag, a commit, two refs, an archive of a ref, or a file action at a ref.
+        ("https://github.com/owner/repo/releases/tag/v1", True),
+        ("https://github.com/owner/repo/%72eleases/tag/v1", True),
+        ("https://github.com/owner/repo/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", True),
+        ("https://github.com/owner/repo/compare/a...b", True),
+        ("https://github.com/owner/repo/archive/refs/heads/main.zip", True),
+        ("https://github.com/owner/repo/zipball/main", True),
+        ("https://github.com/owner/repo/find/main", True),
+        ("https://github.com/owner/repo/new/main/docs", True),
         # Decoded once only: GitHub 404s a double-encoded route.
         ("https://github.com/owner/repo/%2574ree/main", False),
         ("git@github.com:owner/repo.git", False),

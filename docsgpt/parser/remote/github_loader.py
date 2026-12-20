@@ -28,8 +28,12 @@ logger = logging.getLogger(__name__)
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The abbreviated commit id GitHub ends the tarball's top folder with (``owner-repo-1a2b3c4``).
 _SHORT_SHA = re.compile(r"-([0-9a-f]{7,40})$")
-# The address routes after ``owner/name`` that name a ref: a branch, a folder or a file.
-_REF_ROUTES = frozenset({"tree", "blob", "blame", "raw", "edit", "commits"})
+# The address routes after ``owner/name`` that name a ref (a branch, a tag or a
+# commit), a folder or a file: browsing, history, releases, archives and file actions.
+_REF_ROUTES = frozenset({
+    "tree", "blob", "blame", "raw", "edit", "commits", "commit", "compare", "releases",
+    "archive", "tarball", "zipball", "find", "new", "upload", "delete",
+})
 
 
 def git_blob_sha(data: bytes) -> str:
@@ -415,11 +419,12 @@ class GitHubLoader(BaseRemote):
 
     @staticmethod
     def names_branch_or_path(repo_url: str) -> bool:
-        """Whether a pasted repo URL names a branch, a folder or a file.
+        """Whether a pasted repo URL names a branch, a tag, a commit, a folder or a file.
 
-        GitHub writes those as ``owner/name/tree/<ref>/<path>`` and
-        ``owner/name/blob/<ref>/<path>`` (also ``blame``, ``raw``, ``edit``
-        and ``commits``). ``normalize_repo`` reduces such an address to
+        GitHub writes those as ``owner/name/tree/<ref>/<path>``,
+        ``owner/name/blob/<ref>/<path>``, ``owner/name/releases/tag/<tag>``,
+        ``owner/name/commit/<sha>`` and the other routes in ``_REF_ROUTES``
+        (``compare``, ``archive``, ``new`` and so on). ``normalize_repo`` reduces such an address to
         ``owner/name``, read whole at its default branch, so a caller that
         takes a new address refuses it instead. The route segment is
         percent-decoded once, as GitHub serves ``%74ree`` as ``tree``.
