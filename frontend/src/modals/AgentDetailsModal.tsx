@@ -536,7 +536,11 @@ function AgentDetails({
               <OutsidePayer
                 agent={agent}
                 outside={outside}
-                onChange={setAccess}
+                onChange={(next) => {
+                  // A successful Take over supersedes an earlier payer read.
+                  pendingOutside.current = null;
+                  setAccess(next);
+                }}
               />
             ) : null}
             <div className="flex flex-col gap-3">
