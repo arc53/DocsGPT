@@ -4,8 +4,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-redux', () => ({ useSelector: () => 'token' }));
+// A key with a warning's values renders them after it, so a test can find
+// the action and parameter it names.
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { action?: string; parameter?: string }) =>
+      values?.action ? `${key}:${values.action}:${values.parameter}` : key,
+  }),
 }));
 
 // A stand-in for the drop target: one click drops a valid spec.
@@ -224,5 +229,82 @@ describe('ImportSpecModal metadata', () => {
     const label = card.querySelector('[data-slot="form-field-label"]')!;
     expect(label.className).toContain('bg-card');
     expect(label.className).not.toContain('bg-muted');
+  });
+});
+
+describe('ImportSpecModal auth warnings', () => {
+  const parseWith = async (metadata: Record<string, unknown>) => {
+    parseSpec.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        metadata: {
+          title: 'Pets',
+          description: '',
+          version: '1',
+          base_url: 'https://api.example.com',
+          ...metadata,
+        },
+        actions: [
+          {
+            name: 'getPet',
+            method: 'get',
+            url: 'https://api.example.com/pets/{id}',
+          },
+          { name: 'listPets', method: 'get', url: 'https://api.example.com/p' },
+        ],
+      }),
+    });
+    await act(async () =>
+      root.render(
+        <ImportSpecModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+          onImport={() => undefined}
+        />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="drop"]')!
+        .click(),
+    );
+    const parse = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'modals.importSpec.parse',
+    )!;
+    await act(async () => parse.click());
+  };
+
+  // R1: an action whose required auth couldn't be imported (its query API key
+  // shares a path parameter's name) is named in one warning Alert, above the
+  // list of actions.
+  it('names the action and parameter in a warning Alert', async () => {
+    await parseWith({ warnings: [{ action: 'getPet', parameter: 'id' }] });
+    const alerts = document.querySelectorAll<HTMLElement>(
+      '[data-slot="alert"]',
+    );
+    expect(alerts).toHaveLength(1);
+    const alert = alerts[0];
+    expect(alert.dataset.variant).toBe('warning');
+    expect(
+      alert.querySelector('[data-slot="alert-description"]')?.textContent,
+    ).toBe('modals.importSpec.authNotImported:getPet:id');
+    const list = document.querySelector('label[for="import-spec-action-0"]')!;
+    expect(
+      alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('shows no Alert when there are no warnings', async () => {
+    await parseWith({ warnings: [] });
+    expect(document.querySelector('[data-slot="alert"]')).toBeNull();
+  });
+
+  it('shows no Alert when an older API sends no warnings key', async () => {
+    await parseWith({});
+    expect(
+      document.querySelector('label[for="import-spec-action-0"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('[data-slot="alert"]')).toBeNull();
   });
 });

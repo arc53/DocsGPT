@@ -2755,6 +2755,7 @@
     "importSpec": {
       "actionsFound_one": "{{count}} Aktion gefunden",
       "actionsFound_other": "{{count}} Aktionen gefunden",
+      "authNotImported": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil sein API-Schlüssel und ein Pfadparameter denselben Namen \"{{parameter}}\" haben.",
       "baseUrl": "Basis-URL",
       "cancel": "Abbrechen",
       "description": "Lade eine OpenAPI 3.x- oder Swagger 2.0-Spezifikationsdatei hoch, um automatisch Aktionen zu generieren.",

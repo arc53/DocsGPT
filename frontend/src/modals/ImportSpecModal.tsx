@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
+import { Alert, AlertDescription } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -34,6 +35,12 @@ interface ParsedResult {
     description: string;
     version: string;
     base_url: string;
+    /**
+     * Actions whose required authentication couldn't be imported: their
+     * query API key shares its name with a path parameter, which was kept.
+     * Missing from an older API.
+     */
+    warnings?: { action: string; parameter: string }[];
   };
   actions: APIActionType[];
 }
@@ -256,6 +263,23 @@ export default function ImportSpecModal({
                 />
               </FormField>
             </Card>
+
+            {parsedResult.metadata.warnings?.length ? (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {parsedResult.metadata.warnings.map((warning, index) => (
+                    <p key={index}>
+                      {t('modals.importSpec.authNotImported', {
+                        action: warning.action,
+                        parameter: warning.parameter,
+                        // React escapes the text; names come from the spec.
+                        interpolation: { escapeValue: false },
+                      })}
+                    </p>
+                  ))}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="flex items-center justify-between px-1">
               <p className="text-foreground text-sm font-medium">

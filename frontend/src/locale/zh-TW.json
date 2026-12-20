@@ -2721,6 +2721,7 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 個操作",
+      "authNotImported": "無法匯入 {{action}} 的驗證，因為它的 API 金鑰與一個路徑參數同名「{{parameter}}」。",
       "baseUrl": "基礎 URL",
       "cancel": "取消",
       "description": "上傳 OpenAPI 3.x 或 Swagger 2.0 規格檔以自動產生操作。",

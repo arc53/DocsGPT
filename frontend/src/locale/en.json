@@ -2776,6 +2776,7 @@
     "importSpec": {
       "actionsFound_one": "{{count}} action found",
       "actionsFound_other": "{{count}} actions found",
+      "authNotImported": "Couldn't import authentication for {{action}} because its API key and a path parameter share the name \"{{parameter}}\".",
       "baseUrl": "Base URL",
       "cancel": "Cancel",
       "description": "Upload an OpenAPI 3.x or Swagger 2.0 specification file to automatically generate actions.",
