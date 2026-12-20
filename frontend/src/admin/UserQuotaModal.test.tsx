@@ -82,14 +82,14 @@ describe('UserQuotaModal buckets', () => {
   const settle = async () => {
     for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
   };
-  const render = async () => {
+  const render = async (userId: string | null = 'u1', onClose = vi.fn()) => {
     const store = configureStore({
       reducer: { preference: prefSlice.reducer },
     });
     await act(async () =>
       root.render(
         <Provider store={store}>
-          <UserQuotaModal userId="u1" onClose={() => undefined} />
+          <UserQuotaModal userId={userId} onClose={onClose} />
         </Provider>,
       ),
     );
@@ -110,6 +110,134 @@ describe('UserQuotaModal buckets', () => {
   };
   const note = () =>
     dialog().querySelector<HTMLInputElement>('input[aria-label="Note"]')!;
+
+  describe('leaving an edited bucket', () => {
+    const confirm = () =>
+      Array.from(document.querySelectorAll('[role="dialog"]')).find((d) =>
+        d.textContent?.includes('components.unsavedChanges.leaveTitle'),
+      );
+    const input = (label: string) =>
+      dialog().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const edit = async (label: string, value: string) => {
+      const field = input(label);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const mode = async (budget: string, value: string) => {
+      await act(async () => {
+        dialog()
+          .querySelector(`button[aria-label="${budget} mode"]`)!
+          .dispatchEvent(
+            new PointerEvent('pointerdown', {
+              pointerType: 'mouse',
+              button: 0,
+              bubbles: true,
+            }),
+          );
+      });
+      await act(async () =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+          .find((option) => option.textContent === value)!
+          .click(),
+      );
+    };
+    afterEach(() => {
+      expect(setQuota).not.toHaveBeenCalled();
+      expect(deleteQuota).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancel', 'escape', 'dismiss'])(
+      'keeps both budgets, note and usage after %s',
+      async (action) => {
+        const onClose = vi.fn();
+        await render('u1', onClose);
+        await mode('Tokens', 'Limit');
+        await edit('Tokens', '2000000');
+        await mode('Cost (USD)', 'Limit');
+        await edit('Cost (USD)', '1.25');
+        await edit('Note', 'Keep this draft');
+        await click('Direct traffic');
+        expect(confirm()).toBeDefined();
+        if (action === 'cancel') await click('cancel', confirm());
+        else if (action === 'dismiss') {
+          await act(async () =>
+            confirm()!
+              .querySelector<HTMLButtonElement>('[aria-label="close"]')!
+              .click(),
+          );
+        } else {
+          await act(async () => {
+            document.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+            );
+          });
+        }
+        await settle();
+        expect(confirm()).toBeUndefined();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(radio('All traffic').getAttribute('aria-checked')).toBe('true');
+        expect(dialog().textContent).toContain('64 · no limit');
+        expect(input('Tokens').value).toBe('2000000');
+        expect(input('Cost (USD)').value).toBe('1.25');
+        expect(note().value).toBe('Keep this draft');
+      },
+    );
+
+    it('switches only after Leave, then reloads the stored policy on return', async () => {
+      await render();
+      await click('Direct traffic');
+      await edit('Tokens', '650');
+      await click('Direct traffic');
+      expect(confirm()).toBeUndefined();
+      await click('Agent traffic');
+      expect(confirm()).toBeDefined();
+      await click('components.unsavedChanges.leave', confirm());
+      expect(dialog().textContent).toContain('23 · no limit');
+      expect(input('Tokens')).toBeNull();
+      expect(note().value).toBe('');
+      await click('Direct traffic');
+      expect(confirm()).toBeUndefined();
+      expect(dialog().textContent).toContain('41 of 500');
+      expect(input('Tokens').value).toBe('500');
+      expect(note().value).toBe('Direct chat capped');
+    });
+
+    it('compares with the stored policy after a mode or note is reverted', async () => {
+      await render();
+      await mode('Tokens', 'Unlimited');
+      await click('Agent traffic');
+      expect(confirm()).toBeDefined();
+      await click('cancel', confirm());
+      await mode('Tokens', 'Not set here');
+      await edit('Note', 'Only a note');
+      await click('Agent traffic');
+      expect(confirm()).toBeDefined();
+      await click('cancel', confirm());
+      await edit('Note', '');
+      await click('Direct traffic');
+      expect(confirm()).toBeUndefined();
+      expect(note().value).toBe('Direct chat capped');
+    });
+
+    it('drops the pending switch when the subject changes or the modal reopens', async () => {
+      await render();
+      for (const userId of ['u2', null]) {
+        await edit('Note', 'First draft');
+        await click('Direct traffic');
+        expect(confirm()).toBeDefined();
+        await render(userId);
+        if (!userId) await render();
+        expect(confirm()).toBeUndefined();
+        expect(note().value).toBe('');
+        expect(radio('All traffic').getAttribute('aria-checked')).toBe('true');
+      }
+    });
+  });
 
   it('opens on All traffic and says how the buckets combine', async () => {
     await render();

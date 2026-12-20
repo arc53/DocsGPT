@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux';
 
 import adminService from '../api/services/adminService';
 import teamsService from '../api/services/teamsService';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import { Modal } from '../components/ui/modal';
 import { selectToken } from '../preferences/preferenceSlice';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -33,6 +34,7 @@ export default function UserQuotaModal({
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
   // Usage and the override follow the picked bucket; each user opens on All.
   const [bucket, setBucket] = useState<QuotaBucket>('all');
+  const [pendingBucket, setPendingBucket] = useState<QuotaBucket | null>(null);
 
   // Bumped per request so a slow response for a previous user is discarded
   // instead of showing (and letting the editor save) that user's policy.
@@ -42,6 +44,7 @@ export default function UserQuotaModal({
     const request = ++requestRef.current;
     setData(null);
     setBucket('all');
+    setPendingBucket(null);
     if (!userId) return;
     try {
       const [res, teamsJson] = await Promise.all([
@@ -110,10 +113,20 @@ export default function UserQuotaModal({
           {/* A pending save or remove answers in the bucket it was made in. */}
           <BucketPicker
             value={bucket}
-            onChange={setBucket}
+            onChange={(next) => {
+              if (next === bucket) return;
+              if (editor.dirty) setPendingBucket(next);
+              else setBucket(next);
+            }}
             fill
             disabled={editor.busy}
           />
+          {pendingBucket && (
+            <UnsavedChangesDialog
+              onClose={() => setPendingBucket(null)}
+              onLeave={() => setBucket(pendingBucket)}
+            />
+          )}
           {overall ? (
             <div className="flex flex-col gap-3">
               <UsageBar

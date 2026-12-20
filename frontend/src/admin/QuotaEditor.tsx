@@ -186,8 +186,8 @@ function BudgetField({
 /**
  * Edits the policy of one subject in one bucket (``all`` unless given).
  * Saving a form with neither budget set removes the policy, since a policy
- * without an opinion is not stored. Picking another bucket or subject loads
- * its stored policy, so unsaved edits are dropped.
+ * without an opinion is not stored. A change of bucket or subject loads its
+ * stored policy. Callers can check `dirty` before switching.
  */
 export default function useQuotaEditor({
   open,
@@ -335,5 +335,6 @@ export default function useQuotaEditor({
       />
     </div>
   );
-  return { body, footer, busy };
+  const dirty = JSON.stringify(form) !== JSON.stringify(policyToForm(policy));
+  return { body, footer, busy, dirty };
 }
