@@ -107,7 +107,13 @@ export default function UserQuotaModal({
         <LoadError message="Failed to load this user's quota." onRetry={load} />
       ) : (
         <div className="flex flex-col gap-5">
-          <BucketPicker value={bucket} onChange={setBucket} fill />
+          {/* A pending save or remove answers in the bucket it was made in. */}
+          <BucketPicker
+            value={bucket}
+            onChange={setBucket}
+            fill
+            disabled={editor.busy}
+          />
           {overall ? (
             <div className="flex flex-col gap-3">
               <UsageBar

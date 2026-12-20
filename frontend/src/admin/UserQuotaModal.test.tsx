@@ -157,4 +157,124 @@ describe('UserQuotaModal buckets', () => {
       'direct',
     ]);
   });
+
+  describe('while a write is pending', () => {
+    const store = () =>
+      configureStore({ reducer: { preference: prefSlice.reducer } });
+    const show = async (userId: string, onClose: () => void) => {
+      await act(async () =>
+        root.render(
+          <Provider store={store()}>
+            <UserQuotaModal userId={userId} onClose={onClose} />
+          </Provider>,
+        ),
+      );
+      await settle();
+    };
+    // A write that answers only when the test says so.
+    const hold = (mock: typeof setQuota) => {
+      let answer!: (res: unknown) => void;
+      mock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      );
+      return async (res: unknown) => {
+        await act(async () => answer(res));
+        await settle();
+      };
+    };
+    const radios = () =>
+      Array.from(
+        dialog().querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+      );
+    const checked = () =>
+      radios().find((b) => b.getAttribute('aria-checked') === 'true')
+        ?.textContent;
+    const ok = { ok: true, json: async () => ({ success: true }) };
+    const refused = {
+      ok: false,
+      json: async () => ({ message: 'Quota update refused' }),
+    };
+
+    it('keeps the bucket until a refused save settles, then shows its error there', async () => {
+      const onClose = vi.fn();
+      await show('u1', onClose);
+      await act(async () => radio('Direct traffic').click());
+      await settle();
+      const answer = hold(setQuota);
+      await click('Save');
+      expect(radios().every((b) => b.disabled)).toBe(true);
+      await act(async () => radio('Agent traffic').click());
+      await settle();
+      expect(checked()).toBe('Direct traffic');
+
+      await answer(refused);
+      expect(checked()).toBe('Direct traffic');
+      expect(note().value).toBe('Direct chat capped');
+      expect(dialog().textContent).toContain('Quota update refused');
+      expect(radios().every((b) => !b.disabled)).toBe(true);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('closes once when the save succeeds', async () => {
+      const onClose = vi.fn();
+      await show('u1', onClose);
+      await act(async () => radio('Direct traffic').click());
+      await settle();
+      const answer = hold(setQuota);
+      await click('Save');
+      expect(radios().every((b) => b.disabled)).toBe(true);
+      await answer(ok);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the remove confirm in front and the bucket fixed until it settles', async () => {
+      const onClose = vi.fn();
+      await show('u1', onClose);
+      await act(async () => radio('Direct traffic').click());
+      await settle();
+      await click('Remove');
+      const confirm = () =>
+        Array.from(document.querySelectorAll('[role="dialog"]')).find((d) =>
+          d.textContent?.includes('Remove this quota?'),
+        );
+      const answer = hold(deleteQuota);
+      await click('Remove', confirm()!);
+      expect(confirm()).toBeDefined();
+      expect(radios().every((b) => b.disabled)).toBe(true);
+      await answer(ok);
+      expect(deleteQuota).toHaveBeenCalledTimes(1);
+      expect(deleteQuota.mock.calls[0].slice(0, 3)).toEqual([
+        'user',
+        'u1',
+        'direct',
+      ]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('another user opens on All with their own data', async () => {
+      const onClose = vi.fn();
+      await show('u1', onClose);
+      await act(async () => radio('Direct traffic').click());
+      await settle();
+      hold(setQuota);
+      await click('Save');
+      getUserQuota.mockResolvedValueOnce({
+        json: async () => ({
+          ...body,
+          policies: [
+            {
+              ...body.policies[0],
+              subject_id: 'u2',
+              bucket: 'all',
+              note: 'Second user',
+            },
+          ],
+        }),
+      });
+      await show('u2', onClose);
+      expect(getUserQuota.mock.lastCall![0]).toBe('u2');
+      expect(checked()).toBe('All traffic');
+      expect(note().value).toBe('Second user');
+    });
+  });
 });

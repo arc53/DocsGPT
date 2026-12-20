@@ -92,17 +92,20 @@ export function UsageBar({
  *   onChange: Called with the newly picked bucket.
  *   fill: Span the row, for a picker that is a form field (the user's modal).
  *   counts: The number of stored policies per bucket, shown on each item.
+ *   disabled: Hold the picked bucket, while a write to it is pending.
  */
 export function BucketPicker({
   value,
   onChange,
   fill = false,
   counts,
+  disabled = false,
 }: {
   value: QuotaBucket;
   onChange: (bucket: QuotaBucket) => void;
   fill?: boolean;
   counts?: Partial<Record<QuotaBucket, number>>;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-2">
@@ -111,6 +114,7 @@ export function BucketPicker({
         fill={fill}
         value={value}
         onValueChange={(next) => next && onChange(next as QuotaBucket)}
+        disabled={disabled}
         aria-label="Quota bucket"
       >
         {QUOTA_BUCKETS.map((bucket) => (
