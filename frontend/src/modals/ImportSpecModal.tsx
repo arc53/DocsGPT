@@ -38,6 +38,7 @@ interface ParsedResult {
     /** A missing reason means a query key conflicts with a URL placeholder or path parameter. */
     warnings?: {
       action: string;
+      action_index?: number;
       parameter: string;
       reason?: 'duplicate_credential';
     }[];
@@ -163,14 +164,17 @@ export default function ImportSpecModal({
     }
   };
 
-  // Only the actions that will be imported: an unticked one's warning is moot.
+  // Older APIs identify warnings by name. Normalized names can coincide,
+  // so prefer the exact row whenever the parser supplies it.
   const selectedNames = new Set(
     parsedResult?.actions
       .filter((_, i) => selectedActions.has(i))
       .map((action) => action.name),
   );
   const warnings = (parsedResult?.metadata.warnings ?? []).filter((warning) =>
-    selectedNames.has(warning.action),
+    warning.action_index === undefined
+      ? selectedNames.has(warning.action)
+      : selectedActions.has(warning.action_index),
   );
 
   const handleImport = () => {

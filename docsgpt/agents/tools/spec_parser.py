@@ -43,7 +43,7 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
 
     Returns:
         Tuple of (metadata dict, list of action dicts). The metadata's ``warnings`` lists
-        the action and parameter for each required authentication conflict. The reason
+        the action, zero-based action index and parameter for each required authentication conflict. The reason
         ``duplicate_credential`` distinguishes two credentials sharing one destination
         from a query API key sharing a path parameter or URL placeholder.
 
@@ -55,7 +55,7 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
 
     is_swagger = "swagger" in spec
     metadata = _extract_metadata(spec, is_swagger)
-    warnings: List[Dict[str, str]] = []
+    warnings: List[Dict[str, Any]] = []
     actions = _extract_actions(spec, is_swagger, warnings)
     metadata["warnings"] = warnings
 
@@ -122,7 +122,7 @@ def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
 
 
 def _extract_actions(
-    spec: Dict[str, Any], is_swagger: bool, warnings: Optional[List[Dict[str, str]]] = None
+    spec: Dict[str, Any], is_swagger: bool, warnings: Optional[List[Dict[str, Any]]] = None
 ) -> List[Dict[str, Any]]:
     """Extract all API operations as action definitions.
 
@@ -150,7 +150,7 @@ def _extract_actions(
             if not isinstance(operation, dict):
                 continue
             try:
-                action = _build_action(
+                action, collision = _build_action(
                     path=path,
                     method=method,
                     operation=operation,
@@ -159,11 +159,14 @@ def _extract_actions(
                     spec=spec,
                     is_swagger=is_swagger,
                     anonymous_by_list=anonymous_by_list,
-                    warnings=warnings,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
                 if returns:
                     action[RETURNS] = returns
+                # Normalizing and truncating operation IDs can give two actions
+                # the same name. Only index operations that actually survived parsing.
+                if collision is not None and warnings is not None:
+                    warnings.append({"action": action["name"], "action_index": len(actions), **collision})
                 actions.append(action)
             except Exception as e:
                 logger.warning(
@@ -182,8 +185,7 @@ def _build_action(
     spec: Dict[str, Any],
     is_swagger: bool,
     anonymous_by_list: Dict[int, bool],
-    warnings: Optional[List[Dict[str, str]]] = None,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
     """Build a single action from an API operation.
 
     Path and query parameters share the action's ``query_params``; the tool fills each
@@ -200,10 +202,9 @@ def _build_action(
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
-        warnings: Receives the action and conflict when required credentials cannot be mapped.
 
     Returns:
-        The action definition.
+        The action definition and any conflict that prevented importing required credentials.
     """
     action_name = _generate_action_name(operation, method, path)
     full_url = f"{base_url}{path}" if base_url else path
@@ -222,9 +223,7 @@ def _build_action(
 
     description = operation.get("summary", "") or operation.get("description", "")
 
-    if collision is not None and warnings is not None:
-        warnings.append({"action": action_name, **collision})
-    return {
+    action = {
         "name": action_name,
         "url": full_url,
         "method": method.upper(),
@@ -235,6 +234,7 @@ def _build_action(
         "body_content_type": body_content_type,
         "active": True,
     }
+    return action, collision
 
 
 def _success_response(responses: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:

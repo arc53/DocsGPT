@@ -1262,7 +1262,7 @@ class TestParseSpec:
             response = ParseSpec().post()
 
         assert response.status_code == 200
-        assert response.json["metadata"]["warnings"] == [{"action": "getPet", "parameter": "id"}]
+        assert response.json["metadata"]["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
         assert response.json["actions"][0]["query_params"]["properties"]["id"]["filled_by_llm"] is True
 
     def test_returns_401_unauthenticated(self, app):

@@ -1135,7 +1135,7 @@ class TestSecuritySchemes:
         assert actions[0]["headers"]["properties"] == {}
         assert actions[0]["query_params"]["properties"] == {}
         assert metadata["warnings"] == [
-            {"action": "getPet", "parameter": parameter, "reason": "duplicate_credential"}
+            {"action": "getPet", "action_index": 0, "parameter": parameter, "reason": "duplicate_credential"}
         ]
 
     @pytest.mark.parametrize("fallback", [{"queryKey": []}, {}])
@@ -1296,6 +1296,20 @@ def _colliding_spec(security):
 class TestQueryKeyNamedLikeAPathParameter:
     """A query API key named like a URL placeholder never replaces the path parameter."""
 
+    def test_warning_identifies_the_action_after_name_normalization(self) -> None:
+        """The warning targets its operation even when names coincide and a bad operation was skipped."""
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["paths"] = {
+            "/pets": {"get": {"operationId": "get_pet", "security": []}},
+            "/bad/{id}": {"get": {"operationId": "bad", "description": 1}},
+            "/pets/{id}": {"get": {"operationId": "get.pet"}},
+        }
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert [action["name"] for action in actions] == ["get_pet", "get_pet"]
+        assert metadata["warnings"] == [{"action": "get_pet", "action_index": 1, "parameter": "id"}]
+
     @staticmethod
     def _assert_id_is_the_path_parameter(action):
         assert action["query_params"]["properties"]["id"] == {
@@ -1307,7 +1321,7 @@ class TestQueryKeyNamedLikeAPathParameter:
 
         self._assert_id_is_the_path_parameter(actions[0])
         assert actions[0]["headers"]["properties"] == {}
-        assert metadata["warnings"] == [{"action": "getPet", "parameter": "id"}]
+        assert metadata["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
 
     def test_a_later_usable_alternative_is_imported_without_a_warning(self):
         metadata, actions = parse_spec(_colliding_spec([{"key": []}, {"bearer": []}]))
@@ -1323,7 +1337,7 @@ class TestQueryKeyNamedLikeAPathParameter:
 
         self._assert_id_is_the_path_parameter(actions[0])
         assert actions[0]["headers"]["properties"] == {}
-        assert metadata["warnings"] == [{"action": "getPet", "parameter": "id"}]
+        assert metadata["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
 
     def test_optional_auth_adds_nothing_and_does_not_warn(self):
         metadata, actions = parse_spec(_colliding_spec([{"key": []}, {}]))
@@ -1339,7 +1353,7 @@ class TestQueryKeyNamedLikeAPathParameter:
         metadata, actions = parse_spec(json.dumps(spec))
 
         assert actions[0]["query_params"]["properties"] == {}
-        assert metadata["warnings"] == [{"action": "listPets", "parameter": "id"}]
+        assert metadata["warnings"] == [{"action": "listPets", "action_index": 0, "parameter": "id"}]
 
     def test_a_late_operation_anonymous_alternative_suppresses_the_collision_warning(self) -> None:
         """Operation-level anonymous access holds even after the mapping limit."""

@@ -233,7 +233,10 @@ describe('ImportSpecModal metadata', () => {
 });
 
 describe('ImportSpecModal auth warnings', () => {
-  const parseWith = async (metadata: Record<string, unknown>) => {
+  const parseWith = async (
+    metadata: Record<string, unknown>,
+    secondName = 'listPets',
+  ) => {
     parseSpec.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -251,7 +254,7 @@ describe('ImportSpecModal auth warnings', () => {
             method: 'get',
             url: 'https://api.example.com/pets/{id}',
           },
-          { name: 'listPets', method: 'get', url: 'https://api.example.com/p' },
+          { name: secondName, method: 'get', url: 'https://api.example.com/p' },
         ],
       }),
     });
@@ -315,6 +318,28 @@ describe('ImportSpecModal auth warnings', () => {
       document.querySelector('[data-slot="alert-description"]')?.textContent,
     ).toBe('modals.importSpec.authNotImported:getPet:id');
   });
+
+  it.each([0, 1])(
+    'matches the warning to row %i when names coincide',
+    async (index) => {
+      await parseWith(
+        {
+          warnings: [
+            { action: 'getPet', action_index: index, parameter: 'id' },
+          ],
+        },
+        'getPet',
+      );
+      const warned = document.querySelector<HTMLButtonElement>(
+        `#import-spec-action-${index}`,
+      )!;
+      expect(document.querySelector('[data-slot="alert"]')).not.toBeNull();
+      await act(async () => warned.click());
+      expect(document.querySelector('[data-slot="alert"]')).toBeNull();
+      await act(async () => warned.click());
+      expect(document.querySelector('[data-slot="alert"]')).not.toBeNull();
+    },
+  );
 
   it('shows no Alert when there are no warnings', async () => {
     await parseWith({ warnings: [] });
