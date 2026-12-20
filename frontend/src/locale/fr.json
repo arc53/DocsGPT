@@ -1812,7 +1812,7 @@
       "downloadFullResult": "Télécharger le résultat complet",
       "failed": "échec",
       "fullResultFailed": "Impossible de télécharger le résultat complet. Il a peut-être expiré.",
-      "fullResultNote": "Trop volumineux pour le modèle, qui en a vu un aperçu.",
+      "fullResultNote": "Enregistré en entier : trop volumineux pour le contexte du modèle.",
       "notRun": "non exécuté",
       "notRunExpired": "Non exécuté : la demande d’approbation a expiré.",
       "notRunMovedOn": "Non exécuté : la conversation a continué avant l’approbation.",

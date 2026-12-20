@@ -586,7 +586,7 @@ describe('a result too large for the model', () => {
 
   it('offers the whole result in the user own chat', () => {
     const html = detail(stored, 'conv-1');
-    expect(html).toContain('Too large for the model, which saw a preview.');
+    expect(html).toContain('Stored in full: too large for the model');
     expect(html).toContain('Download full result');
   });
 

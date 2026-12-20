@@ -1750,7 +1750,7 @@
       "downloadFullResult": "完全な結果をダウンロード",
       "failed": "失敗",
       "fullResultFailed": "完全な結果をダウンロードできませんでした。有効期限が切れている可能性があります。",
-      "fullResultNote": "モデルには大きすぎるため、モデルはプレビューのみを参照しました。",
+      "fullResultNote": "モデルのコンテキストには大きすぎるため、全体を保存しました。",
       "notRun": "未実行",
       "notRunExpired": "未実行：承認リクエストの有効期限が切れました。",
       "notRunMovedOn": "未実行：承認される前に会話が先に進みました。",

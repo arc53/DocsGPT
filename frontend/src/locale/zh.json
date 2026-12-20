@@ -1750,7 +1750,7 @@
       "downloadFullResult": "下载完整结果",
       "failed": "失败",
       "fullResultFailed": "无法下载完整结果，可能已过期。",
-      "fullResultNote": "结果过大，模型只看到了预览。",
+      "fullResultNote": "已完整保存：结果超出模型的上下文。",
       "notRun": "未运行",
       "notRunExpired": "未运行：批准请求已过期。",
       "notRunMovedOn": "未运行：在批准之前，对话已继续。",

@@ -1812,7 +1812,7 @@
       "downloadFullResult": "Descargar resultado completo",
       "failed": "falló",
       "fullResultFailed": "No se pudo descargar el resultado completo. Puede que haya caducado.",
-      "fullResultNote": "Demasiado grande para el modelo, que vio una vista previa.",
+      "fullResultNote": "Guardado completo: demasiado grande para el contexto del modelo.",
       "notRun": "no ejecutado",
       "notRunExpired": "No ejecutado: la solicitud de aprobación caducó.",
       "notRunMovedOn": "No ejecutado: la conversación siguió antes de que se aprobara.",

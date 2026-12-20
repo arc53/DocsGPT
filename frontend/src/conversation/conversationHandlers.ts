@@ -1018,6 +1018,10 @@ function translateV1ChunkToInternalEvents(
       events.push({ type: 'source', source: ext.sources });
     } else if (ext.type === 'tool_call') {
       events.push({ type: 'tool_call', data: ext.data });
+    } else if (ext.type === 'tool_calls') {
+      // The turn's closing refs: a result stored whole gets its ref after
+      // its tool_call chunk was sent, so only this chunk carries it.
+      events.push({ type: 'tool_calls', tool_calls: ext.tool_calls });
     } else if (ext.type === 'tool_calls_pending') {
       events.push({
         type: 'tool_calls_pending',
