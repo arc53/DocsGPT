@@ -3,7 +3,7 @@ import { envVar } from '@/env';
 import type { TFunction } from 'i18next';
 import { focusRing } from '@/lib/utils';
 import { ExternalLink, Wallet } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
@@ -255,6 +255,9 @@ export default function AgentDetailsModal({
   ) => {
     setLoadingStates((prev) => ({ ...prev, [key]: state }));
   };
+  // The newest call of each key: only it ends the spinner, so an earlier
+  // opening's read that lands late doesn't stop this opening's wait.
+  const latestRun = useRef({ publicLink: 0, apiKey: 0, webhook: 0 });
 
   /**
    * Runs one of the modal's calls and reports its failure.
@@ -270,6 +273,7 @@ export default function AgentDetailsModal({
     onSuccess: (data: Record<string, string>) => void,
     onFailure: (message: string) => void = setError,
   ) => {
+    const call = ++latestRun.current[key];
     setLoading(key, true);
     setError(null);
     let failure: string | null = null;
@@ -283,7 +287,7 @@ export default function AgentDetailsModal({
     } catch {
       failure = t('modals.agentDetails.actionFailed');
     } finally {
-      setLoading(key, false);
+      if (latestRun.current[key] === call) setLoading(key, false);
     }
     if (failure !== null) onFailure(failure);
   };

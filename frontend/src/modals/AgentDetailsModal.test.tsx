@@ -609,6 +609,96 @@ describe('AgentDetailsModal', () => {
       expect(generateButtons()).toHaveLength(2);
     });
 
+    // An earlier opening's read landing doesn't end this opening's wait:
+    // Generate stays busy until this opening's read is back.
+    it("keeps the webhook busy while this opening's read is out", async () => {
+      const agent = {
+        id: 'a1',
+        name: 'Bot',
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      } as Agent;
+      const renderIn = (modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={agent}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      const reads: ((url: string) => void)[] = [];
+      mocks.readAgentWebhook.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            reads.push((url) =>
+              resolve({
+                ok: true,
+                json: () => Promise.resolve({ webhook_url: url }),
+              }),
+            ),
+          ),
+      );
+      await renderIn('ACTIVE');
+      await renderIn('INACTIVE');
+      await renderIn('ACTIVE');
+      expect(reads).toHaveLength(2);
+      const webhookGenerate = () => generateButtons().at(-1)!;
+      expect(webhookGenerate().getAttribute('aria-busy')).toBe('true');
+      await act(async () => reads[0](URL1));
+      expect(webhookGenerate().getAttribute('aria-busy')).toBe('true');
+      expect(webhookGenerate().disabled).toBe(true);
+      await act(async () => reads[1](URL2));
+      expect(document.body.textContent).toContain(URL2);
+      expect(document.querySelector('button[aria-busy="true"]')).toBeNull();
+    });
+
+    // A read still out when the modal closes ends its wait when it lands,
+    // so an opening that reads nothing (turned off elsewhere) isn't busy.
+    it('ends the wait of a read that lands after closing', async () => {
+      const agent = {
+        id: 'a1',
+        name: 'Bot',
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      } as Agent;
+      const renderWith = (a: Agent, modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={a}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      let land: (url: string) => void = () => undefined;
+      mocks.readAgentWebhook.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            land = (url) =>
+              resolve({
+                ok: true,
+                json: () => Promise.resolve({ webhook_url: url }),
+              });
+          }),
+      );
+      await renderWith(agent, 'ACTIVE');
+      await renderWith(agent, 'INACTIVE');
+      await act(async () => land(URL1));
+      const off = { ...agent, outside_access: outside(false) };
+      await renderWith(off, 'INACTIVE');
+      await renderWith(off, 'ACTIVE');
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+      expect(generateButtons()).toHaveLength(2);
+      expect(document.querySelector('button[aria-busy="true"]')).toBeNull();
+    });
+
     it('puts the ⋯ last in the header row', async () => {
       await renderOn();
       const trigger = document.querySelector(
