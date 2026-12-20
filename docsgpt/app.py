@@ -163,6 +163,12 @@ def handle_restx_request_entity_too_large(_error):
     return _upload_limit_error_payload(), 413
 
 
+# What an upload request carries besides its file: the form fields and the
+# multipart framing. Held back from the request cap in the file cap /api/config
+# reports, so a file at that cap is not refused with a 413.
+UPLOAD_FORM_ALLOWANCE_BYTES = 64 * 1024
+
+
 @app.before_request
 def enforce_document_upload_request_size_limit():
     """Bound multipart parsing for public file-upload routes only.
@@ -259,8 +265,10 @@ def get_config():
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
-    # Every file goes in one request, so the request cap bounds a file too.
-    upload_max_file_bytes = min(int(settings.UPLOAD_MAX_FILE_BYTES), int(settings.UPLOAD_MAX_REQUEST_BYTES))
+    # Every file goes in one request, so the request cap, less the form's
+    # allowance, bounds a file too.
+    request_room = max(1, int(settings.UPLOAD_MAX_REQUEST_BYTES) - UPLOAD_FORM_ALLOWANCE_BYTES)
+    upload_max_file_bytes = min(int(settings.UPLOAD_MAX_FILE_BYTES), request_room)
     # An audio file is also held to the transcription cap (0 turns it off),
     # which refuses the whole upload (stt/upload_limits.py).
     stt_max_file_bytes = max(0, int(settings.STT_MAX_FILE_SIZE_MB)) * 1024 * 1024
