@@ -258,6 +258,26 @@ def _github_branch_or_folder(repo_url: Any) -> Optional[Response]:
     )
 
 
+def _github_form_refusal(raw_data: Any) -> Optional[Response]:
+    """The branch-or-folder 400 for a GitHub form's ``data`` field, read leniently.
+
+    Unreadable data is left to the route's usual parse, which answers it.
+
+    Args:
+        raw_data: The form's ``data`` field, a JSON object holding ``repo_url``.
+
+    Returns:
+        Optional[Response]: The refusal from ``_github_branch_or_folder``, or None.
+    """
+    try:
+        config = json.loads(raw_data)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    return _github_branch_or_folder(config.get("repo_url"))
+
+
 def _read_idempotency_key():
     """Return (key, error_response). Empty header → (None, None); oversized → (None, 400)."""
     key = request.headers.get("Idempotency-Key")
@@ -1817,6 +1837,12 @@ class UploadRemote(Resource):
             too_large = _oversized_connector_selection(user, owner, workspace, data)
             if too_large is not None:
                 return too_large
+        # Refused before the claim too: a same-key retry racing this request
+        # would otherwise be handed a task id that is never queued.
+        if data["source"] == "github" and not task_claimed(scoped_key):
+            refusal = _github_form_refusal(data["data"])
+            if refusal is not None:
+                return refusal
         predetermined_task_id = None
         if scoped_key:
             predetermined_task_id, cached = _claim_task_or_get_cached(
@@ -1845,6 +1871,7 @@ class UploadRemote(Resource):
 
             if data["source"] == "github":
                 source_data = config.get("repo_url")
+                # Checked again here for a key whose failed task was just claimed anew.
                 refusal = _github_branch_or_folder(source_data)
                 if refusal is not None:
                     if scoped_key:

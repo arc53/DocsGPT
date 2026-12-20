@@ -853,6 +853,83 @@ class TestUploadRemote:
         assert refused.status_code == 400 and taken.status_code == 200
         apply_async.assert_called_once()
 
+    def test_a_github_branch_address_is_refused_before_its_key_is_claimed(self, app, pg_conn):
+        """A same-key retry racing the refused request must not be handed a task id that never runs."""
+        from sqlalchemy import text
+
+        from docsgpt.api.user.sources import upload
+
+        with patch.object(upload, "_claim_task_or_get_cached", wraps=upload._claim_task_or_get_cached) as claim:
+            refused, apply_async = self._post_github(
+                app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "racing"},
+            )
+
+        assert refused.status_code == 400
+        assert refused.json["code"] == "github_branch_or_folder"
+        claim.assert_not_called()
+        apply_async.assert_not_called()
+        rows = pg_conn.execute(
+            text("SELECT 1 FROM task_dedup WHERE idempotency_key = :k"),
+            {"k": upload._scoped_idempotency_key("racing", "u")},
+        ).fetchall()
+        assert rows == []
+
+    def test_a_key_that_already_holds_a_task_still_replays_it(self, app):
+        headers = {"Idempotency-Key": "taken-once"}
+        taken, apply_async = self._post_github(app, "https://github.com/acme/handbook", headers=headers)
+        replay, replay_apply = self._post_github(app, "https://github.com/acme/handbook/tree/dev", headers=headers)
+
+        assert taken.status_code == 200 and replay.status_code == 200
+        assert replay.json["task_id"] == taken.json["task_id"]
+        apply_async.assert_called_once()
+        replay_apply.assert_not_called()
+
+    def test_a_branch_address_retaking_a_failed_key_is_refused_and_frees_it(self, app, pg_conn):
+        """A failed task's key is claimed again, so the address is checked again after the claim."""
+        from sqlalchemy import text
+
+        from docsgpt.api.user.sources import upload
+
+        key = upload._scoped_idempotency_key("failed-once", "u")
+        pg_conn.execute(
+            text(
+                "INSERT INTO task_dedup (idempotency_key, task_name, task_id, status) "
+                "VALUES (:k, 'ingest_remote', 'old-task', 'failed')"
+            ),
+            {"k": key},
+        )
+
+        refused, apply_async = self._post_github(
+            app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "failed-once"},
+        )
+
+        assert refused.status_code == 400
+        assert refused.json["code"] == "github_branch_or_folder"
+        apply_async.assert_not_called()
+        rows = pg_conn.execute(
+            text("SELECT 1 FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+        ).fetchall()
+        assert rows == []
+
+    @pytest.mark.parametrize("raw", ["{not json", json.dumps(["https://github.com/acme/handbook/tree/dev"])])
+    def test_unreadable_github_data_is_answered_by_the_usual_path(self, app, raw):
+        from docsgpt.api.user.sources.upload import UploadRemote
+
+        with patch(
+            "docsgpt.api.user.sources.upload.ingest_remote.apply_async",
+        ) as apply_async, app.test_request_context(
+            "/api/remote", method="POST", headers={"Idempotency-Key": "unreadable"},
+            data={"user": "u", "source": "github", "name": "gh", "data": raw},
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u"}
+            response = UploadRemote().post()
+
+        assert response.status_code == 400
+        assert response.json == {"success": False}
+        apply_async.assert_not_called()
+
     def test_uploads_url_source(self, app):
         from docsgpt.api.user.sources.upload import UploadRemote
 
