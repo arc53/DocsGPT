@@ -291,28 +291,21 @@ export function setLocalRecentDocs(docs: Doc[] | null): void {
 
 // Prompt-list requests in the order they went out, and the latest one that
 // answered with its list: an older request answering later gets that list.
+// Each list handed out keeps the number of the request it stands for.
 let promptListIssued = 0;
 let promptListApplied = 0;
 let promptListLatest: unknown = null;
+const promptListOrders = new WeakMap<object, number>();
 
-/**
- * Loads the prompt list, in step with every other prompt-list load: each
- * request is numbered as it goes out, and one that answers after a later
- * one already did gets the later list instead of its own, which was read
- * before whatever change the later request followed. The caller still drops
- * an answer from before a workspace switch.
- *
- * Args:
- *   token: The session token.
- *
- * Returns:
- *   The list as the server sent it (an array unless the server misbehaves).
- *
- * Raises:
- *   Error: The request failed and no later one has answered.
- */
-export async function fetchPromptList<T extends Prompt = Prompt>(
+function numberPromptList<T>(list: T, order: number): T {
+  if (typeof list === 'object' && list !== null)
+    promptListOrders.set(list, order);
+  return list;
+}
+
+async function loadPromptList<T>(
   token: string | null,
+  fallback: T[] | null,
 ): Promise<T[]> {
   promptListIssued += 1;
   const order = promptListIssued;
@@ -323,19 +316,65 @@ export async function fetchPromptList<T extends Prompt = Prompt>(
     const data: unknown = await response.json();
     if (order < promptListApplied) return promptListLatest as T[];
     promptListApplied = order;
-    promptListLatest = data;
+    promptListLatest = numberPromptList(data, order);
     return data as T[];
   } catch (error) {
     if (order < promptListApplied) return promptListLatest as T[];
-    throw error;
+    if (fallback === null) throw error;
+    console.error('Error fetching prompts:', error);
+    return numberPromptList(fallback, order);
   }
 }
 
-export async function getPrompts(token: string | null): Promise<Prompt[]> {
-  try {
-    return await fetchPromptList(token);
-  } catch (error) {
-    console.error('Error fetching prompts:', error);
-    return [];
-  }
+/**
+ * Loads the prompt list, in step with every other prompt-list load: each
+ * request is numbered as it goes out, and one that answers after a later
+ * one already did gets the later list instead of its own, which was read
+ * before whatever change the later request followed. The caller still drops
+ * an answer from before a workspace switch, and passes the list through
+ * `latestPromptList` as it writes it.
+ *
+ * Args:
+ *   token: The session token.
+ *
+ * Returns:
+ *   The list as the server sent it (an array unless the server misbehaves).
+ *
+ * Raises:
+ *   Error: The request failed and no later one has answered.
+ */
+export function fetchPromptList<T extends Prompt = Prompt>(
+  token: string | null,
+): Promise<T[]> {
+  return loadPromptList<T>(token, null);
+}
+
+/**
+ * Loads the prompt list as `fetchPromptList` does, with an empty list for a
+ * failure no later load has answered.
+ *
+ * Args:
+ *   token: The session token.
+ *
+ * Returns:
+ *   The list, or an empty one when the request failed.
+ */
+export function getPrompts(token: string | null): Promise<Prompt[]> {
+  return loadPromptList<Prompt>(token, []);
+}
+
+/**
+ * The list to write for one a prompt-list load returned. Two loads can
+ * answer in the same tick and reach their writes in either order: one
+ * that a later load has overtaken since it answered gets that load's list.
+ *
+ * Args:
+ *   list: A list `fetchPromptList` or `getPrompts` returned.
+ *
+ * Returns:
+ *   The list itself, or the latest one when a later load has answered.
+ */
+export function latestPromptList<T>(list: T[]): T[] {
+  const order = promptListOrders.get(list) ?? 0;
+  return order < promptListApplied ? (promptListLatest as T[]) : list;
 }

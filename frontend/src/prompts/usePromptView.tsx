@@ -7,7 +7,10 @@ import { Button } from '@/components/ui/button';
 import { MetaLine } from '@/components/ui/meta-line';
 
 import type { Prompt } from '../models/misc';
-import { fetchPromptList } from '../preferences/preferenceApi';
+import {
+  fetchPromptList,
+  latestPromptList,
+} from '../preferences/preferenceApi';
 import { selectToken, setPrompts } from '../preferences/preferenceSlice';
 import UsedByAgents from '../settings/UsedByAgents';
 import { selectCanCreateHere } from '../settings/workspaceAccess';
@@ -150,12 +153,13 @@ export function usePromptView({
    * Load the prompts the pickers read again (after a prompt is saved). An
    * answer from before a workspace switch is dropped: it lists the old
    * workspace's prompts. One overtaken by a later load gets that load's
-   * list (`fetchPromptList`).
+   * list (`fetchPromptList`, `latestPromptList`).
    */
   const reloadPrompts = () => {
     const workspace = captureWorkspace();
     return fetchPromptList(token)
-      .then((list) => {
+      .then((fetched) => {
+        const list = latestPromptList(fetched);
         if (Array.isArray(list) && workspace.isCurrent())
           dispatch(setPrompts(list));
       })

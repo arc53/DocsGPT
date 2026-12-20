@@ -4,6 +4,8 @@ import {
   fetchPromptList,
   getConversations,
   getDocsWithPagination,
+  getPrompts,
+  latestPromptList,
 } from './preferenceApi';
 
 vi.mock('../api/services/conversationService', () => ({
@@ -123,5 +125,35 @@ describe('fetchPromptList', () => {
     const alone = fetchPromptList('tok');
     answer(2, null, false);
     await expect(alone).rejects.toThrow();
+  });
+
+  // Both answer before either list is written: the older one's write comes
+  // second, so it writes the newer list.
+  it('writes the newer list for an older one a later load overtook', async () => {
+    const older = fetchPromptList('tok');
+    const newer = fetchPromptList('tok');
+    answer(0, a);
+    const olderList = await older;
+    expect(latestPromptList(olderList)).toBe(olderList);
+    answer(1, b);
+    const newerList = await newer;
+    expect(latestPromptList(newerList)).toEqual(b);
+    expect(latestPromptList(olderList)).toEqual(b);
+  });
+
+  it('keeps the empty list of a failure until a later load answers', async () => {
+    const logged = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    const failed = getPrompts('tok');
+    const later = getPrompts('tok');
+    answer(0, null, false);
+    const empty = await failed;
+    expect(empty).toEqual([]);
+    expect(latestPromptList(empty)).toBe(empty);
+    answer(1, b);
+    await later;
+    expect(latestPromptList(empty)).toEqual(b);
+    logged.mockRestore();
   });
 });

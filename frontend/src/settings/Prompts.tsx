@@ -43,7 +43,10 @@ import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
 import type { Prompt } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { chatPromptDeleted, chooseChatPrompt } from '../preferences/chatPrompt';
-import { fetchPromptList } from '../preferences/preferenceApi';
+import {
+  fetchPromptList,
+  latestPromptList,
+} from '../preferences/preferenceApi';
 import {
   selectPrompt,
   selectToken,
@@ -172,13 +175,15 @@ export default function Prompts() {
 
   // `quiet`: a reload after a change keeps the cards on screen. A list that
   // answers after a workspace switch is the old workspace's: dropped. One
-  // overtaken by a later load gets that load's list (`fetchPromptList`).
+  // overtaken by a later load gets that load's list (`fetchPromptList`,
+  // `latestPromptList`).
   const loadPrompts = (quiet = false) => {
     if (!quiet) setLoading(true);
     const workspace = captureWorkspace();
     return fetchPromptList<ListedPrompt>(token)
-      .then((data) => {
+      .then((fetched) => {
         if (!workspace.isCurrent()) return;
+        const data = latestPromptList(fetched);
         showList(Array.isArray(data) ? data : []);
         setHeldUsage({ key: '', inUse: {} });
         setLoadFailed(false);

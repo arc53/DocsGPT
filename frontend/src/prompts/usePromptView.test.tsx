@@ -19,6 +19,7 @@ vi.mock('../api/services/userService', () => ({ default: service }));
 
 import type { Prompt } from '../models/misc';
 import actionToastReducer from '../notifications/actionToastSlice';
+import { initChatPrompt } from '../preferences/chatPrompt';
 import preferenceReducer, {
   setPrompts,
   setToken,
@@ -562,6 +563,48 @@ describe('usePromptView', () => {
     expect(
       store.getState().preference.prompts.map((prompt) => prompt.name),
     ).toEqual(['Support reply v2', 'Escalation v2']);
+  });
+
+  // The start-up load and a save's reload answer in the same tick: the
+  // start-up load reaches the store a step later, with the older list.
+  it("keeps a save's reload over a start-up load that answers alongside it", async () => {
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    const loads: ReturnType<typeof deferred<unknown>>[] = [];
+    service.getPrompts.mockImplementation(() => {
+      const load = deferred<unknown>();
+      loads.push(load);
+      return load.promise;
+    });
+    await mount();
+    const start = store.dispatch(
+      initChatPrompt('tok', { signedOut: true, cancelled: () => false }),
+    );
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(loads).toHaveLength(2);
+    // Both bodies are read once the gate opens, in one microtask.
+    const gate = deferred<void>();
+    const reply = (list: Prompt[]) => ({
+      ok: true,
+      status: 200,
+      json: () => gate.promise.then(() => list),
+    });
+    await act(async () => {
+      loads[0].resolve(reply([own]));
+      loads[1].resolve(reply([{ ...own, name: 'Support reply v2' }]));
+    });
+    await act(async () => {
+      gate.resolve();
+      await start;
+    });
+    expect(
+      store.getState().preference.prompts.map((prompt) => prompt.name),
+    ).toEqual(['Support reply v2']);
   });
 
   // Save and leave runs to its end: staying (Cancel, Escape) or leaving
