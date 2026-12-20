@@ -884,8 +884,8 @@ class TestUploadRemote:
         apply_async.assert_called_once()
         replay_apply.assert_not_called()
 
-    def test_a_branch_address_retaking_a_failed_key_is_refused_and_frees_it(self, app, pg_conn):
-        """A failed task's key is claimed again, so the address is checked again after the claim."""
+    def test_a_branch_address_on_a_failed_key_is_refused_without_claiming_it_again(self, app, pg_conn):
+        """A failed task's key is not taken anew: a same-key retry racing it would get a task id that never runs."""
         from sqlalchemy import text
 
         from docsgpt.api.user.sources import upload
@@ -899,17 +899,19 @@ class TestUploadRemote:
             {"k": key},
         )
 
-        refused, apply_async = self._post_github(
-            app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "failed-once"},
-        )
+        with patch.object(upload, "_claim_task_or_get_cached", wraps=upload._claim_task_or_get_cached) as claim:
+            refused, apply_async = self._post_github(
+                app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "failed-once"},
+            )
 
         assert refused.status_code == 400
         assert refused.json["code"] == "github_branch_or_folder"
+        claim.assert_not_called()
         apply_async.assert_not_called()
         rows = pg_conn.execute(
-            text("SELECT 1 FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+            text("SELECT task_id, status FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
         ).fetchall()
-        assert rows == []
+        assert [tuple(row) for row in rows] == [("old-task", "failed")]
 
     @pytest.mark.parametrize("raw", ["{not json", json.dumps(["https://github.com/acme/handbook/tree/dev"])])
     def test_unreadable_github_data_is_answered_by_the_usual_path(self, app, raw):

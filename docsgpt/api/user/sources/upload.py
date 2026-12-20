@@ -424,6 +424,20 @@ def _claim_task_or_get_cached(key, task_name):
         return claimed["task_id"], None
     with db_readonly() as conn:
         existing = IdempotencyRepository(conn).get_task(key)
+    return None, _cached_task_payload(key, existing)
+
+
+def _cached_task_payload(key: str, existing: Optional[dict]) -> dict:
+    """The response a repeat of a taken request gets: the task its key already names.
+
+    Args:
+        key: The scoped idempotency key.
+        existing: The key's ``task_dedup`` row, or None when it vanished.
+
+    Returns:
+        dict: ``{"success": true, "task_id", "source_id"}``, or the "deduplicated"
+        sentinel without ``source_id`` when there is no row.
+    """
     cached_id = existing.get("task_id") if existing else None
     payload: dict = {
         "success": True,
@@ -434,7 +448,28 @@ def _claim_task_or_get_cached(key, task_name):
     # branch means the lock row vanished — we have nothing to correlate.
     if cached_id is not None:
         payload["source_id"] = str(_derive_source_id(key))
-    return None, payload
+    return payload
+
+
+def _replay_of_taken_key(key: Optional[str]) -> Optional[dict]:
+    """The cached response for a key that names a task a claim would not replace.
+
+    A failed task's key is claimed anew by the next request, so it has no
+    replay; neither has a missing or expired one.
+
+    Args:
+        key: The request's scoped idempotency key, or ``None`` when it sent none.
+
+    Returns:
+        Optional[dict]: The payload ``_claim_task_or_get_cached`` would answer, or None.
+    """
+    if not key:
+        return None
+    with db_readonly() as conn:
+        existing = IdempotencyRepository(conn).get_task(key)
+    if existing is None or existing.get("status") == "failed":
+        return None
+    return _cached_task_payload(key, existing)
 
 
 def _release_claim(key):
@@ -1837,11 +1872,15 @@ class UploadRemote(Resource):
             too_large = _oversized_connector_selection(user, owner, workspace, data)
             if too_large is not None:
                 return too_large
-        # Refused before the claim too: a same-key retry racing this request
-        # would otherwise be handed a task id that is never queued.
-        if data["source"] == "github" and not task_claimed(scoped_key):
+        # Refused without claiming the key, nor claiming a failed task's key
+        # anew: a same-key retry racing this request would otherwise be handed
+        # a task id that is never queued. A key that names a task replays it.
+        if data["source"] == "github":
             refusal = _github_form_refusal(data["data"])
             if refusal is not None:
+                replay = _replay_of_taken_key(scoped_key)
+                if replay is not None:
+                    return make_response(jsonify(replay), 200)
                 return refusal
         predetermined_task_id = None
         if scoped_key:
@@ -1871,12 +1910,6 @@ class UploadRemote(Resource):
 
             if data["source"] == "github":
                 source_data = config.get("repo_url")
-                # Checked again here for a key whose failed task was just claimed anew.
-                refusal = _github_branch_or_folder(source_data)
-                if refusal is not None:
-                    if scoped_key:
-                        _release_claim(scoped_key)
-                    return refusal
             elif data["source"] == "website":
                 # Stored as remote_data and repeated by every sync, so it is
                 # validated here rather than failing later in the worker.
