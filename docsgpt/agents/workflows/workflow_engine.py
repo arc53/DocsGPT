@@ -357,6 +357,11 @@ class WorkflowEngine:
         # embedded draft), so run-scoped artifacts must NOT be persisted as orphans.
         # Defaults True; WorkflowAgent flips it off on the draft path.
         self.run_persisted: bool = True
+        # True only for the workflow builder's Preview, whose caller wrote the
+        # graph: a failed step may then name its prompt's line and error.
+        # WorkflowAgent sets it on a new Preview run, never on a resume; it is
+        # never saved with the run, and loop items inherit it.
+        self.show_prompt_detail: bool = False
         # Transient, in-memory ``artifact_id -> text`` for input documents whose text
         # was already extracted when the attachment was stored, so a node reuses it
         # instead of re-parsing (re-OCRing) the same bytes. Deliberately NOT part of
@@ -2683,6 +2688,7 @@ class WorkflowEngine:
         """An engine for one loop item: this run's ids and sandbox, a copy of its state."""
         child = WorkflowEngine(self.graph, self.agent, workflow_run_id=self.workflow_run_id)
         child.run_persisted = self.run_persisted
+        child.show_prompt_detail = self.show_prompt_detail
         child.preextracted_text = self.preextracted_text
         child._sandbox_lock = self._sandbox_lock
         child.node_token_usage = self.node_token_usage

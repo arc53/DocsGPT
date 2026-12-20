@@ -741,6 +741,9 @@ class StreamProcessor:
         # ``pre_fetch_docs``); None when no pre-fetch ran.
         self.search_outcome: Optional[SearchOutcome] = None
         self.agent_config = {}
+        # The workflow builder's Preview of its canvas graph, decided once by
+        # ``_is_builder_preview`` while the agent is configured.
+        self.builder_preview = False
         self.retriever_config = {}
         self.is_shared_usage = False
         self.shared_token = None
@@ -2367,6 +2370,7 @@ class StreamProcessor:
                     self.agent_config["workflow_owner"] = self._preview_workflow_owner(
                         preview_workflow_id, self.decoded_token.get("sub")
                     )
+                self.builder_preview = self._is_builder_preview()
 
             self.workspace_team_id = self._chat_workspace(caller, has_agent=False)
             caller = self.decoded_token.get("sub") if isinstance(self.decoded_token, dict) else None
@@ -2395,6 +2399,30 @@ class StreamProcessor:
             # An explicit json_object request beats an agent-configured schema
             # (otherwise the configured json_schema would silently override it).
             self.agent_config["json_schema"] = None
+
+    def _is_builder_preview(self) -> bool:
+        """Whether this request is the workflow builder's Preview of its canvas graph.
+
+        The one place that decides it. The Preview is an in-app ``/stream``
+        turn with no agent that carries the graph itself (``workflow`` as a
+        dict), from a signed-in caller: the graph's author. Agent runs (their
+        own, shared or by link), API-key and widget calls, ``/v1``, ``/answer``
+        and every resume are not, and neither is a request nobody signed in to.
+        Nothing in the request body can claim it.
+
+        Returns:
+            True only for the builder's Preview.
+        """
+        if self.trace_source != "stream" or self.external_caller:
+            return False
+        if self.data.get("api_key") or self.data.get("tool_actions"):
+            return False
+        if self.agent_id or self.agent_key or self.is_shared_usage or self._agent_data is not None:
+            return False
+        if not isinstance(self.data.get("workflow"), dict):
+            return False
+        caller = self.decoded_token.get("sub") if isinstance(self.decoded_token, dict) else None
+        return bool(caller) and caller == self.initial_user_id
 
     @staticmethod
     def _preview_workflow_owner(workflow_id: Any, caller: Optional[str]) -> Optional[str]:
@@ -3739,6 +3767,8 @@ class StreamProcessor:
             workflow_owner = self.agent_config.get("workflow_owner")
             if workflow_owner:
                 agent_kwargs["workflow_owner"] = workflow_owner
+            if getattr(self, "builder_preview", False) is True:
+                agent_kwargs["show_prompt_detail"] = True
             # The bounded values: the run's state is stored with the run.
             if self.passthrough:
                 agent_kwargs["passthrough"] = self.passthrough
