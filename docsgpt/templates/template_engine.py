@@ -144,11 +144,13 @@ class TemplateLimitError(SecurityError):
     """
 
     def __init__(self, message: str, reason: str) -> None:
+        """Keep the fixed ``message`` and the ``reason`` code of the limit reached."""
         super().__init__(message)
         self.reason = reason
 
 
 def _refuse(message: str, reason: str = LIMIT_SIZE) -> None:
+    """Stop the render with a :class:`TemplateLimitError` naming the limit ``reason``."""
     raise TemplateLimitError(message, reason)
 
 
@@ -883,6 +885,7 @@ def _failing_line(error: BaseException) -> Optional[int]:
 
 
 def _on_line(ast: nodes.Template, line: int) -> List[nodes.Node]:
+    """The template's AST nodes that start on source line ``line``."""
     return [node for node in ast.find_all(nodes.Node) if getattr(node, "lineno", None) == line]
 
 
@@ -960,6 +963,7 @@ def _resolve(path: List[Any], context: Mapping[str, Any]) -> tuple:
 
 
 def _path_text(path: List[Any]) -> str:
+    """A static variable path as the source writes it, such as ``agent.items[0]``."""
     text = str(path[0])
     for key in path[1:]:
         text += f".{key}" if isinstance(key, str) and key.isidentifier() else f"[{key!r}]"
@@ -1002,6 +1006,7 @@ def _missing_reference(
 
 
 def _unknown_names(line_nodes: List[nodes.Node], kind: type, known: Mapping[str, Any]) -> Set[str]:
+    """The names of the ``kind`` nodes (filters or tests) among ``line_nodes`` that ``known`` lacks."""
     return {node.name for node in line_nodes if isinstance(node, kind) and node.name not in known}
 
 

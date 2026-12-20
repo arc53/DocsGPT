@@ -256,6 +256,7 @@ class WorkflowPromptError(ValueError):
     """
 
     def __init__(self, public: str, detail: str, prompt_id: Optional[str] = None):
+        """Keep the short reason (the error's text), the detail and the saved prompt, as the class describes."""
         super().__init__(public)
         self.public = public
         self.detail = detail

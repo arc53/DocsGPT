@@ -2,15 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, get_args
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    field_validator,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class NodeType(str, Enum):
@@ -533,17 +525,8 @@ class _ErrorDetailLog(BaseModel):
     """
 
     error: Optional[str] = None
-    error_detail: Optional[str] = None
-    error_prompt_id: Optional[str] = None
-
-    @model_serializer(mode="wrap")
-    def _drop_empty_error_detail(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
-        data = handler(self)
-        if isinstance(data, dict):
-            for key in ("error_detail", "error_prompt_id"):
-                if data.get(key) is None:
-                    data.pop(key, None)
-        return data
+    error_detail: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    error_prompt_id: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LoopItemLog(_ErrorDetailLog):
