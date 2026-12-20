@@ -582,6 +582,13 @@ async function answerQuestion(
                   tool_call: data.data as ToolCallsType,
                 }),
               );
+            } else if (data.type === 'tool_calls') {
+              dispatch(
+                conversationSlice.actions.setToolResultRefs({
+                  index: targetIndex,
+                  toolCalls: data.tool_calls,
+                }),
+              );
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
                 conversationSlice.actions.setStatus('awaiting_tool_actions'),
@@ -730,6 +737,13 @@ async function answerQuestion(
                 updateToolCall({
                   index: targetIndex,
                   tool_call: data.data as ToolCallsType,
+                }),
+              );
+            } else if (data.type === 'tool_calls') {
+              dispatch(
+                conversationSlice.actions.setToolResultRefs({
+                  index: targetIndex,
+                  toolCalls: data.tool_calls,
                 }),
               );
             } else if (data.type === 'tool_calls_pending') {
@@ -1427,6 +1441,13 @@ async function sendToolActions(
             tool_call: data.data as ToolCallsType,
           }),
         );
+      } else if (data.type === 'tool_calls') {
+        dispatch(
+          conversationSlice.actions.setToolResultRefs({
+            index: targetIndex,
+            toolCalls: data.tool_calls,
+          }),
+        );
       } else if (data.type === 'tool_calls_pending') {
         dispatch(conversationSlice.actions.setStatus('awaiting_tool_actions'));
       } else if (data.type === 'notice') {
@@ -1663,6 +1684,22 @@ export const conversationSlice = createSlice({
 
       if (!state.queries[index].segments) state.queries[index].segments = [];
       recordToolCall(state.queries[index].segments, tool_call.call_id);
+    },
+    // The turn's closing ``tool_calls`` event: a result too large for the
+    // model was stored after its ``tool_call`` event went out, so its ref
+    // arrives only here. Copies just the ref onto calls already shown.
+    setToolResultRefs(
+      state,
+      action: PayloadAction<{ index: number; toolCalls: unknown }>,
+    ) {
+      const { index, toolCalls } = action.payload;
+      const calls = state.queries[index]?.tool_calls;
+      if (!calls || !Array.isArray(toolCalls)) return;
+      for (const incoming of toolCalls as Partial<ToolCallsType>[]) {
+        if (!incoming?.result_ref) continue;
+        const call = calls.find((c) => c.call_id === incoming.call_id);
+        if (call) call.result_ref = incoming.result_ref;
+      }
     },
     // Records the workflow run id so the answer bubble can render the run's
     // produced artifacts (useRunArtifacts lists them by this id).
@@ -2070,6 +2107,7 @@ export const {
   updateStreamingSource,
   updateToolCall,
   setToolDecision,
+  setToolResultRefs,
   setWorkflowRunId,
   updateWorkflowStep,
   updateWorkflowLoopItem,

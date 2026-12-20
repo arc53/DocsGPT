@@ -1747,7 +1747,10 @@
     "inlineSteps": {
       "arguments": "參數",
       "denied": "已被使用者拒絕",
+      "downloadFullResult": "下載完整結果",
       "failed": "失敗",
+      "fullResultFailed": "無法下載完整結果，可能已過期。",
+      "fullResultNote": "結果過大，模型只看到了預覽。",
       "notRun": "未執行",
       "notRunExpired": "未執行：核准請求已過期。",
       "notRunMovedOn": "未執行：在核准之前，對話已繼續。",

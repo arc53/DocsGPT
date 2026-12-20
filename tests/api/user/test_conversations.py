@@ -1342,3 +1342,50 @@ class TestGetConversationsPaging:
 
         items = _call_get_conversations(app, pg_conn, user, query)
         assert [c["id"] for c in items] == _expected_order(pg_conn, user)[:30]
+
+
+class TestConversationToolResult:
+    """``GET /api/conversation_tool_result``: the whole result a tool step stored behind a ref."""
+
+    REF = "res-20261220-0123456789ab"
+
+    def _get(self, app, pg_conn, query, user="u"):
+        from docsgpt.api.user.conversations.routes import ConversationToolResult
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/conversation_tool_result?{query}"):
+            from flask import request
+
+            request.decoded_token = {"sub": user} if user else None
+            return ConversationToolResult().get()
+
+    def test_returns_401_unauthenticated(self, app, pg_conn):
+        response = self._get(app, pg_conn, f"conversation_id=x&ref={self.REF}", user=None)
+        assert response.status_code == 401
+
+    @pytest.mark.parametrize("query", ["ref=res-20261220-0123456789ab", "conversation_id=x&ref=../../etc/passwd"])
+    def test_returns_400_without_a_conversation_or_a_valid_ref(self, app, pg_conn, query):
+        assert self._get(app, pg_conn, query).status_code == 400
+
+    def test_returns_404_for_another_users_conversation(self, app, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner")
+        with patch("docsgpt.agents.tool_result_refs.conversation_result_file") as load:
+            response = self._get(app, pg_conn, f"conversation_id={conv_id}&ref={self.REF}", user="mallory")
+        assert response.status_code == 404
+        load.assert_not_called()
+
+    def test_returns_404_when_the_result_is_gone(self, app, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "u")
+        with patch("docsgpt.agents.tool_result_refs.conversation_result_file", return_value=None):
+            response = self._get(app, pg_conn, f"conversation_id={conv_id}&ref={self.REF}")
+        assert response.status_code == 404
+
+    def test_serves_the_stored_result_as_an_attachment(self, app, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "u")
+        stored = (b'[{"id": 1}]', "application/json", f"list_items-{self.REF}.json")
+        with patch("docsgpt.agents.tool_result_refs.conversation_result_file", return_value=stored) as load:
+            response = self._get(app, pg_conn, f"conversation_id={conv_id}&ref={self.REF}")
+        assert response.status_code == 200
+        assert response.get_data() == b'[{"id": 1}]'
+        assert response.headers["Content-Type"] == "application/json"
+        assert response.headers["Content-Disposition"] == f'attachment; filename="list_items-{self.REF}.json"'
+        load.assert_called_once_with(self.REF, user="u", conversation_id=conv_id)

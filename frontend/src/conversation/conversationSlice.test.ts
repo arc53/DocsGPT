@@ -53,8 +53,10 @@ import reducer, {
   decideToolCall,
   approveAllToolCalls,
   setToolDecision,
+  setToolResultRefs,
   tailInFlightMessage,
   updateConversationId,
+  updateToolCall,
 } from './conversationSlice';
 
 const baseQuery = {
@@ -2382,5 +2384,47 @@ describe('the open chat name', () => {
 
     store.dispatch(renameConversation({ id: 'c9', name: 'Q4 freight' }));
     expect(name(store)).toBe('Q4 freight');
+  });
+});
+
+describe('setToolResultRefs', () => {
+  const call = (call_id: string) => ({
+    tool_name: 'api_tool',
+    action_name: 'list_items',
+    call_id,
+    arguments: {},
+    status: 'completed' as const,
+  });
+
+  it('copies a stored result ref onto the call already shown', () => {
+    let state = seedSlice();
+    state = reducer(state, updateToolCall({ index: 0, tool_call: call('c1') }));
+    state = reducer(
+      state,
+      setToolResultRefs({
+        index: 0,
+        toolCalls: [{ ...call('c1'), result_ref: 'res-20261220-0123456789ab' }],
+      }),
+    );
+    expect(state.queries[0].tool_calls?.[0].result_ref).toBe(
+      'res-20261220-0123456789ab',
+    );
+  });
+
+  it('adds no call the turn did not show and ignores calls without a ref', () => {
+    let state = seedSlice();
+    state = reducer(state, updateToolCall({ index: 0, tool_call: call('c1') }));
+    state = reducer(
+      state,
+      setToolResultRefs({
+        index: 0,
+        toolCalls: [
+          call('c1'),
+          { ...call('c2'), result_ref: 'res-20261220-0123456789ab' },
+        ],
+      }),
+    );
+    expect(state.queries[0].tool_calls).toHaveLength(1);
+    expect(state.queries[0].tool_calls?.[0].result_ref).toBeUndefined();
   });
 });

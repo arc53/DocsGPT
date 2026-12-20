@@ -419,6 +419,59 @@ class GetSingleConversation(Resource):
         return make_response(jsonify(data), 200)
 
 
+@conversations_ns.route("/conversation_tool_result")
+class ConversationToolResult(Resource):
+    @api.doc(
+        description=(
+            "Download the whole result of a tool call that was too large for the model's context. "
+            "The chat's tool step offers it when the call carries a result_ref."
+        ),
+        params={
+            "conversation_id": "The conversation the tool call belongs to",
+            "ref": "The tool call's result_ref (res-YYYYMMDD-<hex>)",
+        },
+    )
+    def get(self):
+        """Serve a stored tool result to the user whose turn stored it.
+
+        Returns:
+            The result as a JSON or text attachment, 401 without a session, 400 for a missing or
+            malformed parameter, and 404 when the conversation is not the caller's to read or the
+            result is unknown or past its retention.
+        """
+        from docsgpt.agents.tool_result_refs import conversation_result_file, is_ref
+
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        conversation_id = request.args.get("conversation_id")
+        ref = request.args.get("ref")
+        if not conversation_id or not is_ref(ref):
+            return make_response(
+                jsonify({"success": False, "message": "conversation_id and a valid ref are required"}), 400
+            )
+        user_id = decoded_token.get("sub")
+        try:
+            with db_readonly() as conn:
+                conversation = ConversationsRepository(conn).get_any(conversation_id, user_id)
+            if not conversation:
+                return make_response(jsonify({"success": False, "message": "Not found"}), 404)
+            found = conversation_result_file(ref, user=user_id, conversation_id=str(conversation["id"]))
+        except Exception as err:
+            current_app.logger.error(f"Error reading stored tool result: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        if found is None:
+            return make_response(
+                jsonify({"success": False, "message": "The full result is no longer available"}), 404
+            )
+        body, mime_type, filename = found
+        response = make_response(body, 200)
+        response.headers["Content-Type"] = mime_type
+        response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+
 @conversations_ns.route("/update_conversation_name")
 class UpdateConversationName(Resource):
     @api.expect(

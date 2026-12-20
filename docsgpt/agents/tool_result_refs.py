@@ -300,6 +300,33 @@ def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
     return stored
 
 
+def conversation_result_file(ref: Any, *, user: str, conversation_id: str) -> Optional[Tuple[bytes, str, str]]:
+    """A result a chat turn stored whole, as the file the user downloads from the tool step.
+
+    Results are kept under the user whose turn stored them and the conversation, so a ref only
+    resolves for that user in that chat: anyone else, or the same ref in another chat, gets None.
+
+    Args:
+        ref: The ref the tool call carries (``result_ref``).
+        user: The signed-in user asking for it.
+        conversation_id: The conversation the tool call belongs to.
+
+    Returns:
+        ``(body, mime_type, filename)``, or None when the ref is malformed, unknown or swept.
+    """
+    if not is_ref(ref) or not user or not conversation_id:
+        return None
+    stored = load_result(ref, executor=SimpleNamespace(user=str(user), conversation_id=str(conversation_id)))
+    if stored is None:
+        return None
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stored.tool).strip("_")[:60] or "tool_result"
+    if stored.format == FORMAT_JSON:
+        body = json.dumps(stored.data, ensure_ascii=False, indent=2)
+        return body.encode("utf-8"), "application/json", f"{stem}-{stored.ref}.json"
+    text = stored.data if isinstance(stored.data, str) else str(stored.data)
+    return text.encode("utf-8"), "text/plain; charset=utf-8", f"{stem}-{stored.ref}.txt"
+
+
 def _type_name(value: Any) -> str:
     if value is None:
         return "null"
