@@ -372,6 +372,7 @@ class MCPTool(Tool):
 
     connection_id: Optional[str] = None
     oauth_connected_by: Optional[str] = None
+    oauth_separate_account: bool = False
     _oauth_provider: Optional["DocsGPTOAuth"] = None
 
     def __init__(self, config: Dict[str, Any], user_id: Optional[str] = None):
@@ -427,6 +428,7 @@ class MCPTool(Tool):
         # in, recorded as who connected the team's account. Popped so it
         # never lands in a stored config.
         self.oauth_connected_by = config.pop("oauth_connected_by", None)
+        self.oauth_separate_account = config.pop("oauth_separate_account", False)
 
         self.available_tools = []
         # Tool name -> ``x-mcp-header`` map; seeded from the stored actions,
@@ -566,6 +568,7 @@ class MCPTool(Tool):
                     redirect_publish=self.oauth_redirect_publish,
                     connection_id=self.connection_id,
                     connected_by=self.oauth_connected_by,
+                    separate_account=self.oauth_separate_account,
                 )
             self._oauth_provider = auth
         elif self.auth_type == "bearer":
@@ -1385,6 +1388,7 @@ class DocsGPTOAuth(OAuthClientProvider):
         redirect_publish=None,
         connection_id: Optional[str] = None,
         connected_by: Optional[str] = None,
+        separate_account: bool = False,
     ):
         self.redirect_uri = redirect_uri
         self.redis_client = redis_client
@@ -1416,6 +1420,7 @@ class DocsGPTOAuth(OAuthClientProvider):
             expected_redirect_uri=None if skip_redirect_validation else redirect_uri,
             connection_id=connection_id,
             connected_by=connected_by,
+            separate_account=separate_account,
         )
         self.token_storage = storage
 
@@ -1697,11 +1702,10 @@ class DBTokenStorage(TokenStorage):
     passes its ``connection_id``; otherwise the invoking user's connection
     for the server's base URL is used.
 
-    A team's sign-in (``connected_by``, the Admin signing in) starts from
-    nothing and keeps what it learns in memory until the server hands over
-    tokens; then it writes the team's connection whole, by its id once it
-    has one, naming that Admin. An abandoned sign-in never touches the
-    team's connection, and a stored one never answers it.
+    A team's sign-in (``connected_by``, the Admin signing in) and a new
+    personal account (``separate_account``) start empty. Registration stays
+    in memory until the server sends tokens. Subsequent writes use that
+    connection's ID. An abandoned sign-in leaves earlier accounts intact.
     """
 
     def __init__(
@@ -1711,13 +1715,14 @@ class DBTokenStorage(TokenStorage):
         expected_redirect_uri: Optional[str] = None,
         connection_id: Optional[str] = None,
         connected_by: Optional[str] = None,
+        separate_account: bool = False,
     ):
         self.server_url = server_url
         self.user_id = user_id
         self.expected_redirect_uri = expected_redirect_uri
         self.connection_id = connection_id
         self.connected_by = connected_by
-        self._unsaved: Optional[dict] = {} if connected_by else None
+        self._unsaved: Optional[dict] = {} if connected_by or separate_account else None
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
 
@@ -1755,7 +1760,7 @@ class DBTokenStorage(TokenStorage):
         from docsgpt.connectors import service
 
         if self._unsaved is not None:
-            self._save_team_sign_in(patch)
+            self._save_fresh_sign_in(patch)
             return
         status = None
         if patch.get("tokens"):
@@ -1768,8 +1773,8 @@ class DBTokenStorage(TokenStorage):
             status=status,
         )
 
-    def _save_team_sign_in(self, patch: dict) -> None:
-        """Keep ``patch`` in memory; once it holds tokens, write the team's connection naming who signed in.
+    def _save_fresh_sign_in(self, patch: dict) -> None:
+        """Wait for tokens before writing the new personal account or the team's sign-in.
 
         Args:
             patch: Secrets to merge; ``None`` drops a key.
@@ -1790,12 +1795,13 @@ class DBTokenStorage(TokenStorage):
             connection_id=self.connection_id,
             status=service.STATUS_CONNECTED,
             connected_by=self.connected_by,
+            separate=not self.connected_by and not self.connection_id,
         )
         self.connection_id = str(row["id"])
 
     def _delete(self) -> None:
         if self._unsaved is not None:
-            # A team's sign-in never deletes the team's connection.
+            # A fresh sign-in never deletes another connection.
             self._unsaved.clear()
             return
         from docsgpt.storage.db.repositories.connector_sessions import (

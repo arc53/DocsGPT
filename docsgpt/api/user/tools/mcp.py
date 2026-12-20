@@ -60,8 +60,8 @@ from docsgpt.workspaces.principal import is_principal_id
 tools_mcp_ns = Namespace("tools", description="Tool management operations", path="/api")
 
 _ALLOWED_TRANSPORTS = {"auto", "sse", "http"}
-# Set by a team's sign-in on the task's config, never by a client.
-_TEAM_SIGN_IN_KEYS = ("oauth_connected_by", "oauth_previous_connected_by")
+# Set by the checked sign-in route on the task's config, never by a client.
+_SIGN_IN_KEYS = ("oauth_connected_by", "oauth_previous_connected_by", "oauth_separate_account")
 
 
 def _sanitize_mcp_transport(config):
@@ -81,7 +81,7 @@ def _sanitize_mcp_transport(config):
     config.pop("command", None)
     config.pop("args", None)
     config.pop("connection_id", None)
-    for key in _TEAM_SIGN_IN_KEYS:
+    for key in _SIGN_IN_KEYS:
         config.pop(key, None)
     config.pop(REMOVED_CONNECTION_KEY, None)
     config["transport_type"] = transport_type
@@ -110,20 +110,16 @@ def _extract_auth_credentials(config):
     return auth_credentials
 
 
-# Stored secrets are never shown, so the server form sends one only when it is typed.
-_MCP_SECRET_FIELDS = frozenset({"api_key", "bearer_token", "password"})
-
-
 def _credentials_changed_by(
     config: dict, before: Optional[dict], owner_id: str, conn: Optional[Connection] = None,
 ) -> dict:
     """The credentials a save changes, for its audit event (which names them, never shows them).
 
     The save keeps them off the tool's config (sealed, or on its connection),
-    so a config diff can't see them. A secret sent with a value is a new one;
-    a header name or username, which the form sends on every save, counts
-    only when it differs from the stored one. ``redirect_uri`` is derived by
-    the client and never stored.
+    so a config diff can't see them. The add form sends the typed secret
+    even when it matches the tool the user chooses to update. Compare each
+    submitted field with the saved one. The client derives ``redirect_uri``
+    and the server never stores it.
 
     Args:
         config: The config the request sent.
@@ -136,10 +132,10 @@ def _credentials_changed_by(
         The changed credentials, by key.
     """
     submitted = _extract_auth_credentials(config)
-    if before is None or set(submitted) <= _MCP_SECRET_FIELDS:
+    if before is None or not submitted:
         return submitted
     stored, _unreadable = _stored_mcp_credentials(before, owner_id, conn)
-    return {key: value for key, value in submitted.items() if key in _MCP_SECRET_FIELDS or stored.get(key) != value}
+    return {key: value for key, value in submitted.items() if stored.get(key) != value}
 
 
 def _locked_baseline(
@@ -258,7 +254,10 @@ def _needs_new_account(data: dict, tool: Optional[dict]) -> bool:
         return True
     if data.get("on_duplicate") != "update" or tool is None:
         return False
-    return (tool.get("config") or {}).get("auth_type", "none") != data["config"].get("auth_type", "none")
+    auth = data["config"].get("auth_type", "none")
+    if auth == "oauth" and not tool.get("connection_id"):
+        return True
+    return (tool.get("config") or {}).get("auth_type", "none") != auth
 
 
 def _server_conflict(repo: UserToolsRepository, owner_id: str, server_url: str) -> Optional[Response]:
@@ -354,17 +353,17 @@ def _mcp_connection(
     the Connectors page. Saving restores an existing no-auth connection
     after successful discovery, unless its captured revision changed while
     discovery was running. The caller owns the transaction so connection
-    recovery and tool persistence commit or roll back together. Returns None
-    when a multi-user install runs on the default encryption key, which keeps
-    the legacy per-tool secret. A personal "Create new" (``separate``) gets a
-    connection of its own. Edits prefer the saved tool's matching connection.
+    recovery and tool persistence commit or roll back together. A personal
+    "Create new" (``separate``) gets a connection of its own. If encryption
+    settings prevent that, the secret stays on the tool. Edits prefer the
+    saved tool's matching connection.
     """
     from docsgpt.connectors import catalog, service
 
     base = catalog.base_url(config.get("server_url"))
     if not base:
         return None
-    previous = _previous_connection(conn, existing_doc, config, user)
+    previous = None if separate else _previous_connection(conn, existing_doc, config, user)
     if auth_type == "oauth":
         if previous:
             return previous
@@ -408,8 +407,8 @@ def _mcp_connection(
                     {"status": service.STATUS_CONNECTED, "last_error": None},
                 )
     except service.EncryptionKeyNotConfigured:
-        return None
-    return str(row["id"]) if row else None
+        return None if separate else previous
+    return str(row["id"]) if row else previous
 
 
 def _previous_connection(
@@ -437,6 +436,52 @@ def _previous_connection(
         return None
     wanted = {"oauth": "mcp_oauth", "none": "none"}.get(config.get("auth_type") or "none", "api_key")
     if (row.get("auth_kind") or "") != wanted:
+        return None
+    return str(connection_id)
+
+
+def _use_tool_sign_in(config: dict, tool: dict, owner_id: str) -> None:
+    """Use a saved server's own sign-in for discovery when the address still matches.
+
+    Args:
+        config: Temporary discovery config. Never persist the connection ID here.
+        tool: The server being edited.
+        owner_id: The personal owner allowed to sign in.
+    """
+    with db_readonly() as conn:
+        connection_id = _previous_connection(conn, tool, config, owner_id)
+    if connection_id:
+        config["connection_id"] = connection_id
+
+
+def _separate_signed_in_connection(conn: Connection, user: str, config: dict, result: dict) -> str | None:
+    """Claim the fresh account from this person's completed sign-in exactly once.
+
+    Args:
+        conn: Transaction saving the tool.
+        user: Personal server owner.
+        config: Server being saved.
+        result: Completed sign-in from the owner's event stream.
+
+    Returns:
+        An unused connection to this server, or None when a new sign-in is required.
+    """
+    from docsgpt.connectors import catalog, service
+
+    connection_id = result.get("connection_id")
+    if not connection_id or result.get("separate_account") is not True:
+        return None
+    repo = ConnectorSessionsRepository(conn)
+    row = repo.get_for_update(str(connection_id))
+    if (
+        row is None
+        or row["user_id"] != user
+        or row["provider"] != service.mcp_provider(catalog.base_url(config["server_url"]))
+        or row["auth_kind"] != "mcp_oauth"
+        or service.normalize_status(row) != service.STATUS_CONNECTED
+        or not service.has_credentials(row)
+        or repo.list_tools(str(connection_id))
+    ):
         return None
     return str(connection_id)
 
@@ -764,6 +809,10 @@ class TestMCPServerConfig(Resource):
                     required=False,
                     description="Stored tool to test with (empty secrets reuse its stored ones)",
                 ),
+                "on_duplicate": fields.String(
+                    enum=["create", "update"],
+                    description="For a matching personal sign-in server, sign in separately or use the selected id.",
+                ),
                 "config": fields.Raw(
                     required=True, description="MCP server configuration to test"
                 ),
@@ -780,7 +829,9 @@ class TestMCPServerConfig(Resource):
     )
     @api.doc(
         description=(
-            "Test MCP server connection with provided configuration. With owner=team on a sign-in server "
+            "Test MCP server connection with provided configuration. A matching personal OAuth server returns "
+            "409 mcp_server_exists before sign-in. Send the same choice to test and save. "
+            "With owner=team on a sign-in server "
             "(Admins of the header's team), always starts a fresh sign-in for the team: "
             "{requires_oauth, task_id}; 409 account_already_connected {connection_id} when the team is "
             "already signed in to that server (reconnect it with connection_id instead)."
@@ -817,15 +868,33 @@ class TestMCPServerConfig(Resource):
 
             team = _team_sign_in(data, user, config)
             if isinstance(team, TeamSignIn):
+                _check_server_choice(data, user, team.owner_id, None)
                 return _start_team_sign_in(config, user, team)
             if team is not None:
                 return team
             ctx = _existing_mcp_context(data.get("id"), user, config)
             if not isinstance(ctx, tuple):
                 return ctx
-            _existing_doc, owner_id, _is_owner, _moved, auth_credentials = ctx
+            existing_doc, owner_id, _is_owner, _moved, auth_credentials = ctx
+            _check_server_choice(data, user, owner_id, existing_doc)
+            separate = _needs_new_account(data, existing_doc)
             test_config = config.copy()
-            test_config["auth_credentials"] = auth_credentials
+            test_config["auth_credentials"] = _extract_auth_credentials(config) if separate else auth_credentials
+            if config.get("auth_type") == "oauth":
+                if separate:
+                    # Do not test, refresh or overwrite an earlier sign-in at this address.
+                    test_config.pop("query_mode", None)
+                    test_config["oauth_separate_account"] = True
+                    task_id = mcp_oauth_task.delay(test_config, user).id
+                    MCPOAuthManager(get_redis_instance()).register_task(task_id, user)
+                    return make_response(jsonify({"success": False, "requires_oauth": True, "task_id": task_id}), 200)
+                if existing_doc is not None:
+                    _use_tool_sign_in(test_config, existing_doc, owner_id)
+                else:
+                    with db_readonly() as conn:
+                        conflict = _server_conflict(UserToolsRepository(conn), owner_id, config["server_url"])
+                    if conflict is not None:
+                        return conflict
 
             mcp_tool = MCPTool(config=test_config, user_id=owner_id)
             result = mcp_tool.test_connection()
@@ -1005,6 +1074,10 @@ class MCPServerSave(Resource):
                     jsonify({"success": False, "error": "Sign in to this server for the team first."}), 400,
                 )
             if auth_type == "oauth" and not config.get("oauth_task_id"):
+                if separate:
+                    return make_response(jsonify({"success": False, "error": "Sign in to a new account first."}), 400)
+                if existing_doc is not None:
+                    _use_tool_sign_in(mcp_config, existing_doc, owner_id)
                 # Only the owner reaches here for an existing server (see
                 # ``_existing_mcp_context``). No new handshake: they signed in
                 # to this server before, so its stored tokens answer the
@@ -1100,12 +1173,21 @@ class MCPServerSave(Resource):
                 )
                 if baseline is not None:
                     _check_server_choice(data, user, owner_id, baseline[0])
+                    if data.get("on_duplicate") == "update" and (
+                        _needs_new_account(data, baseline[0]) != separate
+                        or baseline[0].get("connection_id") != existing_doc.get("connection_id")
+                    ):
+                        raise ValueError("The selected server's account changed")
                 team_row = None
                 if team is not None:
                     team_row = _team_signed_in_connection(conn, team, user, storage_config, oauth_result)
                     connection_id = str(team_row["id"]) if team_row is not None else None
+                elif auth_type == "oauth" and separate:
+                    connection_id = _separate_signed_in_connection(conn, user, config, oauth_result)
+                elif oauth_result.get("separate_account"):
+                    raise ValueError("Use the selected sign-in when saving")
                 else:
-                    connection_id = None if team_owned else (_mcp_connection(
+                    connection_id = None if team_owned else _mcp_connection(
                         conn,
                         owner_id,
                         storage_config,
@@ -1115,7 +1197,7 @@ class MCPServerSave(Resource):
                         connection_revision,
                         existing_doc=existing_doc,
                         separate=separate,
-                    ) or _previous_connection(conn, existing_doc, storage_config, owner_id))
+                    )
                 if auth_type == "oauth" and not connection_id:
                     # A sign-in server's tokens live on its connection. Without one
                     # (it was removed, and a client cached before that answered the

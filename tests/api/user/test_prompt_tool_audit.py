@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Engine, text
 
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
@@ -559,6 +559,70 @@ class TestMCPSaveEvents:
         assert sessions.get(str(updated["connection_id"]))["auth_kind"] == "none"
         assert sessions.get(str(account["id"])) == account
 
+    def test_changed_sign_in_while_discovering_cannot_be_overwritten(self, app: Flask, pg_conn: Connection) -> None:
+        """An update selected by address fails if the target switched accounts during discovery."""
+        tool_id = self._saved_server(app, pg_conn)
+        tools = UserToolsRepository(pg_conn)
+        original = tools.get(tool_id, OWNER)
+        body = {
+            "id": tool_id, "on_duplicate": "update", "displayName": "Different",
+            "config": self._api_key_config("updated"),
+        }
+        with _stale_snapshot(UserToolsRepository, "get_any", {"connection_id": None}):
+            response = self._save(app, pg_conn, body)
+        assert response.status_code == 400
+        assert tools.get(tool_id, OWNER) == original
+        assert _events(pg_conn, "tool.") == []
+
+    def test_reentering_the_same_key_is_unchanged(self, app: Flask, pg_conn: Connection) -> None:
+        """The add form submits the user's typed key even if it matches the selected tool."""
+        tool_id = self._saved_server(app, pg_conn)
+        response = self._save(app, pg_conn, {
+            "id": tool_id, "on_duplicate": "update", "displayName": "Tracker", "config": self._api_key_config(SECRET),
+        })
+        assert response.status_code == 200
+        assert _events(pg_conn, "tool.") == []
+
+    def test_new_key_replaces_an_unreadable_account_without_touching_other_servers(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """A complete re-entry after losing the old key creates a working connection of its own."""
+        from docsgpt.connectors import service
+        from docsgpt.security.encryption import encrypt_json
+
+        tool_id = self._saved_server(app, pg_conn)
+        tools = UserToolsRepository(pg_conn)
+        sessions = ConnectorSessionsRepository(pg_conn)
+        account = str(tools.get(tool_id, OWNER)["connection_id"])
+        sessions.update(account, {"encrypted_credentials": encrypt_json({}, "other"), "status": "disconnected"})
+        before = sessions.get(account)
+        response = self._save(app, pg_conn, {
+            "id": tool_id, "on_duplicate": "update", "displayName": "Tracker", "config": self._api_key_config("fresh"),
+        })
+        assert response.status_code == 200
+        assert sessions.get(account) == before
+        assert service.get_credentials(sessions.get(response.json["connection_id"]))["api_key"] == "fresh"
+
+    def test_separate_save_without_connection_storage_keeps_the_key_on_the_new_tool(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """The legacy per-tool fallback must never attach an earlier account."""
+        from docsgpt.connectors import service
+        from docsgpt.security.encryption import load_tool_credentials
+
+        self._saved_server(app, pg_conn)
+        sessions = ConnectorSessionsRepository(pg_conn)
+        before = sessions.list_for_user(OWNER)
+        with patch.object(service, "ensure_can_store_credentials", side_effect=service.EncryptionKeyNotConfigured):
+            response = self._save(app, pg_conn, {
+                "on_duplicate": "create", "displayName": "Other", "config": self._api_key_config("fresh"),
+            })
+        assert response.status_code == 200
+        tool = UserToolsRepository(pg_conn).get(response.json["id"], OWNER)
+        assert tool["connection_id"] is None
+        assert load_tool_credentials(tool["config"]["encrypted_credentials"], OWNER)["api_key"] == "fresh"
+        assert sessions.list_for_user(OWNER) == before
+
     def test_a_resave_records_the_permission_change_it_wrote(self, app: Flask, pg_conn: Connection) -> None:
         """Discovery resets an existing action to its default and records the change once."""
         tool_id = self._saved_server(app, pg_conn)
@@ -700,7 +764,9 @@ class TestMCPSaveEvents:
 
 
 @pytest.mark.fresh_db
-def test_two_first_saves_of_one_server_make_one_tool(app, pg_engine, monkeypatch):
+def test_two_first_saves_of_one_server_make_one_tool(
+    app: Flask, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both preflights see no match. The second locked lookup sees the first save."""
     from flask import request
 
