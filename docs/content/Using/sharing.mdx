@@ -26,7 +26,7 @@ A promptable link doesn't reuse the agent you chatted with. DocsGPT creates a pu
 
 - the source you chose in the dialog,
 - the prompt your chats use, picked in **Settings → Prompts**, and
-- the chunks per query set in the dialog (6 by default). A source whose retrieval options were changed from their defaults keeps its own chunk count for the link instead.
+- the chunks per query set in the dialog (6 by default). A source keeps its own chunk count for the link instead when its **Chunks to retrieve (top-k)**, **Similarity threshold** or **Rephrase query before search** was changed from the default, when its **LLM screening** is on, or, for a GraphRAG source, when its **Graph retrieval** settings were changed ([Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). Its other settings, such as **Link to the original files**, leave the dialog's count in place.
 
 If you already own an agent with an API key, exactly the same prompt, source and chunk settings, and no retriever set, DocsGPT uses that agent's key instead of creating a new one. Later links with the same settings share that agent too.
 
