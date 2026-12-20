@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import yaml
 
 from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, resolve_pointer
+from docsgpt.agents.tools.api_url import iter_url_placeholders
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +207,7 @@ def _build_action(
 
     all_params = path_params + operation.get("parameters", [])
     query_params, headers = _categorize_parameters(all_params, spec)
-    reserved = set(re.findall(r"\{([^}]+)\}", full_url)) | _path_parameter_names(all_params, spec)
+    reserved = set(iter_url_placeholders(full_url)) | _path_parameter_names(all_params, spec)
     auth_query, auth_headers, collision = _security_entries(operation, spec, is_swagger, reserved)
     # An auth entry replaces a parameter of the same name, which the model might be asked to fill.
     auth_names = {name.lower() for name in auth_headers}

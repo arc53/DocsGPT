@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -10,6 +9,7 @@ from docsgpt.agents.tools.api_body_serializer import (
     ContentType,
     RequestBodySerializer,
 )
+from docsgpt.agents.tools.api_url import iter_url_placeholders
 from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.security.safe_url import ResponseTooLargeError, UnsafeUserUrlError, pinned_request
@@ -132,8 +132,7 @@ class APITool(Tool):
         try:
             path_params_used = set()
             if query_params:
-                for match in re.finditer(r"\{([^}]+)\}", request_url):
-                    param_name = match.group(1)
+                for param_name in iter_url_placeholders(request_url):
                     if param_name in query_params:
                         safe_value = quote(str(query_params[param_name]), safe="")
                         request_url = request_url.replace(
