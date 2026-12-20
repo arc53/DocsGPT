@@ -114,7 +114,9 @@ def _extract_auth_credentials(config):
 _MCP_SECRET_FIELDS = frozenset({"api_key", "bearer_token", "password"})
 
 
-def _credentials_changed_by(config: dict, before: Optional[dict], owner_id: str) -> dict:
+def _credentials_changed_by(
+    config: dict, before: Optional[dict], owner_id: str, conn: Optional[Connection] = None,
+) -> dict:
     """The credentials a save changes, for its audit event (which names them, never shows them).
 
     The save keeps them off the tool's config (sealed, or on its connection),
@@ -127,6 +129,8 @@ def _credentials_changed_by(config: dict, before: Optional[dict], owner_id: str)
         config: The config the request sent.
         before: The stored tool the save updates, or None for a new one.
         owner_id: The tool's owner, whose key opens its stored credentials.
+        conn: The open connection to read a stored connection's credentials
+            on; None reads them on a connection of their own.
 
     Returns:
         The changed credentials, by key.
@@ -134,18 +138,49 @@ def _credentials_changed_by(config: dict, before: Optional[dict], owner_id: str)
     submitted = _extract_auth_credentials(config)
     if before is None or set(submitted) <= _MCP_SECRET_FIELDS:
         return submitted
-    stored, _unreadable = _stored_mcp_credentials(before, owner_id)
+    stored, _unreadable = _stored_mcp_credentials(before, owner_id, conn)
     return {key: value for key, value in submitted.items() if key in _MCP_SECRET_FIELDS or stored.get(key) != value}
 
 
+def _locked_baseline(
+    conn: Connection, tool_doc: dict, owner_id: str, config: dict,
+) -> tuple[Optional[dict], Optional[dict]]:
+    """Lock a re-saved server's tool row and read what the save's audit diffs against.
+
+    Called in the save's transaction before it rewrites the tool's connection,
+    so the stored credentials are read as committed, not as this save wrote
+    them, and on the save's own connection rather than a second one from the pool.
+
+    Args:
+        conn: Open connection inside the save's transaction.
+        tool_doc: The tool row as read to check the save.
+        owner_id: The tool's owner.
+        config: The config the request sent.
+
+    Returns:
+        ``(current, changed_credentials)``: the locked row and the credentials
+        the save changes, or ``(None, None)`` when the row is gone.
+    """
+    current = UserToolsRepository(conn).get(str(tool_doc["id"]), owner_id, for_update=True)
+    if current is None:
+        return None, None
+    return current, _credentials_changed_by(config, current, owner_id, conn)
+
+
 def _update_and_audit(
-    conn: Connection, user: str, tool_doc: dict, owner_id: str, fields_out: dict, config: dict,
+    conn: Connection,
+    user: str,
+    tool_doc: dict,
+    owner_id: str,
+    fields_out: dict,
+    baseline: tuple[Optional[dict], Optional[dict]],
 ) -> None:
     """Write a re-saved server's tool row and record what the save changed.
 
     The row was read before discovery (or by an unlocked lookup), and another
     save can have changed it since: the change is diffed against the row as
-    locked for this write, and nothing is recorded when no row was written.
+    locked for this write (see :func:`_locked_baseline`), and nothing is
+    recorded when no row was written.
 
     Args:
         conn: Open connection inside the save's transaction.
@@ -153,12 +188,10 @@ def _update_and_audit(
         tool_doc: The tool row as read to check the save.
         owner_id: The tool's owner.
         fields_out: The fields the save writes.
-        config: The config the request sent.
+        baseline: What :func:`_locked_baseline` returned for the row.
     """
     repo = UserToolsRepository(conn)
-    current = repo.get(str(tool_doc["id"]), owner_id, for_update=True)
-    # The connection's credentials as committed, not as this save rewrote them.
-    changed_credentials = _credentials_changed_by(config, current, owner_id) if current is not None else None
+    current, changed_credentials = baseline
     written = current is not None and repo.update(str(tool_doc["id"]), owner_id, fields_out)
     # A re-save starts each action from its default permission.
     record_permission_changes(conn, actor=user, before=tool_doc, after=fields_out)
@@ -361,7 +394,9 @@ _MCP_REQUIRED_CREDENTIALS = {
 }
 
 
-def _stored_mcp_credentials(existing_doc: dict, owner_id: str) -> tuple[dict, bool]:
+def _stored_mcp_credentials(
+    existing_doc: dict, owner_id: str, conn: Optional[Connection] = None,
+) -> tuple[dict, bool]:
     """The secrets a saved MCP tool authenticates with, for reuse on an edit.
 
     A legacy tool keeps them encrypted in its config; a connection-backed one
@@ -371,6 +406,8 @@ def _stored_mcp_credentials(existing_doc: dict, owner_id: str) -> tuple[dict, bo
     Args:
         existing_doc: The stored ``user_tools`` row.
         owner_id: The tool's owner.
+        conn: The open connection to read the connection row on (a save's
+            transaction); None reads it on a connection of its own.
 
     Returns:
         ``(credentials, unreadable)``.  ``unreadable`` reports a stored blob no
@@ -388,8 +425,11 @@ def _stored_mcp_credentials(existing_doc: dict, owner_id: str) -> tuple[dict, bo
     connection_id = existing_doc.get("connection_id")
     if not connection_id:
         return {}, False
-    with db_readonly() as conn:
+    if conn is not None:
         row = ConnectorSessionsRepository(conn).get_for_user(str(connection_id), owner_id)
+    else:
+        with db_readonly() as read_conn:
+            row = ConnectorSessionsRepository(read_conn).get_for_user(str(connection_id), owner_id)
     if (
         row is None
         or (row.get("auth_kind") or "") != "api_key"
@@ -947,6 +987,21 @@ class MCPServerSave(Resource):
                 # The connection is the owner's: an editor's save stores the
                 # secret on the owner's account, as the tool runs as its owner.
                 # Connection recovery and tool persistence share this transaction.
+                repo = UserToolsRepository(conn)
+                # The tool a re-save updates is locked, and its credentials read, before
+                # the connection below is rewritten with this save's own.
+                update_target = existing_doc
+                if existing_doc is None and team is None and not team_owned:
+                    # A new server in a team is added, never matched by its address: the team's tool
+                    # there may run on an Admin's sign-in, which a member's save must not take over.
+                    # Otherwise fall back to find_by_user_and_name, as the original dual-write path
+                    # also ran an existence check before deciding between insert and update.
+                    found = repo.find_by_user_and_name(owner_id, "mcp_tool")
+                    if found and (found.get("config") or {}).get("server_url") == storage_config.get("server_url"):
+                        update_target = found
+                baseline = (
+                    _locked_baseline(conn, update_target, owner_id, config) if update_target is not None else None
+                )
                 team_row = None
                 if team is not None:
                     team_row = _team_signed_in_connection(conn, team, user, storage_config, oauth_result)
@@ -984,7 +1039,6 @@ class MCPServerSave(Resource):
                     "config": storage_config,
                     "connection_id": connection_id,
                 }
-                repo = UserToolsRepository(conn)
                 if existing_doc is not None:
                     # ``status`` is the owner's own chat switch; an editor's
                     # save doesn't flip it.
@@ -992,7 +1046,7 @@ class MCPServerSave(Resource):
                         fields_out["status"] = status_bool
                     # Fixed values the owner set survive a re-save.
                     fields_out["actions"] = carry_pins_between(existing_doc.get("actions"), transformed_actions)
-                    _update_and_audit(conn, user, existing_doc, owner_id, fields_out, config)
+                    _update_and_audit(conn, user, existing_doc, owner_id, fields_out, baseline)
                     saved_id = str(existing_doc["id"])
                     response_data = {
                         "success": True,
@@ -1005,30 +1059,21 @@ class MCPServerSave(Resource):
                         # A team server's ``status`` stays off: each member switches it
                         # into their own chats (the creator's choice is set below).
                         fields_out["status"] = status_bool
+                    existing_by_name = update_target
                     if team is not None:
-                        # Signing in to the team's server again updates its tool.
+                        # Signing in to the team's server again updates its tool. Its sign-in
+                        # keeps no key-based credentials, so nothing above rewrote what this reads.
                         existing_by_name = next((
                             t for t in repo.list_for_user(owner_id)
                             if t.get("name") == "mcp_tool" and str(t.get("connection_id") or "") == connection_id
                         ), None)
-                    elif team_owned:
-                        # A new server in a team is added, never matched by its address: the team's tool
-                        # there may run on an Admin's sign-in, which a member's save must not take over.
-                        existing_by_name = None
-                    else:
-                        # Fall back to find_by_user_and_name — the original
-                        # dual-write path also ran an existence check before
-                        # deciding between insert and update.
-                        existing_by_name = repo.find_by_user_and_name(owner_id, "mcp_tool")
-                    if existing_by_name and (
-                        team is not None
-                        or (existing_by_name.get("config") or {}).get("server_url")
-                        == storage_config.get("server_url")
-                    ):
+                        if existing_by_name is not None:
+                            baseline = _locked_baseline(conn, existing_by_name, owner_id, config)
+                    if existing_by_name is not None:
                         fields_out["actions"] = carry_pins_between(
                             existing_by_name.get("actions"), transformed_actions,
                         )
-                        _update_and_audit(conn, user, existing_by_name, owner_id, fields_out, config)
+                        _update_and_audit(conn, user, existing_by_name, owner_id, fields_out, baseline)
                         saved_id = str(existing_by_name["id"])
                         response_data = {
                             "success": True,

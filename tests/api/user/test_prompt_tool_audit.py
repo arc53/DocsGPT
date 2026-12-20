@@ -473,6 +473,23 @@ class TestMCPSaveEvents:
             assert self._save(app, pg_conn, body).status_code == 200
         assert _events(pg_conn, "tool.") == []
 
+    @pytest.mark.parametrize("by_address", [False, True])
+    def test_a_resave_of_a_row_gone_when_locked_writes_and_records_nothing(self, app, pg_conn, by_address):
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config,
+                     actions=[{"name": "get_issue", "active": True, "require_approval": False}])
+        body = {"displayName": "Issues", "config": config, **({} if by_address else {"id": str(tool["id"])})}
+        real_get = UserToolsRepository.get
+
+        def get(self, *args, for_update=False, **kwargs):
+            # Deleted by another request after the save checked it, before its lock.
+            return None if for_update else real_get(self, *args, **kwargs)
+
+        with patch.object(UserToolsRepository, "get", get), patch.object(UserToolsRepository, "update") as update:
+            assert self._save(app, pg_conn, body).status_code == 200
+        update.assert_not_called()
+        assert _events(pg_conn, "tool.") == []
+
     def test_a_resave_with_a_new_header_name_or_key_names_them(self, app, pg_conn):
         tool_id = self._saved_server(app, pg_conn)
         body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("new-key", "X-Tracker-Key")}
@@ -481,6 +498,44 @@ class TestMCPSaveEvents:
         assert event == "tool.updated"
         assert detail["config_fields"] == ["api_key", "api_key_header"]
         assert "new-key" not in json.dumps(detail)
+
+    @pytest.mark.parametrize("header,expected", [("X-Tracker-Key", [["api_key_header"]]), ("X-API-Key", [])])
+    def test_a_resave_reads_the_stored_credentials_on_its_own_connection(self, app, pg_conn, header, expected):
+        # The key is kept (sent empty), so the save rewrites the same connection with the new header name.
+        from flask import request
+
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        tool_id = self._saved_server(app, pg_conn)
+        assert UserToolsRepository(pg_conn).get(tool_id, OWNER)["connection_id"]
+        saving, nested = [], []
+
+        @contextmanager
+        def session():
+            saving.append(True)
+            try:
+                yield pg_conn
+            finally:
+                saving.pop()
+
+        @contextmanager
+        def readonly():
+            nested.append(bool(saving))
+            yield pg_conn
+
+        fake = MagicMock()
+        fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
+        body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("", header)}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.tools.mcp.db_session", session), patch(
+            "docsgpt.api.user.tools.mcp.db_readonly", readonly
+        ), patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake), app.test_request_context(
+            "/api/x", method="POST", json=body
+        ):
+            request.decoded_token = {"sub": OWNER}
+            resp = MCPServerSave().post()
+        assert resp.status_code == 200, resp.json
+        assert nested and True not in nested
+        assert [detail["config_fields"] for _e, _a, detail in _events(pg_conn, "tool.updated")] == expected
 
 
 @pytest.mark.parametrize("sent,expected", [("", []), ("task-1", []), ("task-2", ["oauth_task_id"])])
