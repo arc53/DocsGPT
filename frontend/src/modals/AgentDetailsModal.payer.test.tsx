@@ -92,6 +92,7 @@ vi.mock('../payer/TakeOverModal', async () => {
   };
 });
 
+import * as notices from '../agents/OwnerInactiveNotice';
 import type { Agent } from '../agents/types';
 import { PayerApiError } from '../api/services/payerService';
 import type { OutsideAccess } from '../payer/types';
@@ -136,6 +137,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.restoreAllMocks();
   container.remove();
   document.body.innerHTML = '';
   Object.values(mocks).forEach((m) => m.mockReset());
@@ -323,6 +325,49 @@ describe('AgentDetailsModal: who pays for outside access', () => {
     expect(text()).toContain('payer.access.notice');
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "keeps a new public link's payer after an empty URL read (refresh reports webhook: %s)",
+    async (webhook) => {
+      const remember = vi.spyOn(notices, 'rememberOutsideAccess');
+      const url = Promise.withResolvers<Response>();
+      const payer = Promise.withResolvers<Response>();
+      mocks.readAgentWebhook.mockReturnValue(url.promise);
+      mocks.shareAgent.mockResolvedValue(
+        Response.json({ shared_token: 'new-link' }),
+      );
+      mocks.getAgent.mockReturnValue(payer.promise);
+      await render({
+        ...teamAgent({ api_key: false, public_link: false, webhook: true }),
+        key: undefined,
+      });
+      const generate = [...document.querySelectorAll('button')].find(
+        (b) => b.textContent === 'modals.agentDetails.generate',
+      )!;
+      await act(async () => generate.click());
+      expect(text()).toContain('new-link');
+      await act(async () => url.resolve(Response.json({ webhook_url: null })));
+      const access = {
+        api_key: false,
+        public_link: true,
+        webhook: false,
+        paid_by: { user_id: 'u1', label: 'lena@meridian.example' },
+        paused_for: null,
+        can_take_over: false,
+      };
+      await act(async () =>
+        payer.resolve(
+          Response.json({
+            outside_access: { ...access, webhook },
+          }),
+        ),
+      );
+      expect(text()).toContain('payer.common.paidByYou');
+      expect(remember).toHaveBeenLastCalledWith('a1', access);
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+    },
+  );
 
   it('reads who pays again after turning something on', async () => {
     mocks.shareAgent.mockResolvedValue({

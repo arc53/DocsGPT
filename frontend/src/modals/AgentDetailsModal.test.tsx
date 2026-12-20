@@ -600,10 +600,17 @@ describe('AgentDetailsModal', () => {
         },
       );
 
-      it.each(['turn off', 'empty read'])(
-        'forgets a generated webhook after %s even if the payer response arrives late',
-        async (action) => {
-          const agent = { ...published(), shared_token: 'link' };
+      it.each([
+        ['turn off', false],
+        ['empty read', false],
+        ['empty read', true],
+      ] as const)(
+        'forgets a generated webhook after %s even if the payer response arrives late (API key: %s)',
+        async (action, apiKey) => {
+          const agent = {
+            ...published(),
+            key: apiKey ? 'abcd...wxyz' : undefined,
+          };
           const payer = Promise.withResolvers<unknown>();
           mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
           mocks.getAgent
@@ -626,18 +633,21 @@ describe('AgentDetailsModal', () => {
             await renderWith(agent, 'ACTIVE');
           }
           await act(async () =>
-            payer.resolve(respond({ outside_access: paid })),
+            payer.resolve(
+              respond({ outside_access: { ...paid, api_key: apiKey } }),
+            ),
           );
           await renderWith(agent, 'INACTIVE');
           await renderWith(agent, 'ACTIVE');
           expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
             action === 'empty read' ? 1 : 0,
           );
-          expect(document.body.textContent).not.toContain(
-            'payer.common.paidBy',
-          );
+          // The other way in still has a payer even after the URL is gone.
+          expect(
+            document.body.textContent?.includes('payer.common.paidBy'),
+          ).toBe(apiKey);
           expect(buttonNamed('modals.agentDetails.resetUrl')).toBeUndefined();
-          expect(generateButtons()).toHaveLength(1);
+          expect(generateButtons()).toHaveLength(apiKey ? 2 : 3);
           expect(document.body.textContent).toContain(
             'modals.agentDetails.notGenerated',
           );

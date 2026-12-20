@@ -236,7 +236,7 @@ function AgentDetails({
   const outside =
     access && localWebhook ? { ...access, webhook: true } : access;
   const webhookOn = outside?.webhook ?? localWebhook;
-  const latestOutside = useRef(0);
+  const pendingOutside = useRef<{ webhookOff: boolean } | null>(null);
 
   const [sharedToken, setSharedToken] = useState<string | null>(
     agent.shared_token ?? null,
@@ -329,17 +329,22 @@ function AgentDetails({
    */
   const refreshOutside = async () => {
     if (!agent.id) return;
-    const read = ++latestOutside.current;
+    const read = { webhookOff: false };
+    pendingOutside.current = read;
     try {
       const response = await userService.getAgent(agent.id, token);
       if (!response.ok) return;
       const body = (await response.json()) as Partial<Agent>;
-      if (read === latestOutside.current && body.outside_access) {
-        setAccess(body.outside_access);
-        rememberOutsideAccess(agent.id, body.outside_access);
-      }
+      if (read !== pendingOutside.current || !body.outside_access) return;
+      const refreshed = read.webhookOff
+        ? { ...body.outside_access, webhook: false }
+        : body.outside_access;
+      setAccess(refreshed);
+      rememberOutsideAccess(agent.id, refreshed);
     } catch {
       // Keep the last known payer. The webhook's own response still applies.
+    } finally {
+      if (pendingOutside.current === read) pendingOutside.current = null;
     }
   };
 
@@ -403,9 +408,10 @@ function AgentDetails({
     );
   };
 
-  // A Turn off or an empty URL read supersedes any earlier payer lookup.
+  // A pending payer read may predate the removal. Only its webhook flag is
+  // stale. A public link or API key still needs the rest of the response.
   const forgetWebhook = () => {
-    latestOutside.current += 1;
+    if (pendingOutside.current) pendingOutside.current.webhookOff = true;
     setWebhookUrl(null);
     setLocalWebhook(false);
     setAccess((prev) => (prev ? { ...prev, webhook: false } : prev));
@@ -485,7 +491,7 @@ function AgentDetails({
   useEffect(() => {
     setAccess(agent.outside_access ?? null);
     return () => {
-      latestOutside.current += 1;
+      pendingOutside.current = null;
     };
   }, [agent.id, agent.outside_access]);
 
