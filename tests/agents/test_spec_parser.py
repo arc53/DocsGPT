@@ -5,6 +5,7 @@ import json
 import pytest
 
 from docsgpt.agents.tools.spec_parser import (
+    MAX_SECURITY_ALTERNATIVES,
     _extract_metadata,
     _generate_action_name,
     _get_base_url,
@@ -1155,6 +1156,27 @@ class TestSecuritySchemes:
         assert action["headers"]["properties"] == {}
         assert action["query_params"]["properties"] == {}
 
+    def test_anonymous_access_after_the_mapping_limit_applies_to_all_inheriting_operations(self) -> None:
+        """A global anonymous alternative makes earlier credentials optional unless overridden."""
+        security = [{"bearerAuth": []}] * MAX_SECURITY_ALTERNATIVES + [{}]
+        spec = json.loads(_secured_spec(security=security))
+        spec["paths"]["/users"] = {"get": {"operationId": "getUser"}}
+        spec["paths"]["/private"] = {"get": {"operationId": "private", "security": [{"bearerAuth": []}]}}
+
+        _, actions = parse_spec(json.dumps(spec))
+
+        keys = {a["name"]: a["headers"]["properties"]["Authorization"] for a in actions}
+        for name in ("getPet", "getUser"):
+            assert keys[name]["required"] is False
+            assert "spec_required" not in keys[name]
+        assert keys["private"]["spec_required"] is True
+
+    def test_schemes_past_the_mapping_limit_are_still_skipped(self) -> None:
+        """Only the anonymous access check reaches the whole list."""
+        requirements = [{"oauth": []}] * MAX_SECURITY_ALTERNATIVES + [{"bearerAuth": []}]
+        action = _only_action(_secured_spec(op_security=requirements))
+        assert action["headers"]["properties"] == {}
+
     def test_optional_auth_with_nothing_mappable_adds_nothing(self):
         action = _only_action(_secured_spec(security=[{"oauth": ["read"]}, {}]))
 
@@ -1274,6 +1296,18 @@ class TestQueryKeyNamedLikeAPathParameter:
 
         assert actions[0]["query_params"]["properties"] == {}
         assert metadata["warnings"] == [{"action": "listPets", "parameter": "id"}]
+
+    def test_a_late_operation_anonymous_alternative_suppresses_the_collision_warning(self) -> None:
+        """Operation-level anonymous access holds even after the mapping limit."""
+        spec = json.loads(_colliding_spec([{"bearer": []}]))
+        operation = spec["paths"]["/pets/{id}"]["get"]
+        operation["security"] = [{"key": []}] * MAX_SECURITY_ALTERNATIVES + [{}]
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == []
 
     def test_an_unmappable_alternative_with_a_collision_does_not_warn(self):
         spec = json.loads(_colliding_spec([{"key": [], "oauth": []}]))

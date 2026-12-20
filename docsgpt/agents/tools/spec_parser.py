@@ -24,7 +24,7 @@ SPEC_SCHEMA_NODES = 250_000
 MAX_RESPONSE_CODES = 50
 # ``$ref`` hops followed from one node before it counts as unresolvable.
 MAX_REF_HOPS = 16
-# Security requirement alternatives, and schemes within one, looked at per operation.
+# Security alternatives and schemes mapped per operation. Anonymous access is checked separately.
 MAX_SECURITY_ALTERNATIVES = 20
 
 SUPPORTED_METHODS = frozenset(
@@ -138,6 +138,7 @@ def _extract_actions(
     paths = spec.get("paths", {})
     base_url = _get_base_url(spec, is_swagger)
     schema_budget = [SPEC_SCHEMA_NODES]
+    anonymous_by_list: Dict[int, bool] = {}
 
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
@@ -157,6 +158,7 @@ def _extract_actions(
                     base_url=base_url,
                     spec=spec,
                     is_swagger=is_swagger,
+                    anonymous_by_list=anonymous_by_list,
                     warnings=warnings,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
@@ -179,6 +181,7 @@ def _build_action(
     base_url: str,
     spec: Dict[str, Any],
     is_swagger: bool,
+    anonymous_by_list: Dict[int, bool],
     warnings: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Build a single action from an API operation.
@@ -196,6 +199,7 @@ def _build_action(
         base_url: The spec's server URL, without a trailing slash.
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
+        anonymous_by_list: Anonymous access by security list identity for this parse.
         warnings: Receives ``{"action", "parameter"}`` when the operation's required
             authentication can't be imported because of such a name, if given.
 
@@ -208,7 +212,7 @@ def _build_action(
     all_params = path_params + operation.get("parameters", [])
     query_params, headers = _categorize_parameters(all_params, spec)
     reserved = set(iter_url_placeholders(full_url)) | _path_parameter_names(all_params, spec)
-    auth_query, auth_headers, collision = _security_entries(operation, spec, is_swagger, reserved)
+    auth_query, auth_headers, collision = _security_entries(operation, spec, is_swagger, reserved, anonymous_by_list)
     # An auth entry replaces a parameter of the same name, which the model might be asked to fill.
     auth_names = {name.lower() for name in auth_headers}
     headers = {name: prop for name, prop in headers.items() if name.lower() not in auth_names}
@@ -357,7 +361,8 @@ def _security_entries(
     operation: Dict[str, Any],
     spec: Dict[str, Any],
     is_swagger: bool,
-    reserved: Optional[Set[str]] = None,
+    reserved: Set[str],
+    anonymous_by_list: Dict[int, bool],
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[str]]:
     """Empty query and header entries for the credentials an operation's security asks for.
 
@@ -379,13 +384,13 @@ def _security_entries(
         is_swagger: Whether the spec is Swagger 2.0 (``securityDefinitions``).
         reserved: Names a query key must not take: the URL's ``{placeholders}`` and the
             path parameters, which share the query entries.
+        anonymous_by_list: Anonymous access by security list identity for this parse.
 
     Returns:
         ``(query entries, header entries, collision)``, entries keyed by parameter name.
         ``collision`` names the reserved query key when authentication is required, no
         alternative was used, and one was passed over only because of that name; else None.
     """
-    reserved = reserved or set()
     requirements = operation["security"] if "security" in operation else spec.get("security")
     if is_swagger:
         schemes = spec.get("securityDefinitions")
@@ -394,10 +399,14 @@ def _security_entries(
         schemes = components.get("securitySchemes") if isinstance(components, dict) else None
     if not isinstance(requirements, list) or not isinstance(schemes, dict):
         return {}, {}, None
-    alternatives = requirements[:MAX_SECURITY_ALTERNATIVES]
-    optional = any(isinstance(requirement, dict) and not requirement for requirement in alternatives)
+    # Global requirements and YAML aliases can serve many operations. Check the
+    # entire list once while keeping scheme resolution bounded per operation.
+    key = id(requirements)
+    if key not in anonymous_by_list:
+        anonymous_by_list[key] = any(isinstance(item, dict) and not item for item in requirements)
+    optional = anonymous_by_list[key]
     collision: Optional[str] = None
-    for requirement in alternatives:
+    for requirement in islice(requirements, MAX_SECURITY_ALTERNATIVES):
         if not isinstance(requirement, dict) or not requirement:
             continue
         names = list(islice(requirement, MAX_SECURITY_ALTERNATIVES + 1))
