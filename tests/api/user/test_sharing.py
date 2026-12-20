@@ -237,6 +237,9 @@ class TestShareConversation:
             (True, 6),
             ("12", 12),
             (500, 500),
+            (float("inf"), 6),
+            (float("-inf"), 6),
+            (float("nan"), 6),
         ],
     )
     def test_promptable_share_clamps_chunks_to_1_through_500(self, app, pg_conn, sent, stored):

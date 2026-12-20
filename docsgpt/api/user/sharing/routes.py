@@ -137,7 +137,7 @@ def _share_chunks(raw: Any) -> int:
         return SHARE_DEFAULT_CHUNKS
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return SHARE_DEFAULT_CHUNKS
     return max(1, min(value, SHARE_MAX_CHUNKS))
 
