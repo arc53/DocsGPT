@@ -180,9 +180,9 @@ class TestToolEvents:
         assert resp.status_code == 200, resp.json
         [(event, _actor, detail)] = _events(pg_conn, "tool.")
         assert event == "tool.config_changed"
-        assert detail["fields"] == ["chat_id", "token"]
-        assert SECRET not in json.dumps(detail)
-        assert "42" not in json.dumps(detail)
+        # The whole detail: field names and the tool's identity, no value of either field.
+        assert detail == {"tool_id": str(tool["id"]), "tool_type": "telegram", "tool_name": "Vendor lookup",
+                          "owner_id": OWNER, "fields": ["chat_id", "token"]}
 
     @staticmethod
     def _api_tool(conn, header_value):
