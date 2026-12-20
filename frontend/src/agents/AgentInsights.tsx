@@ -57,7 +57,7 @@ export default function AgentInsights() {
             <TimeFilterSelect
               value={timeFilter}
               onChange={setTimeFilter}
-              maxDays={insights.data?.retention_days}
+              maxDays={insights.retentionDays}
             />
             {canEdit && (
               <Button

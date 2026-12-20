@@ -41,7 +41,7 @@ export default function AccountInsights() {
           <TimeFilterSelect
             value={timeFilter}
             onChange={setTimeFilter}
-            maxDays={insights.data?.retention_days}
+            maxDays={insights.retentionDays}
           />
         }
       />

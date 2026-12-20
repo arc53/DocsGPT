@@ -100,27 +100,31 @@ describe('Settings Insights', () => {
     );
   });
 
+  const openSelect = async () => {
+    const trigger = container.querySelector<HTMLElement>(
+      '[data-slot="select-trigger"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+  };
+  const offered = async () => {
+    await openSelect();
+    const options = Array.from(
+      document.querySelectorAll('[role="option"]'),
+    ).map((option) => option.textContent);
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    return options;
+  };
+
   // L54: no window longer than the days the server keeps labels.
   it('offers 90 days only while the server keeps labels that long', async () => {
-    const offered = async () => {
-      const trigger = container.querySelector<HTMLElement>(
-        '[data-slot="select-trigger"]',
-      )!;
-      await act(async () => {
-        trigger.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-        );
-      });
-      const options = Array.from(
-        document.querySelectorAll('[role="option"]'),
-      ).map((option) => option.textContent);
-      await act(async () => {
-        document.activeElement?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-      });
-      return options;
-    };
     insights.body = { ...examples.insights, retention_days: 90 };
     await render();
     expect(await offered()).toContain(
@@ -133,6 +137,36 @@ describe('Settings Insights', () => {
     const options = await offered();
     expect(options).toContain('settings.analytics.filterOptions.last30Days');
     expect(options).not.toContain(
+      'settings.analytics.filterOptions.last90Days',
+    );
+  });
+
+  // A new period clears the figures while it loads; the select still
+  // knows how many days are kept, so 90 days can't come back meanwhile.
+  it('keeps 90 days out while a new period loads', async () => {
+    insights.body = { ...examples.insights, retention_days: 60 };
+    await render();
+    vi.mocked(userService.getConversationInsights).mockImplementationOnce(
+      () => new Promise<never>(() => undefined),
+    );
+    await openSelect();
+    const fifteen = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find(
+      (option) =>
+        option.textContent === 'settings.analytics.filterOptions.last15Days',
+    )!;
+    await act(async () => {
+      fifteen.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }),
+      );
+      fifteen.click();
+    });
+    expect(userService.getConversationInsights).toHaveBeenLastCalledWith(
+      { api_key_id: undefined, filter_option: 'last_15_days' },
+      'token',
+    );
+    expect(await offered()).not.toContain(
       'settings.analytics.filterOptions.last90Days',
     );
   });
