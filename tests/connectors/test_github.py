@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.connectors import catalog, service
 from docsgpt.security.encryption import encrypt_json
@@ -301,7 +301,14 @@ class TestRepositories:
 
 
 class TestSetup:
-    def test_sync_queues_the_repository_with_the_connection(self, app, pg_conn):
+    @pytest.mark.parametrize("address", [
+        "https://github.com/octocat/private.git",
+        "https://github.com/octocat/private?tab=readme-ov-file#readme",
+    ])
+    def test_sync_queues_the_repository_with_the_connection(
+        self, app: Flask, pg_conn: Connection, address: str,
+    ) -> None:
+        """The connection queues just the repository name."""
         from docsgpt.api.connector.connections import ConnectionSetup
 
         cid = _connection(pg_conn)
@@ -309,7 +316,7 @@ class TestSetup:
                                  return_value=MagicMock(id="t")) as apply:
             resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
                 "create_tools": False,
-                "sync": {"items": {"repo_url": "https://github.com/octocat/private.git"}, "frequency": "daily"},
+                "sync": {"items": {"repo_url": address}, "frequency": "daily"},
             }, args=[cid])
         assert resp.status_code == 200
         kwargs = apply.call_args.kwargs["kwargs"]
@@ -319,6 +326,23 @@ class TestSetup:
         assert kwargs["sync_frequency"] == "daily"
         # Named after the repository, not the connector.
         assert resp.get_json()["sources"][0]["name"] == "octocat/private"
+
+    def test_a_path_inside_a_repository_queues_nothing(self, app: Flask, pg_conn: Connection) -> None:
+        """A path cannot select a repository for a new sync or trigger tool setup."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+        with _db(pg_conn), patch("docsgpt.connectors.mcp._discover") as discover, \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": True,
+                "sync": {"items": {"repo_url": "https://github.com/octocat/private/wiki/Home"}},
+            }, args=[cid])
+        assert resp.status_code == 400
+        assert resp.json["code"] == "github_branch_or_folder"
+        assert resp.json["repo"] == "octocat/private"
+        apply.assert_not_called()
+        discover.assert_not_called()
 
     def test_not_a_repository_is_a_bad_request(self, app, pg_conn):
         from docsgpt.api.connector.connections import ConnectionSetup

@@ -398,7 +398,8 @@ class ConnectionSetup(Resource):
             "is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection "
             "the owner already has a source of is refused with 409, code duplicate_source and source: "
             "{id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first "
-            "ingest answers with that ingest's source."
+            "ingest answers with that ingest's source. For GitHub, sync.items.repo_url must name a whole "
+            "repository. A path after owner/name returns 400 with code github_branch_or_folder and repo (owner/name)."
         )
     )
     def post(self, connection_id: str) -> Response:
@@ -415,7 +416,7 @@ class ConnectionSetup(Resource):
         Returns:
             200 ``{success, tools, sources}``; a source may be the ingest
             already running for the same selection. Otherwise the refusal:
-            401, 403, 404, 409 (``reconnect``, ``connection_paused``,
+            400 (invalid selection), 401, 403, 404, 409 (``reconnect``, ``connection_paused``,
             ``duplicate_source``), 413 (a size cap), 502 (the service's tools
             could not be read) or 500.
         """
@@ -526,6 +527,7 @@ def _prepare_sync(
 
     Returns:
         ``(message, status)`` or ``(message, status, code)`` on a bad request,
+        a 400 response for a GitHub address outside the repository root,
         the 409 response naming the source the owner already has of this
         selection, or the 413 response for a connector selection over a size
         cap. Otherwise a function that queues the ingest and returns the
@@ -541,6 +543,7 @@ def _prepare_sync(
         _release_claim,
         _scoped_idempotency_key,
         copy_after_claim,
+        github_repository_for_import,
         ingest_too_large_response,
         join_in_flight_selection,
         source_copy,
@@ -573,11 +576,9 @@ def _prepare_sync(
         except FolderError as err:
             return (err.message, err.status, err.code)
     if definition.sync_ingestor == "github":
-        from docsgpt.parser.remote.github_loader import GitHubLoader
-
-        repo = GitHubLoader.normalize_repo(str(items.get("repo_url") or ""))
-        if not repo:
-            return ("Pick a GitHub repository", 400)
+        repo = github_repository_for_import(items.get("repo_url"))
+        if isinstance(repo, Response):
+            return repo
         items = {**items, "repo_url": repo}
         name = name or repo
     elif definition.sync_ingestor == "linear":

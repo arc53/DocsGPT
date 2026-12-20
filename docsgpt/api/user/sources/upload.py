@@ -233,15 +233,15 @@ def _website_config_error(err: ValueError) -> Response:
     return error_response(str(err), code=getattr(err, "code", None) or "invalid_config", **details)
 
 
-def github_repository_refusal(repo_url: Any) -> Optional[Response]:
+def github_repository_for_import(repo_url: Any) -> str | Response:
     """Require a repository root when adding a GitHub source.
 
     Args:
         repo_url: The ``repo_url`` the request sent.
 
     Returns:
-        A 400 with the root to paste for a path inside a repository, a
-        configuration error for a missing repository, or None for a root.
+        The normalized repository name or a 400 response. For a path
+        inside a repository the response includes the root to paste.
     """
     repo = GitHubLoader.normalize_repo(repo_url) if isinstance(repo_url, str) else ""
     if not repo or any(
@@ -251,7 +251,7 @@ def github_repository_refusal(repo_url: Any) -> Optional[Response]:
             "Enter a GitHub repository URL such as https://github.com/owner/repo.", code="invalid_config",
         )
     if not GitHubLoader.names_branch_or_path(repo_url):
-        return None
+        return repo
     return error_response(
         "Only whole repositories can be added. DocsGPT reads the default branch. "
         f"Paste https://github.com/{repo} instead.",
@@ -269,7 +269,7 @@ def _github_form_refusal(raw_data: Any) -> Optional[Response]:
         raw_data: The form's ``data`` field, a JSON object holding ``repo_url``.
 
     Returns:
-        The refusal from ``github_repository_refusal``, or None.
+        The refusal from ``github_repository_for_import``, or None.
     """
     try:
         config = json.loads(raw_data)
@@ -277,7 +277,8 @@ def _github_form_refusal(raw_data: Any) -> Optional[Response]:
         return None
     if not isinstance(config, dict):
         return None
-    return github_repository_refusal(config.get("repo_url"))
+    result = github_repository_for_import(config.get("repo_url"))
+    return result if isinstance(result, Response) else None
 
 
 def _read_idempotency_key():
