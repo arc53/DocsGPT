@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -279,6 +280,33 @@ def _save_attempt(app: Flask, conn: Connection, redis: _Redis, body: dict, statu
 
 class TestPersonalServerChoices:
     """A duplicate address never borrows a different personal server's sign-in."""
+
+    def test_cancellation_between_the_check_and_staging_leaves_no_account(self) -> None:
+        """A worker finishing after Cancel cannot put the staged credentials back."""
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+
+        redis = _Redis()
+        manager = MCPOAuthManager(redis)
+        manager.register_task("late", "zoe")
+        read = redis.get
+
+        def cancel_after_read(key: str) -> bytes | None:
+            """Let Cancel finish immediately after staging has read the old flag."""
+            value = read(key)
+            if key == "mcp_oauth:cancel:late" and not value:
+                manager.cancel("late", "zoe")
+            return value
+
+        with patch.object(redis, "get", side_effect=cancel_after_read), pytest.raises(ValueError, match="cancelled"):
+            manager.stage_account("late", "zoe", URL, {"tokens": {"access_token": "synthetic"}})
+        assert redis.get("mcp_oauth:account:late") is None
+
+    def test_staging_requires_redis(self) -> None:
+        """No pending account can be left behind when the cache is unavailable."""
+        from docsgpt.agents.tools.mcp_tool import MCPOAuthManager
+
+        with pytest.raises(ValueError, match="expired"):
+            MCPOAuthManager(None).stage_account("late", "zoe", URL, {})
 
     def test_staggered_first_sign_ins_cannot_change_the_winner_on_late_completion_or_cancel(
         self, app: Flask, pg_conn: Connection
@@ -707,6 +735,18 @@ class TestSignInTask:
 class _Redis:
     def __init__(self):
         self.data = {}
+
+    def transaction(self, callback: Callable, *watched: str) -> None:
+        """Run reads immediately, retry on a watched change, then apply queued writes."""
+        while True:
+            before = {key: self.data.get(key) for key in watched}
+            pipe = MagicMock()
+            pipe.get.side_effect = self.get
+            callback(pipe)
+            if all(self.data.get(key) == value for key, value in before.items()):
+                for call in pipe.setex.call_args_list:
+                    self.setex(*call.args)
+                return
 
     def setex(self, key, _ttl, value):
         self.data[key] = value.encode() if isinstance(value, str) else value

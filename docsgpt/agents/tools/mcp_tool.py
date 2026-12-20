@@ -60,6 +60,7 @@ from mcp.shared.auth import (
 )
 from pydantic import AnyHttpUrl, ValidationError
 from redis import Redis
+from redis.client import Pipeline
 
 from docsgpt.agents import mcp_apps
 from docsgpt.agents.tools.action_contracts import RETURNS, mcp_returns, mcp_structured
@@ -1963,12 +1964,21 @@ class MCPOAuthManager:
             server_url: Full endpoint being tested, including the project, if any.
             secrets: Registration and tokens from this attempt only.
         """
-        if not self.redis_client or self.redis_client.get(f"{self.redis_prefix}cancel:{task_id}"):
+        if not self.redis_client:
             raise ValueError("Sign-in expired or cancelled")
         sealed = encrypt_tool_credentials(
             {"task_id": task_id, "server_url": server_url, "secrets": secrets}, user_id,
         )
-        self.redis_client.setex(f"{self.redis_prefix}account:{task_id}", OAUTH_TASK_KEY_TTL, sealed)
+        cancelled = f"{self.redis_prefix}cancel:{task_id}"
+
+        def stage(pipe: Pipeline) -> None:
+            """Recheck the flag if Cancel wins between WATCH and EXEC."""
+            if pipe.get(cancelled):
+                raise ValueError("Sign-in expired or cancelled")
+            pipe.multi()
+            pipe.setex(f"{self.redis_prefix}account:{task_id}", OAUTH_TASK_KEY_TTL, sealed)
+
+        self.redis_client.transaction(stage, cancelled)
 
     def take_account(self, task_id: str, user_id: str, server_url: str) -> Optional[dict]:
         """Consume the owner's completed sign-in from inside the locked save.
