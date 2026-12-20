@@ -373,6 +373,20 @@ class TestRenderErrorAudience:
         # The stream never carries the short reason next to the detail.
         assert _PUBLIC["unknown_filter"] not in json.dumps(events, default=str)
 
+    def test_preview_and_saved_detail_do_not_follow_a_key_shadowed_by_a_method(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A dotted dictionary method cannot identify a missing path in a same-named entry."""
+        engine, _built = _engine(monkeypatch)
+        engine.show_prompt_detail = True
+        engine.state["items"] = {"foo": {}}
+        _with_graph(engine, _node(system_prompt="{{ agent.items.foo.bar() }}"))
+        events = list(engine.execute({}, "q"))
+        saved = next(step for step in _saved_steps(engine) if step["node_id"] == "step")
+        detail = "Step, prompt line 1. Undefined variable."
+        assert _failed_step(events)["error"] == _final_error(events)["error"] == saved["error_detail"] == detail
+        assert saved["error"] == _PUBLIC["undefined"]
+
     def test_a_chat_run_gets_the_short_summary(self, monkeypatch):
         engine, _built = _engine(monkeypatch)
         step = _node(system_prompt="Hello\n{{ agent.query | summarise }}")

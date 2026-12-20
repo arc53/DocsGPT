@@ -171,6 +171,26 @@ class TestUndefined:
         assert _diagnose(engine, source, context).name == name
 
     @pytest.mark.parametrize(
+        "source, name",
+        [
+            ("{{ agent.items.foo.bar() }}", None),
+            ("{{ agent['items'].foo.bar() }}", "agent['items'].foo.bar"),
+            ("{{ agent['values'].foo.bar() }}", None),
+            ("{{ agent.items() }}{{ summary() }}", "summary"),
+            ("{{ agent.name[0] }}{{ summary() }}", "summary"),
+            ("{{ rows[0].get.foo() }}", None),
+            ("{{ rows[0]['get'].foo() }}", "rows[0]['get'].foo"),
+        ],
+    )
+    def test_attributes_and_literal_items_follow_jinja_lookup_order(
+        self, engine: TemplateEngine, context: Dict[str, Any], source: str, name: str | None
+    ) -> None:
+        """A dotted method takes precedence, while brackets address the dictionary entry first."""
+        context["agent"]["items"] = {"foo": {}}
+        context["rows"] = [{"get": {}}]
+        assert _diagnose(engine, source, context) == RenderDiagnosis(category="undefined", line=1, name=name)
+
+    @pytest.mark.parametrize(
         "source",
         [
             "{{ agent._private }}{{ summary() }}",

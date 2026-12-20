@@ -918,56 +918,75 @@ def _template_locals(ast: nodes.Template) -> Set[str]:
     return names
 
 
-def _static_path(node: nodes.Node) -> Optional[List[Any]]:
-    """``agent.name`` / ``agent["name"]`` as ``["agent", "name"]``; None when it starts from anything but a name."""
-    path: List[Any] = []
+@dataclass(frozen=True)
+class _PathPart:
+    """A source name or literal key, with dotted access marked for Jinja's attribute-first lookup."""
+
+    key: Any
+    dotted: bool = False
+
+
+def _static_path(node: nodes.Node) -> Optional[List[_PathPart]]:
+    """Extract the name and each constant lookup, preserving whether it used a dot or brackets."""
+    path: List[_PathPart] = []
     while isinstance(node, (nodes.Getattr, nodes.Getitem)):
         if isinstance(node, nodes.Getattr):
-            path.append(node.attr)
+            path.append(_PathPart(node.attr, dotted=True))
         elif isinstance(node.arg, nodes.Const):
-            path.append(node.arg.value)
+            path.append(_PathPart(node.arg.value))
         else:
             return None
         node = node.node
     if not isinstance(node, nodes.Name):
         return None
-    path.append(node.name)
+    path.append(_PathPart(node.name))
     path.reverse()
     return path
 
 
-def _resolve(path: List[Any], context: Mapping[str, Any]) -> tuple:
+def _resolve(path: List[_PathPart], context: Mapping[str, Any]) -> tuple[str, int]:
     """Follow ``path`` through ``context`` as a render would.
+
+    Args:
+        path: The template's root name followed by its literal lookups.
+        context: The variables supplied to the original render.
 
     Returns:
         ``(state, depth)``: ``_PRESENT``; ``_MISSING`` with how many parts of
         the path exist plus the first missing one; or ``_UNKNOWN`` when the
         lookup would depend on more than plain data.
     """
-    if path[0] not in context:
+    root = path[0].key
+    if root not in context:
         return _MISSING, 1
-    value = context[path[0]]
-    for depth, key in enumerate(path[1:], 2):
+    value = context[root]
+    for depth, part in enumerate(path[1:], 2):
         if not isinstance(value, _PLAIN_VALUES):
             return _UNKNOWN, depth
-        if isinstance(value, dict) and key in value:
+        key = part.key
+        attribute = isinstance(key, str) and hasattr(type(value), key)
+        if isinstance(value, dict) and key in value and not (part.dotted and attribute):
             value = value[key]
-        elif isinstance(value, (list, tuple)) and isinstance(key, int) and -len(value) <= key < len(value):
+        elif isinstance(value, (list, tuple, str)) and isinstance(key, int) and -len(value) <= key < len(value):
             value = value[key]
-        elif isinstance(key, str) and not key.startswith("_") and hasattr(type(value), key):
-            return _PRESENT, depth
         elif isinstance(key, str) and key.startswith("_"):
             return _UNKNOWN, depth
+        elif attribute:
+            # A method can be present without the rest of the path being known.
+            # Never call it or follow a same-named data key in its place.
+            return (_PRESENT if depth == len(path) else _UNKNOWN), depth
         else:
             return _MISSING, depth
     return _PRESENT, len(path)
 
 
-def _path_text(path: List[Any]) -> str:
-    """A static variable path as the source writes it, such as ``agent.items[0]``."""
-    text = str(path[0])
-    for key in path[1:]:
-        text += f".{key}" if isinstance(key, str) and key.isidentifier() else f"[{key!r}]"
+def _path_text(path: List[_PathPart]) -> str:
+    """Display a static path, keeping brackets where a dot would select a dictionary method."""
+    text = str(path[0].key)
+    for part in path[1:]:
+        key = part.key
+        use_dot = isinstance(key, str) and key.isidentifier() and (part.dotted or not hasattr(dict, key))
+        text += f".{key}" if use_dot else f"[{key!r}]"
     return text
 
 
@@ -994,9 +1013,10 @@ def _missing_reference(
             # A lookup on something computed (``f().x``), or by a key from
             # another line: its value is not known here.
             return None
-        if path[0] in local_names:
+        root = path[0].key
+        if root in local_names:
             return None
-        if path[0] in defined and path[0] not in context:
+        if root in defined and root not in context:
             continue
         state, depth = _resolve(path, context)
         if state == _UNKNOWN:
