@@ -394,11 +394,21 @@ export default function AgentDetailsModal({
       () => userService.readAgentWebhook(agent.id ?? '', token),
       (data) => {
         if (data.webhook_url) setWebhookUrl(data.webhook_url);
-        else setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
+        else {
+          setWebhookUrl(null);
+          setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
+        }
       },
     );
     // Read once per opening; webhookUrl is set by the read itself.
   }, [modalState, webhookOn, agent.id]);
+
+  // The modal stays mounted between openings, and the URL may be reset or
+  // turned off elsewhere meanwhile: closing forgets it, so the next opening
+  // reads it again.
+  useEffect(() => {
+    if (modalState !== 'ACTIVE') setWebhookUrl(null);
+  }, [modalState]);
 
   useEffect(() => {
     setSharedToken(agent.shared_token ?? null);

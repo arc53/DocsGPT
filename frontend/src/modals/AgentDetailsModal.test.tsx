@@ -472,6 +472,38 @@ describe('AgentDetailsModal', () => {
       expect(generateButtons()).toHaveLength(2);
     });
 
+    // The modal stays mounted between openings; a URL from an earlier one
+    // may have been reset or turned off elsewhere since.
+    it('reads the URL again on each opening', async () => {
+      const agent = {
+        id: 'a1',
+        name: 'Bot',
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      } as Agent;
+      const renderIn = (modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={agent}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+      await renderIn('ACTIVE');
+      expect(document.body.textContent).toContain(URL1);
+      await renderIn('INACTIVE');
+      mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: null }));
+      await renderIn('ACTIVE');
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(2);
+      expect(document.body.textContent).not.toContain(URL1);
+      expect(generateButtons()).toHaveLength(2);
+    });
+
     it('puts the ⋯ last in the header row', async () => {
       await renderOn();
       const trigger = document.querySelector(
