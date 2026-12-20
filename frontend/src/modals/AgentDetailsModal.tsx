@@ -323,6 +323,9 @@ export default function AgentDetailsModal({
       () => userService.getAgentWebhook(agent.id ?? '', token),
       (data) => {
         setWebhookUrl(data.webhook_url);
+        // On now, so the next opening reads its URL, whatever the read of
+        // who pays brings back.
+        setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
         void refreshOutside();
       },
     );
@@ -353,6 +356,7 @@ export default function AgentDetailsModal({
       () => userService.regenerateAgentWebhook(agent.id ?? '', token),
       (data) => {
         setWebhookUrl(data.webhook_url);
+        setOutside((prev) => (prev ? { ...prev, webhook: true } : prev));
         void refreshOutside();
       },
       (message) => {
@@ -420,11 +424,17 @@ export default function AgentDetailsModal({
     if (modalState !== 'ACTIVE') setWebhookUrl(null);
   }, [modalState]);
 
+  // Each follows its own field: the page hands down a new copy of the agent
+  // on every form edit, and what the modal turned on since isn't in it.
   useEffect(() => {
     setSharedToken(agent.shared_token ?? null);
+  }, [agent.id, agent.shared_token]);
+  useEffect(() => {
     setApiKey(agent.key ?? null);
+  }, [agent.id, agent.key]);
+  useEffect(() => {
     setOutside(agent.outside_access ?? null);
-  }, [agent]);
+  }, [agent.id, agent.outside_access]);
 
   // A locked team's agents are reached from nowhere outside it: nothing can
   // be turned on, and what is on is paused (the payer notice says so then).

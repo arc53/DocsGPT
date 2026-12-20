@@ -504,6 +504,63 @@ describe('AgentDetailsModal', () => {
       expect(generateButtons()).toHaveLength(2);
     });
 
+    // A webhook made in the modal is on: the next opening reads its URL,
+    // whether or not the read of who pays came back, and through a page
+    // that hands down a new copy of the same agent.
+    describe('after Generate', () => {
+      const offAgent = () =>
+        ({
+          id: 'a1',
+          name: 'Bot',
+          status: 'published',
+          key: 'abcd...wxyz',
+          outside_access: outside(false),
+        }) as Agent;
+      const renderWith = (agent: Agent, modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={agent}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      const generate = () => act(async () => generateButtons().at(-1)!.click());
+
+      it('reads the URL on the next opening when the payer read fails', async () => {
+        const agent = offAgent();
+        mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        mocks.getAgent.mockReturnValue(respond({}, false));
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        expect(document.body.textContent).toContain(URL1);
+        await renderWith(agent, 'INACTIVE');
+        mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        await renderWith(agent, 'ACTIVE');
+        expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain(URL1);
+      });
+
+      it('reads the URL on the next opening after a new copy of the agent', async () => {
+        const agent = offAgent();
+        mocks.getAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        mocks.getAgent.mockReturnValue(
+          respond({ outside_access: outside(true) }),
+        );
+        await renderWith(agent, 'ACTIVE');
+        await generate();
+        await renderWith(agent, 'INACTIVE');
+        // A form edit: the page's agent is a new object, its access the same.
+        await renderWith({ ...agent, name: 'Bot 2' }, 'INACTIVE');
+        mocks.readAgentWebhook.mockReturnValue(respond({ webhook_url: URL1 }));
+        await renderWith({ ...agent, name: 'Bot 2' }, 'ACTIVE');
+        expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain(URL1);
+      });
+    });
+
     it("drops an earlier opening's read that lands after a turn off", async () => {
       const agent = {
         id: 'a1',
