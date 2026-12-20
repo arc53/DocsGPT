@@ -180,6 +180,9 @@ scheduled or webhook run now fails with the render error, as a chat turn already
 Before, the run went on with the template's source as its system prompt, and for an agent with a plain-text
 prompt that was the built-in prompt's skeleton without the agent's own text. A workflow's AI Agent step whose own
 prompt fails to render fails the same way, and the run ends there; before, it sent the step's prompt unrendered.
+Chat and the other callers see a short reason for the step, such as "This step failed because its prompt uses a
+filter that does not exist." The builder's **Preview** names the step, the prompt line and the error, without
+the run's values.
 A schedule that "worked" with such a prompt now records failed runs, and a recurring one pauses itself after
 `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them in a row; a webhook run ends `FAILURE`; a continuation posts
 nothing, and the job's result waits for the user's next message or `check_job`. The rest of a run that paused

@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
 from celery.exceptions import SoftTimeLimitExceeded
-from jinja2.exceptions import SecurityError, TemplateSyntaxError, UndefinedError
 from pydantic import ValidationError
 
 from docsgpt import tracing
@@ -74,7 +73,15 @@ from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
 from docsgpt.error import sanitize_api_error, user_facing_error
 from docsgpt.templates.namespaces import NamespaceManager
-from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderError
+from docsgpt.templates.template_engine import (
+    LIMIT_INTEGER,
+    LIMIT_OUTPUT,
+    LIMIT_SIZE,
+    LIMIT_STEPS,
+    RenderDiagnosis,
+    TemplateEngine,
+    TemplateRenderError,
+)
 
 try:
     import jsonschema
@@ -177,30 +184,91 @@ class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
 
 
-class WorkflowPromptError(ValueError):
-    """A step's system prompt failed to render; the message is safe to show."""
+# What a failed step says about its prompt to chat, the widget, shared links and API callers: one fixed
+# sentence per kind of failure, never the error's own text, which can quote a value of the run.
+_PROMPT_ERROR_PUBLIC = {
+    "syntax": "This step failed because its prompt has a template syntax error.",
+    "unknown_filter": "This step failed because its prompt uses a filter that does not exist.",
+    "unknown_test": "This step failed because its prompt uses a test that does not exist.",
+    "undefined": "This step failed because its prompt references an undefined variable.",
+    "security": "This step failed because its prompt tried an access the template sandbox refuses.",
+    "limit": "This step failed because its prompt went past a template limit.",
+    "other": "This step failed because an expression in its prompt raised an error.",
+}
+# The detail's wording of each render limit the template engine enforces.
+_PROMPT_LIMIT_DETAIL = {
+    LIMIT_STEPS: "The prompt took too many steps to render.",
+    LIMIT_OUTPUT: "The rendered prompt is too long.",
+    LIMIT_INTEGER: "A number in the prompt is too large.",
+    LIMIT_SIZE: "A value in the prompt is too large.",
+}
 
 
-def _prompt_render_error_text(error: TemplateRenderError) -> str:
-    """What a step's error says about its system prompt failing to render.
+def _prompt_error_detail(diagnosis: RenderDiagnosis, step_title: str) -> str:
+    """The builder's Preview text for a step prompt that failed to render.
 
-    A syntax error, an undefined name or a refused access names the template's
-    own text, so its detail stays for the author. Any other error comes from an
-    expression meeting a run value, and its text can carry that value (Python's
-    ``list.index`` puts the missing item in its message), so only its type is
-    named. The full text is in the server log.
+    Every part comes from the template source or from fixed wording: the
+    step's title, the line, the kind of failure and a name the source writes
+    out. The error's own message is never used; a syntax error's description
+    comes from compiling the source again (see ``TemplateEngine.diagnose``).
 
     Args:
-        error: The render error, raised from the Jinja error that caused it.
+        diagnosis: What the template engine could tell from the source.
+        step_title: The step's title, as the step's error names it.
 
     Returns:
-        The message for the step's error.
+        For example ``"Summarize, prompt line 3. Unknown filter 'summarise'."``
     """
-    cause = error.__cause__
-    if cause is None or isinstance(cause, (TemplateSyntaxError, UndefinedError, SecurityError)):
-        return f"The system prompt could not be rendered: {error}"
-    return f"The system prompt could not be rendered: an expression in it raised {type(cause).__name__}."
+    where = f"{step_title}, prompt line {diagnosis.line}." if diagnosis.line else f"{step_title}, prompt."
+    category, name = diagnosis.category, diagnosis.name
+    if category == "syntax":
+        message = (diagnosis.message or "").strip().rstrip(".")
+        what = f"Syntax error: {message}." if message else "Syntax error."
+    elif category in ("unknown_filter", "unknown_test", "undefined"):
+        noun = {"unknown_filter": "Unknown filter", "unknown_test": "Unknown test", "undefined": "Undefined variable"}
+        what = f"{noun[category]} '{name}'." if name else f"{noun[category]}."
+    elif category == "security":
+        what = "The template sandbox refused an access."
+    elif category == "limit":
+        what = _PROMPT_LIMIT_DETAIL.get(diagnosis.reason or "", "The prompt went past a template limit.")
+    else:
+        what = f"An expression raised {diagnosis.error_type}." if diagnosis.error_type else "An expression failed."
+    return f"{where} {what}"
 
+
+class WorkflowPromptError(ValueError):
+    """A step's system prompt failed to render.
+
+    ``str()`` gives :attr:`public`, so every place that keeps or shows the
+    error as text (the saved step, the run's error, a trace) gets the short
+    reason.
+
+    Attributes:
+        public: A fixed sentence for the kind of failure, safe for any caller.
+        detail: The step, the prompt line, the kind of failure and a name the
+            source writes out, for the workflow's author (the builder's
+            Preview, the saved step's ``error_detail``). Never holds a value
+            of the run or the error's own text.
+    """
+
+    def __init__(self, public: str, detail: str):
+        super().__init__(public)
+        self.public = public
+        self.detail = detail
+
+    @classmethod
+    def from_diagnosis(cls, diagnosis: RenderDiagnosis, step_title: str) -> "WorkflowPromptError":
+        """The error for a step whose prompt failed as ``diagnosis`` says.
+
+        Args:
+            diagnosis: ``TemplateEngine.diagnose`` of the render error.
+            step_title: The step's title.
+
+        Returns:
+            The error, with its short reason and its detail.
+        """
+        public = _PROMPT_ERROR_PUBLIC.get(diagnosis.category, _PROMPT_ERROR_PUBLIC["other"])
+        return cls(public, _prompt_error_detail(diagnosis, step_title))
 
 
 def tool_pause_message(pending_calls: Any) -> str:
@@ -233,11 +301,16 @@ def tool_pause_message(pending_calls: Any) -> str:
 
 
 class _LoopItemFailed(Exception):
-    """A node in a loop item's body failed; carries the message shown for it."""
+    """A node in a loop item's body failed; carries the message shown for it.
 
-    def __init__(self, message: str):
+    ``detail`` is set when the node's prompt failed to render: the text the
+    builder's Preview shows and the item's saved ``error_detail``.
+    """
+
+    def __init__(self, message: str, detail: Optional[str] = None):
         super().__init__(message)
         self.message = message
+        self.detail = detail
 
 
 class _LoopItemCancelled(Exception):
@@ -668,6 +741,11 @@ class WorkflowEngine:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
                 log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
+                # A prompt that failed to render: ``error`` is the short reason
+                # any reader of the run gets, the detail is kept for its author.
+                prompt_detail = e.detail if isinstance(e, WorkflowPromptError) else None
+                if prompt_detail is not None:
+                    log_entry["error_detail"] = prompt_detail
                 self._finalize_log_entry(log_entry, pre_state)
                 self.execution_log.append(log_entry)
 
@@ -709,22 +787,29 @@ class WorkflowEngine:
                         curated["params"] = public.params
                 if isinstance(e, SoftTimeLimitExceeded):
                     user_friendly_error = _TIMED_OUT_STEP
+                # The builder's Preview gets a failed prompt's detail instead of
+                # the short reason; it names the step itself, so no title prefix.
+                shown_error = (
+                    prompt_detail
+                    if prompt_detail is not None and self.show_prompt_detail
+                    else user_friendly_error
+                )
                 yield self._finished_step_event(
                     node,
                     "failed",
                     step_index,
                     log_entry["state_delta"],
-                    error=user_friendly_error,
+                    error=shown_error,
                     **self._attempts_field(),
                 )
                 if isinstance(e, SoftTimeLimitExceeded):
                     # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
                     raise
                 if self._loop_item is not None:
-                    raise _LoopItemFailed(user_friendly_error) from e
+                    raise _LoopItemFailed(user_friendly_error, detail=prompt_detail) from e
                 yield {
                     "type": "error",
-                    "error": user_friendly_error,
+                    "error": shown_error,
                     "user_facing": is_config_error or bool(curated),
                     **curated,
                 }
@@ -1341,6 +1426,7 @@ class WorkflowEngine:
                 node_docs,
                 self._node_enabled_tool_names(node_agent),
                 node_attachments,
+                step_title=node.title or node.type.value,
             )
             node_prompt = _with_notes(rendered)
             node_agent.prompt = node_prompt
@@ -2577,6 +2663,7 @@ class WorkflowEngine:
         def run_item(index: int, item: Any) -> None:
             started = datetime.now(timezone.utc)
             status, error, result = ExecutionStatus.COMPLETED, None, None
+            error_detail: Optional[str] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
@@ -2586,7 +2673,7 @@ class WorkflowEngine:
                     events.put(event)
                 result = child._loop_item_result(config.result_variable)
             except _LoopItemFailed as exc:
-                status, error = ExecutionStatus.FAILED, exc.message
+                status, error, error_detail = ExecutionStatus.FAILED, exc.message, exc.detail
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2610,6 +2697,8 @@ class WorkflowEngine:
                     "duration_ms": int((completed - started).total_seconds() * 1000),
                     "steps": child.execution_log if child is not None else [],
                 }
+                if error_detail is not None:
+                    log["error_detail"] = error_detail
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))
@@ -2650,7 +2739,10 @@ class WorkflowEngine:
                         cancel.set()
                 else:
                     results[index] = result
-                yield self._loop_item_event(node, index, count, status.value, error)
+                # The loop's output and its own error keep the short reason; the
+                # Preview's item event shows a failed prompt's detail.
+                shown = log.get("error_detail") if self.show_prompt_detail else None
+                yield self._loop_item_event(node, index, count, status.value, shown or error)
                 if not cancel.is_set():
                     submit_next()
             finished = True
@@ -2913,6 +3005,8 @@ class WorkflowEngine:
         node_docs: list,
         enabled_tools: Optional[set],
         attachments: Optional[list],
+        *,
+        step_title: str = "Step",
     ) -> str:
         """Render a step's system prompt through the chat prompt namespaces.
 
@@ -2926,13 +3020,17 @@ class WorkflowEngine:
             node_docs: The documents the step retrieved.
             enabled_tools: The step's tool names, or None to fail open.
             attachments: The step's documents, as passed to its model.
+            step_title: The step's title, which the error's detail names.
 
         Returns:
             The rendered prompt.
 
         Raises:
             WorkflowPromptError: If it fails to render. The step fails, as a chat
-                turn does, rather than sending the author's template source.
+                turn does, rather than sending the author's template source. The
+                error says only what the template source shows (see
+                ``TemplateEngine.diagnose``); the render error's own text, which
+                can quote a run value, stays in the server log.
         """
         from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
 
@@ -2948,7 +3046,8 @@ class WorkflowEngine:
         try:
             return self._template_engine.render(prompt, context)
         except TemplateRenderError as e:
-            raise WorkflowPromptError(_prompt_render_error_text(e)) from e
+            diagnosis = self._template_engine.diagnose(e, prompt, context)
+            raise WorkflowPromptError.from_diagnosis(diagnosis, step_title) from e
 
     def _build_template_context(
         self,
@@ -3301,6 +3400,7 @@ class WorkflowEngine:
             completed_at=log.get("completed_at"),
             duration_ms=log.get("duration_ms"),
             error=log.get("error"),
+            error_detail=log.get("error_detail"),
             state_delta=log.get("state_delta", {}),
             tool_calls=log.get("tool_calls", []),
             attempts=[NodeAttemptLog(**attempt) for attempt in log.get("attempts", [])],
@@ -3312,6 +3412,7 @@ class WorkflowEngine:
                     completed_at=item.get("completed_at"),
                     duration_ms=item.get("duration_ms"),
                     error=item.get("error"),
+                    error_detail=item.get("error_detail"),
                     steps=[cls._summary_entry(step) for step in item.get("steps", [])],
                 )
                 for item in log.get("items", [])

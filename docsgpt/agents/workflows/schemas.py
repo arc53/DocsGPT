@@ -2,7 +2,15 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 
 class NodeType(str, Enum):
@@ -513,14 +521,33 @@ class WorkflowGraph(BaseModel):
         return count or None
 
 
-class LoopItemLog(BaseModel):
+class _ErrorDetailLog(BaseModel):
+    """A saved step or loop item that can carry its error's detail for the workflow's author.
+
+    ``error`` is what any reader of the run gets. ``error_detail`` is set only
+    when the step's prompt failed to render: the step, the prompt line and the
+    error, as the builder's Preview showed them. It is left out of the saved
+    JSON when there is none, so other steps keep their shape.
+    """
+
+    error: Optional[str] = None
+    error_detail: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _drop_empty_error_detail(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("error_detail") is None:
+            data.pop("error_detail", None)
+        return data
+
+
+class LoopItemLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     item_index: int
     status: ExecutionStatus
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     steps: List["NodeExecutionLog"] = Field(default_factory=list)
 
 
@@ -536,7 +563,7 @@ class NodeAttemptLog(BaseModel):
     reason: Optional[str] = None
 
 
-class NodeExecutionLog(BaseModel):
+class NodeExecutionLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     node_id: str
     node_type: str
@@ -544,7 +571,6 @@ class NodeExecutionLog(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     # The node's state DELTA (keys it added or changed), not the full state:
     # point-in-time state is the merge of deltas up to this step. Runs
     # persisted before the rename carry this as ``state_snapshot``.

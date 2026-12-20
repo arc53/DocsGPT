@@ -12,15 +12,36 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
+import json
+
 import pytest
 
 from docsgpt.agents.workflows.node_agent import WorkflowNodeAgentFactory
-from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode
+from docsgpt.agents.workflows.schemas import (
+    NodeExecutionLog,
+    NodeType,
+    Workflow,
+    WorkflowEdge,
+    WorkflowGraph,
+    WorkflowNode,
+)
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, WorkflowPromptError
 
 pytestmark = pytest.mark.unit
 
 _STREAM_PROCESSOR = "docsgpt.api.answer.services.stream_processor"
+
+# What chat, the widget, shared links and API callers read when a step's prompt fails to render.
+_PUBLIC = {
+    "syntax": "This step failed because its prompt has a template syntax error.",
+    "unknown_filter": "This step failed because its prompt uses a filter that does not exist.",
+    "unknown_test": "This step failed because its prompt uses a test that does not exist.",
+    "undefined": "This step failed because its prompt references an undefined variable.",
+    "security": "This step failed because its prompt tried an access the template sandbox refuses.",
+    "limit": "This step failed because its prompt went past a template limit.",
+    "other": "This step failed because an expression in its prompt raised an error.",
+}
+_PRIVATE = "private-caller-text"
 
 
 class _Executor:
@@ -84,6 +105,39 @@ def _run(engine, node) -> None:
     list(engine._execute_agent_node(node))
 
 
+def _plain(node_id: str, node_type: NodeType, title: str, **config) -> WorkflowNode:
+    return WorkflowNode(
+        id=node_id, workflow_id="wf", type=node_type, title=title, position={"x": 0, "y": 0}, config=config,
+    )
+
+
+def _with_graph(engine, step: WorkflowNode) -> None:
+    """Start -> ``step`` -> End."""
+    engine.graph = WorkflowGraph(
+        workflow=Workflow(name="Prompt test"),
+        nodes=[_plain("start", NodeType.START, "Start"), step, _plain("end", NodeType.END, "End")],
+        edges=[
+            WorkflowEdge(id="e1", workflow_id="wf", source="start", target=step.id),
+            WorkflowEdge(id="e2", workflow_id="wf", source=step.id, target="end"),
+        ],
+    )
+
+
+def _failed_step(events: List[dict], node_id: str = "step") -> dict:
+    return next(
+        e for e in events
+        if e.get("type") == "workflow_step" and e.get("status") == "failed" and e.get("node_id") == node_id
+    )
+
+
+def _final_error(events: List[dict]) -> dict:
+    return next(e for e in events if e.get("type") == "error")
+
+
+def _saved_steps(engine) -> List[dict]:
+    return [step.model_dump(mode="json") for step in engine.get_execution_summary()]
+
+
 class TestInlineText:
     def test_text_without_template_syntax_is_sent_as_typed(self, monkeypatch):
         engine, built = _engine(monkeypatch)
@@ -102,56 +156,61 @@ class TestInlineText:
     def test_a_render_error_fails_the_step(self, monkeypatch):
         engine, built = _engine(monkeypatch, docs=[{"text": "doc", "filename": "a.md"}])
         text = "Docs: {{ source.summaries | no_such_filter }}"
-        with pytest.raises(WorkflowPromptError, match="no_such_filter") as raised:
+        with pytest.raises(WorkflowPromptError) as raised:
             _run(engine, _node(system_prompt=text, sources=["src-1"]))
-        assert "system prompt" in str(raised.value)
+        assert str(raised.value) == _PUBLIC["unknown_filter"]
+        assert raised.value.public == _PUBLIC["unknown_filter"]
+        assert raised.value.detail == "Step, prompt line 1. Unknown filter 'no_such_filter'."
         # The author's raw Jinja never reaches the model: the step's agent is not run.
         assert built[0].queries == []
 
-    def test_a_render_error_ends_the_run_with_a_message_the_author_can_act_on(self, monkeypatch):
+    def test_a_render_error_ends_the_run_with_the_short_reason(self, monkeypatch):
         engine, built = _engine(monkeypatch)
-        step = _node(system_prompt="Docs: {{ source.summaries | no_such_filter }}")
-        engine.graph = WorkflowGraph(
-            workflow=Workflow(name="Prompt test"),
-            nodes=[
-                WorkflowNode(id="start", workflow_id="wf", type=NodeType.START, title="Start",
-                             position={"x": 0, "y": 0}, config={}),
-                step,
-                WorkflowNode(id="end", workflow_id="wf", type=NodeType.END, title="End",
-                             position={"x": 0, "y": 0}, config={}),
-            ],
-            edges=[
-                WorkflowEdge(id="e1", workflow_id="wf", source="start", target="step"),
-                WorkflowEdge(id="e2", workflow_id="wf", source="step", target="end"),
-            ],
-        )
+        _with_graph(engine, _node(system_prompt="Docs: {{ source.summaries | no_such_filter }}"))
         events = list(engine.execute({}, "q"))
         assert [agent.queries for agent in built] == [[]]
-        failed = [e for e in events if e.get("type") == "workflow_step" and e.get("status") == "failed"]
-        assert failed and failed[0]["node_id"] == "step"
-        error = next(e for e in events if e.get("type") == "error")
+        failed = _failed_step(events)
+        assert failed["node_id"] == "step"
+        error = _final_error(events)
         # Shown as written (a config error), not replaced by the generic "try again later".
         assert error["user_facing"] is True
-        assert error["error"].startswith("Step: ")
-        assert "no_such_filter" in error["error"]
+        assert error["error"] == f"Step: {_PUBLIC['unknown_filter']}"
+        assert failed["error"] == error["error"]
         assert not any("answer" in e for e in events)
 
-    def test_a_failing_expression_names_its_error_type_without_the_run_value(self, monkeypatch):
+    def test_a_failing_expression_names_its_error_type_only_in_the_detail(self, monkeypatch):
         engine, built = _engine(monkeypatch)
         engine.state["query"] = "private-caller-text"
         text = "Pick: {{ ['a', 'b'].index(agent.query) }}"
         with pytest.raises(WorkflowPromptError) as raised:
             _run(engine, _node(system_prompt=text))
-        message = str(raised.value)
-        assert "private-caller-text" not in message
-        assert "system prompt" in message
-        assert "ValueError" in message
+        assert str(raised.value) == _PUBLIC["other"]
+        assert raised.value.detail == "Step, prompt line 1. An expression raised ValueError."
         assert built[0].queries == []
 
-    def test_an_undefined_variable_keeps_the_template_detail(self, monkeypatch):
+    def test_an_undefined_variable_is_named_only_in_the_detail(self, monkeypatch):
         engine, _built = _engine(monkeypatch)
-        with pytest.raises(WorkflowPromptError, match="no_such_name"):
-            _run(engine, _node(system_prompt="Hi {{ no_such_name() }}"))
+        with pytest.raises(WorkflowPromptError) as raised:
+            _run(engine, _node(system_prompt="Hi\n{{ no_such_name() }}"))
+        assert str(raised.value) == _PUBLIC["undefined"]
+        assert raised.value.detail == "Step, prompt line 2. Undefined variable 'no_such_name'."
+
+    @pytest.mark.parametrize("text,category,detail", [
+        ("Hi {{ agent.query }}\n{{ agent.query + }}", "syntax",
+         "Step, prompt line 2. Syntax error: unexpected 'end of print statement'."),
+        ("{{ agent.query }} {% endif %}", "syntax",
+         "Step, prompt line 1. Syntax error: Encountered unknown tag 'endif'."),
+        ("{{ agent.query is no_such_test }}", "unknown_test", "Step, prompt line 1. Unknown test 'no_such_test'."),
+        ("{{ agent.query.__class__() }}", "security", "Step, prompt line 1. The template sandbox refused an access."),
+        ("{{ 2 ** 100000 }}", "limit", "Step, prompt line 1. A number in the prompt is too large."),
+        ("{{ 'x' * 10000000 }}", "limit", "Step, prompt line 1. A value in the prompt is too large."),
+    ])
+    def test_each_kind_of_failure_has_its_own_reason(self, monkeypatch, text, category, detail):
+        engine, _built = _engine(monkeypatch)
+        with pytest.raises(WorkflowPromptError) as raised:
+            _run(engine, _node(system_prompt=text))
+        assert str(raised.value) == _PUBLIC[category]
+        assert raised.value.detail == detail
 
     def test_the_backend_default_stays_for_a_graph_without_the_key(self, monkeypatch):
         engine, built = _engine(monkeypatch)
@@ -261,3 +320,123 @@ class TestSavedPrompt:
         engine, built = _engine(monkeypatch)
         _run(engine, _node(system_prompt="inline", prompt_id=empty))
         assert built[0].prompt == "inline"
+
+
+class TestRenderErrorAudience:
+    """Chat callers get a short reason; the builder's Preview gets the step, line and error, never run values."""
+
+    @pytest.mark.parametrize("preview", [False, True], ids=["chat", "preview"])
+    @pytest.mark.parametrize("text,category,detail", [
+        ("{{ agent[agent.query]() }}", "undefined", "Step, prompt line 1. Undefined variable."),
+        ("{{ agent[agent.query] | int }}", "undefined", "Step, prompt line 1. Undefined variable."),
+        ("{{ (agent | attr(agent.query))() }}", "undefined", "Step, prompt line 1. Undefined variable."),
+        ("{{ ['a', 'b'].index(agent.query) }}", "other", "Step, prompt line 1. An expression raised ValueError."),
+    ], ids=["subscript-call", "int-filter", "attr-call", "index"])
+    def test_a_dynamic_lookup_keeps_the_run_value_out_of_the_step_event_saved_step_and_final_error(
+        self, monkeypatch, preview, text, category, detail
+    ):
+        engine, built = _engine(monkeypatch)
+        engine.show_prompt_detail = preview
+        _with_graph(engine, _node(system_prompt=text))
+        events = list(engine.execute({}, _PRIVATE))
+        assert built[0].queries == []
+
+        failed, error = _failed_step(events), _final_error(events)
+        saved = next(step for step in _saved_steps(engine) if step["node_id"] == "step")
+        for text_shown in (failed["error"], error["error"], saved["error"], saved["error_detail"]):
+            assert _PRIVATE not in text_shown
+        assert _PRIVATE not in json.dumps(failed)
+
+        public = f"Step: {_PUBLIC[category]}"
+        shown = detail if preview else public
+        assert failed["error"] == shown
+        assert error["error"] == shown
+        assert error["user_facing"] is True
+        # The saved step keeps both: the short reason any reader gets, and the detail for its author.
+        assert saved["error"] == _PUBLIC[category]
+        assert saved["error_detail"] == detail
+
+    @pytest.mark.parametrize("text,line", [
+        ("Hello\n{{ agent.query | summarise }}", 2),
+        ("Hello\n{% if agent.query %}\n{{ agent.query | summarise }}\n{% endif %}", 3),
+    ], ids=["compile-time", "taken-if"])
+    def test_a_missing_filter_names_step_line_and_filter_in_preview(self, monkeypatch, text, line):
+        engine, _built = _engine(monkeypatch)
+        engine.show_prompt_detail = True
+        step = _node(system_prompt=text)
+        step.title = "Summarize"
+        _with_graph(engine, step)
+        events = list(engine.execute({}, "q"))
+        detail = f"Summarize, prompt line {line}. Unknown filter 'summarise'."
+        assert _failed_step(events)["error"] == detail
+        assert _final_error(events)["error"] == detail
+        # The stream never carries the short reason next to the detail.
+        assert _PUBLIC["unknown_filter"] not in json.dumps(events, default=str)
+
+    def test_a_chat_run_gets_the_short_summary(self, monkeypatch):
+        engine, _built = _engine(monkeypatch)
+        step = _node(system_prompt="Hello\n{{ agent.query | summarise }}")
+        step.title = "Summarize"
+        _with_graph(engine, step)
+        events = list(engine.execute({}, "q"))
+        public = f"Summarize: {_PUBLIC['unknown_filter']}"
+        assert _failed_step(events)["error"] == public
+        assert _final_error(events)["error"] == public
+        streamed = json.dumps(events, default=str)
+        assert "summarise" not in streamed
+        assert "line" not in streamed.lower().replace("pipeline", "")
+
+    @pytest.mark.parametrize("preview", [False, True], ids=["chat", "preview"])
+    def test_a_loop_item_inherits_the_audience(self, monkeypatch, preview):
+        engine, _built = _engine(monkeypatch)
+        engine.show_prompt_detail = preview
+        engine.graph = WorkflowGraph(
+            workflow=Workflow(name="Loop"),
+            nodes=[
+                _plain("start", NodeType.START, "Start"),
+                _plain("each", NodeType.LOOP, "Each", items="extracted.items"),
+                _plain("end", NodeType.END, "End"),
+                _plain(
+                    "summarize", NodeType.AGENT, "Summarize", agent_type="classic", stream_to_user=False,
+                    parent_id="each", system_prompt="{{ agent.query | summarise }}",
+                ),
+            ],
+            edges=[
+                WorkflowEdge(id="e1", workflow_id="wf", source="start", target="each"),
+                WorkflowEdge(id="e2", workflow_id="wf", source="each", target="end"),
+            ],
+        )
+        events = list(engine.execute({"extracted": {"items": [{"name": "a"}]}}, "q"))
+        public = f"Summarize: {_PUBLIC['unknown_filter']}"
+        detail = "Summarize, prompt line 1. Unknown filter 'summarise'."
+        shown = detail if preview else public
+
+        item_step = _failed_step(events, "summarize")
+        assert item_step["parent_node_id"] == "each"
+        assert item_step["error"] == shown
+        item = next(e for e in events if e.get("type") == "workflow_loop_item" and e.get("status") == "failed")
+        assert item["error"] == shown
+        # The loop's own failure, and the output later steps read, carry the short reason in both audiences.
+        assert _final_error(events)["error"] == f'Each: Loop "Each": item 1 of 1 failed: {public}'
+
+        loop = next(step for step in _saved_steps(engine) if step["node_id"] == "each")
+        assert loop["error"] == f'Loop "Each": item 1 of 1 failed: {public}'
+        assert "error_detail" not in loop
+        saved_item = loop["items"][0]
+        assert saved_item["error"] == public
+        assert saved_item["error_detail"] == detail
+        assert saved_item["steps"][0]["error"] == _PUBLIC["unknown_filter"]
+        assert saved_item["steps"][0]["error_detail"] == detail
+
+    def test_the_saved_steps_read_back_with_the_short_reason_as_the_runs_error(self, monkeypatch):
+        from docsgpt.api.user.workflow_runs.routes import _run_error
+
+        engine, _built = _engine(monkeypatch)
+        _with_graph(engine, _node(system_prompt="{{ agent[agent.query]() }}"))
+        list(engine.execute({}, _PRIVATE))
+        steps = _saved_steps(engine)
+        # A step that did not fail saves no detail key at all.
+        assert "error_detail" not in steps[0]
+        # The saved JSON validates against the step schema it is read back with.
+        assert [NodeExecutionLog.model_validate(step).model_dump(mode="json") for step in steps] == steps
+        assert _run_error({"status": "failed", "steps": steps}) == _PUBLIC["undefined"]
