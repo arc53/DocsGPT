@@ -86,7 +86,9 @@ const person = (
   cost,
 });
 
+const CUTOFF = '2026-11-13T09:17:21.654321+00:00';
 const usage = (over: Partial<TeamUsage> = {}): TeamUsage => ({
+  as_of: CUTOFF,
   period: {
     kind: 'month',
     start: '2026-11-01T00:00:00Z',
@@ -216,14 +218,14 @@ describe('UsageTab', () => {
     document.body.innerHTML = '';
   });
 
-  const render = async () => {
+  const render = async (team = TEAM) => {
     act(() => {
       root.render(
         <MemoryRouter initialEntries={['/teams/t1/usage']}>
           <Routes>
             <Route
               path="/teams/:teamId/:tab"
-              element={<UsageTab team={TEAM} role="admin" />}
+              element={<UsageTab team={team} role="admin" />}
             />
             <Route path="*" element={null} />
           </Routes>
@@ -429,6 +431,7 @@ describe('UsageTab', () => {
     );
     await flush();
     expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      as_of: CUTOFF,
       by_person_offset: 6,
     });
     expect(
@@ -443,9 +446,20 @@ describe('UsageTab', () => {
     expect(rows('usage-by-agent')).toHaveLength(4);
   });
 
-  // The server works the period out on each call: once the window rolls
-  // over, a page is from another period than the rows shown.
-  it('loads the report again when a page is from another period', async () => {
+  it.each([
+    {
+      change: 'period',
+      page: {
+        period: {
+          kind: 'month',
+          start: '2026-12-01T00:00:00Z',
+          end: '2027-01-01T00:00:00Z',
+          current: true,
+        },
+      },
+    },
+    { change: 'cutoff', page: { as_of: '2026-11-20T10:00:00+00:00' } },
+  ])('reloads when the $change changes', async ({ page }) => {
     const people = (ids: string[], from: number) =>
       ids.map((id, i) => person(id, 'viewer', 100 - from - i));
     getTeamUsage.mockResolvedValueOnce(
@@ -463,12 +477,7 @@ describe('UsageTab', () => {
     );
     getTeamUsage.mockResolvedValueOnce(
       usage({
-        period: {
-          kind: 'month',
-          start: '2026-12-01T00:00:00Z',
-          end: '2027-01-01T00:00:00Z',
-          current: true,
-        },
+        ...page,
         by_person: people(['g', 'h'], 6),
         by_person_total: 8,
       }),
@@ -483,7 +492,7 @@ describe('UsageTab', () => {
     expect(section('usage-by-person').textContent).not.toContain('h@x.io');
   });
 
-  // L55: a live period can reorder rows, so a page may bring only rows
+  // An older server without a cutoff can return a page with only rows
   // already listed. The next page starts where the server's rows ended, not
   // at the rows kept, so Show more never asks for the same page twice.
   it('pages from the rows the server sent, even when a page repeats them all', async () => {
@@ -491,6 +500,7 @@ describe('UsageTab', () => {
       ids.map((id, i) => person(id, 'viewer', 100 - from - i));
     getTeamUsage.mockResolvedValueOnce(
       usage({
+        as_of: undefined,
         by_person: people(['a', 'b', 'c', 'd', 'e', 'f'], 0),
         by_person_total: 10,
       }),
@@ -505,7 +515,11 @@ describe('UsageTab', () => {
     const showMore = () =>
       button('payer.team.showMore', section('usage-by-person'));
     getTeamUsage.mockResolvedValueOnce(
-      usage({ by_person: people(['e', 'f'], 4), by_person_total: 10 }),
+      usage({
+        as_of: undefined,
+        by_person: people(['e', 'f'], 4),
+        by_person_total: 10,
+      }),
     );
     act(() => showMore()!.click());
     await flush();
@@ -514,7 +528,11 @@ describe('UsageTab', () => {
     });
     expect(rows('usage-by-person')).toHaveLength(6);
     getTeamUsage.mockResolvedValueOnce(
-      usage({ by_person: people(['g', 'h'], 6), by_person_total: 10 }),
+      usage({
+        as_of: undefined,
+        by_person: people(['g', 'h'], 6),
+        by_person_total: 10,
+      }),
     );
     act(() => showMore()!.click());
     await flush();
@@ -580,6 +598,7 @@ describe('UsageTab', () => {
     );
     await flush();
     expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN, {
+      as_of: CUTOFF,
       by_agent_offset: 8,
     });
     expect(mockDispatch).toHaveBeenCalledWith(
@@ -591,6 +610,53 @@ describe('UsageTab', () => {
     expect(
       button('payer.team.showMore', section('usage-by-agent')),
     ).toBeDefined();
+  });
+
+  it('starts a new report for a different team and drops the old page in flight', async () => {
+    const report = usage({
+      by_person: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) =>
+        person(id, 'viewer', 1),
+      ),
+      by_person_total: 7,
+    });
+    getTeamUsage.mockResolvedValueOnce(report);
+    await render();
+    const showMore = () => {
+      act(() =>
+        button(
+          'payer.team.showAll(formatted=7)',
+          section('usage-by-person'),
+        )!.click(),
+      );
+      act(() =>
+        button('payer.team.showMore', section('usage-by-person'))!.click(),
+      );
+    };
+    let complete!: (page: TeamUsage) => void;
+    getTeamUsage.mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+    );
+    showMore();
+
+    const newCutoff = '2026-11-22T16:00:00.123456+00:00';
+    getTeamUsage.mockResolvedValueOnce({ ...report, as_of: newCutoff });
+    await render({ ...TEAM, id: 't2' });
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t2', 'current', TOKEN);
+    complete(usage({ by_person: [person('old', 'viewer', 1)] }));
+    await flush();
+    getTeamUsage.mockResolvedValueOnce(
+      usage({ as_of: newCutoff, by_person: [person('new', 'viewer', 1)] }),
+    );
+    showMore();
+    await flush();
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t2', 'current', TOKEN, {
+      as_of: newCutoff,
+      by_person_offset: 6,
+    });
+    expect(section('usage-by-person').textContent).toContain('new@x.io');
+    expect(section('usage-by-person').textContent).not.toContain('old@x.io');
   });
 
   it('says nothing when the next page fails after the tab is gone', async () => {

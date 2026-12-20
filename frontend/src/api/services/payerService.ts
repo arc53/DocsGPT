@@ -103,6 +103,8 @@ export type TeamUsagePausedItem =
 /** `GET /api/teams/<id>/usage`: a report, never a limit. */
 export type TeamUsage = {
   success?: boolean;
+  /** Exclusive spending cutoff to send back unchanged, absent on older servers. */
+  as_of?: string;
   period: {
     kind: 'day' | 'week' | 'month' | string;
     start: string;
@@ -254,7 +256,7 @@ const payerService = {
 
   /**
    * A team's Usage report for this period or the one before; `offsets` reads
-   * a list's next rows (`{ by_person_offset: 200 }`).
+   * a list's next rows (`{ by_person_offset: 200, as_of: report.as_of }`).
    */
   getTeamUsage: async (
     teamId: string,

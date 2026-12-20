@@ -1,5 +1,6 @@
-/** Where a team Usage list's rows start (`GET /api/teams/<id>/usage`). */
+/** A team Usage page's starting rows and original spending cutoff. */
 export type TeamUsageOffsets = {
+  as_of?: string;
   by_person_offset?: number;
   by_agent_offset?: number;
 };

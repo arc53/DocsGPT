@@ -251,10 +251,9 @@ export default function UsageTab({ team, role }: UsageTabProps) {
 
   if (!allowed) return null;
 
-  // The next page of one list, appended to the rows loaded; a row the page
-  // repeats (a live period can reorder) is kept once. Pages start at the rows
-  // the server has sent, repeats included, so a page of repeats still moves
-  // on; the list ends once all are sent or a page comes back empty.
+  // Use the first page's spending cutoff for both lists. A late entry dated
+  // before it can still reorder rows, so count repeats in the offset but
+  // show them only once.
   const loadMore = async (list: UsageList) => {
     if (!report) return;
     const asked = loadId.current;
@@ -263,6 +262,7 @@ export default function UsageTab({ team, role }: UsageTabProps) {
       list === 'by_person'
         ? { by_person_offset: offset }
         : { by_agent_offset: offset };
+    if (report.as_of) offsets.as_of = report.as_of;
     try {
       const page = await payerService.getTeamUsage(
         team.id,
@@ -271,10 +271,9 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         offsets,
       );
       if (asked !== loadId.current) return;
-      // The server works the period out on each call: once the window has
-      // rolled over, the page is from another period than the rows shown,
-      // so the whole report loads again instead.
+      // Never append a page from a different report, e.g. after a rollover.
       if (
+        page.as_of !== report.as_of ||
         page.period?.start !== report.period?.start ||
         page.period?.end !== report.period?.end
       ) {
