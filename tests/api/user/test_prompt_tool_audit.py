@@ -121,6 +121,42 @@ class TestPromptEvents:
         assert event == "prompt.deleted"
         assert detail == {"prompt_id": str(prompt["id"]), "name": "Support tone"}
 
+    def test_a_save_diffs_against_the_row_as_locked_not_an_earlier_read(self, app, pg_conn):
+        # A read "Be kind.", B saved "Be brief." since, A saves "Be kind." back: a change.
+        from docsgpt.api.user.prompts.routes import UpdatePrompt
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be brief.")
+        stale = {**prompt, "content": "Be kind."}
+        body = {"id": str(prompt["id"]), "name": "Support tone", "content": "Be kind."}
+        with patch.object(PromptsRepository, "get_any", return_value=stale):
+            assert _call(app, pg_conn, UpdatePrompt, json_body=body).status_code == 200
+        [(event, _actor, detail)] = _events(pg_conn, "prompt.")
+        assert event == "prompt.updated"
+        assert detail == {"prompt_id": str(prompt["id"]), "name": "Support tone", "fields": ["content"]}
+
+    def test_a_save_that_wrote_no_row_records_nothing(self, app, pg_conn):
+        from docsgpt.api.user.prompts.routes import UpdatePrompt
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be kind.")
+        body = {"id": str(prompt["id"]), "name": "Support tone", "content": "Be kind and brief."}
+        with patch.object(PromptsRepository, "update_by_id", return_value=False):
+            resp = _call(app, pg_conn, UpdatePrompt, json_body=body)
+        assert resp.status_code == 404
+        assert resp.json == {"success": False, "message": "Prompt not found"}
+        assert _events(pg_conn, "prompt.") == []
+
+    @pytest.mark.parametrize("route", ["UpdatePrompt", "DeletePrompt"])
+    def test_the_baseline_is_read_with_the_row_locked(self, app, pg_conn, route):
+        from docsgpt.api.user.prompts import routes
+
+        prompt = PromptsRepository(pg_conn).create(OWNER, "Support tone", "Be kind.")
+        body = {"id": str(prompt["id"]), "name": "Support tone", "content": "Be brief."}
+        real_get = PromptsRepository.get
+        with patch.object(PromptsRepository, "get", autospec=True, side_effect=real_get) as spy:
+            assert _call(app, pg_conn, getattr(routes, route), json_body=body).status_code == 200
+        assert any(call.kwargs.get("for_update") for call in spy.call_args_list)
+        assert len(_events(pg_conn, "prompt.")) == 1
+
 
 class TestToolEvents:
     def test_adding_a_tool_is_recorded(self, app, pg_conn):

@@ -346,7 +346,8 @@ class DeletePrompt(Resource):
             with db_session() as conn:
                 ra = require(conn, "prompt", data["id"], user, "delete")
                 repo = PromptsRepository(conn)
-                prompt = repo.get_any(ra.resource_id, ra.owner_id)
+                # Locked until the delete commits: the event names the row the delete removes.
+                prompt = repo.get(ra.resource_id, ra.owner_id, for_update=True)
                 # Grants go with the row (delete trigger); switches have no FK.
                 repo.delete(ra.resource_id, ra.owner_id)
                 delete_settings(conn, "prompt", ra.resource_id)
@@ -407,7 +408,8 @@ class UpdatePrompt(Resource):
                 tree_owner = filing_owner(ra, user)
                 folder_pg = filing_folder(conn, tree_owner, data["folder_id"]) if "folder_id" in data else None
                 repo = PromptsRepository(conn)
-                before = repo.get_any(ra.resource_id, ra.owner_id) or {}
+                # Locked until the save commits, so the audit diff is against the row it overwrites.
+                before = repo.get(ra.resource_id, ra.owner_id, for_update=True) or {}
                 result = repo.update_by_id(
                     ra.resource_id,
                     data["name"],
@@ -425,6 +427,8 @@ class UpdatePrompt(Resource):
                         ),
                         409,
                     )
+                if result is False:
+                    return make_response(jsonify({"success": False, "message": "Prompt not found"}), 404)
                 if "folder_id" in data:
                     FolderItemsRepository(conn).file(tree_owner, "prompt", ra.resource_id, folder_pg)
                 # Names only: the text is the prompt's own. A save that changed neither is not an event.
