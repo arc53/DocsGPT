@@ -208,12 +208,19 @@ class TestPaging:
         past_the_end = _body(_usage(client, tid, by_person_offset=9))
         assert past_the_end["by_person"] == [] and past_the_end["by_person_total"] == 4
 
-    @pytest.mark.parametrize("offset", ["-1", "two", "1.5", "²", "2147483648", "99999999999999999999"])
+    @pytest.mark.parametrize(
+        "offset", ["-1", "two", "1.5", "²", "2147483648", "99999999999999999999", "1" * 4301],
+    )
     def test_a_bad_offset_is_400(self, client, db, offset):
         tid = _team(db)
         resp = _usage(client, tid, by_agent_offset=offset)
         assert resp.status_code == 400
         assert _body(resp)["error"] == "invalid_offset"
+
+    def test_a_zero_padded_offset_reads_as_its_number(self, client, db, three_each):
+        tid, agents = three_each
+        body = _body(_usage(client, tid, by_agent_offset="0" * 20 + "2"))
+        assert [row["agent_id"] for row in body["by_agent"]] == agents[2:]
 
     def test_the_largest_offset_reads_an_empty_page(self, client, db):
         """Offsets stop at 2**31 - 1 (L55): beyond, Postgres' bigint OFFSET would fail instead of a 400."""
