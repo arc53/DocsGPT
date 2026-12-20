@@ -353,7 +353,7 @@ class AdminUserQuotaResource(Resource):
             if not_a_person(user_id, user):
                 return not_a_person_response()
             rows = QuotaPoliciesRepository(conn).list_for_subject("user", user_id)
-        statuses = QuotaService.status(user_id, ("all", *REQUEST_BUCKETS))
+        statuses = QuotaService.status(user_id, ("all", *REQUEST_BUCKETS), include_unlimited_usage=True)
         return make_response(
             jsonify(
                 {

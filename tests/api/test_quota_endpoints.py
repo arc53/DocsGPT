@@ -11,7 +11,8 @@ from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from flask.testing import FlaskClient
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
@@ -254,6 +255,39 @@ class TestTeamPolicy:
 
 
 class TestUserPolicy:
+    @pytest.mark.parametrize("token_limit", [None, 100])
+    def test_admin_sees_usage_even_in_unlimited_buckets(
+        self, client: FlaskClient, db: Connection, token_limit: int | None
+    ) -> None:
+        """The admin report measures all three buckets together, even without policies."""
+        UsersRepository(db).upsert("u1")
+        if token_limit is not None:
+            QuotaPoliciesRepository(db).upsert(scope="user", subject_id="u1", token_limit=token_limit)
+        usage = TokenUsageRepository(db)
+        usage.insert(user_id="u1", prompt_tokens=40, cost=0.25)
+        usage.insert(user_id="u1", api_key="agent-key", generated_tokens=10, cost=0.50)
+        usage.insert(user_id="another", prompt_tokens=80, cost=1)
+
+        with (
+            _admin(),
+            patch.object(
+                TokenUsageRepository, "usage_totals_for_buckets", wraps=usage.usage_totals_for_buckets
+            ) as totals,
+            patch.object(TokenUsageRepository, "usage_totals", wraps=usage.usage_totals) as single,
+        ):
+            body = _body(client.get("/api/admin/quotas/users/u1"))
+
+        assert [
+            (b["bucket"], b["tokens"]["limit"], b["tokens"]["used"], b["cost"]["limit"], b["cost"]["used"])
+            for b in body["effective"]
+        ] == [
+            ("all", token_limit, 50, None, 0.75),
+            ("direct", None, 40, None, 0.25),
+            ("agent", None, 10, None, 0.50),
+        ]
+        totals.assert_called_once()
+        single.assert_not_called()
+
     def test_unknown_user(self, client, db):
         with _admin():
             assert client.put("/api/admin/quotas/users/ghost", json={"token_limit": 1}).status_code == 404
@@ -542,8 +576,9 @@ class TestUnpricedModels:
 
 class TestMyQuota:
     def test_unlimited_user_sees_no_buckets(self, client, db):
-        with _as("u1"):
+        with _as("u1"), patch.object(TokenUsageRepository, "usage_totals_for_buckets") as totals:
             body = _body(client.get("/api/user/quota"))
+        totals.assert_not_called()
         assert body == {
             "success": True, "period": "month", "buckets": [], "notice": None, "parts": None, "paused": None,
         }
