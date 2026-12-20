@@ -504,6 +504,54 @@ describe('AgentDetailsModal', () => {
       expect(generateButtons()).toHaveLength(2);
     });
 
+    it("drops an earlier opening's read that lands after a turn off", async () => {
+      const agent = {
+        id: 'a1',
+        name: 'Bot',
+        status: 'published',
+        key: 'abcd...wxyz',
+        outside_access: outside(true),
+      } as Agent;
+      const renderIn = (modalState: 'ACTIVE' | 'INACTIVE') =>
+        act(async () => {
+          root.render(
+            <AgentDetailsModal
+              agent={agent}
+              mode="edit"
+              modalState={modalState}
+              setModalState={() => undefined}
+            />,
+          );
+        });
+      const reads: ((url: string) => void)[] = [];
+      mocks.readAgentWebhook.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            reads.push((url) =>
+              resolve({
+                ok: true,
+                json: () => Promise.resolve({ webhook_url: url }),
+              }),
+            ),
+          ),
+      );
+      mocks.getAgent.mockReturnValue(respond({}));
+      mocks.turnOffAgentWebhook.mockReturnValue(respond({ success: true }));
+      await renderIn('ACTIVE');
+      await renderIn('INACTIVE');
+      await renderIn('ACTIVE');
+      expect(reads).toHaveLength(2);
+      await act(async () => reads[1](URL2));
+      expect(document.body.textContent).toContain(URL2);
+      await openMenu();
+      await act(async () => turnOffItem()!.click());
+      await submit();
+      expect(document.body.textContent).not.toContain(URL2);
+      await act(async () => reads[0](URL1));
+      expect(document.body.textContent).not.toContain(URL1);
+      expect(generateButtons()).toHaveLength(2);
+    });
+
     it('puts the ⋯ last in the header row', async () => {
       await renderOn();
       const trigger = document.querySelector(

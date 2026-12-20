@@ -389,17 +389,27 @@ export default function AgentDetailsModal({
   useEffect(() => {
     if (modalState !== 'ACTIVE' || !webhookOn || webhookUrl || !agent.id)
       return;
+    // A read that lands after closing, or after a turn off, says nothing
+    // about the URL now.
+    let live = true;
     void run(
       'webhook',
       () => userService.readAgentWebhook(agent.id ?? '', token),
       (data) => {
+        if (!live) return;
         if (data.webhook_url) setWebhookUrl(data.webhook_url);
         else {
           setWebhookUrl(null);
           setOutside((prev) => (prev ? { ...prev, webhook: false } : prev));
         }
       },
+      (message) => {
+        if (live) setError(message);
+      },
     );
+    return () => {
+      live = false;
+    };
     // Read once per opening; webhookUrl is set by the read itself.
   }, [modalState, webhookOn, agent.id]);
 
