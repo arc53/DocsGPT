@@ -280,6 +280,24 @@ describe('ShareConversationModal', () => {
     expect(buttonByText('modals.shareConv.create')).toBeDefined();
   });
 
+  it('drops a link that lands after its chunk count changed', async () => {
+    let answer: (body: unknown) => void = () => undefined;
+    mocks.shareConversation.mockReturnValue(
+      new Promise((resolve) => {
+        answer = (body) => resolve({ ok: true, json: () => body });
+      }),
+    );
+    await render();
+    await allowPrompting();
+    await act(async () => buttonByText('modals.shareConv.create').click());
+    expect(sent()).toMatchObject({ chunks: 6 });
+    await typeChunks('8');
+    await act(async () => answer({ success: true, identifier: 'share-1' }));
+    expect(document.body.textContent).not.toContain('/share/share-1');
+    expect(buttonByText('modals.saveKey.copy')).toBeUndefined();
+    expect(buttonByText('modals.shareConv.create')).toBeDefined();
+  });
+
   it('shows the link once it is created', async () => {
     mocks.shareConversation.mockReturnValue(
       respond({ success: true, identifier: 'share-1' }),

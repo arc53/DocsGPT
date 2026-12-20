@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -85,9 +85,14 @@ export const ShareConversationModal = ({
     value: string;
   } | null>(preSelectedDoc ? extractDocPaths(preSelectedDoc)[0] : null);
 
+  // Which Create the dialog still waits for: a change of settings moves it
+  // on, so an answer made for the old settings lands nowhere.
+  const requestId = useRef(0);
+
   // A made link is for the settings it was made with: changing one drops it,
   // so the link shown is always the one for what the dialog shows.
   const resetLink = () => {
+    requestId.current += 1;
     setStatus('idle');
     setIdentifier(null);
     setError(null);
@@ -101,6 +106,7 @@ export const ShareConversationModal = ({
   const shareCoversationPublicly: (isPromptable: boolean) => void = (
     isPromptable = false,
   ) => {
+    const request = ++requestId.current;
     setStatus('loading');
     setError(null);
     setChunksText(String(chunks));
@@ -121,6 +127,7 @@ export const ShareConversationModal = ({
         return res.json();
       })
       .then((data) => {
+        if (request !== requestId.current) return;
         if (data.success && data.identifier) {
           setIdentifier(data.identifier);
           setStatus('fetched');
@@ -133,7 +140,9 @@ export const ShareConversationModal = ({
           setStatus('failed');
         }
       })
-      .catch((err) => setStatus('failed'));
+      .catch(() => {
+        if (request === requestId.current) setStatus('failed');
+      });
   };
 
   return (
