@@ -20,11 +20,17 @@ export type UploadLimits = {
 };
 
 /**
- * A size in whole megabytes, as the upload dialog words its cap. A cap under
- * half a megabyte reads "0 MB"; the check itself uses the bytes.
+ * A cap in megabytes as the upload dialog words it: rounded down, so the
+ * shown size is never above what the server takes (30 MB less the multipart
+ * allowance reads "29 MB", not "30 MB"). Whole megabytes from 1 MB up; a cap
+ * under 1 MB reads to a tenth ("0.9 MB") rather than "0 MB". The check itself
+ * uses the bytes.
  */
 export function wholeMegabytes(bytes: number): number {
-  return Math.round(bytes / MB);
+  const megabytes = bytes / MB;
+  return megabytes >= 1
+    ? Math.floor(megabytes)
+    : Math.floor(megabytes * 10) / 10;
 }
 
 /**

@@ -288,7 +288,8 @@ function Upload({
   const webLimits = useWebPageLimits();
   // The server's per-file caps, one for audio: the dropzone and the folder
   // picker turn a larger file away, and the hint and the refusal say them in
-  // whole MB. The audio cap is only told apart when it is the lower one.
+  // MB, rounded down. The audio cap is only told apart when it is the lower
+  // one.
   const uploadLimits = useUploadLimits();
   const { maxFileBytes, maxAudioBytes } = uploadLimits;
   const audioCapApplies = maxAudioBytes < maxFileBytes;

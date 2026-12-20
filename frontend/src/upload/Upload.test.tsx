@@ -1842,6 +1842,29 @@ describe('Upload local file step', () => {
       expect(listed()[0]).toContain('small.pdf');
     });
 
+    it('shows a cap just under a whole megabyte rounded down', async () => {
+      // 30 MB less the form's multipart allowance: a 30 MB file is refused,
+      // so the hint and the refusal must not say 30 MB.
+      appConfig.value = { upload_max_file_bytes: 30 * MB - 64 * 1024 };
+      await openLocalFile();
+      expect(
+        document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+      ).toContain('modals.uploadDoc.dropzoneHint(29 MB)');
+      await pick([sized(makeFile('scans.pdf', 'application/pdf'), 30 * MB)]);
+      expect(listed()).toHaveLength(0);
+      expect(rejected()).toBe(
+        'modals.uploadDoc.filesRejected(29 MB: scans.pdf)',
+      );
+    });
+
+    it('shows a cap under one megabyte to a tenth, rounded down', async () => {
+      appConfig.value = { upload_max_file_bytes: 1 * MB - 64 * 1024 };
+      await openLocalFile();
+      expect(
+        document.body.querySelector('[data-slot="dropzone"]')!.textContent,
+      ).toContain('modals.uploadDoc.dropzoneHint(0.9 MB)');
+    });
+
     describe('the audio cap', () => {
       it('turns away only the audio file over it, by its own cap', async () => {
         await openLocalFile();
