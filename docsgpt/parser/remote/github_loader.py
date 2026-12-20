@@ -9,6 +9,7 @@ import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import unquote
 
 import requests
 import urllib3
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The abbreviated commit id GitHub ends the tarball's top folder with (``owner-repo-1a2b3c4``).
 _SHORT_SHA = re.compile(r"-([0-9a-f]{7,40})$")
+# The address routes after ``owner/name`` that name a ref: a branch, a folder or a file.
+_REF_ROUTES = frozenset({"tree", "blob", "blame", "raw", "edit", "commits"})
 
 
 def git_blob_sha(data: bytes) -> str:
@@ -415,21 +418,23 @@ class GitHubLoader(BaseRemote):
         """Whether a pasted repo URL names a branch, a folder or a file.
 
         GitHub writes those as ``owner/name/tree/<ref>/<path>`` and
-        ``owner/name/blob/<ref>/<path>``. ``normalize_repo`` reduces such an
-        address to ``owner/name``, read whole at its default branch, so a
-        caller that takes a new address refuses it instead.
+        ``owner/name/blob/<ref>/<path>`` (also ``blame``, ``raw``, ``edit``
+        and ``commits``). ``normalize_repo`` reduces such an address to
+        ``owner/name``, read whole at its default branch, so a caller that
+        takes a new address refuses it instead. The route segment is
+        percent-decoded once, as GitHub serves ``%74ree`` as ``tree``.
 
         Args:
             repo_url: The address as pasted.
 
         Returns:
             True when the address is a GitHub repository's and goes on past
-            ``owner/name`` with ``/tree/`` or ``/blob/``.
+            ``owner/name`` with one of those routes.
         """
         if not GitHubLoader.normalize_repo(repo_url):
             return False
         parts = GitHubLoader._path_parts(repo_url)
-        return len(parts) > 2 and parts[2].lower() in {"tree", "blob"}
+        return len(parts) > 2 and unquote(parts[2]).lower() in _REF_ROUTES
 
     @staticmethod
     def _path_parts(repo_url: str) -> List[str]:

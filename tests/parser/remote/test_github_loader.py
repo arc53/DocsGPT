@@ -455,6 +455,17 @@ class TestGitHubLoaderNormalizeRepo:
         ("www.github.com/owner/repo/TREE/main", True),
         ("owner/repo/blob/main/a.md", True),
         ("https://github.com/owner/repo.git/tree/main", True),
+        # GitHub serves a percent-encoded route name as the route itself.
+        ("https://github.com/owner/repo/%74ree/main", True),
+        ("https://github.com/owner/repo/%62lob/main/a.md", True),
+        ("https://github.com/owner/repo/%54REE/main", True),
+        # The other routes that name a ref.
+        ("https://github.com/owner/repo/blame/main/a.md", True),
+        ("https://github.com/owner/repo/raw/main/a.md", True),
+        ("https://github.com/owner/repo/commits/main", True),
+        ("https://github.com/owner/repo/edit/main/a.md", True),
+        # Decoded once only: GitHub 404s a double-encoded route.
+        ("https://github.com/owner/repo/%2574ree/main", False),
         ("git@github.com:owner/repo.git", False),
         ("git@gitlab.com:owner/repo/tree/main", False),
         ("https://github.com/owner/repo", False),
