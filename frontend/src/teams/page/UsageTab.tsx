@@ -269,6 +269,16 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         offsets,
       );
       if (asked !== loadId.current) return;
+      // The server works the period out on each call: once the window has
+      // rolled over, the page is from another period than the rows shown,
+      // so the whole report loads again instead.
+      if (
+        page.period?.start !== report.period?.start ||
+        page.period?.end !== report.period?.end
+      ) {
+        setReload((n) => n + 1);
+        return;
+      }
       const sent = page[list]?.length ?? 0;
       setPaging((prev) => ({
         ...prev,

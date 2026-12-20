@@ -443,6 +443,46 @@ describe('UsageTab', () => {
     expect(rows('usage-by-agent')).toHaveLength(4);
   });
 
+  // The server works the period out on each call: once the window rolls
+  // over, a page is from another period than the rows shown.
+  it('loads the report again when a page is from another period', async () => {
+    const people = (ids: string[], from: number) =>
+      ids.map((id, i) => person(id, 'viewer', 100 - from - i));
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        by_person: people(['a', 'b', 'c', 'd', 'e', 'f'], 0),
+        by_person_total: 8,
+      }),
+    );
+    await render();
+    act(() =>
+      button(
+        'payer.team.showAll(formatted=8)',
+        section('usage-by-person'),
+      )!.click(),
+    );
+    getTeamUsage.mockResolvedValueOnce(
+      usage({
+        period: {
+          kind: 'month',
+          start: '2026-12-01T00:00:00Z',
+          end: '2027-01-01T00:00:00Z',
+          current: true,
+        },
+        by_person: people(['g', 'h'], 6),
+        by_person_total: 8,
+      }),
+    );
+    act(() =>
+      button('payer.team.showMore', section('usage-by-person'))!.click(),
+    );
+    await flush();
+    expect(getTeamUsage).toHaveBeenCalledTimes(3);
+    expect(getTeamUsage).toHaveBeenLastCalledWith('t1', 'current', TOKEN);
+    expect(section('usage-by-person').textContent).not.toContain('g@x.io');
+    expect(section('usage-by-person').textContent).not.toContain('h@x.io');
+  });
+
   // L55: a live period can reorder rows, so a page may bring only rows
   // already listed. The next page starts where the server's rows ended, not
   // at the rows kept, so Show more never asks for the same page twice.
