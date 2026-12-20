@@ -190,15 +190,17 @@ const interpolation = { escapeValue: false };
 
 /**
  * Whether an action has a fixed, required header or query value that nobody
- * has filled in. Import Spec adds a spec's credentials this way (the editor
- * itself keeps `required` equal to `filled_by_llm`), and the request would go
- * out without them. A saved value comes back masked, with `has_value`.
+ * has filled in. Import Spec adds a spec's credentials this way, marked
+ * `spec_required`: the "Filled by" switch sets `required` to who fills the
+ * field, so after AI and back to Fixed only the marker remembers the spec
+ * needs it. The request would go out without the value. A saved value comes
+ * back masked, with `has_value`.
  */
 export function needsValue(action: APIActionType): boolean {
   return (['headers', 'query_params'] as const).some((section) =>
     Object.values(action[section]?.properties ?? {}).some(
       (param) =>
-        param.required === true &&
+        (param.required === true || param.spec_required === true) &&
         !param.filled_by_llm &&
         !param.has_value &&
         String(param.value ?? '').trim() === '',
