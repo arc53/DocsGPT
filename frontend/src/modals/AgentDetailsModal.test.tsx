@@ -766,9 +766,13 @@ describe('AgentDetailsModal', () => {
           expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
             action === 'reset' ? 1 : 0,
           );
-          expect(document.body.textContent?.includes(URL2)).toBe(
-            action === 'reset',
-          );
+          const link = document.querySelector(`a[href="${URL2}"]`);
+          if (action === 'reset') {
+            expect(link?.textContent).toBe(URL2);
+          } else {
+            expect(link).toBeNull();
+            expect(document.body.textContent).not.toContain(URL2);
+          }
           expect(document.body.textContent).not.toContain(URL1);
         },
       );
