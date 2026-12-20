@@ -178,9 +178,10 @@ def _update_and_audit(
     """Write a re-saved server's tool row and record what the save changed.
 
     The row was read before discovery (or by an unlocked lookup), and another
-    save can have changed it since: the change is diffed against the row as
-    locked for this write (see :func:`_locked_baseline`), and nothing is
-    recorded when no row was written.
+    save can have changed it since: the update event is diffed against the row
+    as locked for this write (see :func:`_locked_baseline`) and recorded only
+    when a row was written. The action permission changes are recorded from
+    ``tool_doc``, the row read to check the save, as before.
 
     Args:
         conn: Open connection inside the save's transaction.
