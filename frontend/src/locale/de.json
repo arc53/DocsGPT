@@ -6126,7 +6126,7 @@
         "discoveredTools_other": "{{formatted}} Aktionen gefunden",
         "duplicate": {
           "create": "Neu erstellen",
-          "description": "Erstelle eine separate Verbindung oder aktualisiere einen gespeicherten Server. Beim Aktualisieren werden seine Einstellungen ersetzt und die Aktionsberechtigungen auf die Standardwerte zurückgesetzt.",
+          "description": "Erstelle eine separate Konfiguration oder aktualisiere einen gespeicherten Server. Beim Aktualisieren werden seine Einstellungen ersetzt und die Aktionsberechtigungen auf die Standardwerte zurückgesetzt.",
           "select": "Wähle den Server aus, den du aktualisieren möchtest.",
           "title": "Diese Serveradresse ist bereits gespeichert",
           "update": "Bestehenden aktualisieren"

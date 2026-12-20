@@ -6373,7 +6373,7 @@
         "discoveredTools_other": "{{formatted}} acciones encontradas",
         "duplicate": {
           "create": "Crear nuevo",
-          "description": "Crea una conexión independiente o actualiza un servidor guardado. Al actualizarlo se reemplaza su configuración y se restablecen los permisos predeterminados de las acciones.",
+          "description": "Crea una configuración independiente o actualiza un servidor guardado. Al actualizarlo se reemplaza su configuración y se restablecen los permisos predeterminados de las acciones.",
           "select": "Selecciona el servidor que quieres actualizar.",
           "title": "Esta dirección de servidor ya está guardada",
           "update": "Actualizar existente"

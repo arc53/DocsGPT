@@ -6373,7 +6373,7 @@
         "discoveredTools_other": "{{formatted}} actions trouvées",
         "duplicate": {
           "create": "Créer un serveur",
-          "description": "Créez une connexion distincte ou mettez à jour un serveur enregistré. La mise à jour remplace ses paramètres et rétablit les autorisations par défaut des actions.",
+          "description": "Créez une configuration distincte ou mettez à jour un serveur enregistré. La mise à jour remplace ses paramètres et rétablit les autorisations par défaut des actions.",
           "select": "Sélectionnez le serveur à mettre à jour.",
           "title": "Cette adresse de serveur est déjà enregistrée",
           "update": "Mettre à jour"
