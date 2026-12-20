@@ -32,7 +32,7 @@ An agent's Monitoring pages are open to the owner and editors. Viewers see them 
 
 ## Analytics
 
-Pick a period with the select on the right of the page's toolbar: **Hour**, **24 hours**, **7 days**, **15 days**, **30 days** (the default) or **90 days**. The Insights pages have the same select in the same place, without the periods longer than the days their results are kept (90 by default, `ANALYTICS_RETENTION_DAYS`). The last hour is charted per minute, the last 24 hours per hour, and longer periods per day. Times are in UTC.
+Pick a period with the select on the right of the page's toolbar: **Hour**, **24 hours**, **7 days**, **15 days**, **30 days** (the default) or **90 days**. The Insights pages have the same select in the same place, without the periods longer than the days their results are kept (90 by default, `ANALYTICS_RETENTION_DAYS`), except the period already picked: with fewer than 30 days kept, Insights still opens on **30 days**, and its figures cover only the days kept. The last hour is charted per minute, the last 24 hours per hour, and longer periods per day. Times are in UTC.
 
 If an admin has set a [usage quota](/Deploying/Usage-Quotas) for you, the top of **Settings → Analytics** shows one meter of your use this period against your allowance, with when it resets. The meter is split into what you pay for:
 
