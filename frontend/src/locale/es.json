@@ -2862,6 +2862,7 @@
       "actionsFound_many": "{{count}} acciones encontradas",
       "actionsFound_one": "{{count}} acción encontrada",
       "actionsFound_other": "{{count}} acciones encontradas",
+      "authConflict": "No se pudo importar la autenticación de {{action}} porque dos credenciales usan el mismo campo «{{parameter}}».",
       "authNotImported": "No se pudo importar la autenticación de {{action}} porque su clave de API y un parámetro de ruta o marcador de la URL comparten el nombre \"{{parameter}}\".",
       "baseUrl": "URL base",
       "cancel": "Cancelar",

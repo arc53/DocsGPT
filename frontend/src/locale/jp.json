@@ -2721,6 +2721,7 @@
     },
     "importSpec": {
       "actionsFound": "{{count}} 件のアクションが見つかりました",
+      "authConflict": "{{action}} の認証をインポートできませんでした。2 つの認証情報が同じフィールド「{{parameter}}」を使用しています。",
       "authNotImported": "{{action}} の認証をインポートできませんでした。API キーとパスパラメーターまたは URL のプレースホルダーが同じ名前「{{parameter}}」を使っています。",
       "baseUrl": "ベースURL",
       "cancel": "キャンセル",

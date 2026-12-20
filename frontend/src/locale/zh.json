@@ -2720,6 +2720,7 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 个操作",
+      "authConflict": "无法导入 {{action}} 的身份验证，因为两项凭据使用了同一个字段“{{parameter}}”。",
       "authNotImported": "无法导入 {{action}} 的身份验证，因为它的 API 密钥与一个路径参数或 URL 占位符同名“{{parameter}}”。",
       "baseUrl": "基础 URL",
       "cancel": "取消",

@@ -1117,6 +1117,50 @@ class TestSecuritySchemes:
         assert "X-Api-Key" in action["headers"]["properties"]
         assert "api_key" in action["query_params"]["properties"]
 
+    @pytest.mark.parametrize(
+        ("schemes", "parameter"),
+        [
+            ({"bearerAuth": SCHEMES["bearerAuth"], "basicAuth": SCHEMES["basicAuth"]}, "Authorization"),
+            ({"first": SCHEMES["headerKey"], "second": {**SCHEMES["headerKey"], "name": "x-api-key"}}, "x-api-key"),
+            ({"first": SCHEMES["queryKey"], "second": SCHEMES["queryKey"]}, "api_key"),
+        ],
+    )
+    def test_two_required_credentials_cannot_share_a_destination(self, schemes: dict, parameter: str) -> None:
+        """An unusable combination never imports a partial set of credentials."""
+        spec = json.loads(_secured_spec(security=[{name: [] for name in schemes}]))
+        spec["components"]["securitySchemes"] = schemes
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["headers"]["properties"] == {}
+        assert actions[0]["query_params"]["properties"] == {}
+        assert metadata["warnings"] == [
+            {"action": "getPet", "parameter": parameter, "reason": "duplicate_credential"}
+        ]
+
+    @pytest.mark.parametrize("fallback", [{"queryKey": []}, {}])
+    def test_a_duplicate_credential_uses_the_next_alternative(self, fallback: dict) -> None:
+        """An available fallback or anonymous access needs no warning."""
+        conflict = {"headerKey": [], "bearerAuth": [], "basicAuth": []}
+        metadata, actions = parse_spec(_secured_spec(security=[conflict, fallback]))
+
+        assert actions[0]["headers"]["properties"] == {}
+        assert list(actions[0]["query_params"]["properties"]) == (["api_key"] if fallback else [])
+        assert metadata["warnings"] == []
+
+    def test_distinct_destinations_can_share_a_spelling(self) -> None:
+        """Header names are case insensitive, query names are case sensitive and separate."""
+        spec = json.loads(_secured_spec(security=[{"header": [], "queryKey": [], "upper": []}]))
+        spec["components"]["securitySchemes"].update({
+            "header": {**SCHEMES["headerKey"], "name": "api_key"},
+            "upper": {**SCHEMES["queryKey"], "name": "API_KEY"},
+        })
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert list(actions[0]["headers"]["properties"]) == ["api_key"]
+        assert set(actions[0]["query_params"]["properties"]) == {"api_key", "API_KEY"}
+        assert metadata["warnings"] == []
+
     def test_oauth_and_openid_connect_are_skipped(self):
         for name in ("oauth", "oidc", "cookieKey"):
             action = _only_action(_secured_spec(security=[{name: []}]))

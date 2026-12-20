@@ -321,6 +321,21 @@ describe('ImportSpecModal auth warnings', () => {
     expect(document.querySelector('[data-slot="alert"]')).toBeNull();
   });
 
+  it('explains when two credentials need the same destination', async () => {
+    await parseWith({
+      warnings: [
+        {
+          action: 'getPet',
+          parameter: 'Authorization',
+          reason: 'duplicate_credential',
+        },
+      ],
+    });
+    expect(
+      document.querySelector('[data-slot="alert-description"]')?.textContent,
+    ).toBe('modals.importSpec.authConflict:getPet:Authorization');
+  });
+
   it('shows no Alert when an older API sends no warnings key', async () => {
     await parseWith({});
     expect(

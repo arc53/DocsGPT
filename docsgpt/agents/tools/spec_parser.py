@@ -43,9 +43,9 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
 
     Returns:
         Tuple of (metadata dict, list of action dicts). The metadata's ``warnings`` lists
-        ``{"action": name, "parameter": name}`` for each action whose required authentication
-        couldn't be imported because a query API key shares its name with a path parameter or
-        a placeholder in the server URL.
+        the action and parameter for each required authentication conflict. The reason
+        ``duplicate_credential`` distinguishes two credentials sharing one destination
+        from a query API key sharing a path parameter or URL placeholder.
 
     Raises:
         ValueError: If the spec is invalid or uses an unsupported format
@@ -200,8 +200,7 @@ def _build_action(
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
-        warnings: Receives ``{"action", "parameter"}`` when the operation's required
-            authentication can't be imported because of such a name, if given.
+        warnings: Receives the action and conflict when required credentials cannot be mapped.
 
     Returns:
         The action definition.
@@ -224,7 +223,7 @@ def _build_action(
     description = operation.get("summary", "") or operation.get("description", "")
 
     if collision is not None and warnings is not None:
-        warnings.append({"action": action_name, "parameter": collision})
+        warnings.append({"action": action_name, **collision})
     return {
         "name": action_name,
         "url": full_url,
@@ -363,14 +362,14 @@ def _security_entries(
     is_swagger: bool,
     reserved: Set[str],
     anonymous_by_list: Dict[int, bool],
-) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[str]]:
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, str]]]:
     """Empty query and header entries for the credentials an operation's security asks for.
 
     The operation's own ``security`` wins over the spec's, an empty list included (no auth).
     Of its alternatives the first whose schemes can all be mapped is used: ``apiKey`` in a
     header or the query, and HTTP ``bearer`` or ``basic`` as an ``Authorization`` header.
-    OAuth, OpenID Connect, cookie keys, external refs and a query key named in ``reserved``
-    can't be mapped; an alternative is used whole or not at all. Each entry has an empty
+    OAuth, OpenID Connect, cookie keys, external refs, a query key named in ``reserved``
+    and two credentials targeting the same slot can't be mapped. Each entry has an empty
     value for the person to fill in and is never filled by the model. An empty alternative
     (``{}``) allows anonymous calls wherever it is listed, since any one alternative is
     enough: the entries are then still added but not required. A required entry also
@@ -388,8 +387,8 @@ def _security_entries(
 
     Returns:
         ``(query entries, header entries, collision)``, entries keyed by parameter name.
-        ``collision`` names the reserved query key when authentication is required, no
-        alternative was used, and one was passed over only because of that name; else None.
+        ``collision`` names the first conflicting parameter when authentication is
+        required and no complete alternative was available, else None.
     """
     requirements = operation["security"] if "security" in operation else spec.get("security")
     if is_swagger:
@@ -405,7 +404,7 @@ def _security_entries(
     if key not in anonymous_by_list:
         anonymous_by_list[key] = any(isinstance(item, dict) and not item for item in requirements)
     optional = anonymous_by_list[key]
-    collision: Optional[str] = None
+    collision: Optional[Dict[str, str]] = None
     for requirement in islice(requirements, MAX_SECURITY_ALTERNATIVES):
         if not isinstance(requirement, dict) or not requirement:
             continue
@@ -417,16 +416,23 @@ def _security_entries(
             continue
         clashing = [param for location, param, _entry in mapped if location == "query" and param in reserved]
         if clashing:
-            collision = collision or clashing[0]
+            collision = collision or {"parameter": clashing[0]}
             continue
         query: Dict[str, Any] = {}
         headers: Dict[str, Any] = {}
+        destinations = set()
         for location, param, entry in mapped:
+            destination = (location, param.lower() if location == "header" else param)
+            if destination in destinations:
+                collision = collision or {"parameter": param, "reason": "duplicate_credential"}
+                break
+            destinations.add(destination)
             entry["required"] = not optional
             if not optional:
                 entry["spec_required"] = True
             (query if location == "query" else headers)[param] = entry
-        return query, headers, None
+        else:
+            return query, headers, None
     return {}, {}, None if optional else collision
 
 

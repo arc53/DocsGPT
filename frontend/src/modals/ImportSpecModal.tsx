@@ -35,12 +35,12 @@ interface ParsedResult {
     description: string;
     version: string;
     base_url: string;
-    /**
-     * Actions whose required authentication couldn't be imported: their
-     * query API key shares its name with a path parameter or a placeholder in
-     * the server URL, which was kept. Missing from an older API.
-     */
-    warnings?: { action: string; parameter: string }[];
+    /** A missing reason means a query key conflicts with a URL placeholder or path parameter. */
+    warnings?: {
+      action: string;
+      parameter: string;
+      reason?: 'duplicate_credential';
+    }[];
   };
   actions: APIActionType[];
 }
@@ -279,12 +279,17 @@ export default function ImportSpecModal({
                 <AlertDescription>
                   {warnings.map((warning, index) => (
                     <p key={index}>
-                      {t('modals.importSpec.authNotImported', {
-                        action: warning.action,
-                        parameter: warning.parameter,
-                        // React escapes the text; names come from the spec.
-                        interpolation: { escapeValue: false },
-                      })}
+                      {t(
+                        warning.reason === 'duplicate_credential'
+                          ? 'modals.importSpec.authConflict'
+                          : 'modals.importSpec.authNotImported',
+                        {
+                          action: warning.action,
+                          parameter: warning.parameter,
+                          // React escapes the text; names come from the spec.
+                          interpolation: { escapeValue: false },
+                        },
+                      )}
                     </p>
                   ))}
                 </AlertDescription>
