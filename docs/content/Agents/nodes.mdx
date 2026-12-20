@@ -225,12 +225,15 @@ work, with these values for the step:
   as in the **Message**, by bare name, such as `{{ category }}`.
 
 Text without `{{` is sent as written: unlike a plain-text prompt in chat, it
-isn't wrapped in the built-in prompt. A prompt that fails to render (an unknown
-filter, a syntax error) fails the step, and the run ends there. Chat, the chat
-widget, shared links and the API show a short reason, such as "This step failed
-because its prompt references an undefined variable." The builder's **Preview**
-names the step, the prompt line and the error, such as "Summarize, prompt line
-3. Unknown filter 'summarise'." So do the **Logs** view and the
+isn't wrapped in the built-in prompt. If the system prompt fails to render,
+for example because of an unknown filter, the step fails and the run stops by
+default. In a [Loop node](#loop-node), use **When an item fails** to continue
+by skipping the failed item or keeping its error in the results.
+
+Chat, the chat widget, shared links and the API show a short reason, such as
+"This step failed because its prompt references an undefined variable."
+The builder's **Preview** names the step, the prompt line and the error, such
+as "Summarize, prompt line 3. Unknown filter 'summarise'." So do the **Logs** view and the
 [run API](/API/personal-access-tokens#reading-workflow-runs), for people who
 can view the workflow. When the step uses a saved prompt, the Preview, Logs and
 the run API show this detail only to someone who can read that prompt. Neither
