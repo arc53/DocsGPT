@@ -235,7 +235,7 @@ export default function useConnectorLauncher({
     mcpSaved.current = true;
     // Signing an existing server in again creates no tool.
     const existing =
-      details?.personalChoice === 'update' ||
+      details?.personalAction === 'update' ||
       typeof active.server?.id === 'string' ||
       typeof active.server?.connection_id === 'string';
     mcpToolId.current = existing ? undefined : toolId;
@@ -251,7 +251,7 @@ export default function useConnectorLauncher({
           connector,
           mode: 'done',
           connectionId: details.connectionId,
-          owner: details.personalChoice ? undefined : 'team',
+          owner: details.personalAction ? undefined : 'team',
         });
       } else end(true);
       return;

@@ -66,12 +66,12 @@ const NOTICE_VARIANT = { waiting: 'info', popupBlocked: 'warning' } as const;
 type TeamSignIn = 'member' | 'team';
 
 /**
- * A team save or a personal choice names the exact connection for the
+ * A team or personal save names the exact connection for the
  * summary. A tool on each person's own sign-in has no team connection.
  */
 export type McpSaved = {
   connectionId: string | null;
-  personalChoice?: McpServerChoice['on_duplicate'];
+  personalAction?: McpServerChoice['on_duplicate'];
 };
 
 interface MCPServerModalProps {
@@ -550,11 +550,15 @@ export default function MCPServerModal({
           success: true,
           message: result.message,
         });
+        const personalAction =
+          inTeam || teamMode
+            ? undefined
+            : (choice?.on_duplicate ?? (server?.id ? 'update' : 'create'));
         onServerSaved(
           typeof result.id === 'string' ? result.id : undefined,
-          teamMode || choice
+          teamMode || personalAction
             ? {
-                ...(choice && { personalChoice: choice.on_duplicate }),
+                ...(personalAction && { personalAction }),
                 connectionId:
                   typeof result.connection_id === 'string'
                     ? result.connection_id

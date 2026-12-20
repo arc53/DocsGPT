@@ -159,7 +159,7 @@ describe('MCPServerModal', () => {
       expect(chosen[0]).not.toHaveProperty('id');
       expect(onServerSaved).toHaveBeenCalledWith('new', {
         connectionId: 'fresh',
-        personalChoice: 'create',
+        personalAction: 'create',
       });
     });
 
@@ -181,7 +181,7 @@ describe('MCPServerModal', () => {
       expect(payload).not.toHaveProperty('status');
       expect(onServerSaved).toHaveBeenCalledWith('saved-2', {
         connectionId: null,
-        personalChoice: 'update',
+        personalAction: 'update',
       });
     });
 
@@ -380,6 +380,29 @@ describe('MCPServerModal', () => {
       'token',
     );
   });
+
+  it.each(['none', 'oauth'])(
+    'returns the saved account for an explicit %s reconnect',
+    async (auth_type) => {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      saveMCPServer.mockReturnValue(
+        json({
+          success: true,
+          id: server.id,
+          connection_id: 'older-account',
+        }),
+      );
+      await render({ auth_type, has_encrypted_credentials: false });
+      await act(async () => button('settings.tools.mcp.test').click());
+      await act(async () => button('settings.tools.mcp.save').click());
+      expect(saveMCPServer.mock.calls[0][0]).not.toHaveProperty('on_duplicate');
+      expect(onServerSaved).toHaveBeenCalledWith(server.id, {
+        connectionId: 'older-account',
+        personalAction: 'update',
+      });
+    },
+  );
 
   it('warns and requires a new key when the server host changes', async () => {
     await render({ access: 'editor', owner_label: 'Lena' });
