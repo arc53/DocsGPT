@@ -2191,6 +2191,45 @@ describe('NewAgent form', () => {
     });
   });
 
+  // The form keeps what the save stored, so a switch to Classic after it
+  // shows the hidden bad value unset, as a reload would.
+  it('keeps a hidden bad limit unset after the save that cleared it', async () => {
+    await renderEdit({
+      status: 'draft',
+      agent_type: 'research',
+      allowed_actions: ['edit', 'view', 'edit_policy', 'publish'],
+      config: { max_tool_rounds: 0, max_search_calls: 5 },
+    });
+    await click(buttonByText('agents.form.buttons.publish'));
+    expect(sentConfig()).toMatchObject({ max_tool_rounds: null });
+    const typeTrigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="combobox"]'),
+    ).find(
+      (b) => b.labels?.[0]?.textContent === 'agents.form.sections.agentType',
+    )!;
+    await act(async () => {
+      typeTrigger.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const classic = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === 'agents.form.agentTypes.classic')!;
+    await click(classic);
+    await openAdvanced();
+    expect(limitSwitch('toolRounds').getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    expect(limitInput('toolRoundsCount').getAttribute('aria-invalid')).not.toBe(
+      'true',
+    );
+    expect(buttonByText('agents.form.buttons.save').disabled).toBe(false);
+  });
+
   it('edits the starters and saves them cleaned', async () => {
     await renderEdit({ starters: ['Run due diligence on a new vendor'] });
     const fields = () =>

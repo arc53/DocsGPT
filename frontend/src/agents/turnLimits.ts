@@ -95,6 +95,26 @@ const TURN_LIMIT_KEYS: TurnLimitKey[] = [
 ];
 
 /**
+ * The limits a save sends as null: for a type the limits don't apply to, the
+ * hidden ones the server would refuse.
+ *
+ * Args:
+ *   config: The agent config as the form holds it.
+ *   agentType: The agent's type.
+ *
+ * Returns:
+ *   The keys `turnLimitsConfigToSave` sets to null; none for a type that
+ *   shows the limits.
+ */
+export function hiddenInvalidTurnLimits(
+  config: Partial<Record<TurnLimitKey, number | null>>,
+  agentType: string | null | undefined,
+): TurnLimitKey[] {
+  if (offersTurnLimits(agentType)) return [];
+  return TURN_LIMIT_KEYS.filter((key) => isTurnLimitInvalid(key, config[key]));
+}
+
+/**
  * The agent config a save sends. For a type the limits don't apply to, the
  * form hides them, so a value the server would refuse is sent as null (the
  * instance's setting) rather than refusing a save over a field nobody sees.
@@ -110,10 +130,7 @@ const TURN_LIMIT_KEYS: TurnLimitKey[] = [
 export function turnLimitsConfigToSave<
   T extends Partial<Record<TurnLimitKey, number | null>>,
 >(config: T, agentType: string | null | undefined): T {
-  if (offersTurnLimits(agentType)) return config;
-  const invalid = TURN_LIMIT_KEYS.filter((key) =>
-    isTurnLimitInvalid(key, config[key]),
-  );
+  const invalid = hiddenInvalidTurnLimits(config, agentType);
   if (invalid.length === 0) return config;
   const next = { ...config };
   for (const key of invalid) next[key] = null as T[TurnLimitKey];

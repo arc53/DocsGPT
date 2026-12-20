@@ -160,6 +160,7 @@ import {
   largestModelWindow,
 } from './contextLimit';
 import {
+  hiddenInvalidTurnLimits,
   isTurnLimitInvalid,
   offersTurnLimits,
   turnLimitsConfigToSave,
@@ -1841,6 +1842,11 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       approvalsWorkspace,
     );
     formData.append('config', JSON.stringify(savedConfig));
+    // The hidden limits that went as null stay null on the form after it.
+    const clearedLimits = hiddenInvalidTurnLimits(
+      configToSave(agent.config),
+      agent.agent_type,
+    );
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1907,11 +1913,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         updated_at: data.updated_at ?? agent.updated_at,
         ...(publish ? { key: data.key || agent.key, status } : {}),
       };
-      // Edits made while the save was out stay.
-      setAgent((prev) => ({ ...prev, ...saved }));
+      // Edits made while the save was out stay, a cleared limit's too.
+      setAgent((prev) => {
+        const cleared = clearedLimits.filter((key) =>
+          Object.is(prev.config?.[key], agent.config?.[key]),
+        );
+        if (cleared.length === 0) return { ...prev, ...saved };
+        const nulls = Object.fromEntries(cleared.map((key) => [key, null]));
+        return { ...prev, ...saved, config: { ...prev.config, ...nulls } };
+      });
       initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
-      markSaved(saving);
+      markSaved({
+        ...saving,
+        config: {
+          ...saving.config,
+          ...Object.fromEntries(clearedLimits.map((key) => [key, null])),
+        },
+      });
       if (avatar.file) clearAvatar();
       drafted.clear(savedValues);
       // What is on the agent now is what the tool picker keeps rows for.
