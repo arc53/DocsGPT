@@ -2863,7 +2863,7 @@
       "filesRejected": "Nicht hinzugefügt (größer als {{size}} MB oder kein unterstützter Dateityp): {{files}}",
       "fromService": "Aus einem Dienst",
       "github": {
-        "branchOrFolder": "Nur ein ganzes Repository lässt sich hinzufügen, gelesen auf seinem Standard-Branch, kein Branch und kein Ordner. Füge stattdessen https://github.com/{{repo}} ein.",
+        "branchOrFolder": "Du kannst nur ganze Repositorys hinzufügen. DocsGPT liest den Standard-Branch. Füge stattdessen https://github.com/{{repo}} ein.",
         "connect": "GitHub verbinden",
         "privateHint": "Privates Repository? Verbinde dein GitHub-Konto, um es zu synchronisieren."
       },

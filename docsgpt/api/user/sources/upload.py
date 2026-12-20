@@ -233,25 +233,27 @@ def _website_config_error(err: ValueError) -> Response:
     return error_response(str(err), code=getattr(err, "code", None) or "invalid_config", **details)
 
 
-def _github_branch_or_folder(repo_url: Any) -> Optional[Response]:
-    """The 400 for a GitHub address that names a branch, a folder or a file.
-
-    A GitHub source reads the whole repository at its default branch, so the
-    ``/tree/…`` or ``/blob/…`` part of an address would be dropped without a
-    word. It is refused instead, with the repository to paste.
+def github_repository_refusal(repo_url: Any) -> Optional[Response]:
+    """Require a repository root when adding a GitHub source.
 
     Args:
         repo_url: The ``repo_url`` the request sent.
 
     Returns:
-        Optional[Response]: ``{"success": false, "error", "code": "github_branch_or_folder", "repo"}``,
-        or None for any other address.
+        A 400 with the root to paste for a path inside a repository, a
+        configuration error for a missing repository, or None for a root.
     """
-    if not isinstance(repo_url, str) or not GitHubLoader.names_branch_or_path(repo_url):
+    repo = GitHubLoader.normalize_repo(repo_url) if isinstance(repo_url, str) else ""
+    if not repo or any(
+        part in {".", ".."} or not re.fullmatch(r"[a-zA-Z0-9_.-]+", part) for part in repo.split("/")
+    ):
+        return error_response(
+            "Enter a GitHub repository URL such as https://github.com/owner/repo.", code="invalid_config",
+        )
+    if not GitHubLoader.names_branch_or_path(repo_url):
         return None
-    repo = GitHubLoader.normalize_repo(repo_url)
     return error_response(
-        "Only a whole repository can be added, read at its default branch, not a branch or folder. "
+        "Only whole repositories can be added. DocsGPT reads the default branch. "
         f"Paste https://github.com/{repo} instead.",
         code="github_branch_or_folder",
         repo=repo,
@@ -259,7 +261,7 @@ def _github_branch_or_folder(repo_url: Any) -> Optional[Response]:
 
 
 def _github_form_refusal(raw_data: Any) -> Optional[Response]:
-    """The branch-or-folder 400 for a GitHub form's ``data`` field, read leniently.
+    """Check the repository address in a GitHub form's ``data`` field.
 
     Unreadable data is left to the route's usual parse, which answers it.
 
@@ -267,7 +269,7 @@ def _github_form_refusal(raw_data: Any) -> Optional[Response]:
         raw_data: The form's ``data`` field, a JSON object holding ``repo_url``.
 
     Returns:
-        Optional[Response]: The refusal from ``_github_branch_or_folder``, or None.
+        The refusal from ``github_repository_refusal``, or None.
     """
     try:
         config = json.loads(raw_data)
@@ -275,7 +277,7 @@ def _github_form_refusal(raw_data: Any) -> Optional[Response]:
         return None
     if not isinstance(config, dict):
         return None
-    return _github_branch_or_folder(config.get("repo_url"))
+    return github_repository_refusal(config.get("repo_url"))
 
 
 def _read_idempotency_key():
@@ -1819,9 +1821,9 @@ class UploadRemote(Resource):
             "connector account, files, folders and subfolder setting; the same repository; the same bucket "
             "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
             "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true. "
-            "A GitHub address that names a branch, a tag, a commit, a folder or a file (/tree/..., /blob/..., "
-            "/commit/..., /releases/tag/..., /compare/..., /archive/... and the like) is refused with 400, code "
-            "github_branch_or_folder and repo (owner/name): a repository is read whole, at its default branch."
+            "GitHub sources read whole repositories at their default branch. Use owner/name or the repository "
+            "URL. A query or fragment is ignored. Any path after owner/name is refused with 400, code "
+            "github_branch_or_folder and repo (owner/name)."
         ),
     )
     def post(self):

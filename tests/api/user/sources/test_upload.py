@@ -818,9 +818,15 @@ class TestUploadRemote:
         "https://github.com/acme/handbook/blob/main/README.md",
         "github.com/acme/handbook/tree/main/",
         "acme/handbook/blob/main/docs/intro.md",
+        "https://github.com/acme/handbook/issues/1",
+        "https://github.com/acme/handbook/wiki/Home#intro",
+        "https://github.com/acme/handbook/pull/12?diff=split",
+        "https://github.com/acme/handbook/tags",
+        "https://github.com/acme/handbook/%2574ree/main",
+        "git@github.com:acme/handbook.git/extra",
     ])
-    def test_a_github_address_naming_a_branch_folder_or_file_is_refused(self, app, repo_url):
-        """Only a whole repository is read, at its default branch: the rest of such an address would be dropped."""
+    def test_a_github_address_past_the_root_is_refused(self, app: Flask, repo_url: str) -> None:
+        """Only a whole repository is read, so refuse any extra path before queuing an ingest."""
         response, apply_async = self._post_github(app, repo_url)
 
         assert response.status_code == 400
@@ -829,12 +835,32 @@ class TestUploadRemote:
         assert body["code"] == "github_branch_or_folder"
         # The repository it would have read, to paste instead.
         assert body["repo"].lower() == "acme/handbook"
+        assert "default branch" in body["error"]
         assert f"https://github.com/{body['repo']}" in body["error"]
+        apply_async.assert_not_called()
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://example.com/acme/handbook",
+        "https://github.com/acme",
+        "https://github.com/acme/handbook%2Fwiki",
+        "acme/..",
+        "",
+        None,
+    ])
+    def test_missing_github_repository_does_not_queue_an_import(self, app: Flask, repo_url: str | None) -> None:
+        """A GitHub source needs both an owner and a repository."""
+        response, apply_async = self._post_github(app, repo_url)
+        assert response.status_code == 400
+        assert response.json["code"] == "invalid_config"
         apply_async.assert_not_called()
 
     @pytest.mark.parametrize("repo_url", [
         "https://github.com/acme/handbook",
         "https://github.com/acme/handbook.git/",
+        "https://github.com/acme/handbook?tab=readme-ov-file",
+        "https://github.com/acme/handbook/#links/intro",
+        "git@github.com:acme/handbook.git",
+        "ssh://git@github.com/acme/handbook.git",
         "acme/handbook",
         # A repository named "tree" is still a repository.
         "https://github.com/acme/tree",

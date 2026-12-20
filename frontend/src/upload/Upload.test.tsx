@@ -1291,12 +1291,12 @@ describe('Upload source-type tiles', () => {
       'modals.uploadDoc.progress.tooBigEstimated',
     ],
     [
-      'its own words for a GitHub address naming a branch or folder',
+      'the repository root for a path inside a GitHub repository',
       JSON.stringify({
         success: false,
         code: 'github_branch_or_folder',
         repo: 'acme/handbook',
-        error: 'Only a whole repository can be added…',
+        error: 'Only whole repositories can be added…',
       }),
       'modals.uploadDoc.github.branchOrFolder(acme/handbook)',
     ],

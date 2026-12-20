@@ -161,7 +161,7 @@ function refusalMessage(
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
-    // A GitHub address naming a branch or folder: the repository to paste.
+    // For a path inside a GitHub repository, show the root to paste.
     if (
       data.code === 'github_branch_or_folder' &&
       typeof data.repo === 'string'

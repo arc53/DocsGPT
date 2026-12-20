@@ -9,7 +9,6 @@ import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import unquote
 
 import requests
 import urllib3
@@ -28,12 +27,6 @@ logger = logging.getLogger(__name__)
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The abbreviated commit id GitHub ends the tarball's top folder with (``owner-repo-1a2b3c4``).
 _SHORT_SHA = re.compile(r"-([0-9a-f]{7,40})$")
-# The address routes after ``owner/name`` that name a ref (a branch, a tag or a
-# commit), a folder or a file: browsing, history, releases, archives and file actions.
-_REF_ROUTES = frozenset({
-    "tree", "blob", "blame", "raw", "edit", "commits", "commit", "compare", "releases",
-    "archive", "tarball", "zipball", "find", "new", "upload", "delete",
-})
 
 
 def git_blob_sha(data: bytes) -> str:
@@ -395,8 +388,9 @@ class GitHubLoader(BaseRemote):
     def normalize_repo(repo_url: str) -> str:
         """Reduce a user-pasted repo URL to ``owner/name``.
 
-        Strips the scheme/host, a trailing ``.git`` and any trailing slash —
-        the three shapes that previously 404'd the contents API.
+        Drop the scheme, host, clone suffix, query and fragment. Older
+        sources can include a path past the repository, so keep reading
+        those at the default branch. New sources check the path separately.
 
         Args:
             repo_url: Anything from ``owner/name`` to
@@ -419,27 +413,15 @@ class GitHubLoader(BaseRemote):
 
     @staticmethod
     def names_branch_or_path(repo_url: str) -> bool:
-        """Whether a pasted repo URL names a branch, a tag, a commit, a folder or a file.
-
-        GitHub writes those as ``owner/name/tree/<ref>/<path>``,
-        ``owner/name/blob/<ref>/<path>``, ``owner/name/releases/tag/<tag>``,
-        ``owner/name/commit/<sha>`` and the other routes in ``_REF_ROUTES``
-        (``compare``, ``archive``, ``new`` and so on). ``normalize_repo`` reduces such an address to
-        ``owner/name``, read whole at its default branch, so a caller that
-        takes a new address refuses it instead. The route segment is
-        percent-decoded once, as GitHub serves ``%74ree`` as ``tree``.
+        """Check for any path a whole-repository import would silently discard.
 
         Args:
             repo_url: The address as pasted.
 
         Returns:
-            True when the address is a GitHub repository's and goes on past
-            ``owner/name`` with one of those routes.
+            True for any non-empty segment after a GitHub ``owner/name``.
         """
-        if not GitHubLoader.normalize_repo(repo_url):
-            return False
-        parts = GitHubLoader._path_parts(repo_url)
-        return len(parts) > 2 and unquote(parts[2]).lower() in _REF_ROUTES
+        return len(GitHubLoader._path_parts(repo_url)) > 2 and bool(GitHubLoader.normalize_repo(repo_url))
 
     @staticmethod
     def _path_parts(repo_url: str) -> List[str]:
@@ -450,10 +432,10 @@ class GitHubLoader(BaseRemote):
                 ``https://github.com/owner/name/tree/main/docs``.
 
         Returns:
-            The non-empty segments, a trailing ``.git`` dropped; empty for an
-            address on another host.
+            The non-empty path segments, or an empty list for another host.
         """
-        repo = (repo_url or "").strip()
+        # A query or fragment can itself contain slashes or even a full URL.
+        repo = (repo_url or "").strip().partition("?")[0].partition("#")[0]
         if not repo:
             return []
 
@@ -463,9 +445,11 @@ class GitHubLoader(BaseRemote):
             if host.lower() != "github.com":
                 return []
             repo = path
-        elif "://" in repo:
-            remainder = repo.split("://", 1)[1]
+        elif re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", repo):
+            scheme, _, remainder = repo.partition("://")
             host, _, path = remainder.partition("/")
+            if scheme.lower() == "ssh":
+                host = host.removeprefix("git@")
             # Anything not hosted on github.com is not a repo. Previously such
             # a URL was pasted straight into the contents path and 404-looped.
             if host.lower() not in {"github.com", "www.github.com"}:
@@ -474,9 +458,6 @@ class GitHubLoader(BaseRemote):
         elif repo.lower().startswith(("github.com/", "www.github.com/")):
             repo = repo.split("/", 1)[1]
 
-        repo = repo.strip("/")
-        if repo.lower().endswith(".git"):
-            repo = repo[: -len(".git")]
         return [p for p in repo.split("/") if p]
 
     def get_default_branch(self, repo_name: str) -> str:

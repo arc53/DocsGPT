@@ -2884,7 +2884,7 @@
       "filesRejected": "Not added (over {{size}} MB or not a supported type): {{files}}",
       "fromService": "From a service",
       "github": {
-        "branchOrFolder": "Only a whole repository can be added, read at its default branch, not a branch or folder. Paste https://github.com/{{repo}} instead.",
+        "branchOrFolder": "Only whole repositories can be added. DocsGPT reads the default branch. Paste https://github.com/{{repo}} instead.",
         "connect": "Connect GitHub",
         "privateHint": "Private repository? Connect your GitHub account to sync it."
       },

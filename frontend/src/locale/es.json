@@ -2970,7 +2970,7 @@
       "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
-        "branchOrFolder": "Solo se puede añadir un repositorio completo, leído en su rama predeterminada, no una rama ni una carpeta. Pega https://github.com/{{repo}} en su lugar.",
+        "branchOrFolder": "Solo puedes añadir repositorios completos. DocsGPT lee la rama predeterminada. Pega https://github.com/{{repo}} en su lugar.",
         "connect": "Conectar GitHub",
         "privateHint": "¿Repositorio privado? Conecta tu cuenta de GitHub para sincronizarlo."
       },

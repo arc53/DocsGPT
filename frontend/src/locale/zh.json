@@ -2828,7 +2828,7 @@
       "filesRejected": "未添加（超过 {{size}} MB 或不支持的类型）：{{files}}",
       "fromService": "来自服务",
       "github": {
-        "branchOrFolder": "只能添加整个仓库，并按其默认分支读取，不能指定分支或文件夹。请改为粘贴 https://github.com/{{repo}}。",
+        "branchOrFolder": "只能添加整个仓库。DocsGPT 会读取默认分支。请改为粘贴 https://github.com/{{repo}}。",
         "connect": "连接 GitHub",
         "privateHint": "私有仓库？连接你的 GitHub 账号即可同步。"
       },

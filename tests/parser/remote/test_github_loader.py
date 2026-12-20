@@ -432,11 +432,19 @@ class TestGitHubLoaderNormalizeRepo:
         ("https://github.com/owner/repo/", "owner/repo"),
         ("http://github.com/owner/repo.git/", "owner/repo"),
         ("owner/repo", "owner/repo"),
+        ("https://github.com/owner/repo?tab=readme-ov-file", "owner/repo"),
+        ("https://github.com/owner/repo#readme", "owner/repo"),
+        ("github.com/owner/repo.git/?tab=files#readme", "owner/repo"),
+        ("owner/repo?next=https://example.com/file", "owner/repo"),
+        ("owner/repo#links/to/examples", "owner/repo"),
+        # Saved sources with extra path segments still read the whole repository.
         ("https://github.com/owner/repo/tree/main/sub", "owner/repo"),
+        ("https://github.com/owner/repo/wiki/Home", "owner/repo"),
         # A clone URL's ".git" before a branch path is not the end of the
         # address, so the name segment drops it itself.
         ("https://github.com/owner/repo.git/tree/main", "owner/repo"),
         ("git@github.com:owner/repo.git", "owner/repo"),
+        ("ssh://git@github.com/owner/repo.git", "owner/repo"),
         # An SSH address on another host is not a GitHub repository.
         ("git@gitlab.com:owner/repo.git", ""),
         ("https://gitlab.com/owner/repo", ""),
@@ -473,16 +481,27 @@ class TestGitHubLoaderNormalizeRepo:
         ("https://github.com/owner/repo/zipball/main", True),
         ("https://github.com/owner/repo/find/main", True),
         ("https://github.com/owner/repo/new/main/docs", True),
-        # Decoded once only: GitHub 404s a double-encoded route.
-        ("https://github.com/owner/repo/%2574ree/main", False),
+        # Every path past the root, regardless of route spelling or encoding.
+        ("https://github.com/owner/repo/%2574ree/main", True),
+        ("https://github.com/owner/repo/issues/1", True),
+        ("https://github.com/owner/repo/wiki", True),
+        ("https://github.com/owner/repo/wiki/Home#top", True),
+        ("https://github.com/owner/repo/pull/12?diff=split", True),
+        ("https://github.com/owner/repo/tags", True),
+        ("https://github.com/owner/repo/unknown", True),
+        ("https://github.com/owner/repo/.git/", True),
+        ("git@github.com:owner/repo.git/wiki", True),
+        ("ssh://git@github.com/owner/repo.git/wiki", True),
         ("git@github.com:owner/repo.git", False),
         ("git@gitlab.com:owner/repo/tree/main", False),
         ("https://github.com/owner/repo", False),
         ("https://github.com/owner/repo.git/", False),
+        ("https://github.com/owner/repo?next=/tree/main", False),
+        ("https://github.com/owner/repo.git/#readme/heading", False),
+        ("owner/repo?tab=files/wiki#top", False),
         ("owner/repo", False),
         # A repository called "tree" or "blob" names nothing more.
         ("https://github.com/owner/tree", False),
-        ("https://github.com/owner/repo/issues/1", False),
         ("https://gitlab.com/owner/repo/tree/main", False),
         ("", False),
     ])
