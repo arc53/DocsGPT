@@ -143,6 +143,45 @@ def apply_default_permissions(
     return stamped
 
 
+def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[dict]:
+    """Keep action choices and fixed inputs when saving the same MCP server again.
+
+    Args:
+        tool: Previously stored MCP tool.
+        config: Configuration about to be saved.
+        fresh: Discovered actions with the server's default permissions applied.
+
+    Returns:
+        Actions in discovery order with current schemas and compatible settings.
+    """
+    from docsgpt.agents.tool_pins import carry_pins
+
+    previous = tool.get("config") or {}
+    if (
+        not config.get("server_url")
+        or previous.get("server_url") != config["server_url"]
+        or previous.get("auth_type", "none") != config.get("auth_type", "none")
+    ):
+        return fresh
+
+    by_name = {a["name"]: a for a in tool_actions(tool) if a.get("name")}
+    saved = []
+    for action in fresh:
+        old = by_name.get(action.get("name"))
+        if old is not None:
+            action = carry_pins(old, action)
+            # A previously allowed read must not grant automatic access to a newly discovered write.
+            if action.get("access") == ACCESS_WRITE and old.get("access") != ACCESS_WRITE:
+                if old.get("active") is False:
+                    action["active"] = False
+            else:
+                action["active"] = old.get("active", True)
+                if "require_approval" in old:
+                    action["require_approval"] = bool(old["require_approval"])
+        saved.append(action)
+    return saved
+
+
 def tool_actions(tool: dict) -> list[dict]:
     """A tool row's actions, each carrying its ``name``.
 

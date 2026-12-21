@@ -7,7 +7,6 @@ from flask import current_app, jsonify, make_response, redirect, request
 from flask_restx import Namespace, Resource, fields
 from sqlalchemy import Connection
 
-from docsgpt.agents.tool_pins import carry_pins_between
 from docsgpt.agents.tools.mcp_tool import MCPOAuthManager, MCPTool
 from docsgpt.api import api
 from docsgpt.api.user.folders.service import FolderError, filing_folder, filing_owner
@@ -870,7 +869,7 @@ class MCPServerSave(Resource):
             ]:
                 storage_config.pop(field, None)
             from docsgpt.connectors import catalog, service
-            from docsgpt.connectors.permissions import apply_default_permissions
+            from docsgpt.connectors.permissions import apply_default_permissions, mcp_actions_for_save
 
             # Scored as read, so a re-save of an unchanged server is a cache hit; warn only.
             description_scan = tool_descriptions.score_actions(actions_metadata)
@@ -934,10 +933,8 @@ class MCPServerSave(Resource):
                     # save doesn't flip it.
                     if is_owner:
                         fields_out["status"] = status_bool
-                    # Fixed values the owner set survive a re-save.
-                    fields_out["actions"] = carry_pins_between(existing_doc.get("actions"), transformed_actions)
+                    fields_out["actions"] = mcp_actions_for_save(existing_doc, storage_config, transformed_actions)
                     repo.update(str(existing_doc["id"]), owner_id, fields_out)
-                    # A re-save starts each action from its default permission.
                     record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
                     saved_id = str(existing_doc["id"])
                     response_data = {
@@ -971,8 +968,8 @@ class MCPServerSave(Resource):
                         or (existing_by_name.get("config") or {}).get("server_url")
                         == storage_config.get("server_url")
                     ):
-                        fields_out["actions"] = carry_pins_between(
-                            existing_by_name.get("actions"), transformed_actions,
+                        fields_out["actions"] = mcp_actions_for_save(
+                            existing_by_name, storage_config, transformed_actions,
                         )
                         repo.update(str(existing_by_name["id"]), owner_id, fields_out)
                         record_permission_changes(conn, actor=user, before=existing_by_name, after=fields_out)

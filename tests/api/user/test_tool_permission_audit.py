@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
@@ -189,7 +189,8 @@ class TestConnectionPermissions:
 
 
 class TestMCPSave:
-    def test_a_resave_that_resets_a_permission_is_recorded(self, app, pg_conn):
+    def test_resave_only_records_actual_changes(self, app: Flask, pg_conn: Connection) -> None:
+        """A retained prompt is silent while an action becoming a write gets an audit event."""
         from docsgpt.api.user.tools.mcp import MCPServerSave
         from docsgpt.security.encryption import encrypt_credentials
 
@@ -197,9 +198,14 @@ class TestMCPSave:
                   "encrypted_credentials": encrypt_credentials({"bearer_token": "tok"}, OWNER)}
         # A read the owner chose to approve; discovery's default for it is "Always allow".
         tool = _tool(pg_conn, name="mcp_tool", config=config,
-                     actions=[{"name": "get_issue", "active": True, "require_approval": True}])
+                     actions=[
+                         {"name": "get_issue", "active": True, "require_approval": True},
+                         {"name": "list_items", "active": True, "access": "read"},
+                     ])
         fake = MagicMock()
-        fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
+        fake.get_actions_metadata.return_value = [
+            {"name": "get_issue"}, {"name": "list_items", "annotations": {"readOnlyHint": False}},
+        ]
         body = {"id": str(tool["id"]), "displayName": "Tracker",
                 "config": {"server_url": "https://mcp.example.com/mcp", "auth_type": "bearer",
                            "transport_type": "http"}}
@@ -208,7 +214,7 @@ class TestMCPSave:
         assert resp.status_code == 200, resp.json
         [(actor, detail)] = _events(pg_conn)
         assert actor == OWNER
-        assert (detail["action"], detail["from"], detail["to"]) == ("get_issue", "ask", "always")
+        assert (detail["action"], detail["from"], detail["to"]) == ("list_items", "always", "ask")
 
 
 def test_the_event_is_filed_under_safety():

@@ -121,3 +121,62 @@ class TestPermissions:
     def test_defaults_without_enabled_leave_every_action_on(self):
         stamped = p.apply_default_permissions("mcp_tool", [{"name": "search"}, {"name": "list_pages"}])
         assert all(p.action_permission(action) == "always" for action in stamped)
+
+
+class TestMcpResave:
+    def test_existing_choices_and_pins_survive_new_discovery(self) -> None:
+        """Match by name, keep the fresh schema and leave new actions at their preset defaults."""
+        config = {"server_url": "https://example.com/mcp"}
+        tool = {"config": config, "actions": [
+            {"name": "removed"},
+            {"name": "get_item", "active": True, "require_approval": True, "parameters": {
+                "properties": {"team": {"filled_by_llm": False, "value": "ENG"}},
+            }},
+            {"name": "search", "active": False},
+            {"name": "submit", "active": True, "access": "write", "require_approval": True},
+        ]}
+        fresh = p.apply_default_permissions("mcp_tool", [
+            {"name": "submit"}, {"name": "search"}, {"name": "new"},
+            {"name": "get_item", "parameters": {"properties": {"team": {"type": "string"}}}},
+        ], ["search", "get_item"])
+
+        saved = p.mcp_actions_for_save(tool, config, fresh)
+
+        assert [a["name"] for a in saved] == ["submit", "search", "new", "get_item"]
+        assert [p.action_permission(a) for a in saved] == ["ask", "off", "off", "ask"]
+        assert saved[-1]["parameters"]["properties"]["team"] == {
+            "type": "string", "value": "ENG", "filled_by_llm": False,
+        }
+        assert fresh[0]["active"] is False
+
+    @pytest.mark.parametrize("change", [{"server_url": "https://example.com/other"}, {"auth_type": "bearer"}])
+    def test_a_different_server_or_auth_keeps_its_defaults(self, change: dict) -> None:
+        """A matching action name alone cannot authorize a different connection."""
+        config = {"server_url": "https://example.com/mcp", "auth_type": "none"}
+        tool = {"config": config, "actions": [{
+            "name": "submit", "access": "write", "require_approval": False,
+            "parameters": {"properties": {"team": {"filled_by_llm": False, "value": "ENG"}}},
+        }]}
+        fresh = p.apply_default_permissions("mcp_tool", [{
+            "name": "submit", "parameters": {"properties": {"team": {"type": "string"}}},
+        }])
+        saved = p.mcp_actions_for_save(tool, {**config, **change}, fresh)[0]
+        assert p.action_permission(saved) == "ask"
+        assert "value" not in saved["parameters"]["properties"]["team"]
+
+    def test_a_read_becoming_a_write_needs_approval(self) -> None:
+        """Rediscovery cannot turn an allowed read into an automatically allowed write."""
+        config = {"server_url": "https://example.com/mcp"}
+        tool = {"config": config, "actions": [{"name": "get_item", "access": "read", "require_approval": False}]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "get_item", "access": "write"}])
+        assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == "ask"
+
+    def test_write_needs_explicit_saved_choice_to_skip_approval(self) -> None:
+        """Preserve an explicit choice while legacy writes without a flag still ask."""
+        config = {"server_url": "https://example.com/mcp"}
+        tool = {"config": config, "actions": [
+            {"name": "send", "access": "write", "require_approval": False},
+            {"name": "submit", "access": "write"},
+        ]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "send"}, {"name": "submit"}])
+        assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["always", "ask"]
