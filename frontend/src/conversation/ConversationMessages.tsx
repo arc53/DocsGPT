@@ -41,6 +41,7 @@ import { curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -54,6 +55,7 @@ type ConversationMessagesProps = {
     updated?: boolean,
     index?: number,
   ) => void;
+  editConfirmation?: EditConfirmation;
   handleFeedback?: (query: Query, feedback: FEEDBACK, index: number) => void;
   queries: Query[];
   status: Status;
@@ -134,6 +136,7 @@ const QUESTION_BUBBLE_MARGIN_BOTTOM = 'mb-3';
 export default function ConversationMessages({
   handleQuestion,
   handleQuestionSubmission,
+  editConfirmation,
   queries,
   status,
   handleFeedback,
@@ -656,6 +659,7 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        editConfirmation={editConfirmation}
                         // A turn whose run waits for a person is not edited,
                         // nor any question before it: a new run would start
                         // while the request stays open in Activity, and its

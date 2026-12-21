@@ -85,6 +85,7 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -146,6 +147,7 @@ const ConversationBubble = forwardRef<
       updated?: boolean,
       index?: number,
     ) => void;
+    editConfirmation?: EditConfirmation;
     filesAttached?: { id: string; fileName: string }[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
@@ -196,6 +198,7 @@ const ConversationBubble = forwardRef<
     questionNumber,
     isStreaming,
     handleUpdatedQuestionSubmission,
+    editConfirmation,
     filesAttached,
     canEdit = true,
     conversationArtifacts,
@@ -268,7 +271,15 @@ const ConversationBubble = forwardRef<
     syncArtifactList?.(artifactListKey, artifactCards);
   }, [syncArtifactList, artifactListKey, artifactCards]);
 
-  useOutsideAlerter(editableQueryRef, () => setIsEditClicked(false), [], true);
+  useOutsideAlerter(
+    editableQueryRef,
+    () => {
+      // Escape and clicks in the skip dialog dismiss only that dialog.
+      if (!editConfirmation?.open) setIsEditClicked(false);
+    },
+    [],
+    true,
+  );
 
   useEffect(() => {
     if (messageRef.current) {
@@ -284,8 +295,12 @@ const ConversationBubble = forwardRef<
       editInputBox.trim() === (message ?? '').trim()
     )
       return;
-    setIsEditClicked(false);
-    handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    const submit = () => {
+      setIsEditClicked(false);
+      handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    };
+    if (editConfirmation) editConfirmation.confirm(submit);
+    else submit();
   };
   // A workflow run that answered only with files: nothing to show until it
   // has one (or its list failed), once it has finished.

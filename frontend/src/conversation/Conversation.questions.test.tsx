@@ -35,10 +35,7 @@ vi.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: 'conv-1' }),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
-vi.mock('../hooks', () => ({
-  useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 // The composer reports what it was given and sends what the test types.
 const composer = vi.hoisted(() => ({
@@ -57,7 +54,7 @@ vi.mock('../components/MessageInput', () => ({
 vi.mock('../components/ArtifactPanel', () => ({ default: () => null }));
 vi.mock('./ArtifactsPanel', () => ({ default: () => null }));
 vi.mock('./SourcesPanel', () => ({ default: () => null }));
-vi.mock('./ConversationMessages', () => ({ default: () => null }));
+vi.mock('../Hero', () => ({ default: () => null }));
 vi.mock('./conversationSlice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./conversationSlice')>()),
   fetchAnswer: (arg: unknown) => ({ type: 'fetchAnswer', payload: arg }),
@@ -129,6 +126,72 @@ describe('Conversation, a turn paused on questions', () => {
       },
     ],
   };
+
+  const editor = () =>
+    container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="conversation.edit.placeholder"]',
+    );
+
+  it.each(['cancel', 'Escape', 'turn change'])(
+    'keeps the edit draft when the skip confirmation closes on %s',
+    async (dismiss) => {
+      state.conversation.queries = [approval];
+      await act(async () => root.render(<Conversation />));
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="conversation.edit.label"]',
+          )!
+          .click(),
+      );
+      const draft = 'Schedule for Friday';
+      await act(async () => {
+        const input = editor()!;
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(input, draft);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => button('conversation.edit.update').click());
+      expect(document.body.textContent).toContain(
+        'conversation.toolApproval.skipWarning',
+      );
+
+      if (dismiss === 'turn change') {
+        state.conversation.queries = [{ prompt: approval.prompt }];
+        await act(async () => root.render(<Conversation />));
+      } else if (dismiss === 'Escape') {
+        await act(async () => {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape' }),
+          );
+        });
+      } else {
+        const cancel = button('cancel');
+        await act(async () => {
+          cancel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+          cancel.click();
+        });
+      }
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(sent('conversation/resendQuery')).toHaveLength(0);
+      expect(sent('fetchAnswer')).toHaveLength(0);
+      expect(editor()?.value).toBe(draft);
+
+      await act(async () => button('conversation.edit.update').click());
+      if (dismiss !== 'turn change') {
+        await act(async () =>
+          button('conversation.toolApproval.sendAnyway').click(),
+        );
+      }
+      expect(editor()).toBeNull();
+      expect(sent('conversation/resendQuery')).toHaveLength(1);
+      expect(sent('fetchAnswer')).toMatchObject([
+        { payload: { question: draft, indx: 0 } },
+      ]);
+    },
+  );
 
   it('warns before sending over pending calls, and cancel sends nothing', async () => {
     state.conversation.queries = [approval];

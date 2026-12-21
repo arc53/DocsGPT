@@ -277,7 +277,7 @@ export default function Conversation() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
-  const { confirmSkip, dialog } = useConfirmSkip(
+  const { confirmSkip, dialog, editConfirmation } = useConfirmSkip(
     queries,
     status === 'loading' || isLoadingUrlChat,
   );
@@ -653,9 +653,8 @@ export default function Conversation() {
                 handleQuestion={(args) =>
                   confirmSkip(() => handleQuestion(args))
                 }
-                handleQuestionSubmission={(...args) =>
-                  confirmSkip(() => handleQuestionSubmission(...args))
-                }
+                handleQuestionSubmission={handleQuestionSubmission}
+                editConfirmation={editConfirmation}
                 handleFeedback={handleFeedback}
                 // Not the last chat's turns under the URL of the one loading.
                 queries={isLoadingUrlChat ? [] : queries}

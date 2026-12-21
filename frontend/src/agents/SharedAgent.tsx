@@ -175,7 +175,7 @@ export default function SharedAgent() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
-  const { confirmSkip, dialog } = useConfirmSkip(
+  const { confirmSkip, dialog, editConfirmation } = useConfirmSkip(
     queries,
     status === 'loading' || isLoading,
   );
@@ -297,9 +297,8 @@ export default function SharedAgent() {
           <ChatCompanionContext.Provider value={artifactCompanion}>
             <ConversationMessages
               handleQuestion={(args) => confirmSkip(() => handleQuestion(args))}
-              handleQuestionSubmission={(...args) =>
-                confirmSkip(() => handleQuestionSubmission(...args))
-              }
+              handleQuestionSubmission={handleQuestionSubmission}
+              editConfirmation={editConfirmation}
               queries={queries}
               status={status}
               showHeroOnEmpty={false}

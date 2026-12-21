@@ -6,6 +6,11 @@ import type { Query } from './conversationModels';
 import { lastShownIndex } from './shownQueries';
 import { needsDecision } from './toolPause';
 
+export type EditConfirmation = {
+  confirm: (submit: () => void) => void;
+  open: boolean;
+};
+
 /**
  * A new message (including an edit) retires the whole paused turn. Hold the
  * send itself so Cancel leaves the composer, its draft and its files intact.
@@ -38,5 +43,9 @@ export function useConfirmSkip(queries: Query[], blocked: boolean) {
       handleSubmit={pending.send}
     />
   );
-  return { confirmSkip, dialog };
+  const editConfirmation: EditConfirmation = {
+    confirm: confirmSkip,
+    open: Boolean(asking),
+  };
+  return { confirmSkip, dialog, editConfirmation };
 }
