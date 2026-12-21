@@ -1,5 +1,6 @@
 import type { JobArtifact } from '../../conversation/artifactChips';
 import apiClient, { baseURL } from '../client';
+import { ApiError } from './apiError';
 
 /**
  * Background jobs, presence, Web Push subscriptions and unread marks. The
@@ -76,8 +77,9 @@ export type PresenceReport = {
 export type PushConfig = { enabled: boolean; public_key: string | null };
 
 const okJson = async <T>(response: Response): Promise<T> => {
-  if (!response || response.ok === false) {
-    throw new Error(`HTTP ${response?.status ?? 'error'}`);
+  if (!response) throw new Error('HTTP error');
+  if (response.ok === false) {
+    throw new ApiError(response.status, `HTTP ${response.status}`);
   }
   return (await response.json()) as T;
 };

@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/side-panel';
 
 import type { HistoryRun } from '../activity/historyTypes';
+import { ApiError } from '../api/services/apiError';
 import backgroundService, {
   type BackgroundJobResult,
 } from '../api/services/backgroundService';
@@ -38,7 +39,9 @@ export default function JobResultPanel({
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
-  const [job, setJob] = useState<BackgroundJobResult | 'failed' | null>(null);
+  const [job, setJob] = useState<
+    BackgroundJobResult | 'missing' | 'failed' | null
+  >(null);
   const [attempt, setAttempt] = useState(0);
   const [file, setFile] = useState<ArtifactCardItem | null>(null);
 
@@ -47,14 +50,21 @@ export default function JobResultPanel({
     setJob(null);
     backgroundService.getJobResult(run.id, token).then(
       (result) => current && setJob(result),
-      () => current && setJob('failed'),
+      (error: unknown) => {
+        if (!current) return;
+        setJob(
+          error instanceof ApiError && error.status === 404
+            ? 'missing'
+            : 'failed',
+        );
+      },
     );
     return () => {
       current = false;
     };
   }, [run.id, token, attempt]);
 
-  const result = job === 'failed' ? null : job;
+  const result = typeof job === 'string' ? null : job;
   const files = cardsFromToolCalls(undefined, result?.artifacts);
 
   return (
@@ -81,9 +91,16 @@ export default function JobResultPanel({
             metadata={result && <JobStatus status={result.status} />}
           />
           <PanelBody>
-            {job === 'failed' ? (
+            {job === 'missing' ? (
               <EmptyState
                 size="sm"
+                illustration="none"
+                title={t('backgroundJobs.result.notFound')}
+              />
+            ) : job === 'failed' ? (
+              <EmptyState
+                size="sm"
+                illustration="none"
                 tone="destructive"
                 title={t('backgroundJobs.result.loadError')}
                 onRetry={() => setAttempt((n) => n + 1)}

@@ -1596,6 +1596,7 @@
       "back": "Zurück zum Auftragsergebnis",
       "empty": "Dieser Auftrag hat keine Ausgabe erzeugt.",
       "loadError": "Auftragsergebnis konnte nicht geladen werden",
+      "notFound": "Dieser Auftrag ist nicht mehr verfügbar.",
       "title": "Auftragsergebnis"
     },
     "wake": {

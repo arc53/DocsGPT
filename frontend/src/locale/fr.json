@@ -1641,6 +1641,7 @@
       "back": "Retour au résultat de la tâche",
       "empty": "Cette tâche n’a produit aucune sortie.",
       "loadError": "Impossible de charger le résultat de la tâche",
+      "notFound": "Cette tâche n’est plus disponible.",
       "title": "Résultat de la tâche"
     },
     "wake": {

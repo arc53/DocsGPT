@@ -67,6 +67,15 @@ describe('backgroundService', () => {
     );
   });
 
+  it('preserves the status when a stored job result is unavailable', async () => {
+    client.get.mockResolvedValue({ ok: false, status: 404 });
+    await expect(
+      backgroundService.getJobResult('j1', 'tok'),
+    ).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
   it('requests the stored result only when opening the job from Activity', async () => {
     client.get.mockResolvedValue(ok({ job_id: 'j1', result: '42' }));
     await backgroundService.getJob('j1', 'tok');

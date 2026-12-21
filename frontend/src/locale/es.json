@@ -1641,6 +1641,7 @@
       "back": "Volver al resultado de la tarea",
       "empty": "Esta tarea no generó ningún resultado.",
       "loadError": "No se pudo cargar el resultado de la tarea",
+      "notFound": "Esta tarea ya no está disponible.",
       "title": "Resultado de la tarea"
     },
     "wake": {

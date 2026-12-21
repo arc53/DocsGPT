@@ -1617,6 +1617,7 @@
       "back": "Back to job result",
       "empty": "This job returned no output.",
       "loadError": "Couldn’t load the job result",
+      "notFound": "This job is no longer available.",
       "title": "Job result"
     },
     "wake": {
