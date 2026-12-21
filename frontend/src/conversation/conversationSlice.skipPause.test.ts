@@ -13,7 +13,14 @@ vi.mock('i18next', () => ({
 }));
 
 import conversationService from '../api/services/conversationService';
-import uploadReducer from '../upload/uploadSlice';
+import {
+  attachmentsForDraft,
+  composerDraftKey,
+} from '../components/message-input/composerDraft';
+import uploadReducer, {
+  addAttachment,
+  clearAttachments,
+} from '../upload/uploadSlice';
 import reducer, {
   addQuery,
   fetchAnswer,
@@ -22,6 +29,17 @@ import reducer, {
 } from './conversationSlice';
 
 const deadline = '2099-06-01T10:11:12.123456+00:00';
+const draftKey = composerDraftKey({ token: 'tok', conversationId: 'chat' });
+const file = {
+  id: 'report',
+  attachmentId: 'report',
+  fileName: 'report.pdf',
+  taskId: 'task',
+  status: 'completed' as const,
+  progress: 100,
+  token_count: 42,
+  draftKey,
+};
 
 function makeStore() {
   const store = configureStore({
@@ -83,7 +101,7 @@ const refuseSkip = () =>
       ),
     );
 
-it('replaces the rejected send with the successor pause and shows the unsent text', async () => {
+it('restores the rejected files and unsent text alongside the successor pause', async () => {
   const stream = refuseSkip();
   const store = makeStore();
   const call = {
@@ -102,11 +120,38 @@ it('replaces the rejected send with the successor pause and shows the unsent tex
     }),
   );
   store.dispatch(setConversation([paused]));
-  store.dispatch(addQuery({ prompt: 'Unsent' }));
-  await store.dispatch(
-    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+  const sheet = {
+    ...file,
+    id: 'sheet',
+    attachmentId: 'sheet',
+    fileName: 'a.csv',
+  };
+  store.dispatch(addAttachment(file));
+  store.dispatch(addAttachment(sheet));
+  store.dispatch(addQuery({ prompt: 'Unsent', attachments: [file, sheet] }));
+  const send = store.dispatch(
+    fetchAnswer({
+      question: 'Unsent',
+      attachmentIds: [file.id, sheet.id],
+      skipPauseExpiresAt: deadline,
+    }),
   );
+  // Conversation clears the submitted files before the response arrives.
+  store.dispatch(clearAttachments());
+  const newer = { ...sheet, taskId: 'reselected' };
+  const uploading = {
+    ...file,
+    id: 'next',
+    attachmentId: undefined,
+    status: 'uploading' as const,
+  };
+  store.dispatch(addAttachment(newer));
+  store.dispatch(addAttachment(uploading));
+  await send;
   expect(stream).toHaveBeenCalledTimes(1);
+  expect(
+    attachmentsForDraft(store.getState().upload.attachments, draftKey),
+  ).toEqual([newer, uploading, file]);
   expect(store.getState().conversation).toMatchObject({
     status: 'idle',
     queries: [
@@ -119,10 +164,29 @@ it('replaces the rejected send with the successor pause and shows the unsent tex
   });
 });
 
+it('keeps a rejected upload available even if the chat cannot reload', async () => {
+  const stream = refuseSkip();
+  const store = makeStore();
+  vi.spyOn(conversationService, 'getConversation').mockResolvedValue(
+    new Response(null, { status: 503 }),
+  );
+  store.dispatch(addAttachment(file));
+  store.dispatch(addQuery({ prompt: 'Unsent' }));
+  await store.dispatch(
+    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+  );
+  expect(stream).toHaveBeenCalledTimes(1);
+  expect(store.getState().upload.attachments).toEqual([file]);
+  expect(store.getState().conversation.queries[0].errorCode).toBe(
+    'tool_call_not_pending',
+  );
+});
+
 it('leaves another chat alone when it opens during a rejected edit’s reload', async () => {
   refuseSkip();
   const store = makeStore();
   store.dispatch(addQuery({ prompt: 'Edited' }));
+  store.dispatch(addAttachment(file));
   vi.spyOn(conversationService, 'getConversation').mockImplementation(
     async () => {
       store.dispatch(setConversationId('other'));
@@ -130,9 +194,18 @@ it('leaves another chat alone when it opens during a rejected edit’s reload', 
       return Response.json({ queries: [{ prompt: 'Original' }] });
     },
   );
-  await store.dispatch(
-    fetchAnswer({ question: 'Edited', indx: 0, skipPauseExpiresAt: deadline }),
+  const send = store.dispatch(
+    fetchAnswer({
+      question: 'Edited',
+      indx: 0,
+      attachmentIds: [file.id],
+      skipPauseExpiresAt: deadline,
+    }),
   );
+  // Removing a composer selection must not be undone by an edit of a saved turn.
+  store.dispatch(clearAttachments());
+  await send;
+  expect(store.getState().upload.attachments).toEqual([]);
   expect(store.getState().conversation.queries).toEqual([{ prompt: 'Other' }]);
 });
 
@@ -143,12 +216,14 @@ it('does not mark a replacement row with a late rejection of the old send', asyn
     .mockResolvedValue(Response.json({ queries: [] }));
   const store = makeStore();
   store.dispatch(addQuery({ prompt: 'Unsent' }));
+  store.dispatch(addAttachment(file));
   const send = store.dispatch(
     fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
   );
   store.dispatch(setConversation([{ prompt: 'Newer snapshot' }]));
   await send;
   expect(load).not.toHaveBeenCalled();
+  expect(store.getState().upload.attachments).toEqual([]);
   expect(store.getState().conversation.queries).toEqual([
     { prompt: 'Newer snapshot' },
   ]);

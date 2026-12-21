@@ -27,6 +27,7 @@ import {
 } from '../preferences/preferenceSlice';
 import type { RootState } from '../store';
 import {
+  addAttachment,
   clearAttachments,
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
@@ -982,7 +983,7 @@ async function answerQuestion(
     }
     // The server refused the skip before saving anything. Restore the
     // actual chat, including turns an optimistic edit may have removed.
-    const current = (getState() as RootState).conversation;
+    const { conversation: current, upload } = getState() as RootState;
     if (
       rejectedSkip !== undefined &&
       !signal.aborted &&
@@ -990,6 +991,23 @@ async function answerQuestion(
       current.conversationId === currentConversationId &&
       current.queries[targetIndexForKey]?.idempotencyKey === idempotencyKey
     ) {
+      // The pre-send snapshot still has the cleared files and their draft
+      // keys. Reattach only those sent from the composer, leaving newer
+      // selections and files belonging to an edited turn alone.
+      if (
+        attachmentIds.length &&
+        (indx === undefined || arg.attachmentIds === undefined)
+      ) {
+        const missing = new Set(attachmentIds);
+        for (const file of upload.attachments)
+          missing.delete(file.attachmentId ?? file.id);
+        for (const file of state.upload.attachments) {
+          const id = file.attachmentId ?? file.id;
+          if (file.status !== 'completed' || !missing.has(id)) continue;
+          missing.delete(id);
+          dispatch(addAttachment(file));
+        }
+      }
       dispatch(conversationSlice.actions.setStatus('failed'));
       dispatch(
         conversationSlice.actions.raiseError({

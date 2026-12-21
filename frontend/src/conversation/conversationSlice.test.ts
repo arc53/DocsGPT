@@ -327,15 +327,18 @@ it('binds a non-streaming send and reloads the chat on a stale skip', async () =
   const store = makeStore();
   store.dispatch(setConversationId('chat'));
   store.dispatch(addQuery({ prompt: 'Unsent' }));
+  store.dispatch(addAttachment(completedAtt));
   const deadline = '2099-06-01T10:11:12.123456+00:00';
   await store.dispatch(
     fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
   );
   expect(send.mock.calls[0][0]).toMatchObject({
     skip_pause_expires_at: deadline,
+    attachments: [completedAtt.id],
   });
   expect(reload).toHaveBeenCalledWith('chat', 'tok');
   expect(store.getState().conversation.queries[0].prompt).toBe('Original');
+  expect(store.getState().upload.attachments).toEqual([completedAtt]);
   send.mockRestore();
   reload.mockRestore();
 });
