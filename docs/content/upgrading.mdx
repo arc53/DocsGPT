@@ -29,11 +29,16 @@ Release notes: [changelog](/changelog). Tags: [GitHub releases](https://github.c
 
 ## Installer or `docsgpt up`
 
+For a Docker install on 1.0.0 or later, finish the backup while PostgreSQL is running. Use this
+sequence when [upgrading across 1.4.0](#upgrade-chat-apis-and-workers-together). For other upgrades
+you can omit `docsgpt down`. On 0.21.0 or a native install, replace `docsgpt backup` with the manual
+backup described below.
+
 ```bash
-docsgpt backup                     # 1.0.0 and later; see below for 0.21.0
-docsgpt upgrade                    # the latest release; --version <version> for another
-docsgpt status
+docsgpt backup && docsgpt down && docsgpt upgrade && docsgpt status
 ```
+
+`docsgpt upgrade` installs the latest release. To choose another, use `docsgpt upgrade --version <version>`.
 
 For a `uv tool` install, which is what the installer sets up, `docsgpt upgrade` installs the new package and runs its `docsgpt up`, which moves the stack to that release's images and keeps `.env` and the data. Running the install command again does the same; `DOCSGPT_VERSION=<version>` picks a release. With pipx or pip, `docsgpt upgrade` prints the command to run instead (`pipx install --force docsgpt` or `pip install -U docsgpt`); run it, then `docsgpt up`.
 
@@ -186,9 +191,15 @@ approval and later discard the answer or result, even if the action already ran.
 
 Let active requests finish. Stop all old API replicas and workers sharing the database, including
 separate workers that run cleanup or reconciliation. Wait for them to exit before starting the new
-version. Use `docsgpt down` for an installer stack, `docker compose stop backend worker` with your usual
-Compose file and options, or stop the services for a pip install. Then follow the upgrade steps for
-your installation.
+version.
+
+- **Installer or `docsgpt up`** — Complete `docsgpt backup` first. It uses the running PostgreSQL
+  container and restarts the API and worker when it finishes. After a successful backup, run
+  `docsgpt down`, then go straight to `docsgpt upgrade`. For a native install or 0.21.0, use the
+  [manual backup instructions](#installer-or-docsgpt-up) before `docsgpt down`.
+- **Docker Compose** — Run `docker compose stop backend worker` with your usual Compose file and
+  options, then follow the upgrade steps for your Compose file.
+- **pip** — Stop the API and worker services before the [pip upgrade](#pip-install).
 
 On Kubernetes, run these commands before the [usual upgrade](#kubernetes). Stop any additional worker
 deployments too.
@@ -200,7 +211,9 @@ kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout
 
 **Before rolling back**, keep the new API and workers available for users to resolve outstanding pauses
 and for cleanup to finish expired or interrupted turns. Stop new traffic, let active requests finish,
-then stop the API and workers. Run this check in PostgreSQL before starting an older version.
+then stop the API and workers. Keep PostgreSQL running for the check. For an installer stack using
+Docker, run `docker compose stop backend worker` in the stack directory. Run this check in PostgreSQL
+before starting an older version.
 
 ```sql
 SELECT count(*) AS incompatible_pauses
