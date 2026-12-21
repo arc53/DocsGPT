@@ -2186,6 +2186,130 @@ describe('approval decisions in a turn with several waiting calls', () => {
     ]);
   });
 
+  const question = {
+    ...approval('ask'),
+    tool_name: 'ask_user',
+    action_name: 'ask_user',
+    status: 'awaiting_answer' as const,
+    questions: [{ text: 'Which quarter?' }],
+  };
+  const mixedStore = () => {
+    const store = storeWithTurn();
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'mixed',
+          tool_calls: [
+            approval('a'),
+            question,
+            approval('b'),
+            {
+              ...approval('connect'),
+              connection_required: {
+                connector_key: 'calendar',
+                connector_name: 'Calendar',
+                status: 'missing',
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    return store;
+  };
+
+  it('Approve all waits for both Connect and questions, then sends each action exactly once', async () => {
+    const store = mixedStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      settles('a', 'b', 'connect'),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    expect(decisionOf(store, 'ask')).toBeUndefined();
+    expect(decisionOf(store, 'connect')).toBeUndefined();
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'denied' }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q4' } }),
+    );
+    expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'approved' },
+      { call_id: 'ask', answer: 'Q3' },
+      { call_id: 'b', decision: 'approved' },
+      { call_id: 'connect', decision: 'denied' },
+    ]);
+    expect(
+      store.getState().conversation.queries[0].tool_calls![1],
+    ).toMatchObject({ status: 'success', result: 'Q3' });
+  });
+
+  it('holds a skipped question for Undo and keeps an explicit denial when approving the rest', async () => {
+    const store = mixedStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    expect(
+      pendingQuestionCall(store.getState().conversation.queries),
+    ).toBeNull();
+    store.dispatch(setToolDecision({ callId: 'ask', decision: null }));
+    expect(
+      pendingQuestionCall(store.getState().conversation.queries)?.call_id,
+    ).toBe('ask');
+    await store.dispatch(
+      decideToolCall({
+        callId: 'a',
+        decision: 'denied',
+        comment: 'wrong account',
+      }),
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'approved' }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'denied', comment: 'wrong account' },
+      { call_id: 'ask', skipped: true },
+      { call_id: 'b', decision: 'approved' },
+      { call_id: 'connect', decision: 'approved' },
+    ]);
+  });
+
+  it('restores all the cards after a refused mixed submission', async () => {
+    const store = mixedStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      async (_id, _actions, _token, _signal, onEvent) => {
+        onEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({ type: 'error', error: 'busy' }),
+          }),
+        );
+        return undefined as never;
+      },
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'denied' }),
+    );
+    expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+    expect(pendingQuestionCall(store.getState().conversation.queries)).toEqual(
+      question,
+    );
+    expect(decisionOf(store, 'b')).toBeUndefined();
+  });
+
   it('approve all leaves a Connect card to the user and waits for it', async () => {
     const store = configureStore({
       reducer: {

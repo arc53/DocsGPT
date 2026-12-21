@@ -42,6 +42,7 @@ import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
 import conversationReducer, {
+  resumeQuestion,
   setConversation,
   setToolDecision,
 } from './conversationSlice';
@@ -688,6 +689,48 @@ describe('ConversationBubble', () => {
           ),
       );
       expect(approveAll).toHaveLength(1);
+    });
+
+    it('shows a held answer with Undo while an approval is still open', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setConversation([
+          {
+            prompt: 'q',
+            tool_calls: [
+              ...calls,
+              {
+                tool_name: 'ask_user',
+                action_name: 'ask_user',
+                call_id: 'ask',
+                arguments: {},
+                questions: [{ text: 'Which quarter?' }],
+                status: 'awaiting_answer',
+              },
+            ],
+          },
+        ]),
+      );
+      await store.dispatch(
+        resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+      );
+      await renderTurn(store);
+      expect(container.textContent).toContain('Q3');
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.waitingForOthers'),
+      );
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.approveAll').replace(
+          '{{formatted}}',
+          '2',
+        ),
+      );
+      await act(async () =>
+        buttonByText(tr('conversation.toolApproval.undo')).click(),
+      );
+      expect(
+        store.getState().conversation.queries[0].tool_calls?.[2].local_decision,
+      ).toBeUndefined();
     });
 
     it('offers no Undo once the decisions are sent', async () => {

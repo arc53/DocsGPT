@@ -67,11 +67,11 @@ import {
   Status,
 } from './conversationModels';
 import {
+  answeredCall,
   findQuestionCall,
   type QuestionAction,
-  resumeQuestionCall,
 } from './questionCall';
-import { pauseForToolActions } from './toolPause';
+import { canApproveAll, needsDecision, pauseForToolActions } from './toolPause';
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
@@ -1084,7 +1084,7 @@ export const submitToolActions = createAsyncThunk<
 
 /**
  * The latest turn holding ``callId`` (a provider may reuse a call id across
- * turns) and its calls still waiting on an approval or a Connect card.
+ * turns) and its calls still waiting on approval, a connection or an answer.
  */
 function approvalTurn(
   queries: Query[],
@@ -1096,9 +1096,7 @@ function approvalTurn(
   if (index === -1) return null;
   return {
     index,
-    waiting: (queries[index].tool_calls ?? []).filter(
-      (call) => call.status === 'awaiting_approval',
-    ),
+    waiting: (queries[index].tool_calls ?? []).filter(needsDecision),
   };
 }
 
@@ -1122,7 +1120,10 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
       return;
     const { index } = turn;
     const toolActions = turn.waiting.map((call) => {
-      const { decision, comment } = call.local_decision!;
+      const held = call.local_decision!;
+      if (held.decision === 'answered')
+        return { call_id: call.call_id, ...held.action };
+      const { decision, comment } = held;
       return {
         call_id: call.call_id,
         decision,
@@ -1154,8 +1155,9 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     // The commands to auto-approve on their device once this is taken.
     const autoApprove = turn.waiting.flatMap((call): AutoApprove[] => {
       const command = call.arguments?.command;
-      return call.local_decision!.decision === 'approved' &&
-        call.local_decision!.sticky &&
+      const held = call.local_decision!;
+      return held.decision === 'approved' &&
+        held.sticky &&
         call.device_id &&
         typeof command === 'string' &&
         command
@@ -1193,15 +1195,43 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     const callNow = (callId: string) =>
       sentTurn()?.tool_calls?.find((call) => call.call_id === callId);
     const stillWaiting = () =>
-      toolActions.some(
-        (action) => callNow(action.call_id)?.status === 'awaiting_approval',
-      );
-    // Turned away before anything ran: let the user decide again.
-    if (outcome === 'refused') {
-      if (stillOpen()) clearDecisions();
+      toolActions.some(({ call_id }) => {
+        const call = callNow(call_id);
+        return call && needsDecision(call);
+      });
+    // Refusals and unanswered standalone questions can be retried. For
+    // uncertain tool decisions, check the saved outcome first (below).
+    if (
+      outcome === 'refused' ||
+      (outcome !== 'ran' &&
+        turn.waiting.every((call) => call.status === 'awaiting_answer'))
+    ) {
+      if (sentTurn()) clearDecisions();
       return;
     }
-    if (outcome === 'ran' && !stillWaiting()) return;
+    if (outcome === 'ran') {
+      // Questions fold while held. Keep that answer when the resumed stream
+      // omits the question's result, but never overwrite a server record.
+      for (const { call_id } of toolActions) {
+        const call = callNow(call_id);
+        const held = call?.local_decision;
+        if (
+          call?.status === 'awaiting_answer' &&
+          held?.decision === 'answered' &&
+          held.sent
+        )
+          dispatch(
+            updateToolCall({
+              index,
+              tool_call: {
+                ...answeredCall(call, held.action),
+                local_decision: undefined,
+              },
+            }),
+          );
+      }
+      if (!stillWaiting()) return;
+    }
     // The request ended without settling the cards: stopped or dropped
     // before an answer, so the server may or may not have taken it. Its
     // record says which; when it cannot be read, the cards ask again (a
@@ -1258,7 +1288,12 @@ export const decideToolCall = createAsyncThunk<
     );
     const call = turn?.waiting.find((c) => c.call_id === callId);
     // Already sent with the turn's other decisions.
-    if (!turn || call?.local_decision?.sent) return;
+    if (
+      !turn ||
+      call?.status !== 'awaiting_approval' ||
+      call.local_decision?.sent
+    )
+      return;
     dispatch(
       conversationSlice.actions.setToolDecision({
         callId,
@@ -1286,58 +1321,35 @@ export const approveAllToolCalls = createAsyncThunk<void, { callId: string }>(
       callId,
     );
     if (!turn) return;
-    // A Connect card waits on an account, not a yes: it is left to the user.
-    turn.waiting
-      .filter((call) => !call.local_decision && !call.connection_required)
-      .forEach((call) =>
-        dispatch(
-          conversationSlice.actions.setToolDecision({
-            callId: call.call_id,
-            index: turn.index,
-            decision: { decision: 'approved' },
-          }),
-        ),
-      );
+    turn.waiting.filter(canApproveAll).forEach((call) =>
+      dispatch(
+        conversationSlice.actions.setToolDecision({
+          callId: call.call_id,
+          index: turn.index,
+          decision: { decision: 'approved' },
+        }),
+      ),
+    );
     await dispatch(submitTurnDecisions({ callId }));
   },
 );
 
-/**
- * Resume a turn paused on clarifying questions (`ask_user`) with the user's
- * answers, or with Just answer. The cards fold into their record at once
- * (`answeredCall`); the resumed stream then writes the answer below them.
- */
+/** Hold an answer or skip exactly as an approval until the turn can resume. */
 export const resumeQuestion = createAsyncThunk<
   void,
   { callId: string; action: QuestionAction }
 >('resumeQuestion', async ({ callId, action }, { dispatch, getState }) => {
   const { queries } = (getState() as RootState).conversation;
   const { index, call } = findQuestionCall(queries, callId);
-  await resumeQuestionCall({
-    turn: queries[index],
-    call,
-    action,
-    updateQuery: (query) =>
-      dispatch(conversationSlice.actions.updateQuery({ index, query })),
-    updateToolCall: (toolCall) =>
-      dispatch(
-        conversationSlice.actions.updateToolCall({
-          index,
-          tool_call: toolCall,
-        }),
-      ),
-    send: async () => {
-      const sent = await dispatch(
-        submitToolActions({
-          toolActions: [{ call_id: callId, ...action }],
-          index,
-        }),
-      );
-      return submitToolActions.rejected.match(sent)
-        ? !sent.meta.aborted
-        : sent.payload !== 'ran';
-    },
-  });
+  if (call?.status !== 'awaiting_answer' || call.local_decision) return;
+  dispatch(
+    conversationSlice.actions.setToolDecision({
+      callId,
+      index,
+      decision: { decision: 'answered', action },
+    }),
+  );
+  await dispatch(submitTurnDecisions({ callId }));
 });
 
 async function sendToolActions(
@@ -1668,10 +1680,9 @@ export const conversationSlice = createSlice({
 
       if (existingIndex !== -1) {
         const existingCall = state.queries[index].tool_calls[existingIndex];
-        state.queries[index].tool_calls[existingIndex] = {
-          ...existingCall,
-          ...tool_call,
-        };
+        const updated = { ...existingCall, ...tool_call };
+        if (!needsDecision(updated)) delete updated.local_decision;
+        state.queries[index].tool_calls[existingIndex] = updated;
       } else state.queries[index].tool_calls.push(tool_call);
 
       if (!state.queries[index].segments) state.queries[index].segments = [];
@@ -2018,6 +2029,7 @@ export const conversationSlice = createSlice({
             if (isWaitingOnUser([call])) {
               call.status = 'denied';
               call.not_run = 'moved_on';
+              delete call.local_decision;
             }
           });
         });

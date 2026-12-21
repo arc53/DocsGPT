@@ -26,3 +26,13 @@ export function pauseForToolActions(
   }
   state.status = 'awaiting_tool_actions';
 }
+
+/** All the cards that need a decision for this turn to resume. */
+export const needsDecision = (call: ToolCallsType): boolean =>
+  call.status === 'awaiting_approval' || call.status === 'awaiting_answer';
+
+/** Only ordinary approvals can be decided in bulk. */
+export const canApproveAll = (call: ToolCallsType): boolean =>
+  call.status === 'awaiting_approval' &&
+  !call.connection_required &&
+  !call.local_decision;
