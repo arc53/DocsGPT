@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import text
 
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -208,6 +209,46 @@ class TestRevertStaleResuming:
         """), {"id": conv["id"]}).scalar_one()
         assert repo.revert_stale_resuming() == 1
         assert repo.load_state(conv["id"], "user-1")["expires_at"] == before.isoformat()
+
+
+    @pytest.mark.parametrize("heartbeat_secs_ago, stale", [(30, False), (660, True)])
+    def test_a_live_resumed_stream_keeps_its_claim_past_the_deadline(self, pg_conn, heartbeat_secs_ago, stale):
+        """A resume without accepted decisions (widget, API key, client tools) can stream past the grace.
+
+        While its message's heartbeat is fresh the claim stands: it is neither reverted nor retired as
+        expired. A stale heartbeat reverts it as before, and the expired pause is then retired.
+        """
+        conv = _conv(pg_conn)
+        repo = _repo(pg_conn)
+        message_id = pg_conn.execute(
+            text("""
+                INSERT INTO conversation_messages (conversation_id, position, prompt, response, status, user_id,
+                    timestamp, message_metadata)
+                VALUES (CAST(:cid AS uuid), 0, 'p', '', 'streaming', 'user-1', clock_timestamp() - interval '1 hour',
+                    jsonb_build_object('last_heartbeat_at',
+                        to_jsonb(clock_timestamp() - make_interval(secs => :secs))))
+                RETURNING id
+            """),
+            {"cid": conv["id"], "secs": heartbeat_secs_ago},
+        ).scalar_one()
+        state = _sample_state()
+        state["agent_config"] = {**state["agent_config"], "reserved_message_id": str(message_id)}
+        repo.save_state(conv["id"], "user-1", **state)
+        repo.mark_resuming(conv["id"], "user-1")
+        pg_conn.execute(
+            text("""
+                UPDATE pending_tool_state SET resumed_at = clock_timestamp() - interval '11 minutes',
+                    expires_at = clock_timestamp() - interval '1 second'
+                WHERE conversation_id = CAST(:id AS uuid)
+            """),
+            {"id": conv["id"]},
+        )
+
+        assert repo.revert_stale_resuming(grace_seconds=600) == (1 if stale else 0)
+        locked = [str(row["conversation_id"]) for row in repo.lock_for_retirement()]
+        assert (conv["id"] in locked) is stale
+        if not stale:
+            assert repo.load_state_any(conv["id"], "user-1")["status"] == "resuming"
 
 
 class TestReleaseClaim:

@@ -349,15 +349,36 @@ class PendingToolStateRepository:
         self,
         grace_seconds: int = 600,
     ) -> int:
-        """Return stale claims to pending without moving the original deadline."""
+        """Return stale claims to pending without moving the original deadline.
+
+        A claim is stale once it is older than the grace and its stream's
+        heartbeat is too, the rule :meth:`lock_for_retirement` applies to an
+        accepted decision. A resume that accepts none (a widget, API-key or
+        client-tool resume) can stream longer; reverted, an expired pause would
+        be retired under it and its answer dropped. A claim with no reserved
+        message, or one never stamped, reverts on the claim age alone.
+
+        Args:
+            grace_seconds: How old the claim and the heartbeat must both be.
+
+        Returns:
+            How many claims were returned to pending.
+        """
         result = self._conn.execute(
             text(
                 """
-                UPDATE pending_tool_state
+                UPDATE pending_tool_state p
                 SET status = 'pending', resumed_at = NULL
                 WHERE status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                   AND resumed_at
                       < clock_timestamp() - make_interval(secs => :grace)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_messages m
+                      WHERE m.conversation_id = p.conversation_id
+                        AND m.id::text = p.agent_config->>'reserved_message_id'
+                        AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
+                            > clock_timestamp() - make_interval(secs => :grace)
+                  )
                 """
             ),
             {"grace": grace_seconds},
