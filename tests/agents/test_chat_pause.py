@@ -6,11 +6,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import Connection, text
 
 from docsgpt.agents import chat_pause
 from docsgpt.agents.chat_pause import CHANGED, UNAVAILABLE, ChatResume, restore_tools, snapshot
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.agents.tools.wiki import add_wiki_tool
+from docsgpt.background import handoff
+from docsgpt.background.context import BackgroundContext
 from docsgpt.connectors import resolve, service
 from docsgpt.connectors.resolve import ResolvedConnection
 from docsgpt.core.run_budget import RunDeadlineExceeded
@@ -91,20 +94,27 @@ def test_api_action_name_must_agree_with_its_key(executor: ToolExecutor) -> None
     assert resume.fresh == {("0", "create_issue")}
 
 
-def test_implicit_mcp_requires_a_verified_account_at_both_checks(
-    executor: ToolExecutor, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A pre-upgrade pause cannot identify the account, and a disconnected account loses approval."""
+@pytest.fixture
+def implicit_mcp(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
+    """An OAuth tool whose account is selected by the server URL."""
     tool = {
         "id": TOOL_ID,
         "name": "mcp_tool",
-        "actions": [{"name": "create_issue"}],
+        "actions": [{"name": "create_issue", "require_approval": True}],
         "config": {"auth_type": "oauth", "server_url": "https://example.test/mcp"},
     }
-    tools, call = {"0": tool}, _pending("mcp_tool")
     row = {"id": "account", "user_id": "alice", "status": "connected"}
     monkeypatch.setattr(chat_pause, "db_readonly", nullcontext)
     monkeypatch.setattr(service, "_mcp_row", Mock(return_value=row))
+    return {"0": tool}, row
+
+
+def test_implicit_mcp_requires_a_verified_account_at_both_checks(
+    executor: ToolExecutor, implicit_mcp: tuple[dict, dict]
+) -> None:
+    """A pre-upgrade pause cannot identify the account, and a disconnected account loses approval."""
+    tools, row = implicit_mcp
+    call = _pending("mcp_tool")
     legacy = ChatResume({"agent_config": {}, "tools_dict": tools, "pending_tool_calls": [call]}, dict)
     assert legacy.refusal(executor, tools, call) == CHANGED
 
@@ -113,6 +123,58 @@ def test_implicit_mcp_requires_a_verified_account_at_both_checks(
     assert resume.implicit_mcp == {TOOL_ID: "account"}
     row["status"] = "reconnect_needed"
     assert resume.refusal(executor, tools, call) == CHANGED
+
+
+def test_approved_background_call_keeps_the_checked_mcp_account(
+    executor: ToolExecutor, implicit_mcp: tuple[dict, dict], mock_tool_manager: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The background pool receives the approved MCP instance without a worker payload to resolve it again."""
+    tools, row = implicit_mcp
+    executor.background = BackgroundContext(user_id="alice", conversation_id="chat")
+    executor.get_tools = Mock(return_value=tools)
+    call = SimpleNamespace(id="c1", name="create_issue", arguments='{"background":true}')
+    pending = executor.check_pause(tools, call, "OpenAILLM")
+    assert pending and pending["pause_type"] == "awaiting_approval"
+    _, executor.chat_resume = _pause(executor, tools, pending)
+    executor.approved_call_ids.add(call.id)
+    monkeypatch.setattr("docsgpt.agents.tool_executor._record_proposed", Mock(return_value=True))
+    run = Mock(return_value=handoff.Outcome(handed_off=True, payload={"job_id": "job"}))
+    monkeypatch.setattr(handoff, "run_call", run)
+
+    list(executor.execute(tools, call, "OpenAILLM"))
+
+    assert mock_tool_manager.load_tool.call_args.kwargs["tool_config"]["connection_id"] == row["id"]
+    _, spec, tool, _ = run.call_args.args
+    assert run.call_args.kwargs["explicit"] is True
+    assert spec.worker_payload is None
+    assert tool is mock_tool_manager.load_tool.return_value
+
+
+def test_account_switch_after_pending_fails_the_proposed_call(
+    executor: ToolExecutor,
+    implicit_mcp: tuple[dict, dict],
+    mock_tool_manager: Mock,
+    pg_conn: Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal at dispatch must close the journal entry without loading the tool."""
+    tools, row = implicit_mcp
+    executor.get_tools = Mock(return_value=tools)
+    _, executor.chat_resume = _pause(executor, tools, _pending("mcp_tool"))
+    executor.approved_call_ids.add("c1")
+    monkeypatch.setattr("docsgpt.agents.tool_executor.db_session", lambda: nullcontext(pg_conn))
+    call = SimpleNamespace(id="c1", name="create_issue", arguments="{}")
+    events = executor.execute(tools, call, "OpenAILLM")
+    assert next(events)["data"]["status"] == "pending"
+    attempt = text("SELECT status, error FROM tool_call_attempts WHERE call_id = 'c1'")
+    assert pg_conn.execute(attempt).one() == ("proposed", None)
+
+    row["id"] = "other-account"
+    error = list(events)[-1]["data"]
+    assert error["status"] == "error"
+    assert error["error"] == CHANGED
+    assert pg_conn.execute(attempt).one() == ("failed", CHANGED)
+    mock_tool_manager.load_tool.assert_not_called()
 
 
 @pytest.fixture
