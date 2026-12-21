@@ -1308,19 +1308,19 @@ describe('a turn left waiting on an approval', () => {
   });
 });
 
-describe('stopAnswer', () => {
-  // A stream that runs until it is closed, as the real one does.
-  const streamUntilClosed = (events: string[]) =>
-    vi.mocked(handleFetchAnswer).mockImplementation(
-      (_question, signal) =>
-        new Promise((resolve) =>
-          signal.addEventListener('abort', () => {
-            events.push('closed');
-            resolve(null as never);
-          }),
-        ),
-    );
+// A stream that runs until it is closed, as the real one does.
+const streamUntilClosed = (events: string[]) =>
+  vi.mocked(handleFetchAnswer).mockImplementation(
+    (_question, signal) =>
+      new Promise((resolve) =>
+        signal.addEventListener('abort', () => {
+          events.push('closed');
+          resolve(null as never);
+        }),
+      ),
+  );
 
+describe('stopAnswer', () => {
   const running = () => {
     const store = makeStore();
     store.dispatch(addQuery({ prompt: 'q' }));
@@ -1694,6 +1694,45 @@ describe('resumeQuestion', () => {
       }
     },
   );
+
+  it('ignores a competing resume reload that lands after Stop and a new send', async () => {
+    const store = makeStore();
+    store.dispatch(updateQuery({ index: 0, query: { messageId: 'm-1' } }));
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([{ type: 'error', code: 'resume_in_progress' }]),
+    );
+    vi.mocked(activityService.stopMessage).mockResolvedValueOnce();
+    const reload = Promise.withResolvers<Response>();
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockReturnValue(reload.promise);
+    try {
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+      await store.dispatch(stopAnswer());
+      expect(store.getState().conversation.status).toBe('idle');
+
+      streamUntilClosed([]);
+      store.dispatch(addQuery({ prompt: 'next' }));
+      void store.dispatch(fetchAnswer({ question: 'next' }));
+      reload.resolve({
+        ok: true,
+        json: async () => ({
+          queries: [{ ...pausedTurn, status: 'complete' }],
+        }),
+      } as Response);
+      await sending;
+
+      const { queries, status } = store.getState().conversation;
+      expect(queries[1]?.prompt).toBe('next');
+      expect(status).toBe('loading');
+    } finally {
+      handleAbort();
+      load.mockRestore();
+    }
+  });
 
   it('does not reopen a chat after a late reply and a navigation', async () => {
     const store = makeStore();

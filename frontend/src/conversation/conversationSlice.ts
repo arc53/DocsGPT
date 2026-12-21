@@ -205,6 +205,7 @@ const initialState: ConversationState = {
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
 const USE_V1_API = envVar('VITE_USE_V1_API') === 'true';
 
+let loadSeq = 0;
 let abortController: AbortController | null = null;
 export function handleAbort() {
   if (abortController) {
@@ -221,6 +222,9 @@ function streamed<Arg, Result, Api>(
   body: (arg: Arg, api: Api, signal: AbortSignal) => Promise<Result>,
 ): (arg: Arg, api: Api) => Promise<Result> {
   return async (arg, api) => {
+    // A reload can outlive Stop. Discard its snapshot before it replaces
+    // the new answer and resets the chat to idle.
+    ++loadSeq;
     if (abortController) abortController.abort();
     const controller = new AbortController();
     abortController = controller;
@@ -310,7 +314,7 @@ async function stop(
 }
 
 // Loads a conversation and applies it to the slice. Returns
-// ``{data, stale}``: ``stale`` true means a newer load has superseded
+// ``{data, stale}``: ``stale`` true means a newer load or stream has superseded
 // this one (or Redux already matches), so callers should not react to
 // the returned data; ``data`` null with ``stale`` false means 404.
 export type LoadConversationResult = {
@@ -339,8 +343,6 @@ export type LoadConversationArgs = {
   // open by the time it lands, which it would otherwise replace.
   whileOpen?: boolean;
 };
-
-let loadSeq = 0;
 
 /** The workspace a loaded chat lives in, or null when it doesn't say. */
 function chatWorkspaceId(data: {
@@ -388,8 +390,7 @@ export const loadConversation = createAsyncThunk<
     throw error;
   }
 
-  // A later loadConversation has been issued; drop our writes so its
-  // result wins, and tell the caller not to navigate off our return.
+  // A later load or stream wins. Tell the caller not to navigate away.
   if (seq !== loadSeq) {
     return { data: null, stale: true };
   }
