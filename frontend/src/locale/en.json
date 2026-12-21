@@ -2806,6 +2806,8 @@
     "importSpec": {
       "actionsFound_one": "{{count}} action found",
       "actionsFound_other": "{{count}} actions found",
+      "authConflict": "Couldn't import authentication for {{action}} because two credentials use the same field \"{{parameter}}\".",
+      "authNotImported": "Couldn't import authentication for {{action}} because its API key and a path parameter or URL placeholder share the name \"{{parameter}}\".",
       "baseUrl": "Base URL",
       "cancel": "Cancel",
       "description": "Upload an OpenAPI 3.x or Swagger 2.0 specification file to automatically generate actions.",
@@ -2842,10 +2844,13 @@
         "sourceCount": "Number of retrieved documents",
         "sourceDocuments": "Document objects list",
         "sourceSummaries": "Alias for content (backward compatible)",
-        "systemDate": "Current date (YYYY-MM-DD)",
+        "systemDate": "Current date, UTC (YYYY-MM-DD)",
+        "systemLocalDate": "Local date (YYYY-MM-DD)",
+        "systemLocalTime": "Local time (HH:MM:SS)",
         "systemRequestId": "Unique request identifier",
-        "systemTime": "Current time (HH:MM:SS)",
+        "systemTime": "Current time, UTC (HH:MM:SS)",
         "systemTimestamp": "ISO 8601 timestamp",
+        "systemTimezone": "Local time zone (e.g. Europe/Berlin)",
         "systemUserId": "Current user ID"
       },
       "systemVariablesDropdownLabel": "System variables",
@@ -2904,7 +2909,8 @@
         "description": "Release to upload your attachments",
         "title": "Drop attachments here"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to 25 MB each",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each (audio up to {{audioSize}} MB)",
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",
@@ -2912,9 +2918,10 @@
         "initialContentTooLarge": "Too long for the first page: a wiki page holds up to 1 MB of text. Shorten it and add the rest as pages once the wiki is created."
       },
       "file": "Upload from device",
-      "filesRejected": "Not added (over 25 MB or not a supported type): {{files}}",
+      "filesRejected": "Not added (over {{size}} MB or not a supported type): {{files}}",
       "fromService": "From a service",
       "github": {
+        "branchOrFolder": "Only whole repositories can be added. DocsGPT reads the default branch. Paste https://github.com/{{repo}} instead.",
         "connect": "Connect GitHub",
         "privateHint": "Private repository? Connect your GitHub account to sync it."
       },
@@ -6173,8 +6180,7 @@
         "cancel": "Cancel",
         "credentialNames": {
           "apiKey": "API key",
-          "bearer": "token",
-          "password": "password"
+          "bearer": "token"
         },
         "defaultServerName": "My MCP server",
         "discoveredTools_one": "{{formatted}} action found",
@@ -6208,7 +6214,10 @@
         "reconnectServer": "Reconnect server",
         "save": "Save",
         "savedKeyHint": "A key is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedPasswordHint": "A password is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedUsernameHint": "A username is saved. Leave empty to keep it (only while the server is unchanged).",
         "serverChangedNotice": "The server changed, so the saved {{credential}} will be cleared. Enter it for the new server to save.",
+        "serverChangedNoticeBasic": "The server changed, so the saved username and password will be cleared. Enter them for the new server to save.",
         "serverName": "Server name",
         "serverUrl": "Server URL",
         "sharedByEditor": "Shared by {{owner}} · you're an editor",
@@ -6230,6 +6239,7 @@
       },
       "method": "Method",
       "name": "Name",
+      "needsValue": "Needs a value",
       "noActionsFound": "No actions found",
       "noActionsMatch": "No actions match your search",
       "noToolsFound": "No tools found",

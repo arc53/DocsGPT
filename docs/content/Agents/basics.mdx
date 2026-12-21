@@ -84,7 +84,16 @@ A multi-phase agent designed for in-depth research tasks:
 3. **Research** — Executes each step, calling tools and refining queries as needed.
 4. **Synthesis** — Compiles findings into a final cited report.
 
-Includes budget controls for max steps, timeout, and token limits to keep research bounded.
+Includes budget controls for max steps, timeout, and token limits to keep research bounded. They are instance settings and apply to every Research agent, and to a workflow's AI Agent steps of the Research type:
+
+| Budget | Setting (default) |
+| --- | --- |
+| Research steps for a complex question | `RESEARCH_MAX_STEPS` (6) |
+| Tool-call rounds per step | `RESEARCH_MAX_STEP_ROUNDS` (5) |
+| Seconds of research | `RESEARCH_TIMEOUT_SECONDS` (300) |
+| Tokens before the report | `RESEARCH_TOKEN_BUDGET` (100000) |
+
+The planner rates each question simple, moderate or complex, and a simple question gets a third of `RESEARCH_MAX_STEPS` and a moderate one two thirds (2 and 4 steps at the default). The time and token budgets are checked before each step and each round, so a running call is never cut off; once one is spent, the agent writes its report from what it has found.
 
 Research steps can't stop to ask you anything, so a tool action that needs approval, a connection or the user's app isn't run there; the step is told why and carries on. The same goes for actions an API, widget or public-link user can't take on the owner's accounts.
 

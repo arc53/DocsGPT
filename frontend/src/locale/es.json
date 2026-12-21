@@ -2894,6 +2894,8 @@
       "actionsFound_many": "{{count}} acciones encontradas",
       "actionsFound_one": "{{count}} acción encontrada",
       "actionsFound_other": "{{count}} acciones encontradas",
+      "authConflict": "No se pudo importar la autenticación de {{action}} porque dos credenciales usan el mismo campo «{{parameter}}».",
+      "authNotImported": "No se pudo importar la autenticación de {{action}} porque su clave de API y un parámetro de ruta o marcador de la URL comparten el nombre \"{{parameter}}\".",
       "baseUrl": "URL base",
       "cancel": "Cancelar",
       "description": "Sube un archivo de especificación OpenAPI 3.x o Swagger 2.0 para generar acciones automáticamente.",
@@ -2930,10 +2932,13 @@
         "sourceCount": "Número de documentos recuperados",
         "sourceDocuments": "Lista de objetos de documentos",
         "sourceSummaries": "Alias del contenido (compatibilidad retroactiva)",
-        "systemDate": "Fecha actual (YYYY-MM-DD)",
+        "systemDate": "Fecha actual, UTC (YYYY-MM-DD)",
+        "systemLocalDate": "Fecha local (YYYY-MM-DD)",
+        "systemLocalTime": "Hora local (HH:MM:SS)",
         "systemRequestId": "Identificador único de solicitud",
-        "systemTime": "Hora actual (HH:MM:SS)",
+        "systemTime": "Hora actual, UTC (HH:MM:SS)",
         "systemTimestamp": "Marca de tiempo ISO 8601",
+        "systemTimezone": "Zona horaria local (p. ej. Europe/Berlin)",
         "systemUserId": "ID del usuario actual"
       },
       "systemVariablesDropdownLabel": "Variables del sistema",
@@ -2992,7 +2997,8 @@
         "description": "Suelta para subir tus archivos adjuntos",
         "title": "Suelta los archivos adjuntos aquí"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta 25 MB cada uno",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno (audio hasta {{audioSize}} MB)",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
@@ -3000,9 +3006,10 @@
         "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
-      "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",
+      "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
+        "branchOrFolder": "Solo puedes añadir repositorios completos. DocsGPT lee la rama predeterminada. Pega https://github.com/{{repo}} en su lugar.",
         "connect": "Conectar GitHub",
         "privateHint": "¿Repositorio privado? Conecta tu cuenta de GitHub para sincronizarlo."
       },
@@ -6400,8 +6407,7 @@
         "cancel": "Cancelar",
         "credentialNames": {
           "apiKey": "clave de API",
-          "bearer": "token",
-          "password": "contraseña"
+          "bearer": "token"
         },
         "defaultServerName": "Mi servidor MCP",
         "discoveredTools_many": "{{formatted}} acciones encontradas",
@@ -6436,7 +6442,10 @@
         "reconnectServer": "Reconectar servidor",
         "save": "Guardar",
         "savedKeyHint": "Hay una clave guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedPasswordHint": "Hay una contraseña guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedUsernameHint": "Hay un nombre de usuario guardado. Déjalo vacío para conservarlo (solo mientras el servidor no cambie).",
         "serverChangedNotice": "El servidor cambió, así que se borrarán las credenciales guardadas ({{credential}}). Introdúcelas para el nuevo servidor para guardar.",
+        "serverChangedNoticeBasic": "El servidor cambió, así que se borrarán el nombre de usuario y la contraseña guardados. Introdúcelos para el nuevo servidor para guardar.",
         "serverName": "Nombre del servidor",
         "serverUrl": "URL del servidor",
         "sharedByEditor": "Compartido por {{owner}} · eres editor",
@@ -6458,6 +6467,7 @@
       },
       "method": "Método",
       "name": "Nombre",
+      "needsValue": "Falta un valor",
       "noActionsFound": "No se encontraron acciones",
       "noActionsMatch": "No hay acciones que coincidan con tu búsqueda",
       "noToolsFound": "No se encontraron herramientas",

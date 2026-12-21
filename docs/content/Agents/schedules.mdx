@@ -181,7 +181,7 @@ A `cron` whose runs come closer together than `SCHEDULE_MIN_INTERVAL` answers `4
 | --- | --- |
 | `instruction` | Required. What the agent does on each run. |
 | `trigger_type` | `recurring` (default) or `once`. |
-| `cron` | Five-field cron expression. Required for `recurring`. |
+| `cron` | Five-field cron expression. Required for `recurring`. On `PUT` a one-time task answers `400`. |
 | `run_at` | ISO 8601 time. Required for `once`. A time without an offset is read in `timezone`. On `PUT` it moves a pending or paused one-time task, with the same checks as a create; a recurring schedule answers `400`, and a finished or already started task `409`. |
 | `timezone` | IANA name such as `America/New_York`. Default `UTC`. |
 | `name` | Display name. |

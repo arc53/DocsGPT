@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,38 @@ def _background_jobs_enabled() -> bool:
     return bool(settings.BACKGROUND_JOBS_ENABLED)
 
 
+# An IANA zone name: up to three path parts of letters, digits, ``_``, ``+`` and ``-``
+# (``Europe/Berlin``, ``America/Argentina/Buenos_Aires``, ``Etc/GMT+5``). Checked
+# before ``ZoneInfo`` reads anything, so no other text reaches the zone database.
+_ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}")
+_ZONE_NAME_MAX = 64
+
+
+def local_zone_name(value: Any) -> Optional[str]:
+    """The IANA time zone ``value`` names, or None when it names none.
+
+    A request or a schedule sends the zone of ``{{ system.local_date }}``;
+    anything that is not the name of a known zone (not a string, malformed,
+    or unknown here) is None, and the local variables then read UTC.
+
+    Args:
+        value: The zone name as sent, such as ``"Europe/Berlin"``.
+
+    Returns:
+        The zone's name, without surrounding whitespace, or None.
+    """
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name or len(name) > _ZONE_NAME_MAX or not _ZONE_NAME.fullmatch(name):
+        return None
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+    return name
+
+
 class SystemNamespace(NamespaceBuilder):
     """System metadata namespace: {{ system.* }}"""
 
@@ -65,24 +98,37 @@ class SystemNamespace(NamespaceBuilder):
         request_id: Optional[str] = None,
         user_id: Optional[str] = None,
         persona: Optional[str] = None,
+        local_timezone: Optional[str] = None,
         **kwargs,
     ) -> Dict[str, Any]:
         """
         Build system context with metadata.
 
+        ``date`` and ``time`` are UTC. ``local_date`` and ``local_time`` are
+        in ``timezone``: the zone the run names (a schedule's, or the one the
+        web app sends from the browser), else UTC.
+
         Args:
             request_id: Unique request identifier
             user_id: Current user identifier
+            persona: A plain-text custom prompt the skeleton wraps.
+            local_timezone: The run's IANA time zone; None, or a name that
+                is no known zone, reads UTC.
 
         Returns:
             Dictionary with system variables
         """
         now = datetime.now(timezone.utc)
+        zone_name = local_zone_name(local_timezone)
+        local = now.astimezone(ZoneInfo(zone_name)) if zone_name else now
         api_base_url, platform = self._platform_info()
 
         return {
             "date": now.strftime("%Y-%m-%d"),
             "time": now.strftime("%H:%M:%S"),
+            "timezone": zone_name or "UTC",
+            "local_date": local.strftime("%Y-%m-%d"),
+            "local_time": local.strftime("%H:%M:%S"),
             "timestamp": now.isoformat(),
             "request_id": request_id or str(uuid.uuid4()),
             "user_id": user_id,

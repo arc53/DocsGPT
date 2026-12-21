@@ -2751,6 +2751,8 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 個操作",
+      "authConflict": "無法匯入 {{action}} 的驗證，因為兩項認證資料使用了同一個欄位「{{parameter}}」。",
+      "authNotImported": "無法匯入 {{action}} 的驗證，因為它的 API 金鑰與一個路徑參數或 URL 佔位符同名「{{parameter}}」。",
       "baseUrl": "基礎 URL",
       "cancel": "取消",
       "description": "上傳 OpenAPI 3.x 或 Swagger 2.0 規格檔以自動產生操作。",
@@ -2787,10 +2789,13 @@
         "sourceCount": "擷取的文件數量",
         "sourceDocuments": "文件物件列表",
         "sourceSummaries": "內容別名（向後相容）",
-        "systemDate": "目前日期 (YYYY-MM-DD)",
+        "systemDate": "目前日期（UTC，YYYY-MM-DD）",
+        "systemLocalDate": "當地日期（YYYY-MM-DD）",
+        "systemLocalTime": "當地時間（HH:MM:SS）",
         "systemRequestId": "唯一請求識別碼",
-        "systemTime": "目前時間 (HH:MM:SS)",
+        "systemTime": "目前時間（UTC，HH:MM:SS）",
         "systemTimestamp": "ISO 8601 時間戳記",
+        "systemTimezone": "當地時區（例如 Europe/Berlin）",
         "systemUserId": "目前使用者 ID"
       },
       "systemVariablesDropdownLabel": "系統變數",
@@ -2849,7 +2854,8 @@
         "description": "釋放以上傳您的附件",
         "title": "將附件拖放到此處"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 25 MB",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 {{size}} MB",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 {{size}} MB（音訊最大 {{audioSize}} MB）",
       "dropzoneText": "點擊上傳，或將檔案或資料夾拖曳到此處",
       "fields": {
         "initialContent": "初始內容",
@@ -2857,9 +2863,10 @@
         "initialContentTooLarge": "首頁內容過長：一個 Wiki 頁面最多可容納 1 MB 文字。請縮短內容，並在 Wiki 建立後將其餘部分新增為頁面。"
       },
       "file": "從檔案",
-      "filesRejected": "未新增（超過 25 MB 或不支援的類型）：{{files}}",
+      "filesRejected": "未新增（超過 {{size}} MB 或不支援的類型）：{{files}}",
       "fromService": "來自服務",
       "github": {
+        "branchOrFolder": "只能新增整個儲存庫。DocsGPT 會讀取預設分支。請改為貼上 https://github.com/{{repo}}。",
         "connect": "連結 GitHub",
         "privateHint": "私人儲存庫？連結你的 GitHub 帳號即可同步。"
       },
@@ -6105,8 +6112,7 @@
         "cancel": "取消",
         "credentialNames": {
           "apiKey": "API 金鑰",
-          "bearer": "權杖",
-          "password": "密碼"
+          "bearer": "權杖"
         },
         "defaultServerName": "我的 MCP 伺服器",
         "discoveredTools_one": "找到 {{formatted}} 個動作",
@@ -6140,7 +6146,10 @@
         "reconnectServer": "重新連線伺服器",
         "save": "儲存",
         "savedKeyHint": "已儲存金鑰。留空即可保留（僅在伺服器未變更時）。",
+        "savedPasswordHint": "已儲存密碼。留空即可保留（僅在伺服器未變更時）。",
+        "savedUsernameHint": "已儲存使用者名稱。留空即可保留（僅在伺服器未變更時）。",
         "serverChangedNotice": "伺服器已變更，因此已儲存的{{credential}}將被清除。請為新伺服器輸入後再儲存。",
+        "serverChangedNoticeBasic": "伺服器已變更，因此已儲存的使用者名稱和密碼將被清除。請為新伺服器輸入後再儲存。",
         "serverName": "伺服器名稱",
         "serverUrl": "伺服器 URL",
         "sharedByEditor": "由 {{owner}} 分享 · 你是編輯者",
@@ -6162,6 +6171,7 @@
       },
       "method": "方法",
       "name": "名稱",
+      "needsValue": "需要填寫值",
       "noActionsFound": "找不到操作",
       "noActionsMatch": "沒有符合搜尋的操作",
       "noToolsFound": "找不到工具",

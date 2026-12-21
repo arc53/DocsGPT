@@ -268,11 +268,16 @@ export function categoryTone(category: string): Tone {
   return CATEGORY_TONES[category] ?? 'neutral';
 }
 
-// Successful dispatches and guardrail triggers are event categories.
+// Device answers and guardrail triggers are event categories.
 // Activity renders Not evaluated separately as a failure status.
+// A device command reads dispatched until the device answers (old rows, or a
+// device that never did), so it must not look like an approval.
 const OUTCOME_TONES: Record<string, Tone> = {
   triggered: 'destructive',
-  dispatched: 'success',
+  accepted: 'success',
+  denied: 'destructive',
+  auto_approved: 'info',
+  dispatched: 'neutral',
 };
 
 export function outcomeTone(outcome: string): Tone {
@@ -283,6 +288,9 @@ const OUTCOME_LABELS: Record<string, string> = {
   triggered: 'Triggered',
   not_evaluated: 'Not evaluated',
   dispatched: 'Dispatched',
+  accepted: 'Approved',
+  denied: 'Denied',
+  auto_approved: 'Auto-approved',
 };
 
 export function outcomeLabel(outcome: string): string {

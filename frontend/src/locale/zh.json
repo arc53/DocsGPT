@@ -2750,6 +2750,8 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 个操作",
+      "authConflict": "无法导入 {{action}} 的身份验证，因为两项凭据使用了同一个字段“{{parameter}}”。",
+      "authNotImported": "无法导入 {{action}} 的身份验证，因为它的 API 密钥与一个路径参数或 URL 占位符同名“{{parameter}}”。",
       "baseUrl": "基础 URL",
       "cancel": "取消",
       "description": "上传 OpenAPI 3.x 或 Swagger 2.0 规范文件以自动生成操作。",
@@ -2782,21 +2784,24 @@
       "systemVariableOptions": {
         "artifactsLookup": "按 ID 查询工件元数据",
         "citationRules": "引用规则（[n] 格式）",
-        "sourceContent": "來源內容",
-        "sourceCount": "擷取的文件數量",
-        "sourceDocuments": "文件物件列表",
-        "sourceSummaries": "內容別名（向後相容）",
-        "systemDate": "目前日期 (YYYY-MM-DD)",
-        "systemRequestId": "唯一請求識別碼",
-        "systemTime": "目前時間 (HH:MM:SS)",
-        "systemTimestamp": "ISO 8601 時間戳記",
-        "systemUserId": "目前使用者 ID"
+        "sourceContent": "来源内容",
+        "sourceCount": "检索到的文档数量",
+        "sourceDocuments": "文档对象列表",
+        "sourceSummaries": "内容别名（向后兼容）",
+        "systemDate": "当前日期（UTC，YYYY-MM-DD）",
+        "systemLocalDate": "本地日期（YYYY-MM-DD）",
+        "systemLocalTime": "本地时间（HH:MM:SS）",
+        "systemRequestId": "唯一请求标识符",
+        "systemTime": "当前时间（UTC，HH:MM:SS）",
+        "systemTimestamp": "ISO 8601 时间戳",
+        "systemTimezone": "本地时区（例如 Europe/Berlin）",
+        "systemUserId": "当前用户 ID"
       },
       "systemVariablesDropdownLabel": "系统变量",
       "templateBroken": "此模板无法运行：某个标签或变量未闭合，或 {% if %} 与 {% endif %} 等块标签未成对。使用它的对话会出错，请在保存前修正。",
       "toolVariables": "工具变量",
-      "variablesDescription": "點擊以插入到提示中",
-      "variablesLabel": "變數",
+      "variablesDescription": "点击以插入到提示中",
+      "variablesLabel": "变量",
       "viewDescription": "内置提示无法编辑。复制后可创建您自己的可编辑副本。"
     },
     "saveKey": {
@@ -2848,7 +2853,8 @@
         "description": "释放以上传您的附件",
         "title": "将附件拖放到此处"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 25 MB",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB（音频最大 {{audioSize}} MB）",
       "dropzoneText": "点击上传，或将文件或文件夹拖到此处",
       "fields": {
         "initialContent": "初始内容",
@@ -2856,9 +2862,10 @@
         "initialContentTooLarge": "首页内容过长：一个 Wiki 页面最多容纳 1 MB 文本。请缩短内容，并在 Wiki 创建后将其余部分添加为页面。"
       },
       "file": "从设备上传",
-      "filesRejected": "未添加（超过 25 MB 或不支持的类型）：{{files}}",
+      "filesRejected": "未添加（超过 {{size}} MB 或不支持的类型）：{{files}}",
       "fromService": "来自服务",
       "github": {
+        "branchOrFolder": "只能添加整个仓库。DocsGPT 会读取默认分支。请改为粘贴 https://github.com/{{repo}}。",
         "connect": "连接 GitHub",
         "privateHint": "私有仓库？连接你的 GitHub 账号即可同步。"
       },
@@ -6101,8 +6108,7 @@
         "cancel": "取消",
         "credentialNames": {
           "apiKey": "API 密钥",
-          "bearer": "令牌",
-          "password": "密码"
+          "bearer": "令牌"
         },
         "defaultServerName": "我的 MCP 服务器",
         "discoveredTools_one": "发现 {{formatted}} 个操作",
@@ -6136,7 +6142,10 @@
         "reconnectServer": "重新连接服务器",
         "save": "保存",
         "savedKeyHint": "已保存密钥。留空即可保留（仅在服务器未更改时）。",
+        "savedPasswordHint": "已保存密码。留空即可保留（仅在服务器未更改时）。",
+        "savedUsernameHint": "已保存用户名。留空即可保留（仅在服务器未更改时）。",
         "serverChangedNotice": "服务器已更改，因此已保存的{{credential}}将被清除。请为新服务器输入后再保存。",
+        "serverChangedNoticeBasic": "服务器已更改，因此已保存的用户名和密码将被清除。请为新服务器输入后再保存。",
         "serverName": "服务器名称",
         "serverUrl": "服务器 URL",
         "sharedByEditor": "由 {{owner}} 共享 · 你是编辑者",
@@ -6158,6 +6167,7 @@
       },
       "method": "方法",
       "name": "名称",
+      "needsValue": "需要填写值",
       "noActionsFound": "未找到操作",
       "noActionsMatch": "没有与搜索匹配的操作",
       "noToolsFound": "未找到工具",

@@ -2894,6 +2894,8 @@
       "actionsFound_many": "{{count}} actions trouvées",
       "actionsFound_one": "{{count}} action trouvée",
       "actionsFound_other": "{{count}} actions trouvées",
+      "authConflict": "Impossible d’importer l’authentification de {{action}} car deux identifiants utilisent le même champ « {{parameter}} ».",
+      "authNotImported": "Impossible d’importer l’authentification de {{action}} : sa clé d’API et un paramètre de chemin ou un espace réservé de l’URL portent le même nom, « {{parameter}} ».",
       "baseUrl": "URL de base",
       "cancel": "Annuler",
       "description": "Importez un fichier de spécification OpenAPI 3.x ou Swagger 2.0 pour générer automatiquement des actions.",
@@ -2930,10 +2932,13 @@
         "sourceCount": "Nombre de documents récupérés",
         "sourceDocuments": "Liste des objets document",
         "sourceSummaries": "Alias du contenu (rétrocompatible)",
-        "systemDate": "Date actuelle (AAAA-MM-JJ)",
+        "systemDate": "Date actuelle, UTC (AAAA-MM-JJ)",
+        "systemLocalDate": "Date locale (AAAA-MM-JJ)",
+        "systemLocalTime": "Heure locale (HH:MM:SS)",
         "systemRequestId": "Identifiant unique de la requête",
-        "systemTime": "Heure actuelle (HH:MM:SS)",
+        "systemTime": "Heure actuelle, UTC (HH:MM:SS)",
         "systemTimestamp": "Horodatage ISO 8601",
+        "systemTimezone": "Fuseau horaire local (p. ex. Europe/Berlin)",
         "systemUserId": "ID de l’utilisateur actuel"
       },
       "systemVariablesDropdownLabel": "Variables système",
@@ -2992,7 +2997,8 @@
         "description": "Relâchez pour importer vos pièces jointes",
         "title": "Déposez les pièces jointes ici"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à 25 Mo chacun",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun (audio jusqu’à {{audioSize}} Mo)",
       "dropzoneText": "Cliquez pour importer, ou glissez ici des fichiers ou un dossier",
       "fields": {
         "initialContent": "Contenu initial",
@@ -3000,9 +3006,10 @@
         "initialContentTooLarge": "Trop long pour la première page : une page de wiki contient jusqu’à 1 Mo de texte. Raccourcissez-le et ajoutez le reste sous forme de pages une fois le wiki créé."
       },
       "file": "Importer depuis l’appareil",
-      "filesRejected": "Non ajoutés (plus de 25 Mo ou type non pris en charge) : {{files}}",
+      "filesRejected": "Non ajoutés (plus de {{size}} Mo ou type non pris en charge) : {{files}}",
       "fromService": "Depuis un service",
       "github": {
+        "branchOrFolder": "Seuls les dépôts entiers peuvent être ajoutés. DocsGPT lit la branche par défaut. Collez plutôt https://github.com/{{repo}}.",
         "connect": "Connecter GitHub",
         "privateHint": "Dépôt privé ? Connectez votre compte GitHub pour le synchroniser."
       },
@@ -6400,8 +6407,7 @@
         "cancel": "Annuler",
         "credentialNames": {
           "apiKey": "clé API",
-          "bearer": "jeton",
-          "password": "mot de passe"
+          "bearer": "jeton"
         },
         "defaultServerName": "Mon serveur MCP",
         "discoveredTools_many": "{{formatted}} actions trouvées",
@@ -6436,7 +6442,10 @@
         "reconnectServer": "Reconnecter le serveur",
         "save": "Enregistrer",
         "savedKeyHint": "Une clé est enregistrée. Laissez vide pour la conserver (uniquement si le serveur ne change pas).",
+        "savedPasswordHint": "Un mot de passe est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
+        "savedUsernameHint": "Un nom d’utilisateur est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
         "serverChangedNotice": "Le serveur a changé, la valeur enregistrée ({{credential}}) sera donc effacée. Saisissez-la pour le nouveau serveur afin de l’enregistrer.",
+        "serverChangedNoticeBasic": "Le serveur a changé, le nom d’utilisateur et le mot de passe enregistrés seront donc effacés. Saisissez-les pour le nouveau serveur afin de les enregistrer.",
         "serverName": "Nom du serveur",
         "serverUrl": "URL du serveur",
         "sharedByEditor": "Partagé par {{owner}} · vous êtes éditeur",
@@ -6458,6 +6467,7 @@
       },
       "method": "Méthode",
       "name": "Nom",
+      "needsValue": "Valeur à saisir",
       "noActionsFound": "Aucune action trouvée",
       "noActionsMatch": "Aucune action ne correspond à votre recherche",
       "noToolsFound": "Aucun outil trouvé",

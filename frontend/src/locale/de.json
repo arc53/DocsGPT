@@ -2785,6 +2785,8 @@
     "importSpec": {
       "actionsFound_one": "{{count}} Aktion gefunden",
       "actionsFound_other": "{{count}} Aktionen gefunden",
+      "authConflict": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil zwei Anmeldeverfahren dasselbe Feld „{{parameter}}“ verwenden.",
+      "authNotImported": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil der API-Schlüssel und ein Pfadparameter oder URL-Platzhalter denselben Namen „{{parameter}}“ haben.",
       "baseUrl": "Basis-URL",
       "cancel": "Abbrechen",
       "description": "Lade eine OpenAPI 3.x- oder Swagger 2.0-Spezifikationsdatei hoch, um automatisch Aktionen zu generieren.",
@@ -2821,10 +2823,13 @@
         "sourceCount": "Anzahl der abgerufenen Dokumente",
         "sourceDocuments": "Dokumentenobjekte-Liste",
         "sourceSummaries": "Alias für Inhalte (abwärtskompatibel)",
-        "systemDate": "Aktuelles Datum (JJJJ-MM-TT)",
+        "systemDate": "Aktuelles Datum, UTC (JJJJ-MM-TT)",
+        "systemLocalDate": "Lokales Datum (JJJJ-MM-TT)",
+        "systemLocalTime": "Lokale Uhrzeit (HH:MM:SS)",
         "systemRequestId": "Eindeutige Anfrage-ID",
-        "systemTime": "Aktuelle Uhrzeit (HH:MM:SS)",
+        "systemTime": "Aktuelle Uhrzeit, UTC (HH:MM:SS)",
         "systemTimestamp": "ISO 8601 Zeitstempel",
+        "systemTimezone": "Lokale Zeitzone (z. B. Europe/Berlin)",
         "systemUserId": "Aktuelle Benutzer-ID"
       },
       "systemVariablesDropdownLabel": "System-Variablen",
@@ -2883,7 +2888,8 @@
         "description": "Loslassen, um deine Anhänge hochzuladen",
         "title": "Anhänge hier ablegen"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu 25 MB",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB (Audio bis zu {{audioSize}} MB)",
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",
@@ -2891,9 +2897,10 @@
         "initialContentTooLarge": "Zu lang für die erste Seite: Eine Wiki-Seite fasst bis zu 1 MB Text. Kürze ihn und füge den Rest als Seiten hinzu, sobald das Wiki erstellt ist."
       },
       "file": "Vom Gerät hochladen",
-      "filesRejected": "Nicht hinzugefügt (größer als 25 MB oder kein unterstützter Dateityp): {{files}}",
+      "filesRejected": "Nicht hinzugefügt (größer als {{size}} MB oder kein unterstützter Dateityp): {{files}}",
       "fromService": "Aus einem Dienst",
       "github": {
+        "branchOrFolder": "Du kannst nur ganze Repositorys hinzufügen. DocsGPT liest den Standard-Branch. Füge stattdessen https://github.com/{{repo}} ein.",
         "connect": "GitHub verbinden",
         "privateHint": "Privates Repository? Verbinde dein GitHub-Konto, um es zu synchronisieren."
       },
@@ -6152,8 +6159,7 @@
         "cancel": "Abbrechen",
         "credentialNames": {
           "apiKey": "API-Schlüssel",
-          "bearer": "Token",
-          "password": "Passwort"
+          "bearer": "Token"
         },
         "defaultServerName": "Mein MCP-Server",
         "discoveredTools_one": "{{formatted}} Aktion gefunden",
@@ -6187,7 +6193,10 @@
         "reconnectServer": "Server erneut verbinden",
         "save": "Speichern",
         "savedKeyHint": "Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
+        "savedPasswordHint": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten (nur solange der Server unverändert ist).",
+        "savedUsernameHint": "Ein Benutzername ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
         "serverChangedNotice": "Der Server hat sich geändert, daher werden die gespeicherten Zugangsdaten ({{credential}}) gelöscht. Gib sie für den neuen Server ein, um zu speichern.",
+        "serverChangedNoticeBasic": "Der Server hat sich geändert, daher werden der gespeicherte Benutzername und das Passwort gelöscht. Gib beide für den neuen Server ein, um zu speichern.",
         "serverName": "Servername",
         "serverUrl": "Server-URL",
         "sharedByEditor": "Geteilt von {{owner}} · du bist Bearbeiter",
@@ -6209,6 +6218,7 @@
       },
       "method": "Methode",
       "name": "Name",
+      "needsValue": "Wert fehlt",
       "noActionsFound": "Keine Aktionen gefunden",
       "noActionsMatch": "Keine Aktionen passen zu deiner Suche",
       "noToolsFound": "Keine Werkzeuge gefunden",

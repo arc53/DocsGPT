@@ -26,6 +26,10 @@ chatwoot_allow_unsigned = os.getenv("chatwoot_allow_unsigned", "").strip().lower
 # Optional filters: when set, only answer conversations in this account / assigned to this agent.
 account_id = os.getenv("account_id") or None
 assignee_id = os.getenv("assignee_id") or None
+# Optional: comma-separated Chatwoot inbox ids to answer in. Unset or empty answers every inbox.
+inbox_ids = frozenset(i.strip() for i in os.getenv("inbox_ids", "").split(",") if i.strip())
+# Optional: text posted to the conversation when DocsGPT gives no answer. Unset posts nothing.
+fallback_message = os.getenv("fallback_message", "").strip()
 label_stop = "human-requested"
 # Reject webhook deliveries signed more than this many seconds ago (replay protection).
 SIGNATURE_MAX_AGE_SECONDS = 300
@@ -181,6 +185,9 @@ def docsgpt():
     contact = (data.get('sender') or {}).get('id')
     account = (data.get('account') or {}).get('id')
     assignee = ((conversation_data.get('meta') or {}).get('assignee') or {}).get('id')
+    inbox = (data.get('inbox') or {}).get('id')
+    if inbox is None:
+        inbox = conversation_data.get('inbox_id')
     if not message or conversation is None or account is None:
         return "Nothing to answer"
 
@@ -190,9 +197,14 @@ def docsgpt():
         return "Not the right account"
     if assignee_id and str(assignee) != str(assignee_id):
         return "Not the right assignee"
+    if inbox_ids and str(inbox) not in inbox_ids:
+        return "Not the right inbox"
 
     bot_response = send_to_bot(contact, message)
     if bot_response is None:
+        # The customer gets the configured fallback text, never the error itself.
+        if fallback_message and send_to_chatwoot(account, conversation, fallback_message) is not None:
+            return "DocsGPT request failed; fallback message posted", 502
         return "DocsGPT request failed", 502
     create_message = send_to_chatwoot(account, conversation, bot_response)
     if create_message is None:
