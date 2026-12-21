@@ -663,6 +663,42 @@ describe('conversation listener — tool.approval.cleared', () => {
     },
   );
 
+  const waiting = {
+    prompt: 'review',
+    messageId: 'msg-1',
+    tool_calls: [
+      {
+        call_id: 'ask',
+        tool_name: 'ask_user',
+        action_name: 'ask_user',
+        arguments: {},
+        status: 'awaiting_answer' as const,
+      },
+    ],
+  };
+
+  it('reloads a question answered in another tab, even after a local refusal', async () => {
+    const store = makeStore('conv-1', 'failed');
+    store.dispatch(setConversation([waiting]));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledTimes(1);
+    expect(store.getState().conversation.queries[0].response).toBe(
+      'Set it up.',
+    );
+  });
+
+  it('ignores a decision about a different turn and the local submission stream', async () => {
+    const store = makeStore('conv-1', 'idle');
+    store.dispatch(setConversation([{ ...waiting, messageId: 'other' }]));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    store.dispatch(setConversation([waiting]));
+    store.dispatch(conversationSlice.actions.setStatus('loading'));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
   it('leaves a decided approval to the stream that resumed it', async () => {
     const store = makeStore('conv-1', 'awaiting_tool_actions');
     store.dispatch(sseEventReceived(CLEARED('decided')));

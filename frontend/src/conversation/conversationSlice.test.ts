@@ -1650,6 +1650,72 @@ describe('resumeQuestion', () => {
     expect(waitingCall(store)).toEqual({ ...call, expires_at });
   });
 
+  it.each(['tool_call_not_pending', 'resume_in_progress'])(
+    'uses the saved answer once on a late response (%s)',
+    async (code) => {
+      const store = makeStore();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        frames([{ type: 'error', code }]),
+      );
+      const load = vi
+        .spyOn(conversationService, 'getConversation')
+        .mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [
+              {
+                ...pausedTurn,
+                status: 'complete',
+                response: 'done',
+                tool_calls: [
+                  {
+                    ...pausedTurn.tool_calls[0],
+                    status: 'success',
+                    result: 'Q2',
+                  },
+                ],
+              },
+            ],
+          }),
+        } as Response);
+      try {
+        await store.dispatch(
+          resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+        );
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+        expect(store.getState().conversation.status).toBe('idle');
+        expect(
+          store.getState().conversation.queries[0].tool_calls![0].result,
+        ).toBe('Q2');
+      } finally {
+        load.mockRestore();
+      }
+    },
+  );
+
+  it('does not reopen a chat after a late reply and a navigation', async () => {
+    const store = makeStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+      store.dispatch(resetConversation());
+      return frames([{ type: 'error', code: 'tool_call_not_pending' }])(
+        ...args,
+      );
+    });
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({ ok: false } as Response);
+    try {
+      await store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+      );
+      expect(load).not.toHaveBeenCalled();
+      expect(store.getState().conversation.conversationId).toBeNull();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   it('brings the cards back when the server refuses the resume', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(
       frames([{ type: 'error', error: 'Too many requests', code: 'quota' }]),
@@ -1804,6 +1870,46 @@ describe('approval decisions in a turn with several waiting calls', () => {
       );
       return undefined as never;
     };
+
+  it('reloads only once when another tab wins, and follows the resumed message', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      async (_id, _actions, _token, _signal, onEvent) => {
+        onEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({
+              type: 'error',
+              code: 'tool_call_not_pending',
+            }),
+          }),
+        );
+        return undefined as never;
+      },
+    );
+    load.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        queries: [{ prompt: 'q', message_id: 'msg', status: 'streaming' }],
+      }),
+    });
+    const tail = vi
+      .spyOn(conversationService, 'tailMessage')
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'complete', response: 'already handled' }),
+      } as Response);
+    try {
+      const store = storeWithTurn();
+      await store.dispatch(approveAllToolCalls({ callId: 'a' }));
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(tail).toHaveBeenCalledTimes(1);
+      expect(store.getState().conversation.queries[0].response).toBe(
+        'already handled',
+      );
+    } finally {
+      tail.mockRestore();
+    }
+  });
 
   it('a request that settles the cards needs no reload', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(

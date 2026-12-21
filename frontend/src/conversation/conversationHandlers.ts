@@ -779,6 +779,7 @@ export function handleSubmitToolActions(
   // termination flag — cheaper and stricter than substring matching
   // the wire bytes.
   let endReceived = false;
+  let conflict = false;
 
   const dispatch = (data: string) => {
     try {
@@ -793,6 +794,10 @@ export function handleSubmitToolActions(
           // ``end``, so treating only ``end`` as terminal would
           // trigger a reconnect against an already-finished stream
           // and hang on keepalives.
+          // The stream route gives a duplicate resume an untyped 409 SSE
+          // error. Preserve typed refusals (e.g. a workspace mismatch).
+          if (conflict && parsed.type === 'error' && !parsed.code)
+            data = JSON.stringify({ ...parsed, code: 'resume_in_progress' });
           if (!endReceived) _noteUsage(parsed);
           endReceived = true;
         }
@@ -818,6 +823,7 @@ export function handleSubmitToolActions(
       // HTTP failures (e.g. ``check_usage`` 429 JSON) need to be lifted
       // into a typed ``error`` frame before they reach the drainer.
       if (await _handlePreStreamHttpError(response, dispatch)) return;
+      conflict = response.status === 409;
       if (!response.body) throw new Error('No response body');
       await _drainSseBody(
         response.body,
