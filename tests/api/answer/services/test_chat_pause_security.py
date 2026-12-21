@@ -21,6 +21,7 @@ from docsgpt.security.encryption import encrypt_json
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.connector_policies import ConnectorPoliciesRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
@@ -80,12 +81,18 @@ def _pause(
     team_id: str | None = None,
     legacy_mongo_id: str | None = None,
     question: bool = False,
+    reserve: bool = False,
 ) -> str:
     """Ask with the real tool parser and save through the streaming route."""
     conversation = ConversationsRepository(db).create(
         "alice", "Paused", agent_id=agent_id, team_id=team_id, legacy_mongo_id=legacy_mongo_id
     )
     conversation_id = str(conversation["id"])
+    message_id = None
+    if reserve:
+        message_id = ConversationsRepository(db).reserve_message(
+            conversation_id, prompt="Send a message", placeholder_response="", status="streaming",
+        )["id"]
     token = {"sub": "alice", "private": "old-session-claims"}
     key = "old-agent-key" if agent_id else None
     executor = ToolExecutor(user="alice", agent_id=agent_id, user_api_key=key, decoded_token=token)
@@ -119,7 +126,7 @@ def _pause(
         user_api_key=key,
         agent_id=agent_id,
         paused_sources=[],
-        reserved_message_id=None,
+        reserved_message_id=message_id,
         request_id=None,
         tool_calls=[],
     )
@@ -177,6 +184,27 @@ def test_only_references_survive_a_pause_and_credentials_are_live(db: Connection
     if not question:
         run, _ = _execute(resumed)
         run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+def test_approval_is_saved_before_dispatch_on_a_reserved_turn(db: Connection) -> None:
+    """A resumed chat must durably accept the decision before the approved action starts."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool, reserve=True)
+    repo = PendingToolStateRepository(db)
+    resumed = _resume(conversation)
+    claim = repo.load_state_any(conversation, "alice")
+    assert "accepted_calls" not in claim["agent_config"]
+    observed = []
+
+    def read_decision() -> None:
+        """Read the checkpoint when the pending event reaches the client."""
+        config = repo.load_state_any(conversation, "alice")["agent_config"]
+        observed.append(config["accepted_calls"]["approved"])
+
+    run, _ = _execute(resumed, after_pending=read_decision)
+    run.assert_called_once()
+    assert observed == [["c1"]]
+    assert resumed[0].accepted_pause == (claim["id"], claim["resumed_at"])
 
 
 @pytest.mark.parametrize("rotate", [False, True])
@@ -268,10 +296,13 @@ def test_remapped_name_never_runs_a_different_tool(db: Connection) -> None:
     run.assert_not_called()
 
 
-def test_lost_access_to_unnamed_saved_agent_refuses_question_and_releases_claim(db: Connection) -> None:
-    """A caller need not send an agent id to resume a team-shared personal agent."""
+@pytest.mark.parametrize("link", [False, True])
+def test_lost_access_to_unnamed_saved_agent_refuses_question_and_releases_claim(db: Connection, link: bool) -> None:
+    """Even a valid public link cannot replace the revoked team grant on a saved turn."""
     tool = UserToolsRepository(db).create("bob", "example", actions=[_action()])
-    agent = AgentsRepository(db).create("bob", "A", "published", tools=[str(tool["id"])], key="old-agent-key")
+    agent = AgentsRepository(db).create(
+        "bob", "A", "published", tools=[str(tool["id"])], key="old-agent-key", shared=link, shared_token="public",
+    )
     agent_id = str(agent["id"])
     team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
     TeamMembersRepository(db).add_member(team_id, "alice")
@@ -280,7 +311,48 @@ def test_lost_access_to_unnamed_saved_agent_refuses_question_and_releases_claim(
     conversation = _pause(db, tool, agent_id=agent_id, question=True)
     grants.revoke(team_id, "agent", agent_id)
     with pytest.raises(ValueError):
-        _resume(conversation, question=True)
+        _resume(conversation, question=True, data={"shared_token": "public"} if link else None)
+    assert ContinuationService().load_state(conversation, "alice")
+
+
+def test_missing_legacy_chat_has_no_decision_to_resume(db: Connection) -> None:
+    """An unknown legacy ID gets the normal stale-decision response."""
+    from docsgpt.api.answer.services.continuation_service import ContinuationNotPendingError
+
+    with pytest.raises(ContinuationNotPendingError):
+        _resume("507f1f77bcf86cd799439011")
+
+
+@pytest.mark.parametrize("moved", [True, False], ids=["chat-moved", "personal-key"])
+def test_personal_approval_cannot_authorize_a_team_chat(db: Connection, moved: bool) -> None:
+    """Reject a changed workspace or a personal agent key used for a team chat."""
+    team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
+    TeamMembersRepository(db).add_member(team_id, "alice")
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    agent = AgentsRepository(db).create("alice", "A", "published", tools=[str(tool["id"])], key="personal-key")
+    conversation = _pause(db, tool, agent_id=str(agent["id"]), team_id=None if moved else team_id)
+    if moved:
+        db.execute(text("UPDATE conversations SET team_id = :team WHERE id = :id"), {
+            "team": team_id, "id": conversation,
+        })
+    with pytest.raises(ValueError, match="Conversation not found or unauthorized"):
+        _resume(conversation, data={"api_key": "personal-key"})
+    assert ContinuationService().load_state(conversation, "alice")
+
+
+def test_owner_paused_during_key_resume_keeps_the_pause(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deactivation after the first key lookup keeps the owner-specific refusal and permits a later retry."""
+    from docsgpt.api.owner_pause import AgentPausedError
+
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    agent = AgentsRepository(db).create("alice", "A", "published", tools=[str(tool["id"])], key="preview-key")
+    conversation = _pause(db, tool, agent_id=str(agent["id"]))
+    monkeypatch.setattr(
+        "docsgpt.api.answer.services.stream_processor.refuse_if_owner_deactivated",
+        Mock(side_effect=[None, AgentPausedError()]),
+    )
+    with pytest.raises(AgentPausedError):
+        _resume(conversation, data={"api_key": "preview-key"})
     assert ContinuationService().load_state(conversation, "alice")
 
 
@@ -684,8 +756,6 @@ def test_failed_tool_restore_releases_pause_for_retry(
 
 def test_failed_tool_restore_cannot_release_a_newer_claim(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
     """A stalled tool lookup must leave a retry's claim intact when the old worker wakes up."""
-    from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
-
     tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
     conversation = _pause(db, tool)
     repo = PendingToolStateRepository(db)
@@ -703,6 +773,23 @@ def test_failed_tool_restore_cannot_release_a_newer_claim(db: Connection, monkey
         )
     assert repo.load_state_any(conversation, "alice") == retry
     assert repo.accept_decisions(retry["id"], retry["resumed_at"], {}, ["c1"])
+
+
+def test_failed_claim_release_does_not_mask_tool_restore_failure(
+    db: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When cleanup also fails, report the original error and let stale recovery permit a retry."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    with monkeypatch.context() as patch:
+        patch.setattr(ToolExecutor, "get_tools", Mock(side_effect=RuntimeError("lookup failed")))
+        patch.setattr(ContinuationService, "release_claim", Mock(side_effect=RuntimeError("release failed")))
+        with pytest.raises(RuntimeError, match="lookup failed"):
+            _resume(conversation)
+
+    assert PendingToolStateRepository(db).revert_stale_resuming(grace_seconds=0) == 1
+    run, _ = _execute(_resume(conversation))
+    run.assert_called_once()
 
 
 def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
