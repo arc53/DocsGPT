@@ -107,6 +107,13 @@ class StreamResource(Resource, BaseAnswerResource):
                 required=False,
                 description="Existing conversation ID (loads history)",
             ),
+            "skip_pause_expires_at": fields.String(
+                required=False,
+                description=(
+                    "To skip a displayed pause with a new question, send its exact expires_at value. "
+                    "If that round is no longer pending, the request returns 409 without sending the question."
+                ),
+            ),
             "prompt_id": fields.String(
                 required=False, default="default", description="Prompt ID"
             ),

@@ -655,7 +655,7 @@ class BaseAnswerResource:
                 return missing
             return None
         required_fields = ["question"]
-        if require_conversation_id:
+        if require_conversation_id or "skip_pause_expires_at" in data:
             required_fields.append("conversation_id")
         if missing_fields := check_required_fields(data, required_fields):
             return missing_fields

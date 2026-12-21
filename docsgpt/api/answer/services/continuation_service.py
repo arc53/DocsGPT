@@ -38,6 +38,7 @@ __all__ = [
     "InvalidToolActionsError",
     "NOT_PENDING_CODE",
     "NOT_PENDING_MESSAGE",
+    "parse_pause_deadline",
     "PENDING_STATE_TTL_SECONDS",
     "RETIRED_EXPIRED",
     "RETIRED_MOVED_ON",
@@ -71,6 +72,17 @@ NOT_PENDING_MESSAGE = "This request is no longer pending."
 
 #: The error code that goes with :data:`NOT_PENDING_MESSAGE`.
 NOT_PENDING_CODE = "tool_call_not_pending"
+
+
+def parse_pause_deadline(value: str) -> datetime:
+    """Parse the exact round identifier from a card, rejecting missing time zones."""
+    try:
+        deadline = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ContinuationNotPendingError(NOT_PENDING_MESSAGE) from exc
+    if deadline.tzinfo is None:
+        raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+    return deadline
 
 
 class InvalidToolActionsError(ValueError):
@@ -590,12 +602,7 @@ class ContinuationService:
             else:
                 return None
             repo = PendingToolStateRepository(conn)
-            try:
-                deadline = datetime.fromisoformat(expires_at) if expires_at is not None else None
-            except (TypeError, ValueError) as exc:
-                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE) from exc
-            if deadline is not None and deadline.tzinfo is None:
-                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+            deadline = parse_pause_deadline(expires_at) if expires_at is not None else None
             claimed = repo.claim_state(pg_conv_id, user, call_ids, expires_at=deadline)
             if not claimed:
                 existing = repo.load_state_any(pg_conv_id, user)
@@ -702,7 +709,9 @@ class ContinuationService:
             )
         return released
 
-    def abandon_pending(self, conversation_id: str, user: str) -> Optional[Dict[str, Any]]:
+    def abandon_pending(
+        self, conversation_id: str, user: str, *, expires_at: datetime | None = None,
+    ) -> Optional[Dict[str, Any]]:
         """Retire the pause a new turn moved past, before that turn reads its history.
 
         Takes the conversation's pause while it is still ``pending`` and, in
@@ -715,6 +724,7 @@ class ContinuationService:
         Args:
             conversation_id: The conversation the new turn is in.
             user: The user starting it.
+            expires_at: Limit a confirmed skip to the round the user saw.
 
         Returns:
             The retired state, or None when no pause was waiting.
@@ -729,7 +739,7 @@ class ContinuationService:
                 pg_conv_id = str(conversation_id)
             else:
                 return None
-            state = PendingToolStateRepository(conn).abandon(pg_conv_id, user)
+            state = PendingToolStateRepository(conn).abandon(pg_conv_id, user, expires_at=expires_at)
             if state is None:
                 return None
             reason = RETIRED_EXPIRED if state.get("expired") else RETIRED_MOVED_ON

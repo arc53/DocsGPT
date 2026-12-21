@@ -248,7 +248,9 @@ class PendingToolStateRepository:
         result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
-    def abandon(self, conversation_id: str, user_id: str) -> Optional[dict]:
+    def abandon(
+        self, conversation_id: str, user_id: str, *, expires_at: datetime | None = None,
+    ) -> Optional[dict]:
         """Take a pause nobody answered off the conversation, for a new turn.
 
         Deletes the row only while it is ``pending``: a decision that already
@@ -259,6 +261,7 @@ class PendingToolStateRepository:
         Args:
             conversation_id: The conversation the new turn is in.
             user_id: The owner of the state.
+            expires_at: Only delete the round with this exact deadline.
 
         Returns:
             The deleted row with ``expired`` (whether its TTL had run out), or
@@ -271,10 +274,11 @@ class PendingToolStateRepository:
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
                   AND status = 'pending'
+                  AND (CAST(:deadline AS timestamptz) IS NULL OR expires_at = :deadline)
                 RETURNING *, (expires_at <= clock_timestamp()) AS expired
                 """
             ),
-            {"conv_id": conversation_id, "user_id": user_id},
+            {"conv_id": conversation_id, "user_id": user_id, "deadline": expires_at},
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None

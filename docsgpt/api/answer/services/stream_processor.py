@@ -1087,10 +1087,24 @@ class StreamProcessor:
         what it did, with the calls it waited on as never run, so the model
         reads them as not run rather than missing. A ``/v1`` round rebuilt from
         the transcript is answering a pause, not moving past one, so it skips
-        this. Best-effort: a failure leaves the pause as it was and never fails
-        the new turn.
+        this. A confirmed skip must retire the displayed round before the
+        send or edit can proceed. Unconditional sends remain best-effort.
         """
         if getattr(self, "_answering_resent_round", False):
+            return
+        if "skip_pause_expires_at" in self.data:
+            from docsgpt.api.answer.services.continuation_service import (
+                NOT_PENDING_MESSAGE,
+                ContinuationNotPendingError,
+                parse_pause_deadline,
+            )
+
+            retired = self.conversation_service.abandon_pending_approval(
+                str(self.conversation_id), self.initial_user_id,
+                expires_at=parse_pause_deadline(self.data["skip_pause_expires_at"]),
+            )
+            if retired is None:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
             return
         try:
             self.conversation_service.abandon_pending_approval(
