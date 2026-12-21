@@ -2822,7 +2822,8 @@
         "description": "釋放以上傳您的附件",
         "title": "將附件拖放到此處"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 25 MB",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 {{size}} MB",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、圖片、音訊、EPUB、JSON 或 ZIP，每個最大 {{size}} MB（音訊最大 {{audioSize}} MB）",
       "dropzoneText": "點擊上傳，或將檔案或資料夾拖曳到此處",
       "fields": {
         "initialContent": "初始內容",
@@ -2830,9 +2831,10 @@
         "initialContentTooLarge": "首頁內容過長：一個 Wiki 頁面最多可容納 1 MB 文字。請縮短內容，並在 Wiki 建立後將其餘部分新增為頁面。"
       },
       "file": "從檔案",
-      "filesRejected": "未新增（超過 25 MB 或不支援的類型）：{{files}}",
+      "filesRejected": "未新增（超過 {{size}} MB 或不支援的類型）：{{files}}",
       "fromService": "來自服務",
       "github": {
+        "branchOrFolder": "只能新增整個儲存庫。DocsGPT 會讀取預設分支。請改為貼上 https://github.com/{{repo}}。",
         "connect": "連結 GitHub",
         "privateHint": "私人儲存庫？連結你的 GitHub 帳號即可同步。"
       },
@@ -6076,8 +6078,7 @@
         "cancel": "取消",
         "credentialNames": {
           "apiKey": "API 金鑰",
-          "bearer": "權杖",
-          "password": "密碼"
+          "bearer": "權杖"
         },
         "defaultServerName": "我的 MCP 伺服器",
         "discoveredTools_one": "找到 {{formatted}} 個動作",
@@ -6111,7 +6112,10 @@
         "reconnectServer": "重新連線伺服器",
         "save": "儲存",
         "savedKeyHint": "已儲存金鑰。留空即可保留（僅在伺服器未變更時）。",
+        "savedPasswordHint": "已儲存密碼。留空即可保留（僅在伺服器未變更時）。",
+        "savedUsernameHint": "已儲存使用者名稱。留空即可保留（僅在伺服器未變更時）。",
         "serverChangedNotice": "伺服器已變更，因此已儲存的{{credential}}將被清除。請為新伺服器輸入後再儲存。",
+        "serverChangedNoticeBasic": "伺服器已變更，因此已儲存的使用者名稱和密碼將被清除。請為新伺服器輸入後再儲存。",
         "serverName": "伺服器名稱",
         "serverUrl": "伺服器 URL",
         "sharedByEditor": "由 {{owner}} 分享 · 你是編輯者",

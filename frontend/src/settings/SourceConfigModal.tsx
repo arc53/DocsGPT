@@ -212,16 +212,11 @@ export default function SourceConfigModal({
   // and Escape closes it while a save is out, so a save that lands after
   // another opening must leave the form alone.
   const opening = useRef(0);
-  // Numbers saves in the order they started, and keeps, per source, the
-  // latest save that reported each field: an earlier save of the source
-  // that lands after it leaves that field to it. A source's config write
-  // that is out holds its turn until its save has reported, so the next
-  // one is sent after it has answered and the server takes them in order.
-  const saves = useRef({
-    count: 0,
-    reported: new Map<string, Map<string, number>>(),
-    configWrites: new Map<string, Promise<void>>(),
-  });
+  // Per source, the save whose writes are out: it holds the source's turn
+  // until it has reported, so the next save of the source (its rename,
+  // website or schedule, config) is sent after it has answered and the
+  // server takes them in the order they were saved.
+  const turns = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
@@ -310,7 +305,9 @@ export default function SourceConfigModal({
           entries: settings.entries,
           skip: settings.skip,
           keep_links: settings.keepLinks,
-          sync_frequency: settings.syncFrequency,
+          ...(website.scheduleChanged && {
+            sync_frequency: settings.syncFrequency,
+          }),
         },
         token,
       );
@@ -324,7 +321,9 @@ export default function SourceConfigModal({
         return null;
       }
       if (stillOpen()) website.markSaved();
-      return { syncFrequency: settings.syncFrequency };
+      return website.scheduleChanged
+        ? { syncFrequency: settings.syncFrequency }
+        : {};
     }
     if (scheduleChanged) {
       const response = await userService.manageSync(
@@ -359,28 +358,35 @@ export default function SourceConfigModal({
     // The form, its prompt and closing it belong to this opening only; the
     // save is still reported, for the source it was made on.
     const stillOpen = () => opening.current === savedOpening;
-    const save = ++saves.current.count;
     setSaving(true);
     setError(null);
     // What has saved so far, until onSaved reports it: a later request that
     // throws (a fetch rejected) still reports it from the catch.
     let unreported: Partial<Doc> = {};
-    // Hands the source's config-write turn on, once this save has reported.
-    let endConfigTurn: () => void = () => undefined;
+    // Hands the source's turn on, once this save has reported.
+    let endTurn: () => void = () => undefined;
     const report = (patch: Partial<Doc>) => {
       unreported = {};
-      const reported =
-        saves.current.reported.get(sourceId) ?? new Map<string, number>();
-      saves.current.reported.set(sourceId, reported);
-      const fresh = Object.fromEntries(
-        Object.entries(patch).filter(
-          ([field]) => (reported.get(field) ?? 0) < save,
-        ),
-      ) as Partial<Doc>;
-      Object.keys(fresh).forEach((field) => reported.set(field, save));
-      if (Object.keys(fresh).length) onSaved?.(fresh, source);
+      if (Object.keys(patch).length) onSaved?.(patch, source);
     };
     try {
+      // Waits out any earlier save of the source that is still out, then
+      // takes the turn. Nothing is awaited between the two, so saves waiting
+      // on the same one take their turns in the order they started.
+      for (
+        let ahead = turns.current.get(sourceId);
+        ahead;
+        ahead = turns.current.get(sourceId)
+      )
+        await ahead;
+      const turn = new Promise<void>((resolve) => {
+        endTurn = () => {
+          if (turns.current.get(sourceId) === turn)
+            turns.current.delete(sourceId);
+          resolve();
+        };
+      });
+      turns.current.set(sourceId, turn);
       const detailsPatch = await saveDetails(stillOpen);
       if (detailsPatch === null) return;
       unreported = detailsPatch;
@@ -398,33 +404,11 @@ export default function SourceConfigModal({
         onEnableGraphRAG(source);
         return;
       }
-      // Waits out any config write of the source that is still out, so a
-      // later save's write has reported before the check below.
-      const { configWrites } = saves.current;
-      for (
-        let ahead = configWrites.get(sourceId);
-        ahead;
-        ahead = configWrites.get(sourceId)
-      )
-        await ahead;
-      // A later save of the source has already written its config: this
-      // one's is older, so it is not sent over it (the whole config goes in
-      // one write, so it would undo that save on the server).
-      const configSavedLater =
-        (saves.current.reported.get(sourceId)?.get('config') ?? 0) > save;
-      if (!retrievalChanged || configSavedLater) {
+      if (!retrievalChanged) {
         report(patch);
         if (stillOpen()) closeModal();
         return;
       }
-      const turn = new Promise<void>((resolve) => {
-        endConfigTurn = () => {
-          if (configWrites.get(sourceId) === turn)
-            configWrites.delete(sourceId);
-          resolve();
-        };
-      });
-      configWrites.set(sourceId, turn);
       const response = await userService.updateSourceConfig(
         sourceId,
         optionsToConfig(options),
@@ -465,7 +449,7 @@ export default function SourceConfigModal({
       if (stillOpen())
         setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
-      endConfigTurn();
+      endTurn();
       if (stillOpen()) setSaving(false);
     }
   };

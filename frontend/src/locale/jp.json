@@ -2822,7 +2822,8 @@
         "description": "リリースして添付ファイルをアップロード",
         "title": "添付ファイルをここにドロップ"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 25 MB まで）",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで）",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで、音声は {{audioSize}} MB まで）",
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
@@ -2830,9 +2831,10 @@
         "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
-      "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",
+      "filesRejected": "追加されませんでした（{{size}} MB を超えているか、未対応の形式です）: {{files}}",
       "fromService": "サービスから",
       "github": {
+        "branchOrFolder": "追加できるのはリポジトリ全体のみです。DocsGPT はデフォルトブランチを読み込みます。代わりに https://github.com/{{repo}} を貼り付けてください。",
         "connect": "GitHub を接続",
         "privateHint": "プライベートリポジトリですか？同期するには GitHub アカウントを接続してください。"
       },
@@ -6076,8 +6078,7 @@
         "cancel": "キャンセル",
         "credentialNames": {
           "apiKey": "API キー",
-          "bearer": "トークン",
-          "password": "パスワード"
+          "bearer": "トークン"
         },
         "defaultServerName": "マイ MCP サーバー",
         "discoveredTools_one": "{{formatted}} 件のアクションが見つかりました",
@@ -6111,7 +6112,10 @@
         "reconnectServer": "サーバーに再接続",
         "save": "保存",
         "savedKeyHint": "キーが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedPasswordHint": "パスワードが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedUsernameHint": "ユーザー名が保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
         "serverChangedNotice": "サーバーが変更されたため、保存済みの{{credential}}は消去されます。保存するには新しいサーバー用に入力してください。",
+        "serverChangedNoticeBasic": "サーバーが変更されたため、保存済みのユーザー名とパスワードは消去されます。保存するには新しいサーバー用に入力してください。",
         "serverName": "サーバー名",
         "serverUrl": "サーバー URL",
         "sharedByEditor": "{{owner}} が共有 · あなたは編集者です",

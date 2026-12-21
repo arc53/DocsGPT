@@ -2821,7 +2821,8 @@
         "description": "释放以上传您的附件",
         "title": "将附件拖放到此处"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 25 MB",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、图片、音频、EPUB、JSON 或 ZIP，每个最大 {{size}} MB（音频最大 {{audioSize}} MB）",
       "dropzoneText": "点击上传，或将文件或文件夹拖到此处",
       "fields": {
         "initialContent": "初始内容",
@@ -2829,9 +2830,10 @@
         "initialContentTooLarge": "首页内容过长：一个 Wiki 页面最多容纳 1 MB 文本。请缩短内容，并在 Wiki 创建后将其余部分添加为页面。"
       },
       "file": "从设备上传",
-      "filesRejected": "未添加（超过 25 MB 或不支持的类型）：{{files}}",
+      "filesRejected": "未添加（超过 {{size}} MB 或不支持的类型）：{{files}}",
       "fromService": "来自服务",
       "github": {
+        "branchOrFolder": "只能添加整个仓库。DocsGPT 会读取默认分支。请改为粘贴 https://github.com/{{repo}}。",
         "connect": "连接 GitHub",
         "privateHint": "私有仓库？连接你的 GitHub 账号即可同步。"
       },
@@ -6072,8 +6074,7 @@
         "cancel": "取消",
         "credentialNames": {
           "apiKey": "API 密钥",
-          "bearer": "令牌",
-          "password": "密码"
+          "bearer": "令牌"
         },
         "defaultServerName": "我的 MCP 服务器",
         "discoveredTools_one": "发现 {{formatted}} 个操作",
@@ -6107,7 +6108,10 @@
         "reconnectServer": "重新连接服务器",
         "save": "保存",
         "savedKeyHint": "已保存密钥。留空即可保留（仅在服务器未更改时）。",
+        "savedPasswordHint": "已保存密码。留空即可保留（仅在服务器未更改时）。",
+        "savedUsernameHint": "已保存用户名。留空即可保留（仅在服务器未更改时）。",
         "serverChangedNotice": "服务器已更改，因此已保存的{{credential}}将被清除。请为新服务器输入后再保存。",
+        "serverChangedNoticeBasic": "服务器已更改，因此已保存的用户名和密码将被清除。请为新服务器输入后再保存。",
         "serverName": "服务器名称",
         "serverUrl": "服务器 URL",
         "sharedByEditor": "由 {{owner}} 共享 · 你是编辑者",

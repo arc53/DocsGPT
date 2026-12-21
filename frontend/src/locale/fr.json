@@ -2963,7 +2963,8 @@
         "description": "Relâchez pour importer vos pièces jointes",
         "title": "Déposez les pièces jointes ici"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à 25 Mo chacun",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON ou ZIP, jusqu’à {{size}} Mo chacun (audio jusqu’à {{audioSize}} Mo)",
       "dropzoneText": "Cliquez pour importer, ou glissez ici des fichiers ou un dossier",
       "fields": {
         "initialContent": "Contenu initial",
@@ -2971,9 +2972,10 @@
         "initialContentTooLarge": "Trop long pour la première page : une page de wiki contient jusqu’à 1 Mo de texte. Raccourcissez-le et ajoutez le reste sous forme de pages une fois le wiki créé."
       },
       "file": "Importer depuis l’appareil",
-      "filesRejected": "Non ajoutés (plus de 25 Mo ou type non pris en charge) : {{files}}",
+      "filesRejected": "Non ajoutés (plus de {{size}} Mo ou type non pris en charge) : {{files}}",
       "fromService": "Depuis un service",
       "github": {
+        "branchOrFolder": "Seuls les dépôts entiers peuvent être ajoutés. DocsGPT lit la branche par défaut. Collez plutôt https://github.com/{{repo}}.",
         "connect": "Connecter GitHub",
         "privateHint": "Dépôt privé ? Connectez votre compte GitHub pour le synchroniser."
       },
@@ -6369,8 +6371,7 @@
         "cancel": "Annuler",
         "credentialNames": {
           "apiKey": "clé API",
-          "bearer": "jeton",
-          "password": "mot de passe"
+          "bearer": "jeton"
         },
         "defaultServerName": "Mon serveur MCP",
         "discoveredTools_many": "{{formatted}} actions trouvées",
@@ -6405,7 +6406,10 @@
         "reconnectServer": "Reconnecter le serveur",
         "save": "Enregistrer",
         "savedKeyHint": "Une clé est enregistrée. Laissez vide pour la conserver (uniquement si le serveur ne change pas).",
+        "savedPasswordHint": "Un mot de passe est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
+        "savedUsernameHint": "Un nom d’utilisateur est enregistré. Laissez vide pour le conserver (uniquement si le serveur ne change pas).",
         "serverChangedNotice": "Le serveur a changé, la valeur enregistrée ({{credential}}) sera donc effacée. Saisissez-la pour le nouveau serveur afin de l’enregistrer.",
+        "serverChangedNoticeBasic": "Le serveur a changé, le nom d’utilisateur et le mot de passe enregistrés seront donc effacés. Saisissez-les pour le nouveau serveur afin de les enregistrer.",
         "serverName": "Nom du serveur",
         "serverUrl": "URL du serveur",
         "sharedByEditor": "Partagé par {{owner}} · vous êtes éditeur",

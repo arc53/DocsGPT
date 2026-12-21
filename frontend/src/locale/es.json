@@ -2963,7 +2963,8 @@
         "description": "Suelta para subir tus archivos adjuntos",
         "title": "Suelta los archivos adjuntos aquí"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta 25 MB cada uno",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno (audio hasta {{audioSize}} MB)",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
@@ -2971,9 +2972,10 @@
         "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
-      "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",
+      "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
+        "branchOrFolder": "Solo puedes añadir repositorios completos. DocsGPT lee la rama predeterminada. Pega https://github.com/{{repo}} en su lugar.",
         "connect": "Conectar GitHub",
         "privateHint": "¿Repositorio privado? Conecta tu cuenta de GitHub para sincronizarlo."
       },
@@ -6369,8 +6371,7 @@
         "cancel": "Cancelar",
         "credentialNames": {
           "apiKey": "clave de API",
-          "bearer": "token",
-          "password": "contraseña"
+          "bearer": "token"
         },
         "defaultServerName": "Mi servidor MCP",
         "discoveredTools_many": "{{formatted}} acciones encontradas",
@@ -6405,7 +6406,10 @@
         "reconnectServer": "Reconectar servidor",
         "save": "Guardar",
         "savedKeyHint": "Hay una clave guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedPasswordHint": "Hay una contraseña guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedUsernameHint": "Hay un nombre de usuario guardado. Déjalo vacío para conservarlo (solo mientras el servidor no cambie).",
         "serverChangedNotice": "El servidor cambió, así que se borrarán las credenciales guardadas ({{credential}}). Introdúcelas para el nuevo servidor para guardar.",
+        "serverChangedNoticeBasic": "El servidor cambió, así que se borrarán el nombre de usuario y la contraseña guardados. Introdúcelos para el nuevo servidor para guardar.",
         "serverName": "Nombre del servidor",
         "serverUrl": "URL del servidor",
         "sharedByEditor": "Compartido por {{owner}} · eres editor",
