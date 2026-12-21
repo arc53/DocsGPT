@@ -260,6 +260,26 @@ class ConnectorSessionsRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def create_separate(self, user_id: str, provider: str, *, account_label: str, **fields: Any) -> dict:
+        """Create an independent account even when its initial label is already in use.
+
+        Args:
+            user_id: The account owner.
+            provider: The provider tag.
+            account_label: The preferred label, suffixed on collision.
+            **fields: The remaining connection fields accepted by `create`.
+
+        Returns:
+            The new connection. An insert conflict never falls back to another account.
+        """
+        label, suffix = account_label, 1
+        while True:
+            row = self.create(user_id, provider, account_label=label, **fields)
+            if row is not None:
+                return row
+            suffix += 1
+            label = f"{account_label} ({suffix})"
+
     def set_connected_by(self, connection_id: str, user_id: str) -> bool:
         """Record ``user_id`` as the person who connected a team's account.
 

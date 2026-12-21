@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -75,6 +76,14 @@ def id_token_claims(**overrides):
     }
     claims.update(overrides)
     return claims
+
+
+#: What Entra puts in an ID token for a user in more than 200 groups: no ``groups`` claim, only a pointer to Graph.
+OVERAGE_GRAPH_ENDPOINT = "https://graph.windows.net/tenant-x/users/user-x/getMemberObjects"
+GROUPS_OVERAGE_CLAIMS = {
+    "_claim_names": {"groups": "src1"},
+    "_claim_sources": {"src1": {"endpoint": OVERAGE_GRAPH_ENDPOINT}},
+}
 
 
 def logout_token_claims(**overrides):
@@ -957,6 +966,37 @@ class TestCallbackGroups:
         assert call.args == ("oidc-user-1", "oidc_login_denied")
         assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": ["qa"]}
 
+    def test_groups_overage_is_named_in_the_log_and_the_audit(self, client, fake_redis, monkeypatch, caplog):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
+        with caplog.at_level(logging.INFO, logger="docsgpt.api.oidc.routes"):
+            response = self._callback(
+                client,
+                fake_redis,
+                id_token_claims(**GROUPS_OVERAGE_CLAIMS),
+                userinfo={"sub": "oidc-user-1"},
+            )
+
+        # Still refused: naming the cause doesn't let the user in.
+        assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=not_authorized"
+        call = self.db.events.insert.call_args
+        assert call.args == ("oidc-user-1", "oidc_login_denied")
+        assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": [], "groups_overage": True}
+        assert "overage" in caplog.text
+        assert OVERAGE_GRAPH_ENDPOINT not in caplog.text
+
+    def test_groups_overage_marker_is_ignored_when_userinfo_sends_groups(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
+        response = self._callback(
+            client,
+            fake_redis,
+            id_token_claims(**GROUPS_OVERAGE_CLAIMS),
+            userinfo={"sub": "oidc-user-1", "groups": ["qa"]},
+        )
+
+        assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=not_authorized"
+        call = self.db.events.insert.call_args
+        assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": ["qa"]}
+
     def test_single_string_group_claim_coerced_to_list(self, client, fake_redis, monkeypatch):
         monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
         response = self._callback(client, fake_redis, id_token_claims(groups="devs"))
@@ -1536,6 +1576,31 @@ class TestRefreshRoute:
         assert call.args[1] == "oidc_login_denied"
         assert call.kwargs["metadata"]["via"] == "refresh"
         assert not any(k.startswith("oidc:refresh:") for k in fake_redis.store)
+
+    def test_refresh_denial_names_the_groups_overage(self, client, fake_redis, monkeypatch, caplog):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "admins")
+        token = make_session_token()
+        fake_redis.store["oidc:refresh:jti-1"] = b"rt-old"
+        id_claims = id_token_claims(**GROUPS_OVERAGE_CLAIMS)
+        del id_claims["nonce"]
+        with caplog.at_level(logging.INFO, logger="docsgpt.api.oidc.routes"):
+            response, _ = self._refresh(
+                client,
+                token,
+                idp_response={"refresh_token": "rt-new", "id_token": sign_id_token(id_claims)},
+            )
+
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "not_authorized"}
+        call = self.db.events.insert.call_args
+        assert call.kwargs["metadata"] == {
+            "reason": "not_authorized",
+            "via": "refresh",
+            "groups": [],
+            "groups_overage": True,
+        }
+        assert "overage" in caplog.text
+        assert OVERAGE_GRAPH_ENDPOINT not in caplog.text
 
     def test_refresh_allowed_when_group_still_matches(
         self, client, fake_redis, monkeypatch

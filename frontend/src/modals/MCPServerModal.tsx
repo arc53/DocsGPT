@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -31,6 +31,9 @@ import {
   connectionErrorMessage,
 } from '../connectors/connectionErrors';
 import useMcpOAuth, { type McpOAuthRefusal } from '../connectors/useMcpOAuth';
+import useMcpServerChoice, {
+  type McpServerChoice,
+} from '../connectors/useMcpServerChoice';
 import { selectCanCreateHere, selectInTeam } from '../settings/workspaceAccess';
 import {
   roleAtLeast,
@@ -63,10 +66,13 @@ const NOTICE_VARIANT = { waiting: 'info', popupBlocked: 'warning' } as const;
 type TeamSignIn = 'member' | 'team';
 
 /**
- * A save in a team: the connection the server now runs on (the team's), or
- * null for a tool on each person's own sign-in. Personal saves leave it out.
+ * A team or personal save names the exact connection for the
+ * summary. A tool on each person's own sign-in has no team connection.
  */
-export type McpSaved = { connectionId: string | null };
+export type McpSaved = {
+  connectionId: string | null;
+  personalAction?: McpServerChoice['on_duplicate'];
+};
 
 interface MCPServerModalProps {
   modalState: ActiveState;
@@ -124,6 +130,8 @@ export default function MCPServerModal({
   const role = useSelector(selectWorkspaceRoleOrNull);
   const isTeamAdmin = inTeam && roleAtLeast(role, 'admin');
   const isNewServer = !server?.id;
+  const serverChoice = useMcpServerChoice(isNewServer && !inTeam);
+  const [signInChoice, setSignInChoice] = useState<McpServerChoice>();
   const offerOAuth =
     !inTeam || server?.auth_type === 'oauth' || (isNewServer && canCreate);
   // The team's own sign-in, reconnected from its connection.
@@ -200,6 +208,26 @@ export default function MCPServerModal({
     originOf(formData.server_url) !== originOf(server?.server_url || '');
   const keepSavedSecret = hasSavedSecret && !serverChanged;
 
+  const resetConnection = useCallback(() => {
+    serverChoice.reset();
+    oauth.cancel();
+    setSignInChoice(undefined);
+    setSaveActive(false);
+    setLoading(false);
+    setTesting(false);
+    setTestResult(null);
+    setDiscoveredTools([]);
+  }, [serverChoice.reset, oauth.cancel]);
+
+  useEffect(resetConnection, [
+    modalState,
+    server?.id,
+    server?.server_url,
+    server?.auth_type,
+    inTeam,
+    resetConnection,
+  ]);
+
   useEffect(() => {
     if (modalState === 'ACTIVE' && server) {
       const oauthScopes = Array.isArray(server.oauth_scopes)
@@ -229,7 +257,7 @@ export default function MCPServerModal({
 
   const resetForm = () => {
     // Stops a sign-in still running, on the server too.
-    oauth.cancel();
+    resetConnection();
     setFormData({
       name: t('settings.tools.mcp.defaultServerName'),
       server_url: '',
@@ -244,10 +272,6 @@ export default function MCPServerModal({
       oauth_task_id: '',
     });
     setErrors({});
-    setTestResult(null);
-    setDiscoveredTools([]);
-    setSaveActive(false);
-    setTesting(false);
     setTeamSignIn('member');
     setPersonalFirst(false);
   };
@@ -255,12 +279,8 @@ export default function MCPServerModal({
   // A sign-in for one choice is never saved under the other.
   const pickTeamSignIn = (value: string) => {
     if (value !== 'member' && value !== 'team') return;
-    oauth.cancel();
+    resetConnection();
     setTeamSignIn(value);
-    setTestResult(null);
-    setDiscoveredTools([]);
-    setSaveActive(false);
-    setTesting(false);
     setErrors((prev) => ({ ...prev, general: '' }));
     setPersonalFirst(false);
   };
@@ -331,7 +351,14 @@ export default function MCPServerModal({
   };
 
   const handleInputChange = (name: string, value: string | number) => {
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    // Never use a test result, choice or sign-in for a different configuration.
+    const needsTest = name !== 'name' || loading;
+    if (needsTest) resetConnection();
+    setFormData((prev) => ({
+      ...prev,
+      [name]: value,
+      ...(needsTest && { oauth_task_id: '' }),
+    }));
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: '' }));
     }
@@ -379,12 +406,17 @@ export default function MCPServerModal({
    * Signs in to the server over OAuth. Runs inside the Test click, before
    * anything is awaited, so the sign-in window opens as part of the click.
    */
-  const signIn = () => {
+  const signIn = (choice?: McpServerChoice) => {
+    const current = serverChoice.begin();
+    const config = { ...buildToolConfig(), oauth_task_id: '' };
+    setSignInChoice(undefined);
     setSaveActive(false);
     oauth.start(
-      buildToolConfig(),
+      config,
       {
         onDone: ({ taskId, tools, message }) => {
+          if (!current()) return;
+          setSignInChoice(choice);
           setTestResult(
             taskId
               ? {
@@ -395,11 +427,12 @@ export default function MCPServerModal({
               : { success: true, message: message ?? '' },
           );
           if (tools) setDiscoveredTools(tools);
-          if (taskId)
-            setFormData((prev) => ({ ...prev, oauth_task_id: taskId }));
+          setFormData((prev) => ({ ...prev, oauth_task_id: taskId ?? '' }));
           setSaveActive(true);
         },
         onError: (message, refusal) => {
+          if (!current()) return;
+          if (serverChoice.offer(refusal, config.server_url, signIn)) return;
           setTestResult({
             success: false,
             message: refusal
@@ -410,7 +443,7 @@ export default function MCPServerModal({
         },
       },
       // The id lets the server test with the saved settings.
-      { ...(server?.id && { id: server.id }), ...teamOwner() },
+      { ...(server?.id && { id: server.id }), ...teamOwner(), ...choice },
     );
   };
 
@@ -423,7 +456,9 @@ export default function MCPServerModal({
       return;
     }
     oauth.cancel();
+    const current = serverChoice.begin();
     setTesting(true);
+    setSaveActive(false);
     try {
       const config = buildToolConfig();
       // The id lets the server test with the saved secret left empty.
@@ -432,6 +467,7 @@ export default function MCPServerModal({
         token,
       );
       const result = await response.json();
+      if (!current()) return;
       setTestResult(
         connectionErrorCode(result)
           ? {
@@ -448,13 +484,14 @@ export default function MCPServerModal({
       }
       setSaveActive(result.success === true);
     } catch {
+      if (!current()) return;
       setTestResult({
         success: false,
         message: t('settings.tools.mcp.errors.testFailed'),
       });
       setSaveActive(false);
     } finally {
-      setTesting(false);
+      if (current()) setTesting(false);
     }
   };
 
@@ -483,8 +520,9 @@ export default function MCPServerModal({
     });
   };
 
-  const handleSave = async () => {
+  const handleSave = async (choice?: McpServerChoice) => {
     if (!validateForm()) return;
+    const current = serverChoice.begin();
     setLoading(true);
     setPersonalFirst(false);
     try {
@@ -496,24 +534,38 @@ export default function MCPServerModal({
       const serverData = {
         displayName: formData.name,
         config,
-        status: true,
+        ...(choice?.on_duplicate !== 'update' && { status: true }),
         ...(server?.id && { id: server.id }),
         ...teamOwner(),
+        ...choice,
       };
 
       const response = await userService.saveMCPServer(serverData, token);
       const result = await response.json();
+      if (!current()) return;
+      if (
+        serverChoice.offer(
+          { status: response.status, body: result },
+          config.server_url,
+          config.auth_type === 'oauth' ? signIn : handleSave,
+        )
+      )
+        return;
 
       if (response.ok && result.success) {
         setTestResult({
           success: true,
           message: result.message,
         });
+        const personalAction =
+          inTeam || teamMode
+            ? undefined
+            : (choice?.on_duplicate ?? (server?.id ? 'update' : 'create'));
         onServerSaved(
           typeof result.id === 'string' ? result.id : undefined,
-          // A team's save names the team's connection it runs on.
-          teamMode
+          teamMode || personalAction
             ? {
+                ...(personalAction && { personalAction }),
                 connectionId:
                   typeof result.connection_id === 'string'
                     ? result.connection_id
@@ -532,9 +584,10 @@ export default function MCPServerModal({
         });
       }
     } catch {
+      if (!current()) return;
       setErrors({ general: t('settings.tools.mcp.errors.saveFailed') });
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
@@ -698,6 +751,7 @@ export default function MCPServerModal({
                   label: t('settings.tools.mcp.test'),
                   icon: ACTIONS.test.icon,
                   onClick: testConnection,
+                  disabled: loading,
                   loading: testing || oauth.pending,
                 }
           }
@@ -707,12 +761,13 @@ export default function MCPServerModal({
             resetForm();
           }}
           submitLabel={t('settings.tools.mcp.save')}
-          onSubmit={handleSave}
+          onSubmit={() => handleSave(signInChoice)}
           pending={loading}
           disabled={memberMode ? false : !saveActive || oauthOwnerOnly}
         />
       }
     >
+      {serverChoice.dialog}
       <div className="flex flex-col gap-5">
         {errors.general && (
           <Alert variant={personalFirst ? 'warning' : 'destructive'}>

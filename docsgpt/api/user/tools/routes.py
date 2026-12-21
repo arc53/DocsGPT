@@ -47,6 +47,17 @@ from docsgpt.api.user.received_shares import received_into
 from docsgpt.api.user.resource_usage import attach_used_by, deletable_ids_of
 from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.tools.permission_audit import record_permission_changes
+from docsgpt.api.user.tools.tool_audit import (
+    changed_action_names,
+    changed_config_fields,
+    record_tool_event,
+    record_tool_update,
+    TOOL_ACTIONS_CHANGED,
+    TOOL_CONFIG_CHANGED,
+    TOOL_CREATED,
+    TOOL_DELETED,
+    TOOL_STATUS_CHANGED,
+)
 from docsgpt.connectors.catalog import (
     UrlParametersRequired,
     base_url,
@@ -857,9 +868,18 @@ def _owner_labels(conn: Connection, owner_ids) -> dict:
     return _user_labels(conn, (str(o) for o in owner_ids if o))
 
 
-def _load_owned_row(conn: Connection, ra: ResourceAccess) -> Optional[dict]:
-    """The tool row behind ``ra``, read as its owner."""
-    return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id)
+def _load_owned_row(conn: Connection, ra: ResourceAccess, *, for_update: bool = False) -> Optional[dict]:
+    """The tool row behind ``ra``, read as its owner; ``for_update`` row-locks it until the transaction ends."""
+    return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id, for_update=for_update)
+
+
+def _locked_row(conn: Connection, tool_doc: dict, owner_id: str) -> Optional[dict]:
+    """The tool as stored now, locked until the write commits: the baseline of its audit diff.
+
+    The row read to check a save can have been changed by another save since,
+    and a diff against that read would leave out (or invent) a change.
+    """
+    return UserToolsRepository(conn).get(str(tool_doc["id"]), owner_id, for_update=True)
 
 
 def _validate_postgres_edit(user: str, data: dict) -> None:
@@ -1485,6 +1505,7 @@ class CreateTool(Resource):
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
                 new_id = str(created["id"])
+                record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
                 if key:
                     fingerprint = next(_tool_create_fingerprints(key, data))
                     dedup.finalize_task(key, status="completed", result_json={"id": new_id, "fingerprint": fingerprint})
@@ -1668,6 +1689,7 @@ class CreateMemberTool(Resource):
                     UserToolPreferencesRepository(conn).set_in_chat(created_by, str(created["id"]), True)
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
+                record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
         except Exception as err:
             current_app.logger.error(f"Error creating member tool: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
@@ -1760,6 +1782,7 @@ def _create_connected_tool(user, data, definition, tool_instance, folder_id: Opt
             )
             if folder_id:
                 FolderItemsRepository(conn).file(user, "tool", str(created["id"]), folder_id)
+            record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
     except connection_service.EncryptionKeyNotConfigured:
         return None
     except connection_service.ConnectorDisabled as err:
@@ -1901,6 +1924,8 @@ class UpdateTool(Resource):
                         ),
                         400,
                     )
+        # The config as sent: a secret in it is sealed away by the save, so only its name is audited.
+        submitted_config = data.get("config") if isinstance(data.get("config"), dict) else None
         try:
             _validate_postgres_edit(user, data)
             update_data: dict = {}
@@ -2009,10 +2034,15 @@ class UpdateTool(Resource):
                     )
                 if update_data:
                     fields_out = _api_to_update_fields(update_data)
-                    UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, fields_out)
-                    record_permission_changes(
-                        conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)}, after=fields_out,
-                    )
+                    current = _locked_row(conn, tool_doc, ra.owner_id)
+                    if current is not None and UserToolsRepository(conn).update(
+                        str(tool_doc["id"]), ra.owner_id, fields_out,
+                    ):
+                        before = {**current, "actions": _stored_actions(current)}
+                        record_permission_changes(conn, actor=user, before=before, after=fields_out)
+                        record_tool_update(
+                            conn, actor=user, before=before, written=fields_out, submitted_config=submitted_config,
+                        )
         except AccessDenied as err:
             return denied_response(err)
         except FolderError as err:
@@ -2132,9 +2162,16 @@ class UpdateToolConfig(Resource):
                         )
                 final_config = _prepare_tool_config(tool_doc, config, config_requirements)
 
-                repo.update(str(tool_doc["id"]), ra.owner_id, {"config": final_config})
+                current = _locked_row(conn, tool_doc, ra.owner_id)
+                written = current is not None and repo.update(
+                    str(tool_doc["id"]), ra.owner_id, {"config": final_config},
+                )
                 # An API tool's actions, and any tool's own approval switch, live in its config.
                 record_permission_changes(conn, actor=user, before=tool_doc, after={"config": final_config})
+                # Names only: the config holds the tool's secrets.
+                changed = changed_config_fields(current.get("config"), final_config, data["config"]) if written else []
+                if changed:
+                    record_tool_event(conn, TOOL_CONFIG_CHANGED, actor=user, tool=current, fields=changed)
         except AccessDenied as err:
             return denied_response(err)
         except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
@@ -2188,7 +2225,8 @@ class UpdateToolActions(Resource):
                 # ``edit`` covers action on/off, descriptions and approval
                 # (``require_approval``); actions carry no credentials.
                 ra = require(conn, "tool", data["id"], user, "edit")
-                tool_doc = _load_owned_row(conn, ra)
+                # Locked until the write commits: the audit diff is against the row it overwrites.
+                tool_doc = _load_owned_row(conn, ra, for_update=True)
                 if not tool_doc:
                     return make_response(
                         jsonify({"success": False, "message": "Tool not found"}), 404,
@@ -2205,11 +2243,12 @@ class UpdateToolActions(Resource):
                     return make_response(jsonify({"success": False, "message": str(err)}), 403)
                 except ValueError as err:
                     return make_response(jsonify({"success": False, "message": str(err)}), 400)
-                UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, {"actions": actions})
-                record_permission_changes(
-                    conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)},
-                    after={"actions": actions},
-                )
+                written = UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, {"actions": actions})
+                before = {**tool_doc, "actions": _stored_actions(tool_doc)}
+                record_permission_changes(conn, actor=user, before=before, after={"actions": actions})
+                changed = changed_action_names(before, {**before, "actions": actions}) if written else []
+                if changed:
+                    record_tool_event(conn, TOOL_ACTIONS_CHANGED, actor=user, tool=tool_doc, actions=changed)
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:
@@ -2248,6 +2287,7 @@ class UpdateToolStatus(Resource):
             # Default branch first so a dual-registered id (e.g. ``scheduler``)
             # writes the per-user opt-out instead of being rejected as a
             # not-editable builtin (both predicates match the same uuid5).
+            # The opt-out is the caller's own, like a member's chat switch: not audited.
             if is_default_tool_id(data["id"]):
                 tool_name = default_tool_name_for_id(data["id"])
                 with db_session() as conn:
@@ -2268,13 +2308,20 @@ class UpdateToolStatus(Resource):
                 )
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "use")
-                check_token_tool_untouched(decoded_token, _load_owned_row(conn, ra) or {}, ra.owner_id)
+                # The owner's write is audited against the row as locked for it.
+                tool_doc = _load_owned_row(conn, ra, for_update=ra.access == "owner") or {}
+                check_token_tool_untouched(decoded_token, tool_doc, ra.owner_id)
                 if ra.access == "owner":
-                    UserToolsRepository(conn).update(
+                    written = UserToolsRepository(conn).update(
                         ra.resource_id, ra.owner_id, {"status": bool(data["status"])},
                     )
+                    # Only the tool's own switch is audited, and only when it moves.
+                    if written and tool_doc and bool(tool_doc.get("status")) != bool(data["status"]):
+                        record_tool_event(
+                            conn, TOOL_STATUS_CHANGED, actor=user, tool=tool_doc, status=bool(data["status"]),
+                        )
                 else:
-                    # A grantee's "In my chats" switch is personal.
+                    # A grantee's "In my chats" switch is personal, and not audited.
                     check_action(ra, "use_in_own")
                     UserToolPreferencesRepository(conn).set_in_chat(
                         user, ra.resource_id, bool(data["status"])
@@ -2321,10 +2368,14 @@ class DeleteTool(Resource):
         try:
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "delete")
+                # Locked until the delete commits: the event names the row the delete removes.
+                tool_doc = _load_owned_row(conn, ra, for_update=True)
                 # Grants are removed by the ``user_tools`` delete trigger and
                 # chat preferences by FK cascade; the switches have no FK.
-                UserToolsRepository(conn).delete(ra.resource_id, ra.owner_id)
+                deleted = UserToolsRepository(conn).delete(ra.resource_id, ra.owner_id)
                 delete_settings(conn, "tool", ra.resource_id)
+                if deleted and tool_doc:
+                    record_tool_event(conn, TOOL_DELETED, actor=user, tool=tool_doc)
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:
