@@ -170,14 +170,12 @@ def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[di
         old = by_name.get(action.get("name"))
         if old is not None:
             action = carry_pins(old, action)
-            # A previously allowed read must not grant automatic access to a newly discovered write.
-            if action.get("access") == ACCESS_WRITE and old.get("access") != ACCESS_WRITE:
-                if old.get("active") is False:
-                    action["active"] = False
-            else:
-                action["active"] = old.get("active", True)
-                if "require_approval" in old:
-                    action["require_approval"] = bool(old["require_approval"])
+            action["active"] = old.get("active", True)
+            # Classify legacy rows too. A read becoming a write must ask, even if it used to run automatically.
+            if action.get("access") == ACCESS_WRITE and action_access("mcp_tool", old) != ACCESS_WRITE:
+                action["require_approval"] = True
+            elif "require_approval" in old:
+                action["require_approval"] = bool(old["require_approval"])
         saved.append(action)
     return saved
 

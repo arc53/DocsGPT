@@ -344,6 +344,32 @@ def _stored_mcp_credentials(existing_doc: dict, owner_id: str) -> tuple[dict, bo
         return {}, False
 
 
+class _MCPToolChanged(Exception):
+    """The selected tool disappeared or changed connections during discovery."""
+
+
+def _lock_mcp_for_save(repo: UserToolsRepository, previous: dict, owner_id: str) -> dict:
+    """Get current permissions and pins after discovery, holding the row lock through update and audit.
+
+    Args:
+        repo: Repository in the save transaction.
+        previous: Tool selected by ID or by the matching connection.
+        owner_id: Owner of the selected tool.
+
+    Raises:
+        _MCPToolChanged: The original connection can no longer be updated safely.
+    """
+    current = repo.get(str(previous["id"]), owner_id, for_update=True)
+    if (
+        current is None
+        or current.get("name") != "mcp_tool"
+        or current.get("config") != previous.get("config")
+        or current.get("connection_id") != previous.get("connection_id")
+    ):
+        raise _MCPToolChanged
+    return current
+
+
 def _existing_mcp_context(tool_id, user, config):
     """Resolve the stored MCP tool a test/save refers to, and its credentials.
 
@@ -933,6 +959,7 @@ class MCPServerSave(Resource):
                     # save doesn't flip it.
                     if is_owner:
                         fields_out["status"] = status_bool
+                    existing_doc = _lock_mcp_for_save(repo, existing_doc, owner_id)
                     fields_out["actions"] = mcp_actions_for_save(existing_doc, storage_config, transformed_actions)
                     repo.update(str(existing_doc["id"]), owner_id, fields_out)
                     record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
@@ -968,6 +995,7 @@ class MCPServerSave(Resource):
                         or (existing_by_name.get("config") or {}).get("server_url")
                         == storage_config.get("server_url")
                     ):
+                        existing_by_name = _lock_mcp_for_save(repo, existing_by_name, owner_id)
                         fields_out["actions"] = mcp_actions_for_save(
                             existing_by_name, storage_config, transformed_actions,
                         )
@@ -1009,6 +1037,10 @@ class MCPServerSave(Resource):
             response_data["injection"] = description_scan
             response_data["connection_id"] = connection_id
             return make_response(jsonify(response_data), 200)
+        except _MCPToolChanged:
+            return make_response(
+                jsonify({"success": False, "error": "The MCP connection changed. Reload it and try again."}), 409,
+            )
         except AccessDenied as e:
             return denied_response(e)
         except (WorkspaceError, ConnectionDenied) as e:

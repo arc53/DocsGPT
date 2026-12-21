@@ -164,12 +164,15 @@ class TestMcpResave:
         assert p.action_permission(saved) == "ask"
         assert "value" not in saved["parameters"]["properties"]["team"]
 
-    def test_a_read_becoming_a_write_needs_approval(self) -> None:
+    @pytest.mark.parametrize("active,expected", [(True, "ask"), (False, "off")])
+    def test_a_read_becoming_a_write_needs_approval(self, active: bool, expected: str) -> None:
         """Rediscovery cannot turn an allowed read into an automatically allowed write."""
         config = {"server_url": "https://example.com/mcp"}
-        tool = {"config": config, "actions": [{"name": "get_item", "access": "read", "require_approval": False}]}
-        fresh = p.apply_default_permissions("mcp_tool", [{"name": "get_item", "access": "write"}])
-        assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == "ask"
+        tool = {"config": config, "actions": [{
+            "name": "get_item", "access": "read", "active": active, "require_approval": False,
+        }]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "get_item", "access": "write"}], ["other"])
+        assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == expected
 
     def test_write_needs_explicit_saved_choice_to_skip_approval(self) -> None:
         """Preserve an explicit choice while legacy writes without a flag still ask."""
@@ -179,4 +182,16 @@ class TestMcpResave:
             {"name": "submit", "access": "write"},
         ]}
         fresh = p.apply_default_permissions("mcp_tool", [{"name": "send"}, {"name": "submit"}])
+        assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["always", "ask"]
+
+    def test_legacy_actions_use_the_runtime_access_rules(self) -> None:
+        """A missing access stamp is ambiguous until the old action has been classified."""
+        config = {"server_url": "https://example.com/mcp"}
+        tool = {"config": config, "actions": [
+            {"name": "submit", "active": True, "require_approval": False},
+            {"name": "get_item", "active": True, "require_approval": False},
+        ]}
+        fresh = p.apply_default_permissions("mcp_tool", [
+            {"name": "submit"}, {"name": "get_item", "access": "write"},
+        ])
         assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["always", "ask"]

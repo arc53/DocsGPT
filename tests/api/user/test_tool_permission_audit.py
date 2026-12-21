@@ -189,6 +189,33 @@ class TestConnectionPermissions:
 
 
 class TestMCPSave:
+    @pytest.mark.parametrize("by_id", [True, False])
+    def test_resave_uses_the_permission_set_during_discovery(
+        self, app: Flask, pg_conn: Connection, by_id: bool,
+    ) -> None:
+        """A permission edit while discovery runs must survive both update paths without a spurious audit event."""
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        action = {"name": "submit", "active": True, "access": "write", "require_approval": False}
+        tool = _tool(pg_conn, name="mcp_tool", config=config, actions=[action])
+        tool_id = str(tool["id"])
+        repo = UserToolsRepository(pg_conn)
+        fake = MagicMock()
+        fake.discover_tools.side_effect = lambda: repo.update(
+            tool_id, OWNER, {"actions": [{**action, "require_approval": True}]},
+        )
+        fake.get_actions_metadata.return_value = [{"name": "submit"}]
+        body = {"displayName": "Tracker", "config": config}
+        if by_id:
+            body["id"] = tool_id
+        with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
+            resp = _call(app, pg_conn, MCPServerSave, OWNER, json=body)
+        assert resp.status_code == 200, resp.json
+        assert resp.json["id"] == tool_id
+        assert repo.get(tool_id, OWNER)["actions"][0]["require_approval"] is True
+        assert not _events(pg_conn)
+
     def test_resave_only_records_actual_changes(self, app: Flask, pg_conn: Connection) -> None:
         """A retained prompt is silent while an action becoming a write gets an audit event."""
         from docsgpt.api.user.tools.mcp import MCPServerSave

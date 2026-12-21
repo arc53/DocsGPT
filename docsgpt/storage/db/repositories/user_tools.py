@@ -120,11 +120,12 @@ class UserToolsRepository:
         )
         return row_to_dict(result.fetchone())
 
-    def get(self, tool_id: str, user_id: str) -> Optional[dict]:
-        result = self._conn.execute(
-            text("SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
-            {"id": tool_id, "user_id": user_id},
-        )
+    def get(self, tool_id: str, user_id: str, *, for_update: bool = False) -> Optional[dict]:
+        """Fetch an owned tool by UUID, optionally locking the row until the transaction ends."""
+        sql = "SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"
+        if for_update:
+            sql += " FOR UPDATE"
+        result = self._conn.execute(text(sql), {"id": tool_id, "user_id": user_id})
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
