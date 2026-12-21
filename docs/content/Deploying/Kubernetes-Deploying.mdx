@@ -235,10 +235,18 @@ To serve the model from vLLM on a GPU node instead, add `DECISION_BASE_URL` (the
 When crossing 1.4.0, [stop the old API and worker pods together](/upgrading#upgrade-chat-apis-and-workers-together)
 before step 3. The new chat pause format requires both components to understand saved approvals.
 
-1. Back up the database. Migrations can't be undone without a backup:
+1. Back up the bundled Postgres database. Use a fresh directory for each upgrade. The commands
+   below give the archive its final name only after `pg_dump` succeeds. If any command fails,
+   stop and take a new backup before upgrading. Keep the archive and its checksum together.
+   If your machine lacks `sha256sum`, use `shasum -a 256` here and during rollback.
 
    ```sh
-   kubectl exec deploy/postgres -- pg_dump -U docsgpt docsgpt > docsgpt-backup.sql
+   mkdir -m 700 docsgpt-backup && (
+     cd docsgpt-backup &&
+     kubectl exec deploy/postgres -- pg_dump -U docsgpt -Fc docsgpt > database.dump.partial &&
+     mv database.dump.partial database.dump &&
+     sha256sum database.dump > SHA256SUMS
+   )
    ```
 
 2. Change every `arc53/docsgpt:<version>` image in `deployments/docsgpt-deploy.yaml`, `jobs/postgres-init-job.yaml` and, with the decider on, `optional-decider/decider-deploy.yaml` to the new release, and read its notes in [Upgrading](/upgrading).
@@ -274,15 +282,31 @@ those turns, then stop the pods and check again.
 Keep the API and workers stopped. `wait-for-migrations` requires the exact revision the older image ships.
 If it already matches, skip to **Restart**. Otherwise choose one of these options.
 
-**Restore the pre-upgrade backup.** This discards all later writes. For the bundled Postgres, verify the
-backup before dropping the database.
+**Restore the pre-upgrade backup.** The restored copy excludes writes made after the backup.
+Make sure the Postgres volume has space for both databases. Choose unused names for
+`docsgpt_restore` and `docsgpt_before_restore`, including on retries. From the directory
+containing `docsgpt-backup`, verify the checksum and restore into a new database.
 
 ```sh
-test -s docsgpt-backup.sql &&
-kubectl exec deploy/postgres -- dropdb -U docsgpt docsgpt &&
-kubectl exec deploy/postgres -- createdb -U docsgpt docsgpt &&
-kubectl exec -i deploy/postgres -- psql -X -v ON_ERROR_STOP=1 -q -U docsgpt -d docsgpt < docsgpt-backup.sql
+(cd docsgpt-backup && sha256sum -c SHA256SUMS) &&
+kubectl exec deploy/postgres -- createdb -U docsgpt docsgpt_restore &&
+kubectl exec -i deploy/postgres -- pg_restore -U docsgpt --exit-on-error \
+  -d docsgpt_restore < docsgpt-backup/database.dump &&
+kubectl exec deploy/postgres -- psql -X -v ON_ERROR_STOP=1 -U docsgpt \
+  -d docsgpt_restore -c 'TABLE alembic_version'
 ```
+
+Stop if any command fails. Check that the restored revision matches the older release and verify
+the data you expect in `docsgpt_restore`. Only then switch the names in one transaction. If either
+rename fails, both databases keep their original names.
+
+```sh
+kubectl exec deploy/postgres -- psql -X -v ON_ERROR_STOP=1 -U docsgpt -d postgres -1 \
+  -c 'ALTER DATABASE docsgpt RENAME TO docsgpt_before_restore' \
+  -c 'ALTER DATABASE docsgpt_restore RENAME TO docsgpt'
+```
+
+Keep `docsgpt_before_restore` until you have verified the rollback.
 
 **Or downgrade with Alembic.** Downgrades can drop data. Save the Job below as `docsgpt-downgrade.yaml`.
 Use the **newer** image tag for `<newer-version>` so Alembic knows which migrations to undo. For
