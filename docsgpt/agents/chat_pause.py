@@ -154,7 +154,22 @@ def _binding(executor: Any, tool: dict, pending: Mapping, *, implicit_mcp: dict 
 
 
 def snapshot(executor: Any, continuation: dict) -> tuple[dict, dict]:
-    """Save references and per-call checks separately from the cards sent to clients."""
+    """Save references and per-call checks separately from the cards sent to clients.
+
+    A call whose check can't be computed (its account paused or unreadable)
+    is saved with no binding, so approving it is refused, while the pause and
+    the round's other calls are saved as usual.
+
+    Args:
+        executor: The paused turn's tool executor.
+        continuation: The agent's pending continuation.
+
+    Returns:
+        The tools to save and the pause context (workspace and per-call bindings).
+
+    Raises:
+        Exception: The run's budget ran out (:func:`is_budget_exhausted`).
+    """
     tools = continuation["tools_dict"]
     saved = {}
     for key, tool in tools.items():
@@ -170,8 +185,15 @@ def snapshot(executor: Any, continuation: dict) -> tuple[dict, dict]:
         if call.get("pause_type") != "awaiting_approval":
             continue
         tool = tools.get(call.get("tool_id"))
-        if tool:
+        if not tool:
+            continue
+        try:
             approvals[call["call_id"]] = _binding(executor, tool, call)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.warning("Could not bind a paused tool call; approving it will be refused", exc_info=True)
+            approvals[call["call_id"]] = None
     team = getattr(executor, "workspace_team_id", None)
     return saved, {"workspace_team_id": team if isinstance(team, str) else None, "approvals": approvals}
 

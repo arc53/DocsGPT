@@ -417,6 +417,86 @@ def test_two_approved_calls_survive_the_first_ones_token_refresh(db: Connection)
     assert [c.kwargs["body"] for c in run.call_args_list] == ["one", "two"]
 
 
+@pytest.mark.parametrize("still_paused", [True, False])
+def test_a_call_whose_check_fails_at_pause_time_does_not_lose_the_round(
+    db: Connection, monkeypatch: pytest.MonkeyPatch, still_paused: bool
+) -> None:
+    """One call's approval check raising (a paused team account) must not drop the saved pause.
+
+    The round is saved with its deadline, the other call runs once approved, and the broken
+    call is refused with the standard text whether or not its account is usable by then.
+    """
+    from docsgpt.agents import chat_pause
+    from docsgpt.connectors import service
+
+    db.execute(
+        text(
+            "INSERT INTO connector_sessions (user_id, provider, auth_kind, status, account_label, "
+            "encrypted_credentials) VALUES ('alice', 'mcp:https://example.test', 'mcp_oauth', 'connected', "
+            "'example.test', :blob)"
+        ),
+        {"blob": encrypt_json({"tokens": {"access_token": "t"}, "grant_id": "g"}, "alice")},
+    )
+    repo = UserToolsRepository(db)
+    normal = repo.create("alice", "example", actions=[_action()])
+    legacy = repo.create(
+        "alice",
+        "mcp_tool",
+        actions=[{**_action(), "name": "post_note"}],
+        config={"server_url": "https://example.test/mcp", "auth_type": "oauth"},
+    )
+    paused = service.ConnectionUnavailable(service.PAUSED_ERROR, status=service.STATUS_PAUSED)
+    monkeypatch.setattr(service, "ensure_account_usable", Mock(side_effect=paused))
+
+    conversation = str(ConversationsRepository(db).create("alice", "Paused")["id"])
+    token = {"sub": "alice"}
+    executor = ToolExecutor(user="alice", decoded_token=token)
+    tools = {"0": normal, "1": legacy}
+    schemas = executor.prepare_tools_for_llm(tools)
+    pending = [
+        executor.check_pause(tools, SimpleNamespace(id=call_id, name=name, arguments='{"body":"hi"}'), "OpenAILLM")
+        for call_id, name in (("c1", "send_message"), ("c2", "post_note"))
+    ]
+    agent = SimpleNamespace(tool_executor=executor, tools=schemas, llm_name="openai", llm=None, retriever_config=None)
+    deadline = BaseAnswerResource.__new__(BaseAnswerResource)._save_pause_state(
+        agent=agent,
+        continuation={"messages": [], "tools_dict": tools, "pending_tool_calls": pending},
+        conversation_id=conversation,
+        decoded_token=token,
+        model_id="gpt-test",
+        model_user_id=None,
+        user_api_key=None,
+        agent_id=None,
+        paused_sources=[],
+        reserved_message_id=None,
+        request_id=None,
+        tool_calls=[],
+    )
+    # The pause event carries this deadline on every card (``complete_stream``).
+    state = ContinuationService().load_state(conversation, "alice")
+    assert deadline and deadline == state["expires_at"]
+    assert state["agent_config"]["chat_pause"]["approvals"]["c2"] is None
+
+    if not still_paused:
+        monkeypatch.setattr(service, "ensure_account_usable", Mock())
+    approvals = [{"call_id": "c1", "decision": "approved"}, {"call_id": "c2", "decision": "approved"}]
+    resumed, messages, tools, calls, answers, reasoning = StreamProcessor({}, token).resume_from_tool_actions(
+        approvals, conversation
+    )
+    resumed._llm_gen = Mock(return_value=iter(()))
+    resumed._handle_response = Mock(return_value=iter(()))
+    run = Mock(return_value="done")
+    resumed.tool_executor._get_or_load_tool = Mock(return_value=SimpleNamespace(execute_action=run))
+    events = [
+        e["data"]
+        for e in resumed.gen_continuation(messages, tools, calls, answers, reasoning)
+        if e.get("type") == "tool_call" and e["data"].get("status") == "error"
+    ]
+    run.assert_called_once_with("send_message", body="hi", recipient="private-recipient")
+    expected = chat_pause.UNAVAILABLE if still_paused else chat_pause.CHANGED
+    assert [(e["call_id"], e["error"]) for e in events] == [("c2", expected)]
+
+
 def test_agent_grant_revoked_after_pending(db: Connection) -> None:
     """The agent's tools still exist and the owner still has access, but the caller has lost it."""
     tool = UserToolsRepository(db).create("bob", "example", actions=[_action()])
