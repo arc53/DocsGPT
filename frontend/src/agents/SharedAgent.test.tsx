@@ -22,6 +22,7 @@ vi.mock('react-router-dom', () => ({
 // The composer as the page drives it: what it was handed, and its submit.
 type ComposerProps = {
   placeholder?: string;
+  confirmSend?: (send: () => void) => void;
   onSubmit: (text: string) => void;
   queuedQuestion?: string | null;
   onQueuedQuestionConsumed?: () => void;
@@ -231,18 +232,19 @@ describe('SharedAgent', () => {
     expect(panel?.closest('[role="dialog"]')).not.toBeNull();
   });
 
+  const file = (status: Attachment['status']): Attachment => ({
+    id: 'a1',
+    fileName: 'rates.pdf',
+    progress: status === 'completed' ? 100 : 40,
+    status,
+    taskId: 't1',
+    attachmentId: 'att-1',
+  });
+
   // Sending now would go without the file still uploading; the composer's
   // armed send waits for it instead.
   it('queues a starter into the composer while a file uploads, then sends it', async () => {
     const question = 'Which carriers renew this month?';
-    const file = (status: Attachment['status']): Attachment => ({
-      id: 'a1',
-      fileName: 'rates.pdf',
-      progress: status === 'completed' ? 100 : 40,
-      status,
-      taskId: 't1',
-      attachmentId: 'att-1',
-    });
     const props = () => composer.props as ComposerProps;
     redux.values.set(selectAttachments, [file('uploading')]);
     getSharedAgent.mockResolvedValue({
@@ -384,6 +386,21 @@ describe('SharedAgent', () => {
       });
       expect(addQuery).not.toHaveBeenCalled();
       expect(fetchAnswer).not.toHaveBeenCalled();
+    });
+
+    it('guards a new message with files while a question is pending', async () => {
+      redux.values.set(selectQueries, waiting);
+      redux.values.set(selectAttachments, [file('completed')]);
+      await load();
+      const props = composer.props as ComposerProps;
+      expect(props.confirmSend).toBeDefined();
+      await act(async () =>
+        props.confirmSend!(() => props.onSubmit('New task')),
+      );
+      expect(fetchAnswer).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(
+        'conversation.toolApproval.skipWarning',
+      );
     });
 
     it('starts a new turn when nothing waits', async () => {

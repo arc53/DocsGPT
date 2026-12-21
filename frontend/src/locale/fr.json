@@ -2027,7 +2027,10 @@
       "reconnectGeneric": "Vous devez vous reconnecter au compte de cet outil.",
       "secretRefLabel": "« {{label}} » ({{ref}})",
       "secretRefs": "L’approbation renseigne le secret de signature de {{refs}} lors de l’exécution. L’assistant ne le voit jamais.",
+      "sendAnyway": "Envoyer quand même",
       "skip": "Ignorer",
+      "skipTitle": "Ignorer les demandes en attente ?",
+      "skipWarning": "Si vous envoyez ce message, tous les appels d’outils et toutes les questions en attente dans cette discussion seront ignorés. Vous ne pourrez plus y répondre.",
       "state": {
         "approval": "Approbation requise",
         "approved": "Approuvé",

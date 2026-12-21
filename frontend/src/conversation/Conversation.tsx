@@ -33,6 +33,7 @@ import { handleSendFeedback } from './conversationHandlers';
 import { followItemWorkspace } from './followWorkspace';
 import type { WorkspaceItemFields } from '../workspace/itemOrigin';
 import { AgentCardSkeleton } from './ChatLoadingSkeleton';
+import { useConfirmSkip } from './useConfirmSkip';
 import { useToolPauseExpiry } from './useToolPauseExpiry';
 import ConversationMessages from './ConversationMessages';
 import SourcesPanel from './SourcesPanel';
@@ -276,6 +277,13 @@ export default function Conversation() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
+  const { confirmSkip, dialog } = useConfirmSkip(
+    queries,
+    status === 'loading' || isLoadingUrlChat,
+  );
+  // Text by itself answers a waiting question. Files start a new turn.
+  const confirmSend =
+    waitingQuestion && !sendableAttachments.length ? undefined : confirmSkip;
 
   const lastAutoOpenedArtifactId = useRef<string | null>(null);
   // The mount key the auto-open below last saw; a new one is a chat
@@ -629,6 +637,7 @@ export default function Conversation() {
 
   return (
     <ChatCompanionContext.Provider value={companionContext}>
+      {dialog}
       <div className="relative flex h-full overflow-hidden">
         <div
           className={cn(
@@ -641,8 +650,12 @@ export default function Conversation() {
               usable; the boundary resets on conversation switch. */}
             <ErrorBoundary key={conversationMountKey}>
               <ConversationMessages
-                handleQuestion={handleQuestion}
-                handleQuestionSubmission={handleQuestionSubmission}
+                handleQuestion={(args) =>
+                  confirmSkip(() => handleQuestion(args))
+                }
+                handleQuestionSubmission={(...args) =>
+                  confirmSkip(() => handleQuestionSubmission(...args))
+                }
                 handleFeedback={handleFeedback}
                 // Not the last chat's turns under the URL of the one loading.
                 queries={isLoadingUrlChat ? [] : queries}
@@ -703,6 +716,7 @@ export default function Conversation() {
           >
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
+                confirmSend={confirmSend}
                 key={conversationMountKey}
                 draftKey={draftKey}
                 onSubmit={(text) => {

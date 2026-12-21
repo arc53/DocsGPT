@@ -1972,7 +1972,10 @@
       "reconnectGeneric": "Beim Konto dieses Werkzeugs musst du dich erneut anmelden.",
       "secretRefLabel": "„{{label}}“ ({{ref}})",
       "secretRefs": "Mit der Freigabe wird beim Ausführen das Signaturgeheimnis von {{refs}} eingesetzt. Der Assistent sieht es nie.",
+      "sendAnyway": "Trotzdem senden",
       "skip": "Überspringen",
+      "skipTitle": "Offene Anfragen überspringen?",
+      "skipWarning": "Wenn du diese Nachricht sendest, werden alle offenen Tool-Aufrufe und Fragen in diesem Chat übersprungen. Du kannst später nicht mehr darauf antworten.",
       "state": {
         "approval": "Freigabe nötig",
         "approved": "Genehmigt",

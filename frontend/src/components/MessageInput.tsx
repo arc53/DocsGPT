@@ -367,6 +367,8 @@ const encodeWavFromFloat32 = (
 
 type MessageInputProps = {
   onSubmit: (text: string) => void;
+  /** Hold a ready send, including its draft cleanup, until the user confirms. */
+  confirmSend?: (send: () => void) => void;
   loading: boolean;
   showSourceButton?: boolean;
   showToolButton?: boolean;
@@ -409,6 +411,7 @@ function withDraftKey(
 
 export default function MessageInput({
   onSubmit,
+  confirmSend,
   loading,
   showSourceButton = true,
   showToolButton = true,
@@ -1728,6 +1731,11 @@ export default function MessageInput({
   const canSubmit = hasSubmittableContent && composerIdle;
 
   const submitNow = () => {
+    if (confirmSend) confirmSend(send);
+    else send();
+  };
+
+  const send = () => {
     const failed = attachments.filter((a) => a.status === 'failed');
     const hasContent =
       Boolean(value.trim()) ||

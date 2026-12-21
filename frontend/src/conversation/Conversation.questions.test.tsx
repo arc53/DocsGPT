@@ -45,6 +45,7 @@ const composer = vi.hoisted(() => ({
   props: null as null | {
     onSubmit: (text: string) => void;
     placeholder?: string;
+    confirmSend?: (send: () => void) => void;
   },
 }));
 vi.mock('../components/MessageInput', () => ({
@@ -64,6 +65,7 @@ vi.mock('./conversationSlice', async (importOriginal) => ({
   resumeQuestion: (arg: unknown) => ({ type: 'resumeQuestion', payload: arg }),
 }));
 
+import { composerDraftKey } from '../components/message-input/composerDraft';
 import Conversation from './Conversation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -92,7 +94,7 @@ describe('Conversation, a turn paused on questions', () => {
   it('asks the composer for a typed answer and resumes with it', async () => {
     await act(async () => root.render(<Conversation />));
     expect(composer.props?.placeholder).toBe('questions.typeAnswer');
-    await act(async () => composer.props!.onSubmit('  Q3, for their team '));
+    await act(async () => send('  Q3, for their team '));
     expect(sent('resumeQuestion')).toEqual([
       {
         type: 'resumeQuestion',
@@ -104,6 +106,88 @@ describe('Conversation, a turn paused on questions', () => {
     expect(
       dispatch.mock.calls.some(([a]) => a?.type === 'conversation/addQuery'),
     ).toBe(false);
+  });
+
+  const send = (value: string) => {
+    const props = composer.props!;
+    if (props.confirmSend) props.confirmSend(() => props.onSubmit(value));
+    else props.onSubmit(value);
+  };
+  const button = (name: string) =>
+    Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === name,
+    )!;
+  const approval = {
+    prompt: 'schedule',
+    tool_calls: [
+      {
+        call_id: 'a',
+        tool_name: 'api',
+        action_name: 'send',
+        arguments: {},
+        status: 'awaiting_approval',
+      },
+    ],
+  };
+
+  it('warns before sending over pending calls, and cancel sends nothing', async () => {
+    state.conversation.queries = [approval];
+    await act(async () => root.render(<Conversation />));
+    await act(async () => send('A different task'));
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    expect(document.body.textContent).toContain(
+      'conversation.toolApproval.skipWarning',
+    );
+    await act(async () => button('cancel').click());
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    await act(async () => send('A different task'));
+    await act(async () =>
+      button('conversation.toolApproval.sendAnyway').click(),
+    );
+    expect(sent('fetchAnswer')).toHaveLength(1);
+    expect(sent('conversation/addQuery')).toHaveLength(1);
+  });
+
+  it('starts a fresh turn after confirming a send over a refused approval', async () => {
+    state.conversation.queries = [{ ...approval, error: 'Earlier refusal' }];
+    await act(async () => root.render(<Conversation />));
+    await act(async () => send('New task'));
+    await act(async () =>
+      button('conversation.toolApproval.sendAnyway').click(),
+    );
+    expect(sent('conversation/addQuery')).toHaveLength(1);
+    expect(sent('conversation/resendQuery')).toHaveLength(0);
+  });
+
+  it('warns when attachments turn a typed answer into a new message', async () => {
+    state.upload.attachments = [
+      {
+        id: 'file',
+        fileName: 'notes.txt',
+        status: 'completed',
+        draftKey: composerDraftKey({ token: null, conversationId: 'conv-1' }),
+      },
+    ];
+    await act(async () => root.render(<Conversation />));
+    await act(async () => send('Q3, see notes'));
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    expect(sent('resumeQuestion')).toHaveLength(0);
+    expect(sent('upload/clearAttachments')).toHaveLength(0);
+    await act(async () =>
+      button('conversation.toolApproval.sendAnyway').click(),
+    );
+    expect(sent('fetchAnswer')[0].payload.attachmentIds).toEqual(['file']);
+  });
+
+  it('drops a confirmation if the pending turn changes in another tab', async () => {
+    state.conversation.queries = [approval];
+    await act(async () => root.render(<Conversation />));
+    await act(async () => send('A different task'));
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    state.conversation.queries = [{ prompt: 'other' }];
+    await act(async () => root.render(<Conversation />));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(sent('fetchAnswer')).toHaveLength(0);
   });
 
   it('retires an open chat at its stored deadline, without resetting it on reopen', async () => {

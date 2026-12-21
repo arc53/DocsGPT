@@ -2027,7 +2027,10 @@
       "reconnectGeneric": "La cuenta de esta herramienta necesita que vuelvas a iniciar sesión.",
       "secretRefLabel": "«{{label}}» ({{ref}})",
       "secretRefs": "Al aprobar, se inserta el secreto de firma de {{refs}} cuando se ejecute. El asistente nunca lo ve.",
+      "sendAnyway": "Enviar de todos modos",
       "skip": "Omitir",
+      "skipTitle": "¿Omitir las solicitudes pendientes?",
+      "skipWarning": "Si envías este mensaje, se omitirán todas las llamadas a herramientas y preguntas pendientes de este chat. No podrás responder más tarde.",
       "state": {
         "approval": "Requiere aprobación",
         "approved": "Aprobado",

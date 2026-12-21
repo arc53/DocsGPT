@@ -1956,7 +1956,10 @@
       "reconnectGeneric": "此工具的帳號需要你重新登入。",
       "secretRefLabel": "「{{label}}」（{{ref}}）",
       "secretRefs": "核准後，執行時會填入 {{refs}} 的簽章密鑰。助理永遠看不到它。",
+      "sendAnyway": "仍要傳送",
       "skip": "略過",
+      "skipTitle": "略過待處理的要求？",
+      "skipWarning": "傳送此訊息將略過此對話中所有待處理的工具呼叫和問題，之後將無法再回應這些要求。",
       "state": {
         "approval": "需要核准",
         "approved": "已核准",

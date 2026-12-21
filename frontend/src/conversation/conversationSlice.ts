@@ -2101,6 +2101,9 @@ export const conversationSlice = createSlice({
               call.status = 'denied';
               call.not_run = 'moved_on';
               delete call.local_decision;
+              delete query.error;
+              delete query.errorCode;
+              delete query.errorParams;
             }
           });
         });
