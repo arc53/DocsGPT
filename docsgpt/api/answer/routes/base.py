@@ -2453,19 +2453,12 @@ class BaseAnswerResource:
                     # the current worker or the stale-claim cleanup.
                     yield _unrecorded_error()
                     return
+            # An accepted turn was recovered here or left for cleanup.
+            # Replay gets its terminal status from the saved message.
+            journal_error = recovered is None
             if recovered is None and reserved_message_id is not None:
-                # Releasing the claim above says "this turn is retryable"; the
-                # row must not simultaneously be stamped terminally failed in a
-                # way the retry cannot overwrite. A resume reuses the SAME
-                # ``reserved_message_id`` (stream_processor stores it in the
-                # persisted ``agent_config``), so the retry's own
-                # ``finalize_message(status="complete")`` is gated by
-                # ``only_if_non_terminal`` and lands ``ALREADY_FAILED`` — the
-                # user watches a correct answer stream in and finds
-                # "Response was terminated prior to completion" on reload.
-                # Mark the failure retryable so the reclaim hole in
-                # ``update_message_by_id`` lets that second answer through,
-                # exactly as it already does for the reconciler's own marker.
+                # The next retry reuses this message. Mark the failure so
+                # claiming the pause can restore the message to streaming.
                 failure_metadata = dict(query_metadata or {})
                 failure_metadata["error"] = public_error.message
                 failure_metadata["error_code"] = public_error.code
@@ -2473,8 +2466,9 @@ class BaseAnswerResource:
                     failure_metadata["error_params"] = public_error.params
                 if claim_released:
                     failure_metadata["resume_retryable"] = True
+                failure_outcome = None
                 try:
-                    self.conversation_service.finalize_message(
+                    failure_outcome = self.conversation_service.finalize_message(
                         reserved_message_id,
                         response_full or TERMINATED_RESPONSE_PLACEHOLDER,
                         thought=thought,
@@ -2490,6 +2484,10 @@ class BaseAnswerResource:
                         f"Failed to finalize errored message: {fin_err}",
                         exc_info=True,
                     )
+                if claim_released:
+                    # A retry may have won between release and finalization.
+                    # Its journal must not inherit the first worker's error.
+                    journal_error = failure_outcome is MessageUpdateOutcome.UPDATED
             # A failed turn is still a chat turn: log it as one (level
             # ``error``), with its trace link, instead of leaving only the
             # agent's system error row.
@@ -2508,9 +2506,7 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
-            if recovered is not None:
-                # An accepted turn was recovered here or left for cleanup.
-                # Replay gets its terminal status from the saved message.
+            if not journal_error:
                 yield _unrecorded_error(error_event)
                 return
             yield _emit(error_event)

@@ -200,7 +200,7 @@ def test_invalid_or_naive_deadline_cannot_claim_a_pause(pg_conn: Connection, dea
     assert PendingToolStateRepository(pg_conn).load_state(conv, USER) is not None
 
 
-@pytest.mark.parametrize("outcome", ["released", "reclaimed", "unavailable"])
+@pytest.mark.parametrize("outcome", ["released", "reclaimed", "retried", "unavailable"])
 def test_stream_error_before_acceptance_releases_only_its_own_claim(
     pg_conn: Connection, flask_app: Flask, outcome: str,
 ) -> None:
@@ -219,10 +219,20 @@ def test_stream_error_before_acceptance_releases_only_its_own_claim(
         assert repo.revert_stale_resuming(grace_seconds=0) == 1
         active_claim = repo.claim_state(conv, USER)
         assert active_claim is not None
-    release = (
-        patch.object(ContinuationService, "release_claim", side_effect=RuntimeError("database unavailable"))
-        if outcome == "unavailable" else nullcontext()
-    )
+
+    def release_then_retry(conversation_id: str, user: str, original: tuple[str, str]) -> bool:
+        """A second request claims the pause before the first worker finalizes its failure."""
+        nonlocal active_claim
+        if not repo.release_claim(conversation_id, user, original):
+            return False
+        active_claim = repo.claim_state(conversation_id, user)
+        return True
+
+    release = nullcontext()
+    if outcome == "unavailable":
+        release = patch.object(ContinuationService, "release_claim", side_effect=RuntimeError("database unavailable"))
+    elif outcome == "retried":
+        release = patch.object(ContinuationService, "release_claim", side_effect=release_then_retry)
     agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
     agent.gen_continuation.side_effect = RuntimeError("interrupted before dispatch")
     with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), release:
@@ -240,6 +250,9 @@ def test_stream_error_before_acceptance_releases_only_its_own_claim(
         assert message["message_metadata"]["resume_retryable"] is True
         assert MessageEventsRepository(pg_conn).read_after(mid)[-1]["event_type"] == "error"
         return
+    if outcome == "retried":
+        assert active_claim is not None
+        assert active_claim["resumed_at"] != claim["resumed_at"]
     assert repo.load_state_any(conv, USER) == active_claim
     assert message["status"] == "streaming"
     expected_code = NOT_PENDING_CODE if outcome == "reclaimed" else "server_error"
