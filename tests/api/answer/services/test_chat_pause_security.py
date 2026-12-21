@@ -176,6 +176,41 @@ def test_only_references_survive_a_pause_and_credentials_are_live(db: Connection
         run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
 
 
+@pytest.mark.parametrize("rotate", [False, True])
+def test_agent_key_must_still_match_at_dispatch(db: Connection, rotate: bool) -> None:
+    """An owner preview using the agent key loses access if it rotates after the claim."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    agents = AgentsRepository(db)
+    agent = agents.create("alice", "A", "published", tools=[str(tool["id"])], key="preview-key")
+    agent_id = str(agent["id"])
+    conversation = _pause(db, tool, agent_id=agent_id)
+    resumed = _resume(conversation, data={"api_key": "preview-key"})
+    run, events = _execute(
+        resumed, after_pending=(lambda: agents.update_by_id(agent_id, {"key": "rotated-key"})) if rotate else None,
+    )
+    if rotate:
+        run.assert_not_called()
+        assert events[-1]["status"] == "error"
+    else:
+        run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+def test_actions_from_different_rounds_leave_the_original_pause_pending(db: Connection) -> None:
+    """Reject inconsistent deadlines before claiming any of the calls."""
+    from docsgpt.api.answer.services.continuation_service import ContinuationNotPendingError
+
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    service = ContinuationService()
+    state = service.load_state(conversation, "alice")
+    action = {"call_id": "c1", "decision": "denied", "expires_at": state["expires_at"]}
+    with pytest.raises(ContinuationNotPendingError):
+        StreamProcessor({}, {"sub": "alice"}).resume_from_tool_actions(
+            [action, {**action, "expires_at": "2025-01-01T00:00:00Z"}], conversation,
+        )
+    assert service.load_state(conversation, "alice")["id"] == state["id"]
+
+
 @pytest.mark.parametrize("change", ["pin", "server", "credential", "action", "permission", "disabled", "removed"])
 def test_cannot_approve_changed_settings_even_after_pending(db: Connection, change: str) -> None:
     """The final check occurs after the pending event and uses a fresh row."""
