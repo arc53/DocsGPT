@@ -299,6 +299,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/agents/folders/bulk_move", "POST"): _rule("agents:write", (JSON, "agent_ids")),
     ("/api/regenerate_agent_key/<string:agent_id>", "POST"): _rule("agents:keys", (VIEW, "agent_id")),
     ("/api/agent_webhook", "GET"): _rule("agents:keys", (QUERY, "id")),
+    ("/api/agent_webhook", "DELETE"): _rule("agents:keys", (QUERY, "id")),
+    ("/api/agent_webhook/regenerate", "POST"): _rule("agents:keys", (QUERY, "id")),
     # Schedules hang off an agent, and a schedule runs that agent with a free-form
     # instruction and stores the output. The agent id proves the agent and nothing
     # else, so tokens restricted on any other family are kept out; routes that

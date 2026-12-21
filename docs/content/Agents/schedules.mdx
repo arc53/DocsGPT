@@ -22,7 +22,7 @@ Nothing fires unless a Celery **beat** scheduler is running. The Docker Compose 
 
 1. Open the agent and select the **Schedules** tab. The tab appears once the agent is published, and only for its owner and team editors.
 2. Select **New schedule**.
-3. Give it a name (optional) and pick a **Frequency**: **Once**, **Daily**, **Weekly**, **Monthly** or **Yearly**. Set the day or date and the time (**At**), and pick a **Timezone**.
+3. Give it a name (optional) and pick a **Frequency**: **Once**, **Hourly**, **Daily**, **Weekdays** (Monday to Friday), **Weekly**, **Monthly** or **Yearly**. Set the day or date and the time (**At**; for **Hourly**, the minute past each hour), and pick a **Timezone**.
 4. In **Instructions**, write what the agent should do on each run, as you would type it in a chat. Include any delivery step, such as "post the summary to Slack".
 5. If the agent has tools with actions that need approval, they are listed under **Tools that need approval**, all unticked. Tick a tool only if the schedule should use its approval-gated actions without asking; see [Tools in a scheduled run](#tools-in-a-scheduled-run).
 6. Select **Create task**.
@@ -33,11 +33,11 @@ The tab lists **Recurring** schedules and **One-time tasks** separately, with ea
 - A paused recurring schedule has a **Resume** button and a menu with **Edit**, **Run now** and **Delete**.
 - A pending one-time task has a menu with **Edit** and **Cancel task**.
 
-**Edit** changes the instructions, time, timezone and tool approvals. Editing a one-time task's date or time moves it to the new time, which must be in the future. A schedule can't switch between one-time and recurring: the other kind's frequencies are disabled while you edit, so create a new schedule instead. If the change is refused, the dialog stays open and says why.
+**Edit** changes the instructions, time, timezone and tool approvals. Editing a one-time task's date or time moves it to the new time, which must be in the future. A schedule can't switch between one-time and recurring: the other kind's frequencies are disabled while you edit, so create a new schedule instead. If the change is refused, the dialog stays open and says why. For a timing that runs more often than the instance allows (`SCHEDULE_MIN_INTERVAL`, 15 minutes by default, so every frequency the dialog offers is allowed), it says the shortest gap allowed.
 
 Deleting a schedule also deletes its run history, and deleting the agent deletes all its schedules. A run of the schedule that is waiting for someone's answer (an [Ask a Person](/Agents/nodes#ask-a-person-node) step or a tool approval) ends with the schedule: its request is cancelled, so it leaves the asked people's Activity, and the run ends as cancelled. Pausing a schedule only stops new runs, so a run already waiting finishes after the answer.
 
-The builder covers daily, weekly, monthly and yearly times. For another cadence, such as every hour or every weekday, set a cron expression through the [API](#rest-api). The tab describes common cadences in words, such as "Every hour", "Every 15 minutes", "Every weekday at 9:00 AM", "Every Monday, Wednesday and Friday at 8:00 AM" or "Every hour from 9:00 AM to 5:00 PM on weekdays". Any other expression shows as `Custom: <expression>`.
+The builder covers hourly, daily, weekday, weekly, monthly and yearly times. For another cadence, such as every 6 hours or Monday, Wednesday and Friday, set a cron expression through the [API](#rest-api). The tab describes common cadences in words, such as "Every hour", "Every 15 minutes", "Every weekday at 9:00 AM", "Every Monday, Wednesday and Friday at 8:00 AM" or "Every hour from 9:00 AM to 5:00 PM on weekdays". Any other expression shows as `Custom: <expression>`.
 
 When you edit a schedule with such a cadence, the dialog shows a note with its current timing. The schedule keeps that timing when you change only its name, instructions, timezone or tool approvals. Changing **Frequency**, the day or the time replaces it with the timing you pick.
 
@@ -174,6 +174,8 @@ A workflow agent's schedule runs its saved graph, so creating, resuming or runni
 | `GET /api/schedules/<id>/runs/<run_id>` | One run's output and error |
 
 Fields for `POST`. `PUT` takes the same fields except `trigger_type`, which can't change; send only the fields to change.
+
+A `cron` whose runs come closer together than `SCHEDULE_MIN_INTERVAL` answers `400` with `error: "schedule_too_frequent"` and `min_interval_seconds`, the minimum in seconds, beside the `message`.
 
 | Field | Description |
 | --- | --- |

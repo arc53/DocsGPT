@@ -419,11 +419,23 @@
         "requestLimit": "Limite de requêtes",
         "requestLimiting": "Limitation des requêtes",
         "requestLimitingDescription": "Limitez le nombre total de requêtes adressées à cet agent par jour",
+        "searchCalls": "Recherches de connaissances",
+        "searchCallsCount": "Recherches de connaissances par réponse",
+        "searchCallsDescription": "Nombre maximal de recherches dans les connaissances de l’agent par réponse. Au-delà, l’agent répond avec ce qu’il a trouvé. 0 ne fixe aucune limite. Désactivé, le réglage de cette instance s’applique.",
+        "searchCallsRange": "Saisissez entre {{min, number}} et {{max, number}} recherches.",
         "systemPromptOverride": "Autoriser le remplacement du prompt",
         "systemPromptOverrideDescription": "Permettre aux appelants de l’API v1 de remplacer le prompt système de cet agent",
         "tokenLimit": "Limite de jetons",
         "tokenLimiting": "Limitation des jetons",
         "tokenLimitingDescription": "Limitez le nombre total de jetons que cet agent peut utiliser par jour",
+        "toolRounds": "Tours d’outils",
+        "toolRoundsCount": "Tours d’outils par réponse",
+        "toolRoundsDescription": "Nombre maximal de tours d’appels d’outils par réponse. Au-delà, l’agent répond sans outils. Désactivé, le réglage de cette instance s’applique.",
+        "toolRoundsRange": "Saisissez entre {{min, number}} et {{max, number}} tours.",
+        "turnDeadline": "Durée limite des outils",
+        "turnDeadlineDescription": "Limite le temps dont dispose l’agent pour appeler des outils, y compris le temps d’attente de la réponse du modèle. L’agent termine le tour en cours, puis répond sans outils. Saisissez 0 pour ne fixer aucune limite. Si vous désactivez cette option, le réglage de l’instance s’applique.",
+        "turnDeadlineRange": "Saisissez entre {{min, number}} et {{max, number}} secondes.",
+        "turnDeadlineSeconds": "Durée limite des outils en secondes",
         "unattended": {
           "ask": "Demander dans Activité et attendre",
           "askHint": "L’exécution est mise en pause jusqu’à ce que quelqu’un approuve ou refuse l’action.",
@@ -638,6 +650,7 @@
         "enterRequestLimit": "Saisissez la limite de requêtes",
         "enterTokenLimit": "Saisissez la limite de jetons",
         "historyLimitDefault": "Résumé près de la limite de contexte",
+        "instanceDefault": "Valeur par défaut de l’instance",
         "selectDefaultModel": "Sélectionner le modèle par défaut",
         "selectModels": "Sélectionnez les modèles de cet agent",
         "selectSources": "Sélectionner des connaissances",
@@ -922,12 +935,20 @@
         "errors": {
           "instructionRequired": "Les instructions sont obligatoires.",
           "runAtInPast": "Choisissez une date et une heure dans le futur.",
-          "saveFailed": "Impossible d’enregistrer la planification."
+          "saveFailed": "Impossible d’enregistrer la planification.",
+          "tooFrequentHours_many": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} heures. Choisissez un horaire moins fréquent.",
+          "tooFrequentHours_one": "Cette instance exécute une planification au plus une fois par heure. Choisissez un horaire moins fréquent.",
+          "tooFrequentHours_other": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} heures. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_many": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} minutes. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_one": "Cette instance exécute une planification au plus une fois par minute. Choisissez un horaire moins fréquent.",
+          "tooFrequentMinutes_other": "Cette instance exécute une planification au plus une fois toutes les {{formatted}} minutes. Choisissez un horaire moins fréquent."
         },
         "frequency": {
           "daily": "Tous les jours",
+          "hourly": "Toutes les heures",
           "monthly": "Tous les mois",
           "once": "Une fois",
+          "weekdays": "En semaine",
           "weekly": "Toutes les semaines",
           "yearly": "Tous les ans"
         },
@@ -2151,6 +2172,9 @@
           "name": "de nom",
           "origins": "ses origines autorisées",
           "prompt": "de prompt",
+          "searchCalls": "de limite de recherches de connaissances valide",
+          "toolRounds": "de limite de tours d’outils valide",
+          "turnDeadline": "de durée limite des outils valide",
           "unattendedApprovals": "de personne choisie pour approuver ses appels d’outils"
         },
         "next": "Suivant : {{step}}",
@@ -2782,10 +2806,18 @@
       "resetKey": "Réinitialiser la clé",
       "resetKeyConfirm": "Réinitialiser la clé API de « {{name}} » ?",
       "resetKeyConsequence": "La clé actuelle cesse immédiatement de fonctionner : tout ce qui l’utilise doit être mis à jour. Cette action est irréversible.",
+      "resetUrl": "Réinitialiser l’URL",
+      "resetWebhookConfirm": "Réinitialiser l’URL du webhook de « {{name}} » ?",
+      "resetWebhookConsequence": "L’URL actuelle cesse immédiatement de fonctionner : tout service qui y envoie des données doit être mis à jour. Cette action est irréversible.",
       "teamLocked": "L’équipe {{team}} est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
       "teamLockedNoTeam": "Cette équipe est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
       "test": "Tester",
       "title": "Détails d’accès",
+      "turnOff": "Désactiver",
+      "turnOffWebhook": "Désactiver le webhook",
+      "turnOffWebhookConfirm": "Désactiver le webhook de « {{name}} » ?",
+      "turnOffWebhookConsequence": "L’URL cesse immédiatement de fonctionner. Réactiver le webhook crée une nouvelle URL.",
+      "webhookActions": "Actions du webhook",
       "webhookUrl": "URL du webhook"
     },
     "chunk": {
@@ -2925,6 +2957,8 @@
       "searchPlaceholder": "Rechercher des conversations"
     },
     "shareConv": {
+      "chunks": "Fragments à récupérer (top-k)",
+      "chunksHint": "Utilisé sauf si la source définit le sien.",
       "create": "Créer",
       "label": "Créer une page publique à partager",
       "note": "Le document source, les informations personnelles et la suite de la conversation resteront privés",
@@ -3408,6 +3442,7 @@
       },
       "showAll": "Tout afficher ({{formatted}})",
       "showFewer": "Afficher moins",
+      "showMore": "Afficher plus",
       "stats": {
         "chats": "Conversations",
         "chatsDetail": "Payées par les personnes qui discutent",
@@ -3792,7 +3827,8 @@
           "last15Days": "Aucune conversation au cours des 15 derniers jours",
           "last24Hours": "Aucune conversation au cours des dernières 24 heures",
           "last30Days": "Aucune conversation au cours des 30 derniers jours",
-          "last7Days": "Aucune conversation au cours des 7 derniers jours"
+          "last7Days": "Aucune conversation au cours des 7 derniers jours",
+          "last90Days": "Aucune conversation au cours des 90 derniers jours"
         },
         "noConversationsDescription": "Les analyses apparaissent quelques minutes après chaque conversation.",
         "notEnough": "Pas encore assez de données ({{formatted}} pour l’instant)",

@@ -11,7 +11,7 @@ Agent Webhooks provide a powerful mechanism to trigger an agent's execution from
 
 This workflow is ideal for integrating with services that expect a quick initial response (e.g., form submissions) or for triggering long-running tasks without tying up a client connection.
 
-Each agent has its own unique webhook URL. Generate it in the agent's **Access Details** (the builder's **More actions** menu), or with `GET /api/agent_webhook?id=<agent_id>`. The URL contains a secret token, and anyone who has the URL can run the agent; see [Keep the URL secret](#keep-the-url-secret). A workflow agent's webhook runs its saved graph, so a draft whose workflow isn't finished gets no URL: the request answers `400` with the [graph rules](/Agents/nodes#graph-rules) it breaks.
+Each agent has its own unique webhook URL. Generate it in the agent's **Access Details** (the builder's **More actions** menu), or with `GET /api/agent_webhook?id=<agent_id>`; on an agent whose webhook is already on, that call returns the URL it has. Add `&existing_only=true` to only read it: then an agent whose webhook is off gets `"webhook_url": null` rather than a new URL. The URL contains a secret token, and anyone who has the URL can run the agent; see [Keep the URL secret](#keep-the-url-secret). A workflow agent's webhook runs its saved graph, so a draft whose workflow isn't finished gets no URL: the request answers `400` with the [graph rules](/Agents/nodes#graph-rules) it breaks.
 
 ### API Endpoints
 
@@ -266,4 +266,11 @@ A webhook run happens in the background, with nobody watching it. While it runs,
 
 ### Keep the URL secret
 
-The token in the URL is the only credential: anyone who has the URL can run the agent as its owner, with the owner's accounts and quota. The token never changes and there is no way to rotate it yet, so treat the URL like a password: keep it out of client-side code and logs, and call it only from systems you control. If it leaks, the only way to stop it is to delete the agent. You can [export](/API/agent-api#agent-portability-export--import) the agent first, delete it and import the file again; the new agent gets a new webhook URL.
+The token in the URL is the only credential: anyone who has the URL can run the agent as its owner, with the owner's accounts and quota. Treat the URL like a password: keep it out of client-side code and logs, and call it only from systems you control.
+
+If it leaks, replace it or turn the webhook off. In the agent's **Access Details**, **Reset URL** next to **Webhook URL** gives the agent a new URL, and **Turn off webhook** in the **⋯** menu beside it removes the URL; each asks first. Either way the old URL stops working at once, and a request to it answers `404`. Every service that posts to the agent needs the new URL; after turning the webhook off, **Generate** makes a new one. Through the API:
+
+- `POST /api/agent_webhook/regenerate?id=<agent_id>` replaces the URL and returns the new one as `webhook_url`. It answers `400` for an agent whose webhook is off: it never turns one on.
+- `DELETE /api/agent_webhook?id=<agent_id>` turns the webhook off. On an agent whose webhook is already off it changes nothing.
+
+Both are for whoever manages the agent's access details, as resetting its API key is: the owner, an editor while **Editors can manage access details** is on, and on a team agent the team's Admins. On a team agent, who pays for its outside access stays the same. A [personal access token](/API/personal-access-tokens) needs the `agents:keys` scope. Each change is recorded in the [audit log](/Deploying/Access-Control#audit-log) as `agent.webhook_regenerated` or `agent.webhook_turned_off`, without the URL.

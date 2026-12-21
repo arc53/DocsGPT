@@ -319,6 +319,20 @@ class TestConfigRoute:
         assert (data["analytics_max_topics"], data["analytics_max_overlapping_topics"]) == (8, 5)
 
     @pytest.mark.unit
+    def test_exposes_the_agent_turn_limits(self, client, monkeypatch):
+        # The agent form's Tool rounds, Tool time limit and Knowledge searches
+        # rows switch on at this instance's values, not the shipped defaults.
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 40)
+        monkeypatch.setattr(settings, "AGENT_TURN_DEADLINE_SECONDS", 300)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 0)
+        data = json.loads(client.get("/api/config").data)
+        assert data["max_tool_iterations"] == 40
+        assert data["agent_turn_deadline_seconds"] == 300
+        assert data["internal_search_max_calls"] == 0
+
+    @pytest.mark.unit
     def test_decision_model_is_reported_off(self, client):
         data = json.loads(client.get("/api/config").data)
         assert data["decision_available"] is False

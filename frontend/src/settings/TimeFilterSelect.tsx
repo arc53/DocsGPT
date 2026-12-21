@@ -8,13 +8,17 @@ import {
   SelectValue,
 } from '../components/ui/select';
 
-/** The analytics windows (`filter_option`), shortest first, and their labels. */
+/**
+ * The analytics windows (`filter_option`), shortest first, their labels and
+ * their length in days.
+ */
 const TIME_FILTERS = [
-  ['last_hour', 'hour'],
-  ['last_24_hour', 'last24Hours'],
-  ['last_7_days', 'last7Days'],
-  ['last_15_days', 'last15Days'],
-  ['last_30_days', 'last30Days'],
+  ['last_hour', 'hour', 1 / 24],
+  ['last_24_hour', 'last24Hours', 1],
+  ['last_7_days', 'last7Days', 7],
+  ['last_15_days', 'last15Days', 15],
+  ['last_30_days', 'last30Days', 30],
+  ['last_90_days', 'last90Days', 90],
 ] as const;
 
 export type TimeFilter = (typeof TIME_FILTERS)[number][0];
@@ -31,15 +35,25 @@ export function timeFilterKey(option: string): TimeFilterKey {
   return known[1];
 }
 
-/** The window select of Analytics and an agent's Insights. */
+/**
+ * The window select of Analytics and Insights. `maxDays` leaves out the
+ * windows longer than that (Insights: the days its labels are kept), except
+ * the one picked.
+ */
 export default function TimeFilterSelect({
   value,
   onChange,
+  maxDays,
 }: {
   value: TimeFilter;
   onChange: (value: TimeFilter) => void;
+  maxDays?: number;
 }) {
   const { t } = useTranslation();
+  const offered = TIME_FILTERS.filter(
+    ([option, , days]) =>
+      maxDays === undefined || days <= maxDays || option === value,
+  );
   return (
     <Select
       value={value}
@@ -57,7 +71,7 @@ export default function TimeFilterSelect({
         <SelectValue placeholder={t('settings.analytics.filterPlaceholder')} />
       </SelectTrigger>
       <SelectContent fit>
-        {TIME_FILTERS.map(([option, key]) => (
+        {offered.map(([option, key]) => (
           <SelectItem key={option} value={option}>
             {t(`settings.analytics.filterOptions.${key}`)}
           </SelectItem>

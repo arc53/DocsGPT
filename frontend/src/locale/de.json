@@ -401,11 +401,23 @@
         "requestLimit": "Anfragelimit",
         "requestLimiting": "Anfrage-Limitierung",
         "requestLimitingDescription": "Begrenze die täglich an diesen Agenten gestellten Anfragen",
+        "searchCalls": "Wissenssuchen",
+        "searchCallsCount": "Wissenssuchen pro Antwort",
+        "searchCallsDescription": "Höchstzahl an Suchen im Wissen des Agenten pro Antwort. Darüber antwortet der Agent mit dem, was er gefunden hat. 0 setzt kein Limit. Aus: die Einstellung dieser Instanz.",
+        "searchCallsRange": "Gib {{min, number}} bis {{max, number}} Suchen ein.",
         "systemPromptOverride": "Prompt-Überschreibung erlauben",
         "systemPromptOverrideDescription": "Erlaubt v1-API-Aufrufern, den System-Prompt dieses Agenten zu ersetzen",
         "tokenLimit": "Token-Limit",
         "tokenLimiting": "Token-Limitierung",
         "tokenLimitingDescription": "Begrenze die täglich von diesem Agenten verwendbaren Tokens",
+        "toolRounds": "Tool-Runden",
+        "toolRoundsCount": "Tool-Runden pro Antwort",
+        "toolRoundsDescription": "Höchstzahl an Runden mit Tool-Aufrufen pro Antwort. Darüber antwortet der Agent ohne Tools. Aus: die Einstellung dieser Instanz.",
+        "toolRoundsRange": "Gib {{min, number}} bis {{max, number}} Runden ein.",
+        "turnDeadline": "Zeitlimit für Tools",
+        "turnDeadlineDescription": "Legt fest, wie lange der Agent Tools aufrufen kann. Die Wartezeit auf das Modell zählt mit. Der Agent schließt die laufende Runde ab und antwortet dann ohne Tools. 0 bedeutet kein Zeitlimit. Ist der Schalter aus, gilt die Einstellung der Instanz.",
+        "turnDeadlineRange": "Gib {{min, number}} bis {{max, number}} Sekunden ein.",
+        "turnDeadlineSeconds": "Zeitlimit für Tools in Sekunden",
         "unattended": {
           "ask": "In der Aktivität fragen und warten",
           "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
@@ -619,6 +631,7 @@
         "enterRequestLimit": "Anfrage-Limit eingeben",
         "enterTokenLimit": "Token-Limit eingeben",
         "historyLimitDefault": "Zusammenfassung nahe am Kontextlimit",
+        "instanceDefault": "Instanz-Standard",
         "selectDefaultModel": "Standardmodell auswählen",
         "selectModels": "Modelle für diesen Agenten auswählen",
         "selectSources": "Wissen auswählen",
@@ -893,12 +906,18 @@
         "errors": {
           "instructionRequired": "Anweisungen sind erforderlich.",
           "runAtInPast": "Wähle ein Datum/eine Uhrzeit in der Zukunft.",
-          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden."
+          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden.",
+          "tooFrequentHours_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Stunde aus. Wähle einen selteneren Takt.",
+          "tooFrequentHours_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Stunden aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Minute aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Minuten aus. Wähle einen selteneren Takt."
         },
         "frequency": {
           "daily": "Täglich",
+          "hourly": "Stündlich",
           "monthly": "Monatlich",
           "once": "Einmalig",
+          "weekdays": "Werktags",
           "weekly": "Wöchentlich",
           "yearly": "Jährlich"
         },
@@ -2095,6 +2114,9 @@
           "name": "einen Namen",
           "origins": "seine erlaubten Ursprünge",
           "prompt": "einen Prompt",
+          "searchCalls": "ein gültiges Limit für Wissenssuchen",
+          "toolRounds": "ein gültiges Limit für Tool-Runden",
+          "turnDeadline": "ein gültiges Zeitlimit für Tools",
           "unattendedApprovals": "eine benannte Person für Tool-Freigaben"
         },
         "next": "Weiter: {{step}}",
@@ -2676,10 +2698,18 @@
       "resetKey": "Schlüssel zurücksetzen",
       "resetKeyConfirm": "API-Schlüssel für \"{{name}}\" zurücksetzen?",
       "resetKeyConsequence": "Der aktuelle Schlüssel funktioniert sofort nicht mehr, alles, was ihn verwendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
+      "resetUrl": "URL zurücksetzen",
+      "resetWebhookConfirm": "Webhook-URL für \"{{name}}\" zurücksetzen?",
+      "resetWebhookConsequence": "Die aktuelle URL funktioniert sofort nicht mehr, jeder Dienst, der an sie sendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
       "teamLocked": "{{team}} ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "teamLockedNoTeam": "Dieses Team ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "test": "Testen",
       "title": "Zugriffsdetails",
+      "turnOff": "Ausschalten",
+      "turnOffWebhook": "Webhook ausschalten",
+      "turnOffWebhookConfirm": "Webhook für \"{{name}}\" ausschalten?",
+      "turnOffWebhookConsequence": "Die URL funktioniert sofort nicht mehr. Wenn du den Webhook wieder einschaltest, wird eine neue URL erstellt.",
+      "webhookActions": "Webhook-Aktionen",
       "webhookUrl": "Webhook-URL"
     },
     "chunk": {
@@ -2818,6 +2848,8 @@
       "searchPlaceholder": "Konversationen durchsuchen"
     },
     "shareConv": {
+      "chunks": "Abzurufende Chunks (Top-k)",
+      "chunksHint": "Gilt, sofern die Quelle keinen eigenen Wert festlegt.",
       "create": "Erstellen",
       "label": "Öffentliche Seite zum Teilen erstellen",
       "note": "Quelldokument, persönliche Informationen und weitere Konversationen bleiben privat",
@@ -3291,6 +3323,7 @@
       },
       "showAll": "Alle {{formatted}} anzeigen",
       "showFewer": "Weniger anzeigen",
+      "showMore": "Mehr anzeigen",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Bezahlt von den Personen, die chatten",
@@ -3656,7 +3689,8 @@
           "last15Days": "Keine Gespräche in den letzten 15 Tagen",
           "last24Hours": "Keine Gespräche in den letzten 24 Stunden",
           "last30Days": "Keine Gespräche in den letzten 30 Tagen",
-          "last7Days": "Keine Gespräche in den letzten 7 Tagen"
+          "last7Days": "Keine Gespräche in den letzten 7 Tagen",
+          "last90Days": "Keine Gespräche in den letzten 90 Tagen"
         },
         "noConversationsDescription": "Einblicke erscheinen einige Minuten nach jedem Gespräch.",
         "notEnough": "Noch nicht genug Daten (bisher {{formatted}})",

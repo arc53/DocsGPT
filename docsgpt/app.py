@@ -328,6 +328,11 @@ def get_config():
         # the server enforces.
         "upload_max_file_bytes": upload_max_file_bytes,
         "upload_max_audio_bytes": upload_max_audio_bytes,
+        # The instance's per-turn limits, which an agent's Tool rounds, Tool
+        # time limit and Knowledge searches switch on at (0: none).
+        "max_tool_iterations": int(settings.MAX_TOOL_ITERATIONS),
+        "agent_turn_deadline_seconds": int(settings.AGENT_TURN_DEADLINE_SECONDS),
+        "internal_search_max_calls": int(settings.INTERNAL_SEARCH_MAX_CALLS),
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {

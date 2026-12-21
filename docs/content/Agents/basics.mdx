@@ -47,6 +47,8 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
+**Tool rounds, Tool time limit and Knowledge searches** appear under **Advanced settings** for Classic and Agentic agents. They limit the number of tool rounds, the time available to call tools and the number of searches of the agent's sources in one answer. The time limit includes time spent waiting for the model. Leaving a switch off uses the instance setting. See [Limits on a turn's tool calls](#tool-call-limits).
+
 **When a tool needs approval and nobody is in the chat:** The last row of **Advanced settings** decides what a scheduled run, a [webhook](/API/webhooks) run or a team agent's API key does when the agent calls a tool action marked **Needs approval**, with nobody in a chat to approve it. It applies to Classic and Agentic agents.
 
 - **Deny the action** (the default) refuses the call. The agent is told it can't run it and carries on without it.
@@ -119,11 +121,11 @@ A Classic or Agentic agent answers in rounds: the model calls tools, reads their
 | Seconds per `internal_search` call | `INTERNAL_SEARCH_TIMEOUT_SECONDS` (60) | none |
 
 - **Rounds.** After the last allowed round the model answers without tools. A turn that repeats the same calls is warned once and then wrapped up early, whatever the limit.
-- **Deadline.** The clock starts when the turn's first model response arrives (after an approval or a client tool result, when the resumed turn's does). It is checked between rounds, so a tool that is running is never cut off; the round that crosses the deadline finishes, and the model then answers. It is off by default because coding and sandbox agents can legitimately run for many minutes.
+- **Deadline.** The tool time limit measures elapsed time, including time spent waiting for the model. When streaming, the clock starts before the first chunk arrives. Without streaming, it starts when the first model response arrives. The clock restarts when the turn resumes after an approval or a client tool result. The agent checks the deadline between rounds, so the current round finishes before the agent answers without tools. The deadline is off by default because coding and sandbox agents can run for many minutes.
 - **Search calls.** A search past the limit isn't run: its result says the limit was reached, and the model answers without tools. A repeated call answered from an earlier one (below) doesn't count.
 - **Search timeout.** A search that takes longer returns an error result to the model, which can try something else or answer. 0 turns the timeout off.
 
-Set the per-agent values through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file; the agent form doesn't show them. A value left out uses the instance setting. `update_agent` replaces the whole `config`, so send the rest of it back too.
+Set the per-agent values in the agent form under **Advanced settings**: **Tool rounds**, **Tool time limit** (seconds) and **Knowledge searches**. Each is a switch with a number under it; off uses the instance setting, and switching it on starts from the instance's value, held to the agent's range above, so **Tool time limit** starts at 0 (no deadline) unless the instance sets one. Like the context limit, changing them needs permission to edit the agent's policy. You can also set them through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file. A value left out uses the instance setting. `update_agent` replaces the whole `config`, so send the rest of it back too.
 
 ```json
 {
@@ -189,7 +191,7 @@ Once an agent is created, you can:
 * **View Logs:** Access usage statistics, monitor token consumption per interaction, and review user message feedbacks. This is crucial for understanding how your agent is being used and performing. See [Analytics and Logs](/Using/analytics-and-logs).
 * **Edit an Agent:**
     * Modify any of its configuration settings (name, description, starters, source, prompt, tools, type). **Improve** in the toolbar asks [Draft with DocsGPT](/Agents/draft-with-docsgpt) to make a change you describe, and the toolbar's **⋯** menu holds **Preview** (and **Save Draft** on a draft).
-    * **Open Access Details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access Details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog.
+    * **Open Access Details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access Details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog. Once the webhook is on, **Reset URL** replaces its URL and **Turn off webhook** (in the **⋯** beside it) removes it; the old URL stops working at once.
     * **Public Link:** Anyone with the link can open the agent and chat with it; it then appears under **Discovered** on their Agents page. They use your agent as it is; they don't get a copy.
     * **Webhook URL:** Lets external applications or services trigger the agent and receive responses programmatically. See [Webhooks](/API/webhooks).
     * On a team-shared agent, only the owner manages Access Details unless the owner turns on **Editors can manage access details** (off by default). In a team workspace, Admins manage a team agent's Access Details.

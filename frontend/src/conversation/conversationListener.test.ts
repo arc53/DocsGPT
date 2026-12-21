@@ -99,6 +99,7 @@ const makeStore = (
     analyticsEnabled: false,
     analyticsMaxTopics: 15,
     analyticsMaxOverlapping: 20,
+    turnLimitDefaults: null,
     vectorStore: null,
   };
   const conversation: ConversationState = {

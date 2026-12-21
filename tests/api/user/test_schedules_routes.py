@@ -635,8 +635,11 @@ class TestRunNow:
 
 
 class TestMinInterval:
-    def test_create_rejects_below_min_interval(self, app, pg_conn):
+    def test_create_rejects_below_min_interval(self, app, pg_conn, monkeypatch):
         from docsgpt.api.user.schedules.routes import AgentSchedules
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_MIN_INTERVAL", 7200)
 
         agent_id = _make_agent(pg_conn)
         with _patch_db(pg_conn), app.test_request_context(
@@ -648,10 +651,17 @@ class TestMinInterval:
             request.decoded_token = {"sub": "u1"}
             resp = AgentSchedules().post(agent_id)
         assert resp.status_code == 400
-        assert "minimum interval" in resp.get_json()["message"]
+        body = resp.get_json()
+        assert "minimum interval" in body["message"]
+        # A code and the minimum, so the app can word the refusal itself.
+        assert body["error"] == "schedule_too_frequent"
+        assert body["min_interval_seconds"] == 7200
 
-    def test_put_rejects_below_min_interval(self, app, pg_conn):
+    def test_put_rejects_below_min_interval(self, app, pg_conn, monkeypatch):
         from docsgpt.api.user.schedules.routes import ScheduleResource
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_MIN_INTERVAL", 7200)
 
         agent_id = _make_agent(pg_conn)
         s = SchedulesRepository(pg_conn).create(
@@ -667,7 +677,10 @@ class TestMinInterval:
             request.decoded_token = {"sub": "u1"}
             resp = ScheduleResource().put(str(s["id"]))
         assert resp.status_code == 400
-        assert "minimum interval" in resp.get_json()["message"]
+        body = resp.get_json()
+        assert "minimum interval" in body["message"]
+        assert body["error"] == "schedule_too_frequent"
+        assert body["min_interval_seconds"] == 7200
 
 
 class TestResumeOnceStale:
