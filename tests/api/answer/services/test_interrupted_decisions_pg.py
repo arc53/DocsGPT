@@ -186,6 +186,60 @@ def test_only_current_claim_can_accept_decisions(pg_conn):
         service.accept_decisions(current["id"], current["resumed_at"], {}, [])
         with pytest.raises(ContinuationNotPendingError):
             service.accept_decisions(current["id"], current["resumed_at"], {}, ["call-5"])
+        assert not service.finish_interrupted((old["id"], old["resumed_at"]), {}, [])
+        assert repo.load_state_any(conv, USER)["resumed_at"] == current["resumed_at"]
+
+
+@pytest.mark.parametrize("deadline", ["not-a-date", "2026-12-21T10:00:00"])
+def test_invalid_or_naive_deadline_cannot_claim_a_pause(pg_conn: Connection, deadline: str) -> None:
+    """A malformed deadline must never be treated as an omitted legacy deadline."""
+    conv = _paused_turn(pg_conn)["conversation_id"]
+    with _patch_db(pg_conn), pytest.raises(ContinuationNotPendingError):
+        ContinuationService().claim_state(conv, USER, ["call-5"], expires_at=deadline)
+    assert PendingToolStateRepository(pg_conn).load_state(conv, USER) is not None
+
+
+@pytest.mark.parametrize("lost_claim", [True, False])
+def test_stream_failure_leaves_the_active_claim_for_recovery(
+    pg_conn: Connection, flask_app: Flask, lost_claim: bool,
+) -> None:
+    """Neither a losing tab nor a failed recovery write may finalize the winning stream's message."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE
+    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from tests.api.answer.test_base_routes import _patch_db_session
+
+    turn = _paused_turn(pg_conn)
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    repo = PendingToolStateRepository(pg_conn)
+    claim = repo.claim_state(conv, USER)
+    assert repo.accept_decisions(claim["id"], claim["resumed_at"], {}, ["call-5"])
+    agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
+    if lost_claim:
+        agent.gen_continuation.side_effect = ContinuationNotPendingError()
+    else:
+        agent.accepted_pause = (claim["id"], claim["resumed_at"])
+        agent.gen_continuation.side_effect = RuntimeError("interrupted")
+
+    with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), patch.object(
+        PendingToolStateRepository, "take_accepted", side_effect=RuntimeError("database unavailable"),
+    ) as take:
+        events = list(BaseAnswerResource().complete_stream(
+            question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
+            model_id="gpt-4", should_persist=True,
+            _continuation={
+                "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING], "tool_actions": [],
+                "reserved_message_id": mid, "request_id": "req-1",
+            },
+        ))
+    if lost_claim:
+        take.assert_not_called()
+        assert NOT_PENDING_CODE in events[-1]
+        assert all(event["event_type"] != "error" for event in MessageEventsRepository(pg_conn).read_after(mid))
+    else:
+        take.assert_called_once_with(claim["id"], claim["resumed_at"])
+    assert _message(pg_conn, mid)["status"] == "streaming"
+    assert repo.load_state_any(conv, USER)["agent_config"]["accepted_calls"]["approved"] == ["call-5"]
 
 
 def test_old_tab_cannot_approve_a_reused_provider_call_id(pg_conn):
