@@ -237,6 +237,7 @@ def test_stream_error_before_acceptance_releases_only_its_own_claim(
     if outcome == "released":
         assert repo.load_state(conv, USER)["status"] == "pending"
         assert message["message_metadata"]["resume_retryable"] is True
+        assert MessageEventsRepository(pg_conn).read_after(mid)[-1]["event_type"] == "error"
         return
     assert repo.load_state_any(conv, USER) == active_claim
     assert message["status"] == "streaming"
@@ -281,9 +282,12 @@ def test_stream_failure_leaves_the_active_claim_for_recovery(
     if lost_claim:
         take.assert_not_called()
         assert NOT_PENDING_CODE in events[-1]
-        assert all(event["event_type"] != "error" for event in MessageEventsRepository(pg_conn).read_after(mid))
     else:
         take.assert_called_once_with(claim["id"], claim["resumed_at"])
+        assert "server_error" in events[-1]
+    journal = MessageEventsRepository(pg_conn).read_after(mid)
+    assert journal[-1]["event_type"] == "message_id"
+    assert all(event["event_type"] not in {"end", "error"} for event in journal)
     assert _message(pg_conn, mid)["status"] == "streaming"
     assert repo.load_state_any(conv, USER)["agent_config"]["accepted_calls"]["approved"] == ["call-5"]
 

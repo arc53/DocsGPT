@@ -2508,6 +2508,11 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
+            if recovered is False:
+                # Cleanup can still finish the accepted turn. A journaled
+                # error would end replay even after that recovery succeeds.
+                yield _unrecorded_error(error_event)
+                return
             yield _emit(error_event)
             # Drain the terminal ``error`` event we just yielded so a
             # reconnecting client sees it on snapshot.
