@@ -310,6 +310,51 @@ class AgentSettings(SettingsGroup):
         default=5 * 1024 * 1024 * 1024, description="Cap on a user's total stored artifact bytes (0 disables)."
     )
 
+    # Agent export and import (YAML files). Import refuses a file over these bounds, and export refuses to write one.
+    AGENT_IMPORT_MAX_BYTES: int = Field(
+        default=512 * 1024,
+        ge=1,
+        description=(
+            "Largest agent YAML file an import accepts, in bytes of UTF-8. Export refuses an agent whose file "
+            "would be larger. Keep AGENT_IMPORT_MAX_REQUEST_BYTES at least twice this."
+        ),
+    )
+    AGENT_IMPORT_MAX_REQUEST_BYTES: int = Field(
+        default=2 * 1024 * 1024,
+        ge=1,
+        description=(
+            "Largest agent import request body, in bytes. The web app sends the YAML inside JSON with the "
+            "resolution (ids, tool secrets, model keys), and JSON escaping can double a YAML file, so this is "
+            "kept apart from AGENT_IMPORT_MAX_BYTES; a value below that counts as AGENT_IMPORT_MAX_BYTES."
+        ),
+    )
+    AGENT_IMPORT_MAX_REFERENCES: int = Field(
+        default=100,
+        ge=1,
+        description=(
+            "Most sources (Knowledge folders included), tools, models or workflow step prompts one agent file "
+            "may list, each counted on its own. Export refuses an agent over it."
+        ),
+    )
+    AGENT_IMPORT_MAX_API_ACTIONS: int = Field(
+        default=100,
+        ge=1,
+        description=(
+            "Most actions one API tool in an agent file may carry. Import refuses the file when it would create "
+            "that tool; export refuses an agent that has one."
+        ),
+    )
+    AGENT_IMPORT_MAX_WORKFLOW_NODES: int = Field(
+        default=200,
+        ge=1,
+        description="Most workflow nodes an agent file may hold. Export refuses a workflow agent over it.",
+    )
+    AGENT_IMPORT_MAX_WORKFLOW_EDGES: int = Field(
+        default=400,
+        ge=1,
+        description="Most workflow edges an agent file may hold. Export refuses a workflow agent over it.",
+    )
+
     # Draft with DocsGPT (the drafter): fills the agent form from a description; saves only a prompt it wrote.
     DRAFTER_ENABLED: bool = Field(
         default=True,

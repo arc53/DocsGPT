@@ -871,7 +871,11 @@ class ConversationsRepository:
         return deleted
 
     def delete_all_for_user(self, user_id: str, team_id: Optional[str] = None) -> int:
-        """Delete every conversation the user has in one workspace, with its artifacts and traces.
+        """Delete every listed conversation the user has in one workspace, with its artifacts and traces.
+
+        Only ``visibility = 'listed'`` rows go: the chat list the person sees. An agent's API key, widget
+        and share-link chats are stored under its owner's id but unlisted, and stay with their traces and
+        artifacts (the agent's Logs).
 
         Args:
             user_id: Whose conversations.
@@ -894,14 +898,14 @@ class ConversationsRepository:
         self._conn.execute(
             text(
                 "DELETE FROM request_traces WHERE conversation_id IN "
-                "(SELECT id FROM conversations WHERE user_id = :user_id "
+                "(SELECT id FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
                 "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid))"
             ),
             params,
         )
         result = self._conn.execute(
             text(
-                "DELETE FROM conversations WHERE user_id = :user_id "
+                "DELETE FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
                 "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid)"
             ),
             params,

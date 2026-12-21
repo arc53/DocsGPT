@@ -67,7 +67,9 @@ Multiple `openai_compatible` YAMLs coexist: each file is one logical
 endpoint with its own `api_key_env` and `base_url`. Drop in
 `together.yaml`, `fireworks.yaml`, etc. side by side. If an env var
 isn't set, that catalog is silently skipped at boot (logged at INFO) —
-no error.
+no error. A server that takes no key (Ollama, llama.cpp, vLLM) needs no
+`api_key_env`: leave it out and its models are always registered and
+sent no key.
 
 Working example: `examples/mistral.yaml.example`. Files inside
 `examples/` aren't loaded by the registry; the glob only picks up
@@ -99,10 +101,10 @@ Register it in `docsgpt/llm/providers/__init__.py` (one line in
 ```yaml
 provider: <string, required>          # matches the Provider plugin's `name`
 
-# openai_compatible only — required for that provider, ignored for others
+# openai_compatible only — ignored for other providers
 display_provider: <string>            # label shown in /api/models response
-api_key_env: <string>                 # name of the env var carrying the key
-base_url: <string>                    # endpoint URL
+api_key_env: <string>                 # name of the env var carrying the key; leave out for a keyless server
+base_url: <string, required>          # endpoint URL
 
 defaults:                              # optional, applied to every model below
   supports_tools: bool                 # default false

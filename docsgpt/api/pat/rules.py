@@ -474,7 +474,7 @@ RULES: dict[tuple[str, str], Rule] = {
         any_of=MESSAGE_REPLAY_SCOPES, family=None, blocked_by=_ALL_FAMILIES
     ),
     ("/api/delete_conversation", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
-    ("/api/delete_all_conversations", "GET"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
+    ("/api/delete_all_conversations", "DELETE"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     ("/api/update_conversation_name", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     ("/api/feedback", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     # Background jobs of the caller's conversations (the chat's job card).
