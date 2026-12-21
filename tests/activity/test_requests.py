@@ -14,6 +14,7 @@ from sqlalchemy import Connection, text
 
 from docsgpt.activity import history
 from docsgpt.activity import now as activity_now
+from docsgpt.activity.common import approval_tools
 from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
@@ -381,6 +382,13 @@ class TestTeamWebhookRuns:
 
 class TestPausedChatTurns:
     """Needs you, the chat mark and workspace counts read the same saved pause."""
+
+    def test_only_valid_approval_lists_supply_tool_names(self) -> None:
+        """Ignore malformed saved calls and show each approval once in its original order."""
+        mail = {"pause_type": "awaiting_approval", "tool_name": "mail"}
+        files = {"pause_type": "awaiting_approval", "name": "files"}
+        assert approval_tools(mail) == []
+        assert approval_tools([None, mail, files, mail]) == ["mail", "files"]
 
     @pytest.mark.parametrize("team", [False, True], ids=["personal", "team"])
     @pytest.mark.parametrize(
