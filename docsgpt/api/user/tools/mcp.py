@@ -59,7 +59,7 @@ tools_mcp_ns = Namespace("tools", description="Tool management operations", path
 
 _ALLOWED_TRANSPORTS = {"auto", "sse", "http"}
 # Set by a team's sign-in on the task's config, never by a client.
-_TEAM_SIGN_IN_KEYS = ("oauth_connected_by", "oauth_previous_connected_by")
+_TEAM_SIGN_IN_KEYS = ("oauth_connected_by", "oauth_previous_connected_by", "oauth_tool_revision")
 
 
 def _sanitize_mcp_transport(config):
@@ -385,6 +385,12 @@ def _lock_mcp_for_save(
     if not signed_in or str(current.get("connection_id")) != signed_in:
         raise _MCPToolChanged
 
+    _reset_replaced_writes(conn, repo, current, owner_id, actor)
+    return None
+
+
+def _reset_replaced_writes(conn, repo: UserToolsRepository, current: dict, owner_id: str, actor: str) -> None:
+    """Keep the current configuration and revoke automatic writes after a conflicting sign-in."""
     # OAuth committed the new identity before discovery. Keep the concurrent edit, but
     # never let the replacement account use a write grant from the previous identity.
     from docsgpt.connectors.permissions import apply_default_permissions, tool_actions
@@ -392,7 +398,6 @@ def _lock_mcp_for_save(
     reset = {"actions": apply_default_permissions("mcp_tool", tool_actions(current))}
     repo.update(str(current["id"]), owner_id, reset)
     record_permission_changes(conn, actor=actor, before=current, after=reset)
-    return None
 
 
 def _existing_mcp_context(tool_id, user, config):
@@ -574,6 +579,9 @@ def _start_team_sign_in(config: dict, user: str, team: TeamSignIn):
     else:
         task_config["connection_id"] = team.connection_id
         task_config["oauth_previous_connected_by"] = team.access.connected_by
+        with db_readonly() as conn:
+            tool = UserToolsRepository(conn).mcp_by_connection(team.owner_id, team.connection_id)
+        task_config["oauth_tool_revision"] = (tool or {}).get("tool_revision")
     task_id = mcp_oauth_task.delay(task_config, team.owner_id, user).id
     # Only the Admin who started it cancels it, and its events are theirs.
     MCPOAuthManager(get_redis_instance()).register_task(task_id, user)
@@ -613,10 +621,10 @@ def _audit_team_sign_in(conn: Connection, user: str, team: TeamSignIn, row: dict
     """Record a team's new or reconnected MCP sign-in on the team's audit trail."""
     from docsgpt.api.connector.connections import audit_team_connection
 
-    if result.get("reconnected"):
+    if result.get("reconnect_audited"):
         # The token writer already audited this sign-in, even if a later tool save fails.
         return
-    if team.access is None and not result.get("previous_connected_by"):
+    if team.access is None and not result.get("reconnected") and not result.get("previous_connected_by"):
         audit_team_connection(
             conn, user, "team.connection_added", row,
             connector_key=row.get("connector_key"), account_label=row.get("account_label"),
@@ -855,6 +863,10 @@ class MCPServerSave(Resource):
             mcp_config["auth_credentials"] = merged_credentials
             connection_revision = None if team_owned else _mcp_connection_revision(owner_id, config, auth_type)
             oauth_result: dict = {}
+            fallback = None
+            if existing_doc is None and not team_owned:
+                with db_readonly() as conn:
+                    fallback = UserToolsRepository(conn).mcp_by_url(owner_id, config["server_url"])
 
             if team is not None and not config.get("oauth_task_id"):
                 return make_response(
@@ -1011,34 +1023,33 @@ class MCPServerSave(Resource):
                         # into their own chats (the creator's choice is set below).
                         fields_out["status"] = status_bool
                     if team is not None:
-                        # The sign-in has already committed. Match and lock together so a concurrent
-                        # configuration edit cannot cause a second lookup to abort the reconnect audit.
-                        existing_by_name = repo.lock_mcp_by_connection(owner_id, connection_id)
-                        # The completed task knows this even when the save omits the optional ID.
-                        reconnect = team.connection_id or oauth_result.get("reconnected") or oauth_result.get(
-                            "previous_connected_by"
-                        )
-                        if reconnect and existing_by_name is None:
-                            # A reconnect must never recreate a tool deleted during sign-in.
+                        existing_by_name = repo.mcp_by_connection(owner_id, connection_id, for_update=True)
+                        # A missing baseline during an interrupted setup is different from
+                        # a tool disappearing after the Admin started this reconnect.
+                        if "tool_revision" in oauth_result:
+                            current_revision = (existing_by_name or {}).get("tool_revision")
+                            if current_revision != oauth_result["tool_revision"]:
+                                if existing_by_name is None:
+                                    raise _MCPToolChanged
+                                _reset_replaced_writes(conn, repo, existing_by_name, owner_id, user)
+                                return _mcp_save_conflict()
+                        elif existing_by_name is None and (
+                            team.connection_id or oauth_result.get("reconnected") or oauth_result.get("previous_connected_by")
+                        ):
+                            # Older completed tasks carry no snapshot. Retry with a fresh sign-in.
                             raise _MCPToolChanged
                     elif team_owned:
-                        # A new server in a team is added, never matched by its address: the team's tool
-                        # there may run on an Admin's sign-in, which a member's save must not take over.
+                        # An editor adding a key-based team tool cannot take over an Admin's server.
                         existing_by_name = None
+                    elif fallback is not None:
+                        existing_by_name = lock_selected(fallback)
+                        if existing_by_name is None:
+                            return _mcp_save_conflict()
                     else:
-                        # Fall back to find_by_user_and_name — the original
-                        # dual-write path also ran an existence check before
-                        # deciding between insert and update.
-                        existing_by_name = repo.find_by_user_and_name(owner_id, "mcp_tool")
-                    if existing_by_name and (
-                        team is not None
-                        or (existing_by_name.get("config") or {}).get("server_url")
-                        == storage_config.get("server_url")
-                    ):
-                        if team is None:
-                            existing_by_name = lock_selected(existing_by_name)
-                            if existing_by_name is None:
-                                return _mcp_save_conflict()
+                        if repo.mcp_by_url(owner_id, storage_config["server_url"]) is not None:
+                            raise _MCPToolChanged
+                        existing_by_name = None
+                    if existing_by_name is not None:
                         fields_out["actions"] = mcp_actions_for_save(
                             existing_by_name, storage_config, transformed_actions,
                         )

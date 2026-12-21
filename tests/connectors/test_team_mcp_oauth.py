@@ -343,11 +343,38 @@ class TestSaveTeamServer:
         body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team"}
         if repeat_id:
             body["connection_id"] = row
-        completed = _completed(row, reconnected=True, previous_connected_by="ana")
+        assert storage.reconnect_audited
+        completed = _completed(row, reconnected=True, previous_connected_by="ana", reconnect_audited=True,
+                               tool_revision="deleted/1")
         resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): completed})
         assert resp.status_code == 409
         assert UserToolsRepository(pg_conn).list_for_user(principal) == []
         assert len(_audit_events(pg_conn, "team.connection_reconnected")) == 1
+
+    def test_reconnect_can_finish_an_interrupted_first_setup(self, app, pg_conn, team):
+        tid, principal = team
+        row = _mcp_row(pg_conn, principal, connected_by="adam")
+        body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
+                "connection_id": row}
+        completed = _completed(row, reconnected=True, tool_revision=None, previous_connected_by="adam")
+        resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): completed})
+        assert resp.status_code == 200
+        assert len(UserToolsRepository(pg_conn).list_for_user(principal)) == 1
+
+    def test_reconnect_keeps_a_concurrent_team_edit(self, app, pg_conn, team):
+        tid, principal = team
+        row = _mcp_row(pg_conn, principal, connected_by="adam")
+        repo = UserToolsRepository(pg_conn)
+        config = _config(timeout=90)
+        tool = repo.create(principal, "mcp_tool", config=config, display_name="Example", connection_id=row,
+                           actions=[{"name": "submit", "active": True, "access": "write", "require_approval": False}])
+        completed = _completed(row, reconnected=True, tool_revision="older/1", reconnect_audited=True)
+        body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team"}
+        resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): completed})
+        assert resp.status_code == 409
+        saved = repo.get(str(tool["id"]), principal)
+        assert saved["config"] == config
+        assert saved["actions"][0]["require_approval"] is True
 
     def test_a_reconnect_updates_the_teams_tool_on_that_connection(self, app, pg_conn, team):
         tid, principal = team
@@ -414,6 +441,7 @@ def _fake_tool_class(seen, connection_id="conn-1"):
             seen.append((dict(tool_config), user_id))
             self._client = None
             self.oauth_connection_id = connection_id
+            self.oauth_reconnect_audited = False
 
         def _setup_client(self):
             self._client = object()
@@ -465,6 +493,8 @@ class TestSignInTask:
         result, capture, _ = _run_task(monkeypatch, cfg, principal, "adam")
         assert result["success"] is True
         assert capture.calls[-1][2]["reconnected"] is True
+        assert capture.calls[-1][2]["reconnect_audited"] is False
+        assert capture.calls[-1][2]["tool_revision"] is None
 
     def test_a_team_sign_in_without_a_person_never_runs(self, monkeypatch, team):
         _, principal = team

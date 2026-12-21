@@ -1938,11 +1938,19 @@ def update_mcp_secrets(
         write_secrets(conn, row, secrets, **fields)
         if audit_reconnect and connected_by and connection_id:
             # The worker commits the replacement before discovery and the later tool save.
-            from docsgpt.api.connector.connections import audit_team_connection
+            from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
+            from docsgpt.workspaces.principal import team_of_principal
 
-            audit_team_connection(
-                conn, connected_by, "team.connection_reconnected", row,
-                replaced=taking_over, previous_connected_by=previous_actor,
+            # The worker has no Flask request. A failed insert must roll back this
+            # credential replacement rather than reporting an unaudited success.
+            detail = {
+                "team_id": team_of_principal(user_id), "connection_id": str(row["id"]), "replaced": taking_over,
+            }
+            if previous_actor is not None:
+                detail["previous_connected_by"] = previous_actor
+            AuthEventsRepository(conn).insert(
+                user_id=connected_by, actor_id=connected_by, target_id=None,
+                event="team.connection_reconnected", metadata=detail,
             )
         if fields.get("status") == STATUS_CONNECTED:
             resume_sources(conn, str(row["id"]))

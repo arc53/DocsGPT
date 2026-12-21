@@ -243,6 +243,24 @@ class TestMCPSave:
         assert repo.get(tool_id, OWNER)["actions"][0]["require_approval"] is True
         assert not _events(pg_conn)
 
+    def test_no_id_save_matches_by_url_before_discovery(self, app: Flask, pg_conn: Connection) -> None:
+        """A different server must not hide a matching tool or turn a conflicting save into an insert."""
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        _tool(pg_conn, name="mcp_tool", config={**config, "server_url": "https://other.example.com/mcp"})
+        tool = _tool(pg_conn, name="mcp_tool", config=config)
+        repo = UserToolsRepository(pg_conn)
+        edited = {**config, "timeout": 90}
+        fake = MagicMock()
+        fake.discover_tools.side_effect = lambda: repo.update(str(tool["id"]), OWNER, {"config": edited})
+        fake.get_actions_metadata.return_value = [{"name": "search"}]
+        with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
+            resp = _call(app, pg_conn, MCPServerSave, OWNER, json={"displayName": "Tracker", "config": config})
+        assert resp.status_code == 409
+        assert repo.get(str(tool["id"]), OWNER)["config"] == edited
+        assert len([t for t in repo.list_for_user(OWNER) if t["name"] == "mcp_tool"]) == 2
+
     def test_resave_only_records_actual_changes(self, app: Flask, pg_conn: Connection) -> None:
         """A retained prompt is silent while an action becoming a write gets an audit event."""
         from docsgpt.api.user.tools.mcp import MCPServerSave

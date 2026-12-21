@@ -588,6 +588,12 @@ class MCPTool(Tool):
         provider = self._oauth_provider
         return provider.token_storage.connection_id if provider is not None else self.connection_id
 
+    @property
+    def oauth_reconnect_audited(self) -> bool:
+        """Whether the token storage committed an audit event with the replacement."""
+        provider = self._oauth_provider
+        return bool(provider and provider.token_storage.reconnect_audited)
+
     def _create_transport(self):
         """Create appropriate transport based on configuration."""
         headers = {"Content-Type": "application/json", "User-Agent": "DocsGPT-MCP/1.0"}
@@ -1719,6 +1725,7 @@ class DBTokenStorage(TokenStorage):
         self.connected_by = connected_by
         self._unsaved: Optional[dict] = {} if connected_by else None
         self._audit_reconnect = bool(connected_by and connection_id)
+        self.reconnect_audited = False
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
 
@@ -1793,7 +1800,9 @@ class DBTokenStorage(TokenStorage):
             connected_by=self.connected_by,
             audit_reconnect=self._audit_reconnect,
         )
-        self._audit_reconnect = False
+        if self._audit_reconnect:
+            self.reconnect_audited = True
+            self._audit_reconnect = False
         self.connection_id = str(row["id"])
 
     def _delete(self) -> None:
