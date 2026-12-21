@@ -1582,6 +1582,12 @@
       "promptBody": "你离开期间后台工作完成时，会收到浏览器通知。",
       "promptTitle": "完成后通知你？"
     },
+    "result": {
+      "back": "返回任务结果",
+      "empty": "此任务没有输出。",
+      "loadError": "无法加载任务结果",
+      "title": "任务结果"
+    },
     "wake": {
       "approval": "已收到审批结果",
       "cancelled": "后台任务已取消",

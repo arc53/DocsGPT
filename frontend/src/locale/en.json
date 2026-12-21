@@ -1613,6 +1613,12 @@
       "promptBody": "Get a browser notification when background work finishes while you're away.",
       "promptTitle": "Get notified when it's done?"
     },
+    "result": {
+      "back": "Back to job result",
+      "empty": "This job returned no output.",
+      "loadError": "Couldn’t load the job result",
+      "title": "Job result"
+    },
     "wake": {
       "approval": "Approval received",
       "cancelled": "Background job cancelled",

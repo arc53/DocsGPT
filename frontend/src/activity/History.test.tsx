@@ -6,6 +6,8 @@ import { MemoryRouter } from 'react-router-dom';
 
 const activity = vi.hoisted(() => ({ history: vi.fn(), now: vi.fn() }));
 vi.mock('../api/services/activityService', () => ({ default: activity }));
+const jobs = vi.hoisted(() => ({ getJobResult: vi.fn() }));
+vi.mock('../api/services/backgroundService', () => ({ default: jobs }));
 const schedules = vi.hoisted(() => ({ getRun: vi.fn() }));
 vi.mock('../api/services/schedulesService', () => ({ default: schedules }));
 const traces = vi.hoisted(() => ({ last: null as unknown }));
@@ -30,6 +32,7 @@ vi.mock('react-i18next', () => ({
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 
+import userService from '../api/services/userService';
 import actionToastReducer from '../notifications/actionToastSlice';
 import activityReducer, { loadActivityNow } from './activitySlice';
 import History, { formatDuration } from './History';
@@ -79,6 +82,7 @@ describe('History page', () => {
   let container: HTMLDivElement;
   let root: Root;
   beforeEach(() => {
+    jobs.getJobResult.mockReset();
     activity.history.mockReset().mockResolvedValue(PAGE);
     schedules.getRun.mockReset().mockResolvedValue({
       run: {
@@ -221,6 +225,85 @@ describe('History page', () => {
     await render();
     await act(async () => row('schedule').click());
     expect(schedules.getRun).toHaveBeenCalledWith('s1', 'r1', 'tok');
+  });
+
+  it('opens the stored job output and files in History, leaving the chat and requests alone', async () => {
+    activity.history.mockResolvedValue({
+      runs: [run({ kind: 'job', id: 'j1', conversation_id: 'c1' })],
+      has_more: false,
+    });
+    jobs.getJobResult.mockResolvedValue({
+      job_id: 'j1',
+      conversation_id: 'c1',
+      status: 'completed',
+      result: '<strong>42</strong>',
+      artifacts: [{ id: 'a1', filename: 'report.csv' }],
+    });
+    await render();
+    expect(jobs.getJobResult).not.toHaveBeenCalled();
+    await act(async () => row('job').click());
+    expect(jobs.getJobResult).toHaveBeenCalledWith('j1', 'tok');
+    const panel = document.querySelector('[role="dialog"]');
+    expect(panel?.textContent).toContain('<strong>42</strong>');
+    expect(panel?.textContent).toContain('report.csv');
+    expect(panel?.querySelector('a')?.getAttribute('href')).toBe('/c/c1');
+    expect(row('job').getAttribute('aria-current')).toBe('true');
+    const file = vi
+      .spyOn(userService, 'getDocumentArtifact')
+      .mockResolvedValueOnce(
+        Response.json({
+          success: true,
+          artifact: {
+            id: 'a1',
+            kind: 'data',
+            title: 'report.csv',
+            current_version: 1,
+            versions: [
+              { version: 1, filename: 'report.csv', preview_text: 'Total,42' },
+            ],
+          },
+        }),
+      );
+    await act(async () =>
+      panel?.querySelector<HTMLButtonElement>('[data-artifact-open]')?.click(),
+    );
+    expect(file).toHaveBeenCalledWith('a1', 'tok');
+    file.mockRestore();
+    expect(panel?.textContent).toContain('Total,42');
+    await act(async () =>
+      panel
+        ?.querySelector<HTMLButtonElement>(
+          '[aria-label="backgroundJobs.result.back"]',
+        )
+        ?.click(),
+    );
+    expect(panel?.textContent).toContain('<strong>42</strong>');
+    expect(jobs.getJobResult).toHaveBeenCalledTimes(1);
+    expect(requests.answer).not.toHaveBeenCalled();
+    expect(requests.cancel).not.toHaveBeenCalled();
+  });
+
+  it('allows a read retry and shows a failed job’s error', async () => {
+    activity.history.mockResolvedValue({
+      runs: [run({ kind: 'job', status: 'failed', conversation_id: 'c2' })],
+      has_more: false,
+    });
+    jobs.getJobResult
+      .mockRejectedValueOnce(new Error('gone'))
+      .mockResolvedValueOnce({
+        job_id: 'r1',
+        status: 'failed',
+        error: 'No rows found',
+      });
+    await render();
+    await act(async () => row('job').click());
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('backgroundJobs.result.loadError');
+    await act(async () => alert?.querySelector('button')?.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'No rows found',
+    );
+    expect(jobs.getJobResult).toHaveBeenCalledTimes(2);
   });
 
   it('says a run that fails to open in a toast, leaving the list alone', async () => {

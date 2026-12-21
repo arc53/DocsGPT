@@ -1,3 +1,4 @@
+import type { JobArtifact } from '../../conversation/artifactChips';
 import apiClient, { baseURL } from '../client';
 
 /**
@@ -59,6 +60,12 @@ export type BackgroundJobSummary = {
   error?: string;
 };
 
+/** Saved output requested on demand by Activity, separate from chat's status polling. */
+export type BackgroundJobResult = BackgroundJobSummary & {
+  result?: string;
+  artifacts?: JobArtifact[];
+};
+
 export type PresenceReport = {
   tab_id: string;
   conversation_id: string | null;
@@ -92,6 +99,17 @@ const backgroundService = {
     token: string | null,
   ): Promise<BackgroundJobSummary> =>
     okJson(await apiClient.get(BACKGROUND_PATHS.JOB(jobId), token)),
+
+  getJobResult: async (
+    jobId: string,
+    token: string | null,
+  ): Promise<BackgroundJobResult> =>
+    okJson(
+      await apiClient.get(
+        `${BACKGROUND_PATHS.JOB(jobId)}?result=stored`,
+        token,
+      ),
+    ),
 
   cancelJob: async (
     jobId: string,

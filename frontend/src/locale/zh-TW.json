@@ -1582,6 +1582,12 @@
       "promptBody": "你離開期間背景工作完成時，會收到瀏覽器通知。",
       "promptTitle": "完成時通知你？"
     },
+    "result": {
+      "back": "返回工作結果",
+      "empty": "此工作沒有輸出。",
+      "loadError": "無法載入工作結果",
+      "title": "工作結果"
+    },
     "wake": {
       "approval": "已收到審核結果",
       "cancelled": "背景工作已取消",

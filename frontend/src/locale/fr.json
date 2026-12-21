@@ -1637,6 +1637,12 @@
       "promptBody": "Recevez une notification du navigateur lorsqu’une tâche en arrière-plan se termine pendant votre absence.",
       "promptTitle": "Être averti une fois terminé ?"
     },
+    "result": {
+      "back": "Retour au résultat de la tâche",
+      "empty": "Cette tâche n’a produit aucune sortie.",
+      "loadError": "Impossible de charger le résultat de la tâche",
+      "title": "Résultat de la tâche"
+    },
     "wake": {
       "approval": "Approbation reçue",
       "cancelled": "Tâche en arrière-plan annulée",

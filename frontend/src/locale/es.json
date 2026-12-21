@@ -1637,6 +1637,12 @@
       "promptBody": "Recibe una notificación del navegador cuando termine el trabajo en segundo plano mientras no estás.",
       "promptTitle": "¿Te avisamos cuando termine?"
     },
+    "result": {
+      "back": "Volver al resultado de la tarea",
+      "empty": "Esta tarea no generó ningún resultado.",
+      "loadError": "No se pudo cargar el resultado de la tarea",
+      "title": "Resultado de la tarea"
+    },
     "wake": {
       "approval": "Aprobación recibida",
       "cancelled": "Tarea en segundo plano cancelada",

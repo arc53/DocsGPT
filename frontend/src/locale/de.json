@@ -1592,6 +1592,12 @@
       "promptBody": "Erhalte eine Browser-Benachrichtigung, wenn Arbeit im Hintergrund fertig wird, während du weg bist.",
       "promptTitle": "Benachrichtigen, wenn es fertig ist?"
     },
+    "result": {
+      "back": "Zurück zum Auftragsergebnis",
+      "empty": "Dieser Auftrag hat keine Ausgabe erzeugt.",
+      "loadError": "Auftragsergebnis konnte nicht geladen werden",
+      "title": "Auftragsergebnis"
+    },
     "wake": {
       "approval": "Freigabe erhalten",
       "cancelled": "Hintergrundaufgabe abgebrochen",
