@@ -172,6 +172,42 @@ Newest first. Each note says what an existing deployment has to do.
 
 These apply to the release after 1.3.0.
 
+#### A search whose query can't be embedded fails
+
+When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
+`POST /api/search` now answers `500` and the MCP server's `search_docs` tool returns a tool error. Both
+returned an empty list before, so the search widget said nothing matched; it now says the search failed. A
+search over a source with no index yet still returns no results. If searches start failing after the upgrade,
+start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
+`EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
+
+#### Delete all conversations is a `DELETE` and keeps agent chats
+
+`/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
+only the chats in the caller's chat list in the current workspace: conversations made through an agent's API
+key, widget or share link are kept, with their traces and artifacts, in that agent's **Logs**. A script or
+personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
+an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
+
+#### `openai_text-embedding-3-small` is a built-in model
+
+With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
+from DocsGPT's model list instead of asking the server. If your server answers another width under that name, set
+`EMBEDDINGS_NAME` to another name the server answers to (its own id for the model, or a new alias you add on the
+server) and run `python -m docsgpt.scripts.reembed`; see
+[Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
+
+#### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
+
+The API Tool now reads at most 8,000,000 bytes of a response body, counted after decompression. It read the
+whole body before, however large. A successful response over that fails the action with
+`Response too large: the API's response is over the 8000000-byte limit (API_TOOL_MAX_RESPONSE_BYTES).`, and
+the model gets that error instead of the data. An error response's body is cut at the same size, so its status
+code still reaches the model. The 90-second timeout, which bounded the connect and each wait for the next part
+of the response, now bounds the whole request too: an API that sends its response slowly, over more than 90
+seconds, now times out. If an API you call answers with more, raise `API_TOOL_MAX_RESPONSE_BYTES`; for a slow
+one, raise `API_TOOL_TIMEOUT_SECONDS`. Both settings are new.
+
 #### A prompt that fails to render fails an unattended run
 
 When an agent's prompt fails to render (an unknown filter, a syntax error, a render over its size limit), a

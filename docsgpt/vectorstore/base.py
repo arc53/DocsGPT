@@ -350,6 +350,10 @@ class EmbeddingsSingleton:
         """
         spec = resolve(embeddings_name)
         if spec is not None and spec.provider == "openai":
+            # An Azure deployment name, passed as ``model``, wins: on Azure the
+            # deployment decides the model.
+            if not kwargs.get("model"):
+                kwargs["model"] = spec.api_model
             return OpenAIEmbeddings(*args, **kwargs)
 
         EmbeddingsWrapper = _get_embeddings_wrapper()

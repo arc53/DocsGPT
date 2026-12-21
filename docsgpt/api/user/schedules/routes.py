@@ -923,6 +923,12 @@ class ScheduleResource(Resource):
                 existing, acting = _schedule_for(conn, schedule_id, user_id)
             except AccessDenied as denied:
                 return _err(denied.message, denied.status)
+            # A one-time task fires at run_at only: a cron would be saved and never used.
+            if "cron" in fields_in and existing.get("trigger_type") != "recurring":
+                return _err(
+                    "cron can only be changed on a recurring schedule; "
+                    "change a one-time task's run_at instead",
+                )
             if "run_at" in data:
                 rescheduled, error = _reschedule_once(
                     existing, data["run_at"], fields_in.get("timezone"),

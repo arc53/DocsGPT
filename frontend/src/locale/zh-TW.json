@@ -2721,6 +2721,8 @@
     },
     "importSpec": {
       "actionsFound": "找到 {{count}} 個操作",
+      "authConflict": "無法匯入 {{action}} 的驗證，因為兩項認證資料使用了同一個欄位「{{parameter}}」。",
+      "authNotImported": "無法匯入 {{action}} 的驗證，因為它的 API 金鑰與一個路徑參數或 URL 佔位符同名「{{parameter}}」。",
       "baseUrl": "基礎 URL",
       "cancel": "取消",
       "description": "上傳 OpenAPI 3.x 或 Swagger 2.0 規格檔以自動產生操作。",
@@ -6131,6 +6133,7 @@
       },
       "method": "方法",
       "name": "名稱",
+      "needsValue": "需要填寫值",
       "noActionsFound": "找不到操作",
       "noActionsMatch": "沒有符合搜尋的操作",
       "noToolsFound": "找不到工具",

@@ -187,15 +187,28 @@ def _position(query: Dict[str, Any], fallback: int) -> int:
     return position if isinstance(position, int) and not isinstance(position, bool) else fallback
 
 
-def _clamp_chunks(value: int) -> int:
-    """Bound top-k to the range ``RetrievalConfig`` enforces, keeping 0.
+def _clamp_chunks(value: int, *, cap: int = 500) -> int:
+    """Bound top-k to ``0..cap``, by default the range ``RetrievalConfig`` enforces.
 
     Both the request body and agent config took ``chunks`` unbounded, so a
     caller could ask for an arbitrary number of chunks. ``0`` is preserved
     because callers use it to suppress retrieval entirely
     (``classic_rag.py`` treats 0 as "skip"); negatives collapse to it.
+    The search service passes its own, smaller ``cap``.
+
+    Args:
+        value: The requested top-k; anything ``int()`` reads.
+        cap: The largest top-k allowed.
+
+    Returns:
+        int: ``value`` as an int, clamped to ``0..cap``.
+
+    Raises:
+        ValueError: ``value`` is not a number.
+        TypeError: ``value`` is of a type ``int()`` refuses.
+        OverflowError: ``value`` is an infinite float.
     """
-    return max(0, min(int(value), 500))
+    return max(0, min(int(value), cap))
 
 
 def get_prompt(prompt_id: str, prompts_collection=None) -> str:

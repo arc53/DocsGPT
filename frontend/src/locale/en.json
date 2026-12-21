@@ -2776,6 +2776,8 @@
     "importSpec": {
       "actionsFound_one": "{{count}} action found",
       "actionsFound_other": "{{count}} actions found",
+      "authConflict": "Couldn't import authentication for {{action}} because two credentials use the same field \"{{parameter}}\".",
+      "authNotImported": "Couldn't import authentication for {{action}} because its API key and a path parameter or URL placeholder share the name \"{{parameter}}\".",
       "baseUrl": "Base URL",
       "cancel": "Cancel",
       "description": "Upload an OpenAPI 3.x or Swagger 2.0 specification file to automatically generate actions.",
@@ -6199,6 +6201,7 @@
       },
       "method": "Method",
       "name": "Name",
+      "needsValue": "Needs a value",
       "noActionsFound": "No actions found",
       "noActionsMatch": "No actions match your search",
       "noToolsFound": "No tools found",
