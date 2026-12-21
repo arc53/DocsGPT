@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "すべてのモニター",
       "answer": "回答する",
+      "answerBy": "{{time}}までに回答",
       "apiRequests_one": "{{formatted}} 件のリクエスト",
       "apiRequests_other": "{{formatted}} 件のリクエスト",
       "approval": "承認",
@@ -243,7 +244,6 @@
         "timeout": "タイムアウト",
         "tool_not_allowed": "許可されていないツール"
       },
-      "expires": "{{time}}に期限切れ",
       "feedsSources_one": "{{formatted}} 件のソースで使用中",
       "feedsSources_other": "{{formatted}} 件のソースで使用中",
       "filter": "表示",

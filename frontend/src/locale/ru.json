@@ -233,6 +233,7 @@
     "now": {
       "allMonitors": "Все мониторы",
       "answer": "Ответить",
+      "answerBy": "Ответить до {{time}}",
       "apiRequests_few": "{{formatted}} запроса",
       "apiRequests_many": "{{formatted}} запросов",
       "apiRequests_one": "{{formatted}} запрос",
@@ -265,7 +266,6 @@
         "timeout": "превышено время",
         "tool_not_allowed": "инструмент не разрешён"
       },
-      "expires": "истекает {{time}}",
       "feedsSources_few": "данные для {{formatted}} источников",
       "feedsSources_many": "данные для {{formatted}} источников",
       "feedsSources_one": "данные для {{formatted}} источника",

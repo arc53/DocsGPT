@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "All monitors",
       "answer": "Answer",
+      "answerBy": "Answer by {{time}}",
       "apiRequests_one": "{{formatted}} request",
       "apiRequests_other": "{{formatted}} requests",
       "approval": "Approval",
@@ -243,7 +244,6 @@
         "timeout": "timed out",
         "tool_not_allowed": "a tool was not allowed"
       },
-      "expires": "expires {{time}}",
       "feedsSources_one": "feeds {{formatted}} source",
       "feedsSources_other": "feeds {{formatted}} sources",
       "filter": "Show",

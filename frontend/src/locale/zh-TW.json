@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "所有監控",
       "answer": "回答",
+      "answerBy": "請在 {{time}} 前回答",
       "apiRequests_one": "{{formatted}} 個請求",
       "apiRequests_other": "{{formatted}} 個請求",
       "approval": "核准",
@@ -243,7 +244,6 @@
         "timeout": "逾時",
         "tool_not_allowed": "工具未被允許"
       },
-      "expires": "{{time}}過期",
       "feedsSources_one": "供 {{formatted}} 個來源使用",
       "feedsSources_other": "供 {{formatted}} 個來源使用",
       "filter": "顯示",

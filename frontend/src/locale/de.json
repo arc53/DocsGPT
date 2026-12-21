@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "Alle Monitore",
       "answer": "Antworten",
+      "answerBy": "Antwort bis {{time}}",
       "apiRequests_one": "{{formatted}} Anfrage",
       "apiRequests_other": "{{formatted}} Anfragen",
       "approval": "Freigabe",
@@ -243,7 +244,6 @@
         "timeout": "Zeitüberschreitung",
         "tool_not_allowed": "ein Werkzeug war nicht erlaubt"
       },
-      "expires": "läuft ab {{time}}",
       "feedsSources_one": "speist {{formatted}} Quelle",
       "feedsSources_other": "speist {{formatted}} Quellen",
       "filter": "Anzeigen",

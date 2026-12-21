@@ -223,6 +223,7 @@
     "now": {
       "allMonitors": "Tous les moniteurs",
       "answer": "Répondre",
+      "answerBy": "Répondre avant le {{time}}",
       "apiRequests_many": "{{formatted}} requêtes",
       "apiRequests_one": "{{formatted}} requête",
       "apiRequests_other": "{{formatted}} requêtes",
@@ -254,7 +255,6 @@
         "timeout": "délai dépassé",
         "tool_not_allowed": "un outil n’était pas autorisé"
       },
-      "expires": "expire {{time}}",
       "feedsSources_many": "alimente {{formatted}} sources",
       "feedsSources_one": "alimente {{formatted}} source",
       "feedsSources_other": "alimente {{formatted}} sources",
