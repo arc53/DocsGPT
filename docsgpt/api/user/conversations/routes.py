@@ -9,7 +9,7 @@ from sqlalchemy import text as sql_text
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
-from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view, resuming_message_view
+from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
@@ -596,15 +596,10 @@ class GetMessageTail(Resource):
                 retryable = (msg.get("message_metadata") or {}).get("resume_retryable")
                 if status in ("pending", "streaming") or retryable:
                     pause = PendingToolStateRepository(conn).message_pause(msg["conversation_id"], user_id, message_id)
-                    if pause and pause["status"] == "resuming":
-                        status = "streaming"
-                        partial = resuming_message_view(conn, message_id)
-                    elif pause:
-                        status = "streaming"
-                        reason = RETIRED_EXPIRED if pause["expired"] else None
-                        partial = paused_message_view(conn, pause, reason)
-                        if reason:
-                            status = "complete"
+                    if pause:
+                        expired = pause["status"] == "pending" and pause["expired"]
+                        status = "complete" if expired else "streaming"
+                        partial = paused_message_view(conn, pause, RETIRED_EXPIRED if expired else None)
                     elif status != "failed" and response == TERMINATED_RESPONSE_PLACEHOLDER:
                         partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
                     else:

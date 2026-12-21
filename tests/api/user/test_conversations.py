@@ -750,14 +750,18 @@ class TestGetMessageTail:
         repo.save_state(
             conv, owner, messages=[], tools_dict={}, tool_schemas=[],
             pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_approval"}],
-            agent_config={"reserved_message_id": mid},
+            agent_config={
+                "reserved_message_id": mid, "prior_turn": {"response": "Checking."},
+                "prior_tool_calls": [{"call_id": "earlier", "status": "completed"}],
+            },
         )
         assert repo.claim_state(conv, owner, ["c1"])
         with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"):
             request.decoded_token = {"sub": owner}
             data = GetMessageTail().get(mid).json
         assert data["status"] == "streaming"
-        assert data["tool_calls"] == []
+        assert data["response"] == "Checking."
+        assert data["tool_calls"] == [{"call_id": "earlier", "status": "completed"}]
 
     def test_failed_tail_carries_the_error_code(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail

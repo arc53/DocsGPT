@@ -303,15 +303,6 @@ def _interrupted_calls(
     return cards
 
 
-def resuming_message_view(conn: Connection, message_id: str) -> Dict[str, Any]:
-    """Tail an active resume without offering already claimed cards to another tab."""
-    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
-
-    partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
-    partial["tool_calls"] = [call for call in partial["tool_calls"] if call.get("status") not in _WAITING]
-    return partial
-
-
 def paused_message_view(
     conn: Connection, state: Mapping[str, Any], reason: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -336,16 +327,25 @@ def paused_message_view(
     prior = agent_config.get("prior_turn")
     earlier = agent_config.get("prior_tool_calls")
     partial = prior if isinstance(prior, dict) else {}
-    if not partial or not isinstance(earlier, list):
+    resuming = state.get("status") == "resuming" and reason is None
+    if resuming or not partial or not isinstance(earlier, list):
         journal = MessageEventsRepository(conn).reconstruct_partial(message_id)
-        partial = {**journal, **partial}
-        if not isinstance(earlier, list):
-            earlier = [
-                call for call in journal["tool_calls"]
-                if isinstance(call, dict) and call.get("status") not in _WAITING
-            ]
+        if resuming:
+            # A second tab can arrive between the claim and the next event.
+            # Keep the saved prefix if journal retention removed those events.
+            if journal["response"].startswith(partial.get("response") or ""):
+                partial = journal
+            earlier = merge_tool_calls(earlier or [], journal["tool_calls"])
+        else:
+            partial = {**journal, **partial}
+            if not isinstance(earlier, list):
+                earlier = journal["tool_calls"]
+    earlier = [call for call in earlier if isinstance(call, dict) and call.get("status") not in _WAITING]
     pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
-    if agent_config.get("accepted_calls"):
+    if resuming:
+        # Only the stream holding the claim can resolve these calls.
+        cards = []
+    elif agent_config.get("accepted_calls"):
         cards = _interrupted_calls(conn, state, pending)
     elif reason:
         cards = [not_run_entry(call, reason) for call in pending]

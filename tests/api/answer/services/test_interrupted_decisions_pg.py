@@ -201,3 +201,52 @@ def test_recovery_preserves_tool_errors_after_stringification(pg_conn):
     with patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}):
         later = paused_message_view(pg_conn, repo.load_state_any(conv, USER), "interrupted")
     assert "interrupted" in later["tool_calls"][-1]["result"]
+
+
+@pytest.mark.fresh_db
+@pytest.mark.parametrize("question", [True, False])
+def test_two_tabs_race_for_the_last_minute(pg_engine, monkeypatch, question: bool) -> None:
+    """Two sessions reading the same Activity deadline cannot both submit a decision."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from docsgpt.activity.now import build_now
+    from docsgpt.api.answer.services.continuation_service import ResumeInProgressError
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    monkeypatch.setattr("docsgpt.storage.db.engine._engine", pg_engine)
+    monkeypatch.setattr("docsgpt.events.publisher.publish_user_event", MagicMock())
+    with pg_engine.begin() as conn:
+        conv = str(ConversationsRepository(conn).create(USER, "Two tabs")["id"])
+    call = {"call_id": "c", "name": "ask_user", "pause_type": "awaiting_answer"} if question else PENDING
+    ContinuationService().save_state(conv, USER, [], [call], {}, [], {})
+    with pg_engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE pending_tool_state SET created_at = now() - interval '71 hours 59 minutes',
+                expires_at = now() - interval '71 hours 59 minutes' + (expires_at - created_at)
+            WHERE conversation_id = :c
+        """), {"c": conv})
+
+    tabs = Barrier(2, timeout=15)
+
+    def respond(tab: str) -> bool:
+        """Read the row independently, then race the claim on separate connections."""
+        with pg_engine.connect() as conn:
+            (row,) = build_now(conn, USER)["needs_you"]
+        tabs.wait()
+        service = ContinuationService()
+        try:
+            state = service.claim_state(conv, USER, [call["call_id"]], expires_at=row["expires_at"])
+        except ResumeInProgressError:
+            return False
+        service.accept_decisions(
+            state["id"], state["resumed_at"], {"c": tab} if question else {}, [] if question else ["call-5"]
+        )
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(respond, ("one", "two"))) == 1
+    with pg_engine.connect() as conn:
+        assert not build_now(conn, USER)["needs_you"]
+        state = PendingToolStateRepository(conn).load_state_any(conv, USER)
+        assert state["agent_config"]["accepted_calls"]
