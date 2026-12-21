@@ -32,6 +32,11 @@ class TestRemoteEmbeddings:
         emb = RemoteEmbeddings(api_url="http://host", model_name="m")
         assert "Authorization" not in emb.headers
 
+    def test_a_common_openai_name_is_probed_not_assumed(self):
+        """A remote server serving its own model as text-embedding-3-small gets its width probed."""
+        emb = RemoteEmbeddings(api_url="http://host", model_name="text-embedding-3-small")
+        assert emb.dimension is None
+
     @patch("docsgpt.vectorstore.base.requests.post")
     def test_embed_sends_correct_payload(self, mock_post):
         mock_resp = Mock()
@@ -255,6 +260,27 @@ class TestEmbeddingsSingleton:
         r2 = EmbeddingsSingleton.get_instance("openai_text-embedding-ada-002")
         assert r1 is r2
         mock_openai_cls.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "name, api_model",
+        [
+            ("openai_text-embedding-ada-002", "text-embedding-ada-002"),
+            ("openai_text-embedding-3-small", "text-embedding-3-small"),
+        ],
+    )
+    @patch("docsgpt.vectorstore.base.OpenAIEmbeddings")
+    def test_openai_runner_asks_for_the_configured_model(self, mock_openai_cls, name, api_model):
+        EmbeddingsSingleton.get_instance(name, openai_api_key="sk-key")
+
+        mock_openai_cls.assert_called_once_with(openai_api_key="sk-key", model=api_model)
+
+    @patch("docsgpt.vectorstore.base.OpenAIEmbeddings")
+    def test_azure_deployment_name_wins_over_the_model_name(self, mock_openai_cls):
+        """On Azure the deployment is the model: a 3-small deployment named
+        under the ada entry keeps working."""
+        EmbeddingsSingleton.get_instance("openai_text-embedding-ada-002", model="my-3-small-deployment")
+
+        mock_openai_cls.assert_called_once_with(model="my-3-small-deployment")
 
     @patch("docsgpt.vectorstore.base._get_embeddings_wrapper")
     def test_get_instance_huggingface(self, mock_get_wrapper):

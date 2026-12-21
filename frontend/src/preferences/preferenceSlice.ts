@@ -8,6 +8,7 @@ import {
 import { MAX_OVERLAPPING, MAX_TOPICS } from '../agents/analyticsConfig';
 import { loadFolders } from '../components/folders/foldersSlice';
 import { Agent } from '../agents/types';
+import type { TurnLimitDefaults } from '../agents/turnLimits';
 import { ActiveState, Doc, Prompt } from '../models/misc';
 import { presetPrompts } from '../prompts/promptAccess';
 import { RootState } from '../store';
@@ -117,6 +118,10 @@ export interface Preference {
   // defaults until the config loads.
   analyticsMaxTopics: number;
   analyticsMaxOverlapping: number;
+  // The instance's per-turn limits, which the agent form's Tool rounds, Tool
+  // time limit and Knowledge searches rows switch on at (/api/config
+  // ``max_tool_iterations`` and the rest); null until the config loads.
+  turnLimitDefaults: TurnLimitDefaults | null;
   // The vector store and what it can do (/api/config ``vector_store``); null
   // until the config loads, or from a backend that doesn't say.
   vectorStore: VectorStoreInfo | null;
@@ -150,6 +155,7 @@ const initialState: Preference = {
   analyticsEnabled: false,
   analyticsMaxTopics: MAX_TOPICS,
   analyticsMaxOverlapping: MAX_OVERLAPPING,
+  turnLimitDefaults: null,
   vectorStore: null,
 };
 
@@ -332,6 +338,9 @@ export const prefSlice = createSlice({
       state.analyticsMaxTopics = action.payload.maxTopics;
       state.analyticsMaxOverlapping = action.payload.maxOverlapping;
     },
+    setTurnLimitDefaults: (state, action: PayloadAction<TurnLimitDefaults>) => {
+      state.turnLimitDefaults = action.payload;
+    },
   },
   extraReducers: (builder) => {
     // Lists and picks from the old workspace go; the next loads fill them
@@ -387,6 +396,7 @@ export const {
   setAuthRequired,
   setAttachmentBudgetShare,
   setAnalyticsAvailability,
+  setTurnLimitDefaults,
   setVectorStore,
 } = prefSlice.actions;
 export default prefSlice.reducer;
@@ -562,3 +572,5 @@ export const selectAnalyticsMaxTopics = (state: RootState) =>
   state.preference.analyticsMaxTopics;
 export const selectAnalyticsMaxOverlapping = (state: RootState) =>
   state.preference.analyticsMaxOverlapping;
+export const selectTurnLimitDefaults = (state: RootState) =>
+  state.preference?.turnLimitDefaults ?? null;

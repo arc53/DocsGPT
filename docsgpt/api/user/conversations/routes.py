@@ -71,11 +71,12 @@ class DeleteConversation(Resource):
 class DeleteAllConversations(Resource):
     @api.doc(
         description=(
-            "Deletes all of the caller's conversations in the current workspace (the workspace header; "
-            "Personal without it). A team's needs current membership (404 otherwise)."
+            "Deletes all of the caller's listed conversations (the chat list) in the current workspace (the "
+            "workspace header; Personal without it). Conversations made through an agent's API key, widget or "
+            "share link are kept. A team's needs current membership (404 otherwise)."
         ),
     )
-    def get(self):
+    def delete(self):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)

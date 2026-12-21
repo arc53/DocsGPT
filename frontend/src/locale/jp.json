@@ -400,11 +400,23 @@
         "requestLimit": "リクエスト上限",
         "requestLimiting": "リクエスト制限",
         "requestLimitingDescription": "このエージェントに対して行える1日の合計リクエスト数を制限します",
+        "searchCalls": "ナレッジ検索",
+        "searchCallsCount": "1回の回答あたりのナレッジ検索回数",
+        "searchCallsDescription": "1回の回答でエージェントのナレッジを検索する回数の上限です。超えると、エージェントは見つかった内容で回答します。0 で制限なし。オフにするとこのインスタンスの設定を使います。",
+        "searchCallsRange": "{{min, number}}～{{max, number}} 回の範囲で入力してください。",
         "systemPromptOverride": "プロンプトの上書きを許可",
         "systemPromptOverrideDescription": "v1 API呼び出し元がこのエージェントのシステムプロンプトを置き換えることを許可します",
         "tokenLimit": "トークン上限",
         "tokenLimiting": "トークン制限",
         "tokenLimitingDescription": "このエージェントが使用できる1日の合計トークン数を制限します",
+        "toolRounds": "ツールラウンド",
+        "toolRoundsCount": "1回の回答あたりのツールラウンド数",
+        "toolRoundsDescription": "1回の回答で行うツール呼び出しのラウンド数の上限です。超えると、エージェントはツールを使わずに回答します。オフにするとこのインスタンスの設定を使います。",
+        "toolRoundsRange": "{{min, number}}～{{max, number}} ラウンドの範囲で入力してください。",
+        "turnDeadline": "ツールの制限時間",
+        "turnDeadlineDescription": "モデルの応答を待つ時間を含め、エージェントがツールを呼び出せる時間を制限します。現在のラウンドが終わると、エージェントはツールを使わずに回答します。0 で制限なし。オフにするとインスタンスの設定を使います。",
+        "turnDeadlineRange": "{{min, number}}～{{max, number}} 秒の範囲で入力してください。",
+        "turnDeadlineSeconds": "ツールの制限時間（秒）",
         "unattended": {
           "ask": "アクティビティで確認して待つ",
           "askHint": "誰かが承認または拒否するまで、実行は一時停止します。",
@@ -617,6 +629,7 @@
         "enterRequestLimit": "リクエスト制限を入力",
         "enterTokenLimit": "トークン制限を入力",
         "historyLimitDefault": "コンテキスト上限の近くで要約",
+        "instanceDefault": "インスタンスのデフォルト",
         "selectDefaultModel": "デフォルトモデルを選択",
         "selectModels": "このエージェントのモデルを選択",
         "selectSources": "ナレッジを選択",
@@ -891,12 +904,18 @@
         "errors": {
           "instructionRequired": "指示は必須です。",
           "runAtInPast": "未来の日時を選択してください。",
-          "saveFailed": "スケジュールを保存できませんでした。"
+          "saveFailed": "スケジュールを保存できませんでした。",
+          "tooFrequentHours_one": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentHours_other": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_one": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_other": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。"
         },
         "frequency": {
           "daily": "毎日",
+          "hourly": "毎時",
           "monthly": "毎月",
           "once": "1回",
+          "weekdays": "平日",
           "weekly": "毎週",
           "yearly": "毎年"
         },
@@ -2077,6 +2096,9 @@
           "name": "名前",
           "origins": "許可するオリジン",
           "prompt": "プロンプト",
+          "searchCalls": "有効なナレッジ検索回数の上限",
+          "toolRounds": "有効なツールラウンド数の上限",
+          "turnDeadline": "有効なツールの制限時間",
           "unattendedApprovals": "ツールの承認者"
         },
         "next": "次へ: {{step}}",
@@ -2643,10 +2665,18 @@
       "resetKey": "キーをリセット",
       "resetKeyConfirm": "「{{name}}」の API キーをリセットしますか？",
       "resetKeyConsequence": "現在のキーはすぐに使えなくなるため、使用している箇所をすべて更新する必要があります。この操作は元に戻せません。",
+      "resetUrl": "URL をリセット",
+      "resetWebhookConfirm": "「{{name}}」の Webhook URL をリセットしますか？",
+      "resetWebhookConsequence": "現在の URL はすぐに使えなくなるため、この URL に送信しているサービスをすべて更新する必要があります。この操作は元に戻せません。",
       "teamLocked": "{{team}} はロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "teamLockedNoTeam": "このチームはロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "test": "テスト",
       "title": "アクセス詳細",
+      "turnOff": "オフにする",
+      "turnOffWebhook": "Webhook をオフにする",
+      "turnOffWebhookConfirm": "「{{name}}」の Webhook をオフにしますか？",
+      "turnOffWebhookConsequence": "URL はすぐに使えなくなります。Webhook を再びオンにすると、新しい URL が作成されます。",
+      "webhookActions": "Webhook の操作",
       "webhookUrl": "Webhook URL"
     },
     "chunk": {
@@ -2721,6 +2751,8 @@
     },
     "importSpec": {
       "actionsFound": "{{count}} 件のアクションが見つかりました",
+      "authConflict": "{{action}} の認証をインポートできませんでした。2 つの認証情報が同じフィールド「{{parameter}}」を使用しています。",
+      "authNotImported": "{{action}} の認証をインポートできませんでした。API キーとパスパラメーターまたは URL のプレースホルダーが同じ名前「{{parameter}}」を使っています。",
       "baseUrl": "ベースURL",
       "cancel": "キャンセル",
       "description": "OpenAPI 3.x または Swagger 2.0 の仕様ファイルをアップロードして、アクションを自動生成します。",
@@ -2757,10 +2789,13 @@
         "sourceCount": "取得したドキュメントの数",
         "sourceDocuments": "ドキュメントオブジェクトのリスト",
         "sourceSummaries": "内容の別名（後方互換）",
-        "systemDate": "現在の日付（YYYY-MM-DD）",
+        "systemDate": "現在の日付（UTC、YYYY-MM-DD）",
+        "systemLocalDate": "ローカルの日付（YYYY-MM-DD）",
+        "systemLocalTime": "ローカルの時刻（HH:MM:SS）",
         "systemRequestId": "一意のリクエスト ID",
-        "systemTime": "現在の時刻（HH:MM:SS）",
+        "systemTime": "現在の時刻（UTC、HH:MM:SS）",
         "systemTimestamp": "ISO 8601 タイムスタンプ",
+        "systemTimezone": "ローカルのタイムゾーン（例: Europe/Berlin）",
         "systemUserId": "現在のユーザー ID"
       },
       "systemVariablesDropdownLabel": "システム変数",
@@ -2779,6 +2814,8 @@
       "searchPlaceholder": "会話を検索"
     },
     "shareConv": {
+      "chunks": "取得するチャンク数（top-k）",
+      "chunksHint": "ソースに独自の設定がない場合に使われます。",
       "create": "作成",
       "label": "共有ページを作成して共有する",
       "note": "ソースドキュメント、個人情報、および以降の会話は非公開のままになります",
@@ -2817,7 +2854,8 @@
         "description": "リリースして添付ファイルをアップロード",
         "title": "添付ファイルをここにドロップ"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 25 MB まで）",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで）",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで、音声は {{audioSize}} MB まで）",
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
@@ -2825,9 +2863,10 @@
         "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
-      "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",
+      "filesRejected": "追加されませんでした（{{size}} MB を超えているか、未対応の形式です）: {{files}}",
       "fromService": "サービスから",
       "github": {
+        "branchOrFolder": "追加できるのはリポジトリ全体のみです。DocsGPT はデフォルトブランチを読み込みます。代わりに https://github.com/{{repo}} を貼り付けてください。",
         "connect": "GitHub を接続",
         "privateHint": "プライベートリポジトリですか？同期するには GitHub アカウントを接続してください。"
       },
@@ -3249,6 +3288,7 @@
       },
       "showAll": "すべて表示（{{formatted}}）",
       "showFewer": "表示を減らす",
+      "showMore": "さらに表示",
       "stats": {
         "chats": "チャット",
         "chatsDetail": "チャットした人が支払い",
@@ -3612,7 +3652,8 @@
           "last15Days": "過去15日間の会話はありません",
           "last24Hours": "過去24時間の会話はありません",
           "last30Days": "過去30日間の会話はありません",
-          "last7Days": "過去7日間の会話はありません"
+          "last7Days": "過去7日間の会話はありません",
+          "last90Days": "過去90日間の会話はありません"
         },
         "noConversationsDescription": "インサイトは各会話の数分後に表示されます。",
         "notEnough": "データがまだ足りません（現在 {{formatted}} 件）",
@@ -6071,8 +6112,7 @@
         "cancel": "キャンセル",
         "credentialNames": {
           "apiKey": "API キー",
-          "bearer": "トークン",
-          "password": "パスワード"
+          "bearer": "トークン"
         },
         "defaultServerName": "マイ MCP サーバー",
         "discoveredTools_one": "{{formatted}} 件のアクションが見つかりました",
@@ -6106,7 +6146,10 @@
         "reconnectServer": "サーバーに再接続",
         "save": "保存",
         "savedKeyHint": "キーが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedPasswordHint": "パスワードが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedUsernameHint": "ユーザー名が保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
         "serverChangedNotice": "サーバーが変更されたため、保存済みの{{credential}}は消去されます。保存するには新しいサーバー用に入力してください。",
+        "serverChangedNoticeBasic": "サーバーが変更されたため、保存済みのユーザー名とパスワードは消去されます。保存するには新しいサーバー用に入力してください。",
         "serverName": "サーバー名",
         "serverUrl": "サーバー URL",
         "sharedByEditor": "{{owner}} が共有 · あなたは編集者です",
@@ -6128,6 +6171,7 @@
       },
       "method": "メソッド",
       "name": "名前",
+      "needsValue": "値の入力が必要",
       "noActionsFound": "アクションが見つかりません",
       "noActionsMatch": "検索に一致するアクションがありません",
       "noToolsFound": "ツールが見つかりません",

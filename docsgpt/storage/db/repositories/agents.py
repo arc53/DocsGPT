@@ -376,6 +376,30 @@ class AgentsRepository:
         row = result.fetchone()
         return agent_row_to_dict(row)
 
+    def get_for_update(self, agent_id: str) -> Optional[dict]:
+        """Fetch an agent by id and lock its row until the transaction ends, with NO ownership scoping.
+
+        A read-check-write of one column (resetting a webhook URL while another
+        admin turns it off) reads through this, so the two run one after the
+        other and the second sees what the first committed. ``FOR NO KEY
+        UPDATE``, the lock an ``UPDATE`` of the row takes anyway, so rows that
+        only reference the agent don't wait. The same caller rule as
+        :meth:`get_by_id`: only after an access check.
+
+        Args:
+            agent_id: The agent's id.
+
+        Returns:
+            Optional[dict]: The agent, or None when there is none.
+        """
+        if not looks_like_uuid(agent_id):
+            return None
+        row = self._conn.execute(
+            text("SELECT * FROM agents WHERE id = CAST(:id AS uuid) FOR NO KEY UPDATE"),
+            {"id": agent_id},
+        ).fetchone()
+        return agent_row_to_dict(row)
+
     def find_image_record(self, agent_id: str) -> Optional[dict]:
         """Fetch only the fields needed to verify a public image capability.
 

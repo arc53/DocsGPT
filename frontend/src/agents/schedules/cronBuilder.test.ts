@@ -55,6 +55,18 @@ describe('buildCron', () => {
     ).toBe('0 8 15 3 *');
   });
 
+  it('Hourly at :15 → "15 * * * *" (the hour is ignored)', () => {
+    expect(buildCron('hourly', { ...baseValues, time: '09:15' })).toBe(
+      '15 * * * *',
+    );
+  });
+
+  it('Weekdays 09:00 → "0 9 * * 1-5"', () => {
+    expect(buildCron('weekdays', { ...baseValues, time: '09:00' })).toBe(
+      '0 9 * * 1-5',
+    );
+  });
+
   it('Once returns null cron', () => {
     expect(buildCron('once', baseValues)).toBeNull();
   });
@@ -242,8 +254,37 @@ describe('parseCron', () => {
     ).toBe('0 9 * * 0');
   });
 
-  it('returns null for unsupported shapes (weekday range)', () => {
-    expect(parseCron('0 9 * * 1-5')).toBeNull();
+  it('round-trips hourly cron', () => {
+    expect(parseCron('15 * * * *')).toMatchObject({
+      frequency: 'hourly',
+      minute: 15,
+    });
+    expect(parseCron('0 * * * *')).toMatchObject({
+      frequency: 'hourly',
+      minute: 0,
+    });
+  });
+
+  it('round-trips weekdays cron, however the days are written', () => {
+    for (const dow of ['1-5', 'MON-FRI', 'mon-fri', '1,2,3,4,5']) {
+      expect(parseCron(`30 8 * * ${dow}`)).toMatchObject({
+        frequency: 'weekdays',
+        minute: 30,
+        hour: 8,
+      });
+    }
+  });
+
+  it('returns null for hourly shapes the form does not build', () => {
+    // Every 15 minutes, an hour range, hourly on some days only.
+    expect(parseCron('*/15 * * * *')).toBeNull();
+    expect(parseCron('0 8-18 * * *')).toBeNull();
+    expect(parseCron('0 * * * 1-5')).toBeNull();
+  });
+
+  it('returns null for unsupported shapes (a list of days)', () => {
+    expect(parseCron('0 9 * * 1,3,5')).toBeNull();
+    expect(parseCron('0 9 * * 0,6')).toBeNull();
   });
 
   it('returns null for non-5-field input', () => {
@@ -297,7 +338,7 @@ describe('parseScheduleToFormValues', () => {
   });
 
   it('falls back to daily 09:00 when cron is unrecognized', () => {
-    const s = makeSchedule({ cron: '0 9 * * 1-5' });
+    const s = makeSchedule({ cron: '0 9 * * 1,3,5' });
     const v = parseScheduleToFormValues(s, 'UTC');
     expect(v.frequency).toBe('daily');
   });
@@ -318,6 +359,23 @@ describe('parseScheduleToFormValues', () => {
     const s = makeSchedule({ cron: '0 8 15 3 *' });
     const v = parseScheduleToFormValues(s, 'UTC');
     expect(buildCron(v.frequency, v)).toBe('0 8 15 3 *');
+  });
+
+  it('round-trips hourly cron → form values → cron', () => {
+    const s = makeSchedule({ cron: '45 * * * *' });
+    const v = parseScheduleToFormValues(s, 'UTC');
+    expect(v.frequency).toBe('hourly');
+    expect(buildCron(v.frequency, v)).toBe('45 * * * *');
+    // Switching to daily keeps the minute, at the form's default hour.
+    expect(buildCron('daily', v)).toBe('45 9 * * *');
+  });
+
+  it('round-trips weekdays cron → form values → cron', () => {
+    const s = makeSchedule({ cron: '0 7 * * 1-5' });
+    const v = parseScheduleToFormValues(s, 'UTC');
+    expect(v.frequency).toBe('weekdays');
+    expect(v.time).toBe('07:00');
+    expect(buildCron(v.frequency, v)).toBe('0 7 * * 1-5');
   });
 
   it('round-trips daily cron → form values → cron', () => {

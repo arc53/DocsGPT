@@ -124,6 +124,12 @@ const userService = {
     apiClient.delete(endpoints.USER.REMOVE_SHARED_AGENT(id), token),
   getAgentWebhook: (id: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.USER.AGENT_WEBHOOK(id), token),
+  readAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.get(endpoints.USER.READ_AGENT_WEBHOOK(id), token),
+  regenerateAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.post(endpoints.USER.REGENERATE_AGENT_WEBHOOK(id), {}, token),
+  turnOffAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.delete(endpoints.USER.AGENT_WEBHOOK(id), token),
   regenerateAgentKey: (id: string, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.REGENERATE_AGENT_KEY(id), {}, token),
   getPrompts: (token: string | null): Promise<any> =>

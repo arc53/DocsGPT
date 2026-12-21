@@ -198,6 +198,27 @@ class TestRetrieval:
         rows = agent.guardrails.recorder._rows
         assert [r["item_ref"] for r in rows] == ["chunk:src-1:k2"]
 
+    def test_two_documents_with_one_text_are_scored_once_and_recorded_once_each(self, fake):
+        twins = [{"text": PAYLOAD, "source": "s", "source_id": "src-1", "doc_id": doc_id, "chunk_key": "k2"}
+                 for doc_id in ("d1", "d2")]
+        agent = _agent(rules(), retrieved_docs=twins)
+        agent._build_messages("system prompt", "q")
+        assert [d.get("withheld") for d in agent.retrieved_docs] == ["policy", "policy"]
+        assert len(fake.calls) == 1
+        rows = agent.guardrails.recorder._rows
+        assert [r["item_ref"] for r in rows] == ["chunk:src-1:d1:k2", "chunk:src-1:d2:k2"]
+
+    def test_a_twin_screened_again_is_not_recorded_again(self, fake):
+        twins = [{"text": PAYLOAD, "source": "s", "source_id": "src-1", "doc_id": doc_id, "chunk_key": "k2"}
+                 for doc_id in ("d1", "d2")]
+        agent = _agent(rules())
+        agent._screen_docs([dict(d) for d in twins])
+        agent._screen_docs([dict(d) for d in reversed(twins)])
+        agent._screen_tool_hits([{**twins[0], "doc_id": "d3"}])
+        rows = agent.guardrails.recorder._rows
+        assert [r["item_ref"] for r in rows] == ["chunk:src-1:d1:k2", "chunk:src-1:d2:k2", "chunk:src-1:d3:k2"]
+        assert len(fake.calls) == 1
+
     def test_the_token_shed_loop_never_scores_again(self, fake, monkeypatch):
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 40)
         docs = [{"text": f"doc {i} " + "padding " * 1500, "source": "s"} for i in range(30)]

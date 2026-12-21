@@ -213,6 +213,26 @@ class TestExecuteScheduledRunBody:
         # Still runs as the agent's owner.
         assert captured["config"]["user_id"] == "owner"
 
+    def test_the_run_reads_local_time_in_the_schedules_zone(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        with pg_engine.begin() as conn:
+            agent_id = _make_agent(conn)
+            schedule = SchedulesRepository(conn).create(
+                user_id="u1", agent_id=agent_id, trigger_type="recurring", instruction="hello",
+                cron="0 9 * * *", timezone="Europe/Warsaw", next_run_at=_now() + timedelta(minutes=5),
+            )
+            run = ScheduleRunsRepository(conn).record_pending(str(schedule["id"]), "u1", agent_id, _now())
+        captured = {}
+
+        def _fake_run(agent_config, query, **kwargs):
+            captured.update(kwargs)
+            return {"answer": "done", "tool_calls": [], "sources": [], "thought": "", "generated_tokens": 1}
+
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", _fake_run):
+            execute_scheduled_run_body(str(run["id"]), "celery-tz")
+        assert captured["local_timezone"] == "Europe/Warsaw"
+
     def test_autopause_after_threshold(
         self, pg_engine, patched_engine, stub_events,
     ):

@@ -233,6 +233,52 @@ def _website_config_error(err: ValueError) -> Response:
     return error_response(str(err), code=getattr(err, "code", None) or "invalid_config", **details)
 
 
+def github_repository_for_import(repo_url: Any) -> str | Response:
+    """Require a repository root when adding a GitHub source.
+
+    Args:
+        repo_url: The ``repo_url`` the request sent.
+
+    Returns:
+        The normalized repository name or a 400 response. For a path
+        inside a repository the response includes the root to paste.
+    """
+    repo = GitHubLoader.normalize_repo(repo_url, for_import=True) if isinstance(repo_url, str) else ""
+    if not repo:
+        return error_response(
+            "Enter a GitHub repository URL such as https://github.com/owner/repo.", code="invalid_config",
+        )
+    if not GitHubLoader.names_branch_or_path(repo_url):
+        return repo
+    return error_response(
+        "Only whole repositories can be added. DocsGPT reads the default branch. "
+        f"Paste https://github.com/{repo} instead.",
+        code="github_branch_or_folder",
+        repo=repo,
+    )
+
+
+def _github_form_refusal(raw_data: Any) -> Optional[Response]:
+    """Check the repository address in a GitHub form's ``data`` field.
+
+    Unreadable data is left to the route's usual parse, which answers it.
+
+    Args:
+        raw_data: The form's ``data`` field, a JSON object holding ``repo_url``.
+
+    Returns:
+        The refusal from ``github_repository_for_import``, or None.
+    """
+    try:
+        config = json.loads(raw_data)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    result = github_repository_for_import(config.get("repo_url"))
+    return result if isinstance(result, Response) else None
+
+
 def _read_idempotency_key():
     """Return (key, error_response). Empty header → (None, None); oversized → (None, 400)."""
     key = request.headers.get("Idempotency-Key")
@@ -379,6 +425,20 @@ def _claim_task_or_get_cached(key, task_name):
         return claimed["task_id"], None
     with db_readonly() as conn:
         existing = IdempotencyRepository(conn).get_task(key)
+    return None, _cached_task_payload(key, existing)
+
+
+def _cached_task_payload(key: str, existing: Optional[dict]) -> dict:
+    """The response a repeat of a taken request gets: the task its key already names.
+
+    Args:
+        key: The scoped idempotency key.
+        existing: The key's ``task_dedup`` row, or None when it vanished.
+
+    Returns:
+        dict: ``{"success": true, "task_id", "source_id"}``, or the "deduplicated"
+        sentinel without ``source_id`` when there is no row.
+    """
     cached_id = existing.get("task_id") if existing else None
     payload: dict = {
         "success": True,
@@ -389,7 +449,28 @@ def _claim_task_or_get_cached(key, task_name):
     # branch means the lock row vanished — we have nothing to correlate.
     if cached_id is not None:
         payload["source_id"] = str(_derive_source_id(key))
-    return None, payload
+    return payload
+
+
+def _replay_of_taken_key(key: Optional[str]) -> Optional[dict]:
+    """The cached response for a key that names a task a claim would not replace.
+
+    A failed task's key is claimed anew by the next request, so it has no
+    replay; neither has a missing or expired one.
+
+    Args:
+        key: The request's scoped idempotency key, or ``None`` when it sent none.
+
+    Returns:
+        Optional[dict]: The payload ``_claim_task_or_get_cached`` would answer, or None.
+    """
+    if not key:
+        return None
+    with db_readonly() as conn:
+        existing = IdempotencyRepository(conn).get_task(key)
+    if existing is None or existing.get("status") == "failed":
+        return None
+    return _cached_task_payload(key, existing)
 
 
 def _release_claim(key):
@@ -1738,7 +1819,10 @@ class UploadRemote(Resource):
             "refused with 409, code duplicate_source and source: {id, name, type} of that source: the same "
             "connector account, files, folders and subfolder setting; the same repository; the same bucket "
             "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
-            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true."
+            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true. "
+            "GitHub sources read whole repositories at their default branch. Use owner/name or the repository "
+            "URL. A query or fragment is ignored. Any path after owner/name is refused with 400, code "
+            "github_branch_or_folder and repo (owner/name)."
         ),
     )
     def post(self):
@@ -1789,6 +1873,16 @@ class UploadRemote(Resource):
             too_large = _oversized_connector_selection(user, owner, workspace, data)
             if too_large is not None:
                 return too_large
+        # Refused without claiming the key, nor claiming a failed task's key
+        # anew: a same-key retry racing this request would otherwise be handed
+        # a task id that is never queued. A key that names a task replays it.
+        if data["source"] == "github":
+            refusal = _github_form_refusal(data["data"])
+            if refusal is not None:
+                replay = _replay_of_taken_key(scoped_key)
+                if replay is not None:
+                    return make_response(jsonify(replay), 200)
+                return refusal
         predetermined_task_id = None
         if scoped_key:
             predetermined_task_id, cached = _claim_task_or_get_cached(

@@ -10,7 +10,7 @@ from docsgpt.core.settings._shared import SettingsGroup
 
 
 class ConnectorSettings(SettingsGroup):
-    """Client credentials and callback URLs for Google Drive, Microsoft, Confluence, GitHub and MCP."""
+    """Credentials and callback URLs for Google Drive, Microsoft, Confluence, GitHub and MCP; Linear's sync caps."""
 
     # Google Drive integration.
     GOOGLE_CLIENT_ID: Optional[str] = Field(default=None, description="Google OAuth client id.")
@@ -79,6 +79,26 @@ class ConnectorSettings(SettingsGroup):
     GITHUB_APP_SLUG: Optional[str] = Field(
         default=None,
         description="GitHub App URL name (github.com/apps/<slug>), for the link where users choose repositories.",
+    )
+
+    # Linear source. A sync reads the source again in full, so each read stays bounded.
+    LINEAR_MAX_ISSUES: int = Field(
+        default=500,
+        ge=1,
+        description=(
+            "Most issues one Linear source sync reads, across its picked teams and projects, most recently "
+            "updated first."
+        ),
+    )
+    LINEAR_MAX_DOCUMENTS: int = Field(
+        default=100,
+        ge=1,
+        description="Most project documents one Linear source sync reads, across its picked projects.",
+    )
+    LINEAR_MAX_COMMENTS: int = Field(
+        default=100,
+        ge=1,
+        description="Most comments a Linear source sync reads for each issue.",
     )
 
     MCP_OAUTH_REDIRECT_URI: Optional[str] = Field(

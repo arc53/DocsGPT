@@ -55,6 +55,15 @@ describe('docsGapsCsv', () => {
     );
   });
 
+  it('leaves previous_gaps empty when the period before is not kept (L54)', () => {
+    const [, line] = parse(
+      docsGapsCsv([row({ previous_expected: null, examples: [] })], 'page'),
+    );
+    expect(line).toBe(
+      'page,/install/docker,Installing on Docker,Core docs,6.2,3.41,10.23,31,0.2,0.11,0.33,,',
+    );
+  });
+
   it('keeps a group with no key as an empty cell', () => {
     const [, line] = parse(docsGapsCsv([row({ key: null })], 'source'));
     expect(line.startsWith('source,,')).toBe(true);

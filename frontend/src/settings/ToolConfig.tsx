@@ -20,7 +20,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { SectionHeader } from '../components/ui/section-header';
-import { ApiParameters, BuiltInParameters } from './ToolParameters';
+import { ApiParameters, BuiltInParameters, needsValue } from './ToolParameters';
 import AddActionModal from '../modals/AddActionModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import type { ActionPermission } from '../connectors/types';
@@ -677,6 +677,7 @@ function APIToolConfig({
         canEdit={canEdit}
         onPermission={setPermissions}
         onDelete={handleDeleteActionClick}
+        needsValue={needsValue}
       >
         {(action, actionName) => {
           const update = (patch: Partial<APIActionType>) =>

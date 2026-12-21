@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -8,6 +8,7 @@ import CopyButton from '../components/CopyButton';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { FormField } from '../components/ui/form-field';
+import { Input } from '../components/ui/input';
 import { Modal } from '../components/ui/modal';
 import {
   Select,
@@ -28,6 +29,19 @@ import {
 
 type StatusType = 'loading' | 'idle' | 'fetched' | 'failed';
 
+// A promptable link's chunk count: its default and bounds, as a source's own
+// "Chunks to retrieve" and the server (`/api/share`) hold it.
+const DEFAULT_SHARE_CHUNKS = 6;
+const MAX_SHARE_CHUNKS = 500;
+
+// The count typed text stands for, held to 1 to 500; null while the text is
+// no number yet (an emptied field, a lone minus sign).
+const parseShareChunks = (text: string): number | null => {
+  const n = Number(text);
+  if (text.trim() === '' || !Number.isFinite(n)) return null;
+  return Math.min(MAX_SHARE_CHUNKS, Math.max(1, Math.trunc(n)));
+};
+
 export const ShareConversationModal = ({
   close,
   conversationId,
@@ -45,6 +59,13 @@ export const ShareConversationModal = ({
   // The server's reason for a refused link (someone else's source, say).
   const [error, setError] = useState<string | null>(null);
   const [allowPrompt, setAllowPrompt] = useState<boolean>(false);
+  // The count a link is made with, and the field's text: the text may be
+  // empty or out of range while typing, and is put right when the field is
+  // left or the link is made.
+  const [chunks, setChunks] = useState<number>(DEFAULT_SHARE_CHUNKS);
+  const [chunksText, setChunksText] = useState<string>(
+    String(DEFAULT_SHARE_CHUNKS),
+  );
   const promptSwitchId = useId();
 
   const sourceDocs = useSelector(selectSourceDocs);
@@ -64,25 +85,40 @@ export const ShareConversationModal = ({
     value: string;
   } | null>(preSelectedDoc ? extractDocPaths(preSelectedDoc)[0] : null);
 
-  const togglePromptPermission = () => {
-    setAllowPrompt(!allowPrompt);
+  // Which Create the dialog still waits for: a change of settings moves it
+  // on, so an answer made for the old settings lands nowhere.
+  const requestId = useRef(0);
+
+  // A made link is for the settings it was made with: changing one drops it,
+  // so the link shown is always the one for what the dialog shows.
+  const resetLink = () => {
+    requestId.current += 1;
     setStatus('idle');
     setIdentifier(null);
     setError(null);
   };
 
+  const togglePromptPermission = () => {
+    setAllowPrompt(!allowPrompt);
+    resetLink();
+  };
+
   const shareCoversationPublicly: (isPromptable: boolean) => void = (
     isPromptable = false,
   ) => {
+    const request = ++requestId.current;
     setStatus('loading');
     setError(null);
+    setChunksText(String(chunks));
     const payload: {
       conversation_id: string;
       prompt_id?: string;
       source?: string;
+      chunks?: number;
     } = { conversation_id: conversationId };
     if (isPromptable) {
       payload.prompt_id = selectedPrompt.id;
+      payload.chunks = chunks;
       sourcePath && (payload.source = sourcePath.value);
     }
     conversationService
@@ -91,6 +127,7 @@ export const ShareConversationModal = ({
         return res.json();
       })
       .then((data) => {
+        if (request !== requestId.current) return;
         if (data.success && data.identifier) {
           setIdentifier(data.identifier);
           setStatus('fetched');
@@ -103,7 +140,9 @@ export const ShareConversationModal = ({
           setStatus('failed');
         }
       })
-      .catch((err) => setStatus('failed'));
+      .catch(() => {
+        if (request === requestId.current) setStatus('failed');
+      });
   };
 
   return (
@@ -157,7 +196,7 @@ export const ShareConversationModal = ({
         {allowPrompt && (
           <FormField
             label={t('modals.createAPIKey.sourceDoc')}
-            className="my-4"
+            className="mt-4"
           >
             <Select
               value={sourcePath?.value}
@@ -165,7 +204,9 @@ export const ShareConversationModal = ({
                 const opt = extractDocPaths(sourceDocs ?? []).find(
                   (o) => o.value === value,
                 );
-                if (opt) setSourcePath(opt);
+                if (!opt) return;
+                setSourcePath(opt);
+                resetLink();
               }}
             >
               <SelectTrigger className="w-full" size="field">
@@ -180,6 +221,32 @@ export const ShareConversationModal = ({
               </SelectContent>
             </Select>
           </FormField>
+        )}
+        {allowPrompt && (
+          // A source's own "Chunks to retrieve" control; a source with
+          // retrieval settings of its own keeps its own count.
+          <SettingRow
+            label={t('modals.shareConv.chunks')}
+            description={t('modals.shareConv.chunksHint')}
+            className="mb-4"
+          >
+            <Input
+              type="number"
+              min={1}
+              max={MAX_SHARE_CHUNKS}
+              className="w-24 text-right"
+              value={chunksText}
+              onChange={(e) => {
+                setChunksText(e.target.value);
+                const next = parseShareChunks(e.target.value);
+                // Only a new count drops the link made for the old one.
+                if (next === null || next === chunks) return;
+                setChunks(next);
+                resetLink();
+              }}
+              onBlur={() => setChunksText(String(chunks))}
+            />
+          </SettingRow>
         )}
         <span className="no-scrollbar border-border text-foreground w-full overflow-x-auto rounded-full border-2 px-4 py-3 whitespace-nowrap">
           {`${domain}/share/${identifier ?? '....'}`}

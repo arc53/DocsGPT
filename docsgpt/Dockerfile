@@ -7,6 +7,8 @@
 #                       elasticsearch, mongodb.
 #   INSTALL_DOCLING     legacy alias for EXTRAS=docling (setup.sh writes it).
 #   INSTALL_TESSERACT   bake the tesseract binary for OCR_ENGINE=tesseract.
+#   TESSERACT_LANGS     its language packs, tesseract codes joined by + (eng
+#                       by default); used only with INSTALL_TESSERACT=true.
 #   EMBEDDINGS_PREFETCH registry names of the embedding models to bake; empty
 #                       bakes both defaults (mpnet for upgrades, granite for
 #                       new installs).
@@ -93,13 +95,26 @@ RUN if [ "$INSTALL_DOCLING" = "true" ] || echo ",$EXTRAS," | grep -q ",docling,"
     fi
 
 # Optional tesseract OCR engine (OCR_ENABLED=true with OCR_ENGINE=tesseract,
-# the default engine); ~35 MB of system packages. Extra language packs are a
-# deployment concern (apt: tesseract-ocr-<lang>, then list them in OCR_LANGS).
+# the default engine); ~35 MB of system packages. TESSERACT_LANGS picks its
+# language packs only when INSTALL_TESSERACT=true: tesseract codes joined by +
+# as in OCR_LANGS (eng+chi_sim+deu), each installed as tesseract-ocr-<code>
+# with _ as - (tesseract-ocr-chi-sim). Then list them in OCR_LANGS.
 # A DeepSeek-OCR endpoint (OCR_ENGINE=deepseek) needs none of this.
 ARG INSTALL_TESSERACT=false
+ARG TESSERACT_LANGS=eng
 RUN if [ "$INSTALL_TESSERACT" = "true" ]; then \
+        langs="${TESSERACT_LANGS:-eng}"; \
+        case "$langs" in \
+            *[!a-z0-9_+]* | +* | *+ | *++*) \
+                echo "TESSERACT_LANGS must be lowercase tesseract codes joined by +, e.g. eng+chi_sim+deu" >&2; \
+                exit 1 ;; \
+        esac; \
+        packages="tesseract-ocr"; \
+        for lang in $(echo "$langs" | tr '+' ' '); do \
+            packages="$packages tesseract-ocr-$(echo "$lang" | tr '_' '-')"; \
+        done; \
         apt-get update && \
-        apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && \
+        apt-get install -y --no-install-recommends $packages && \
         rm -rf /var/lib/apt/lists/*; \
     fi
 
