@@ -21,12 +21,27 @@ Activity has these pages:
 
 **Now** updates live and has four parts:
 
-- **Needs you** lists, first, the [requests](#requests) you are asked to answer, then tool calls waiting for your approval (with when the approval expires), [clarifying questions](/Using/web-app#clarifying-questions) an assistant is waiting for you to answer, schedules that paused themselves after failing several runs in a row, and connections whose sign-in expired. **Review** on a request opens its panel, **Review** on an approval opens the chat with the approval, **Answer** opens the chat with the questions, **Resume** restarts the schedule and **Reconnect** opens **Settings → Connectors**. In Personal, the connections are your own; in a team, they are the team's accounts, listed only for the team's Owner and Admins (see [Team connections that need reconnecting](/Using/team-workspaces#pauses-and-reconnect)). The section is hidden while nothing needs you.
+- **Needs you** lists [requests](#requests), [chat approvals and questions](#chat-approvals-and-questions), schedules that paused themselves after repeated failures and connections whose sign-in expired. **Resume** restarts a schedule and **Reconnect** opens **Settings → Connectors**. In Personal, the connections are your own. In a team, only the Owner and Admins see the [team connections that need reconnecting](/Using/team-workspaces#pauses-and-reconnect). The section is hidden while nothing needs you.
 - **Running** lists chat answers being written in any of your chats, background jobs (code execution and other long tool calls), scheduled runs, webhook runs, workflow runs and knowledge being indexed, with how long each has run and its progress when there is one. A workflow run shows the step it is on, such as "step 3 of 5 · Draft reply", with a bar; a workflow that branches shows the step number without a total or bar. A workflow agent's run started from a chat, a schedule or a webhook shows on that row. Knowledge being indexed says whether it is an upload, a sync or a re-index, shows "reading the content" while its files are read and then how many chunks are embedded, and counts the time from when it was queued. Answers your agents are writing for API calls show as one row per agent, such as "API · 3 requests"; **Open** goes to that agent's Logs, which list each request. A run of yours that stopped to wait for someone's answer stays listed, with who it waits for instead of a time and a bar (see [Runs waiting for an answer](#runs-waiting-for-an-answer)). Filter it with **All**, **Chats**, **Automations** and **Knowledge**.
 - **Up next** lists the schedules and knowledge syncs due in the next 24 hours. An hourly schedule shows once, with how many times it runs. Each source syncs at a time of its own, and the sources of a frequency that sync in the same hour share a row, such as "Daily sync · 2 sources", with the sources' names and how many need their connection reconnected before they can sync. A time already past shows as **Overdue**: the worker's scheduler (beat) queues a few syncs every five minutes, so a time more than a few minutes past means it is behind or not running.
 - **Watching** lists your active monitors.
 
 The cards on top count what is running, what needs you, the runs due in the next 24 hours, and the scheduled runs and background jobs that failed in the last 24 hours (not counting a scheduled run that ended because its request expired or was cancelled). **Running** says how many of its runs are waiting for an answer, such as "1 waiting for an answer". **Needs you** says when the first request, approval or question runs out ("A request expires …").
+
+### Chat approvals and questions
+
+Open **Activity → Now → Needs you** in the chat's workspace. As soon as the assistant asks, you see one row for the turn, even when several calls need approval. Each workflow or unattended request has its own row. If a run is waiting for someone else, look under [Running](#runs-waiting-for-an-answer).
+
+| What needs you | Where to respond | If time runs out |
+| --- | --- | --- |
+| A [tool call in your chat](/Using/web-app#tool-approvals) | **Review** opens the chat, including any questions in the same turn. | The turn ends. Unapproved calls never run. |
+| [Clarifying questions](/Using/web-app#clarifying-questions) | **Answer** opens the questions in the chat. | The turn ends with the questions marked **Not answered**. |
+| An unattended run asking to use a tool | **Review** opens the [request panel](#answer-a-request) in Activity. | The run continues without the action. |
+| A workflow's [Ask a Person](/Agents/nodes#ask-a-person-node) step | **Review** opens the request panel. If you started the run in chat and are asked, you can also answer there. | The run follows **No answer** or ends as **Expired** if that branch is unconnected. |
+
+In the web app, chat approvals and questions share one **Answer by** deadline, 3 days (72 hours) from the pause. Both the chat cards and Activity show the local date, time and time zone. Closing the tab, dismissing **Waiting for you** or opening the chat on another device leaves the deadline unchanged.
+
+If two tabs are open, the first valid response counts. A late reply can't repeat an action. The row disappears from **Needs you** when you respond, start a new turn in that chat or reach the deadline.
 
 ### Stop a running answer
 
@@ -41,7 +56,7 @@ Stopping an answer from another page needs Redis, which every DocsGPT install ru
 A request is a run asking a person before it goes on. Two things make one:
 
 - a workflow's [Ask a Person](/Agents/nodes#ask-a-person-node) step;
-- a tool action that needs approval, called by a scheduled, webhook or API run of an agent whose **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait** (see [Agent basics](/Agents/basics#core-components-of-an-agent)).
+- a tool action that needs approval in an eligible scheduled, webhook or team API key run with [Ask in Activity and wait](/Agents/basics#core-components-of-an-agent). The default, **Deny the action**, creates no request.
 
 The run stops at that point and waits for an answer. The request shows in the Activity of the workspace the workflow or agent lives in.
 
@@ -77,10 +92,10 @@ If someone else answers first, their answer appears in the open panel ("lena@exa
 
 ### When nobody answers in time
 
-Each request waits until its answer-by time: 1 hour, 1 day, 3 days, 7 days or 30 days after it asked, as the step or the agent setting says. Then nobody can answer it any more: it leaves **Needs you**, and its panel says "Nobody answered in time, so the request expired at …". The worker's scheduler (beat) closes overdue requests every minute, and the run moves on; without beat, it keeps waiting:
+Workflow steps and unattended tool requests wait **3 days** by default. The step or agent can set **Wait up to** to 1 hour, 1 day, 3 days, 7 days or 30 days. At the deadline the request leaves **Needs you** and stops accepting answers. The worker's scheduler (beat) closes overdue requests every minute. Without beat, the run keeps waiting.
 
-- a workflow follows the step's **No answer** way out. When **No answer** leads nowhere, the run ends at the step, and History shows it as **Expired**. A scheduled run's log names the reason, and it doesn't count as a failed run on the Now page.
-- a tool approval is denied, and the run goes on without the action.
+- A workflow follows the step's **No answer** branch. If that branch is unconnected, the run ends at the step and History shows it as **Expired**. A scheduled run's log names the reason, and it doesn't count as a failed run on the Now page.
+- An unattended run denies the action and continues without it.
 
 ### Cancel a request
 
@@ -112,9 +127,10 @@ The rest of the run arrives in the same chat as a new message, and you are notif
 ### Limits
 
 - Requests are answered in the app, signed in. A [personal access token](/API/personal-access-tokens) can't read, answer or cancel one, and an agent's API key, widget or public link can't reach them.
-- A tool that needs approval inside a workflow's [AI Agent step](/Agents/nodes#ai-agent-node) still stops the run: a workflow step can't wait for an approval yet.
-- At most 10 of an agent's tool approvals wait at once. Past that, a call that needs approval is refused, as with **Deny the action**.
-- A request waits 30 days at most.
+- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) and a [Research step](/Agents/basics#3-research-agent) can't pause for tool approval. To ask someone in a workflow, add an **Ask a Person** step.
+- At most 10 unattended tool approval requests per agent can wait at once. Further calls that need approval are denied until a place opens up.
+- Workflow and unattended requests wait at most 30 days.
+- A chat waiting only for a connection or a [client-side tool result](/API/agent-api#when-a-pause-ends) expires after 30 minutes. A client result alone creates no **Needs you** row.
 
 ## Calendar
 
@@ -140,7 +156,8 @@ The calendar shows times in your browser's time zone. A schedule's own time zone
 **History** lists finished runs of every kind, newest first and grouped by day: scheduled runs, webhook runs, workflow runs, background jobs, the times a monitor, trigger link or approval link woke its chat, and [requests](#requests) that were answered, expired or were cancelled. Each row shows when it ended, the agent or chat, what started it, its status, how long it took and its tokens (when the run records them).
 
 - Filter by kind (**Schedules**, **Webhooks**, **Workflows**, **Background**, **Monitor wakes**, **Requests**) and by status (**Answered** is a request's; **Expired** lists requests and the runs that ended because nobody answered in time), or search the run, agent and chat names.
-- Select a scheduled run to see its details, a webhook or workflow run to see its execution trace, a background job or monitor wake to open its chat, and a request to open its panel, which says how it ended.
+- Select a scheduled run to see its details, a webhook or workflow run to see its execution trace, a monitor wake to open its chat, or a request to see how it ended.
+- Choose **Background** and open a finished job to read its [result](/Tools/background-jobs#auto-resume). You can do this while the chat waits for your approval or answer. Reading the result leaves the chat paused and its deadline unchanged.
 - A workflow agent's run started by a webhook or a schedule is listed once, as that webhook or scheduled run.
 - A webhook run that stopped to wait for an answer is one row, **Waiting** until it ends, then with how it ended: a success, a failure, or **Expired** or **Cancelled** when it ended at the step. Its time and tokens add up its parts before and after the wait.
 - A request is listed for each person asked and for the person who started the run, while they are in its workspace. Its row says whether it was a **Workflow step** or a **Tool approval**, and its status is the answer given: the request's first answer, such as **Approve**, in green, any other in grey. Under the title is who answered and their comment, such as "Approve by lena@example.com · “Duplicate confirmed.”", or, when nobody answered, how long it waited, such as "No answer in 3 days".
@@ -163,7 +180,7 @@ A chat in the sidebar shows at most one mark, the most urgent one. Hover over it
 | Mark | Means | Goes away when |
 | --- | --- | --- |
 | Red dot | Something failed while you were away: the last answer, or a background job | You open the chat |
-| Amber dot | A tool call waits for your approval, [clarifying questions](/Using/web-app#clarifying-questions) wait for your answer, or a run you started in the chat waits for your answer to a [request](#in-the-chat) | You approve or deny it, or answer or skip the questions, or it expires after 30 minutes. For a request: it is answered, expires or is cancelled |
+| Amber dot | A [chat approval or question](#chat-approvals-and-questions) or a [workflow request](#in-the-chat) needs you | You respond, start a new chat turn in place of the pending one, or reach the deadline. A workflow request clears when answered, cancelled or expired. |
 | Spinner | The chat is writing an answer or runs a background job | It finishes |
 | Purple dot | Something new arrived while you were away: an answer that finished after you left the chat, or a background job or monitor reporting back, including while the chat was open in a window you weren't looking at | You open the chat, or come back to the window that shows it |
 | Hollow ring | The chat has an active [monitor](/Tools/monitors) | The monitor ends or is paused |

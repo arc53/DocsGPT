@@ -108,7 +108,7 @@ Response fields:
 - `sources`
 - `tool_calls`
 - `thought`
-- `pending_tool_calls`, when the turn paused for tool approval (see [Tools that need approval](#tools-that-need-approval))
+- `pending_tool_calls`, when the turn pauses for approval, a client result or [clarifying questions](#clarifying-questions). Each call includes the [deadline](#when-a-pause-ends) in `expires_at`.
 - `artifacts`, when the turn made files (see [Artifacts](#artifacts))
 - `attachments`, the conversation's files with their `F` refs and attachment ids, when it has any
 - Optional structured output metadata (`structured`, `schema`) when enabled
@@ -195,7 +195,7 @@ Each `data:` frame is JSON with `type`:
 | `source` | `source` | The retrieved sources and chunks. A chunk from a source whose **Link to the original files** is off carries no `url`, and its `source` is the document's path in the source, not its web address (see [Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
-| `tool_calls_pending` | `data.pending_tool_calls` | The turn paused on tools that need approval or client-side execution. See [Tools that need approval](#tools-that-need-approval). |
+| `tool_calls_pending` | `data.pending_tool_calls` | The turn paused for approval, a client result or clarifying questions. Each pending call includes the same `expires_at` [deadline](#when-a-pause-ends). |
 | `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active). |
 | `research_plan`, `research_progress` | `data` | Progress of a research agent. |
 | `workflow_run` | `workflow_run_id`, `step_total` | A workflow agent started a run. `step_total` is how many steps the run takes, not counting the start and end nodes; `null` when a condition decides it. |
@@ -315,7 +315,7 @@ A tool action can require approval (its **Approval** switch, or a remote device'
 - `/stream` sends a `tool_call` event with `"status": "awaiting_approval"` (or `"requires_client_execution"`), then a `tool_calls_pending` event, then `id` and `end`.
 - `/api/answer` returns the answer so far with a top-level `pending_tool_calls` list.
 
-Each entry in `pending_tool_calls` identifies one call:
+Each entry in `pending_tool_calls` identifies one call. Use the server's ISO 8601 `expires_at` timestamp to show the deadline. Reloading or retrying a failed resume keeps that deadline.
 
 ```json
 {
@@ -327,7 +327,8 @@ Each entry in `pending_tool_calls` identifies one call:
         "tool_name": "api_tool",
         "action_name": "create_ticket",
         "arguments": {"title": "Printer on fire"},
-        "pause_type": "awaiting_approval"
+        "pause_type": "awaiting_approval",
+        "expires_at": "2026-12-21T12:00:00+00:00"
       }
     ]
   }
@@ -358,16 +359,34 @@ A call that waits for approval never takes a `result`, and an action with neithe
 
 A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key.
 
-A pause ends without an answer in two cases:
+### When a pause ends
 
-- **The conversation moves on.** Sending a new `question` in the conversation instead of resuming ends the paused turn.
-- **It expires.** A pause nobody answers expires after 30 minutes.
+Sending a new `question` in the same conversation ends the paused turn. All calls waiting together share one deadline, measured from when the turn paused.
 
-Either way the paused turn is saved as complete. Its text so far and the calls that ran stay on its message. The calls it waited on never run: they are recorded with `"status": "denied"`, a `not_run` of `"moved_on"` or `"expired"`, and a `result` saying why, and the model reads them that way on later turns. Resuming a pause that has ended returns HTTP `409` with `"code": "tool_call_not_pending"` (on `/stream`, an `error` event with that code), and nothing runs. So does a resume whose `call_id`s belong to an earlier pause than the one waiting now.
+| What the turn is waiting for | Time to resume |
+| --- | --- |
+| A tool approval or [clarifying question](#clarifying-questions) in the web app, including a turn with both | 3 days (72 hours). **Review** or **Answer** under [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions) opens the chat. |
+| Only a client-side result (`requires_client_execution`) | 30 minutes. The client returns the result. No item appears in **Needs you**. |
+| Only an account connection (`awaiting_approval` with `connection_required`) | 30 minutes. The user connects the account in chat. |
+| A conversation paused through a personal agent's API key or the widget, including questions requested with `"capabilities": ["forms"]` | 30 minutes. The calling client resumes the turn. |
 
-Write actions on the owner's accounts or credentials never reach this pause for an API-key caller: they are refused outright unless the owner allowed them (see below).
+When the conversation moves on or the deadline passes, the paused turn is saved as complete. Its text so far and the calls that ran stay on its message. Pending calls are recorded with `"status": "denied"`, a `not_run` of `"moved_on"` or `"expired"`, and a `result` saying why. Questions are recorded as unanswered.
 
-A **team** agent called with its API key runs as the team, and nobody can approve a call for the team in the conversation, so it never pauses there: a call that needs approval is refused, with a reason the model reads. When the agent's `config.unattended_approvals` asks (**Ask in Activity and wait**, see [Agents](/Agents/basics#core-components-of-an-agent)), the call is asked about in the team's Activity instead, and the turn ends waiting: `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`, `/api/answer` returns `"waiting": {"status": "waiting", "request_id", "title", "deadline"}`, and `/v1/chat/completions` returns the same under `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming). Nothing calls you back: once someone answers, the rest of the turn is added to the conversation as a new message. A turn that sends `client_tools`, or one that may ask clarifying questions, keeps refusing the call.
+Resuming a pause that has ended returns HTTP `409` with `"code": "tool_call_not_pending"` (on `/stream`, an `error` event with that code). This includes replies and client results submitted at or after the deadline, even before cleanup runs, and `call_id`s from an earlier pause. Nothing runs again.
+
+### Approvals with an agent's API key
+
+For an API key caller, the agent refuses write actions that use the owner's accounts or credentials unless the owner [allowed them](#letting-api-callers-make-changes). Allowed writes run without an approval prompt.
+
+A **team** agent called with its API key runs as the team. The caller can't approve a tool call for the team with `tool_actions`. By default the agent denies the call and continues without it. A turn that sends `client_tools` or can ask clarifying questions always denies such calls.
+
+For other Classic and Agentic runs, [Ask in Activity and wait](/Agents/basics#core-components-of-an-agent) (`config.unattended_approvals.mode` set to `"ask"`) sends a request to the team's reviewers. They choose **Review** in **Activity → Now → Needs you** and answer in the panel. The agent's **Wait up to** setting applies, 3 days by default. At expiry the run continues without the action.
+
+- `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`.
+- `/api/answer` returns `waiting` with `"status": "waiting"`, `request_id`, `title` and `deadline`.
+- `/v1/chat/completions` returns the same object under `docsgpt.waiting`, or a `docsgpt` extension chunk of `"type": "waiting"` when streaming.
+
+When the run resumes, the rest of the turn appears in the conversation as a new message. The API sends no callback.
 
 ## Clarifying questions
 
