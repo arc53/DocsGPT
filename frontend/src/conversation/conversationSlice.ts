@@ -1063,9 +1063,18 @@ type SubmitToolActionsArgs = {
   toolActions: ToolAction[];
   // The paused turn; the latest shown turn when not given.
   index?: number;
-  // Auto-approved on their device once the server takes the request.
+  // Auto-approved on their device once the server confirms each command.
   autoApprove?: AutoApprove[];
 };
+
+/** A claim or a pending event can still precede a dispatch-time refusal. */
+function commandCompleted(call: ToolCallsType | undefined): boolean {
+  return (
+    (call?.status === 'completed' || call?.status === 'success') &&
+    !call.not_run &&
+    !call.error_type
+  );
+}
 
 /** Let each device run its approved command without asking again. */
 async function registerAutoApprove(
@@ -1174,7 +1183,7 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
           },
         }),
       );
-    // The commands to auto-approve on their device once this is taken.
+    // Remember which commands the user wants to auto-approve after they run.
     const autoApprove = turn.waiting.flatMap((call): AutoApprove[] => {
       const command = call.arguments?.command;
       const held = call.local_decision!;
@@ -1265,6 +1274,9 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     // decision the server already took is answered "not pending", which
     // reloads the chat).
     if (!stillOpen() || !conversationId) return;
+    const unconfirmed = autoApprove.filter(
+      (item) => !commandCompleted(callNow(item.callId)),
+    );
     await dispatch(
       loadConversation({
         id: conversationId,
@@ -1277,17 +1289,9 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     // Taken after all, with no answer to say so on the way: only a call
     // the record shows run in this turn (not expired, moved on, missing or
     // still waiting) is auto-approved.
-    const ran = (callId: string) => {
-      const call = callNow(callId);
-      return (
-        !!call &&
-        !call.not_run &&
-        call.status !== 'awaiting_approval' &&
-        call.status !== 'denied'
-      );
-    };
-    const taken =
-      outcome === 'ran' ? [] : autoApprove.filter((item) => ran(item.callId));
+    const taken = unconfirmed.filter((item) =>
+      commandCompleted(callNow(item.callId)),
+    );
     if (stillWaiting()) clearDecisions();
     await registerAutoApprove(
       taken,
@@ -1416,6 +1420,7 @@ async function sendToolActions(
 
   // Fresh per submission: a tool decision is its own logical action.
   const idempotencyKey = newIdempotencyKey();
+  const commands = new Map(autoApprove?.map((item) => [item.callId, item]));
   let outcome: ToolActionsOutcome | null = null;
   await handleSubmitToolActions(
     conversationId,
@@ -1442,9 +1447,17 @@ async function sendToolActions(
             : data.code === CONNECTION_LOST
               ? 'lost'
               : 'refused';
-        // Taken: from here on the device runs these commands unasked.
-        if (data.type !== 'error' && autoApprove?.length)
-          void registerAutoApprove(autoApprove, state.preference.token);
+      }
+      // The device preference belongs to this command even if the user
+      // switched chats. Consume its first result once, including a refusal.
+      if (outcome === 'ran' && data.type === 'tool_call' && commands.size) {
+        const call = data.data as ToolCallsType;
+        const command = commands.get(call?.call_id);
+        if (command && call.status !== 'pending') {
+          commands.delete(command.callId);
+          if (commandCompleted(call))
+            void registerAutoApprove([command], state.preference.token);
+        }
       }
       // The rest writes the turn: only into the chat that sent it.
       if (

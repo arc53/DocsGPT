@@ -932,8 +932,7 @@ function ToolCallApprovalBar({
   const secretRefs = toolCall.secret_refs ?? [];
   // A call that fills in a link secret is approved one at a time, never as a sticky pattern.
   const offerSticky = isRemoteDevice && secretRefs.length === 0;
-  // The command is auto-approved on the device only once the server has
-  // taken this approval (see submitTurnDecisions), so Undo leaves nothing.
+  // The device learns the command after it completes (see sendToolActions).
   const handleApproveSticky = () => {
     if (!onToolAction) return;
     void dispatch(

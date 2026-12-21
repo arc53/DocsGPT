@@ -29,6 +29,7 @@ import {
   handleSubmitToolActions,
 } from './conversationHandlers';
 import { pendingQuestionCall } from './questionCall';
+import type { ToolCallsType } from './types';
 import reducer, {
   addQuery,
   applyMessageTail,
@@ -2174,7 +2175,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  const serverRecord = (calls: ReturnType<typeof approval>[]) =>
+  const serverRecord = (calls: ToolCallsType[]) =>
     ({
       ok: true,
       json: async () => ({
@@ -2233,7 +2234,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
       serverRecord(
         ['a', 'b', 'c'].map((id) => ({
           ...approval(id),
-          status: 'completed' as never,
+          status: 'completed',
         })),
       ),
     );
@@ -2314,7 +2315,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(addPattern).not.toHaveBeenCalled();
     });
 
-    it('registers the command once, when the server takes the turn', async () => {
+    it('registers the command once, when the server confirms it ran', async () => {
       vi.mocked(handleSubmitToolActions).mockImplementation(
         settles('d1', 'd2'),
       );
@@ -2347,6 +2348,39 @@ describe('approval decisions in a turn with several waiting calls', () => {
           onEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
         return undefined as never;
       };
+
+    it('registers only completed commands even after switching chats', async () => {
+      const store = storeWithDeviceTurn();
+      const completed = {
+        type: 'tool_call',
+        data: { call_id: 'd2', status: 'completed' },
+      };
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'message_id', message_id: 'm-1' },
+          { type: 'tool_call', data: { call_id: 'd1', status: 'pending' } },
+          {
+            type: 'tool_call',
+            data: {
+              call_id: 'd1',
+              status: 'error',
+              error_type: 'tool_not_allowed',
+            },
+          },
+          completed,
+          completed,
+        ]),
+      );
+
+      for (const callId of ['d1', 'd2']) {
+        await store.dispatch(
+          decideToolCall({ callId, decision: 'approved', sticky: true }),
+        );
+      }
+      expect(addPattern).toHaveBeenCalledTimes(1);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
+      expect(store.getState().conversation.queries).toEqual(otherChat);
+    });
 
     it('registers the command when another chat is opened before the first frame', async () => {
       const store = storeWithDeviceTurn();
@@ -2394,35 +2428,67 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(store.getState().conversation.queries).toEqual(otherChat);
     });
 
-    it('after a dropped send, registers only the calls the record shows run', async () => {
-      vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
-      load.mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          queries: [
-            {
-              prompt: 'list',
-              response: '',
-              tool_calls: [
-                { ...deviceCall('d1'), status: 'denied', not_run: 'expired' },
-                { ...deviceCall('d2'), status: 'completed' },
-              ],
-            },
-          ],
-        }),
-      } as Response);
+    it.each([
+      { status: 'denied', not_run: 'expired' },
+      { status: 'error', error_type: 'tool_not_allowed' },
+      { status: 'pending' },
+    ])(
+      'after a dropped send, skips commands with status $status',
+      async (unconfirmed) => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [
+              {
+                prompt: 'list',
+                response: '',
+                tool_calls: [
+                  { ...deviceCall('d1'), ...unconfirmed },
+                  { ...deviceCall('d2'), status: 'completed' },
+                ],
+              },
+            ],
+          }),
+        } as Response);
+        const store = storeWithDeviceTurn();
+
+        await store.dispatch(
+          decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+        );
+        await store.dispatch(
+          decideToolCall({ callId: 'd2', decision: 'approved', sticky: true }),
+        );
+
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(addPattern).toHaveBeenCalledTimes(1);
+        expect(addPattern.mock.calls[0].slice(0, 2)).toEqual([
+          'dev-1',
+          'ls d2',
+        ]);
+      },
+    );
+
+    it('after a partial stream, registers each confirmed command once', async () => {
       const store = storeWithDeviceTurn();
-
-      await store.dispatch(
-        decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+      vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+        await settles('d1')(...args);
+        return lostFrame(...args);
+      });
+      load.mockResolvedValue(
+        serverRecord([
+          { ...deviceCall('d1'), status: 'completed' },
+          { ...deviceCall('d2'), status: 'completed' },
+        ]),
       );
-      await store.dispatch(
-        decideToolCall({ callId: 'd2', decision: 'approved', sticky: true }),
-      );
-
-      expect(load).toHaveBeenCalledTimes(1);
-      expect(addPattern).toHaveBeenCalledTimes(1);
-      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
+      for (const callId of ['d1', 'd2']) {
+        await store.dispatch(
+          decideToolCall({ callId, decision: 'approved', sticky: true }),
+        );
+      }
+      expect(addPattern).toHaveBeenCalledTimes(2);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
+      expect(addPattern.mock.calls[1].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
     });
 
     it('after a dropped send, a call missing from its turn is not taken for one of the same id in another', async () => {
