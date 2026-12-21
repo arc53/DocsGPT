@@ -524,12 +524,12 @@ def mask_api_tool_config(config: dict) -> dict:
 def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: str) -> dict:
     """Move api_tool header/query values into an encrypted blob keyed by the owner.
 
-    An incoming entry with a value replaces the stored one; an empty value with
-    ``has_value`` keeps it (legacy plaintext values included); anything else
-    clears it. An authorized rename may consume a stored value once under
-    its original key in the same action and section. No secret follows a
-    change of origin. A blob no key opens is refused only when a value would have
-    to be kept from it; re-entering every value replaces it with a fresh blob.
+    An incoming value replaces the stored one. An empty value keeps the stored
+    one (including legacy plaintext) if ``has_value`` is set and clears it otherwise.
+    Whitespace alone counts as empty for required imported credentials.
+    An authorized rename may consume a stored value once under its original key
+    in the same action and section. No secret follows a change of origin. If a
+    stored blob cannot be opened, the caller must re-enter every value to keep.
 
     Args:
         new_config: The config the client sent.
@@ -560,6 +560,14 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
         for section, param, spec in _secret_props(action):
             source = spec.pop("renamed_from", param)
             value = spec.get("value")
+            # The editor's trim() also treats a byte order mark as whitespace.
+            # Test for a blank entry without trimming any part of a real key.
+            if (
+                spec.get("spec_required") is True
+                and isinstance(value, str)
+                and not value.replace("\ufeff", "").strip()
+            ):
+                value = ""
             if _has_value(value):
                 kept = value
             elif spec.get("has_value"):

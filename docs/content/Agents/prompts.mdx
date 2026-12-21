@@ -87,15 +87,32 @@ DocsGPT uses **Jinja2 templating** with six namespaces for dynamic variable inje
 Access system-level information:
 
 ```jinja
-{{ system.date }}         # Current date (YYYY-MM-DD)
-{{ system.time }}         # Current time (HH:MM:SS)
-{{ system.timestamp }}    # ISO 8601 timestamp
+{{ system.date }}         # Current date, UTC (YYYY-MM-DD)
+{{ system.time }}         # Current time, UTC (HH:MM:SS)
+{{ system.local_date }}   # Local date (YYYY-MM-DD), in system.timezone
+{{ system.local_time }}   # Local time (HH:MM:SS), in system.timezone
+{{ system.timezone }}     # The local time zone's IANA name, such as Europe/Berlin; UTC when there is none
+{{ system.timestamp }}    # ISO 8601 timestamp (UTC)
 {{ system.request_id }}   # Unique request identifier
 {{ system.user_id }}      # Current user ID
 {{ system.api_base_url }} # PUBLIC_API_BASE_URL, or empty when it isn't set
 {{ system.platform }}     # The platform-capabilities block the built-in prompts include
 {{ system.persona }}      # A plain-text custom prompt, when DocsGPT wraps it (empty in your own templates)
 ```
+
+The local time zone depends on how the answer was started:
+
+- A chat in the DocsGPT web app, and the agent and workflow previews: the browser's time zone.
+- A [scheduled run](/Agents/schedules): the schedule's time zone.
+- A webhook run, an API call and the [chat widget](/Extensions/chat-widget): UTC. An API call can name a
+  zone: `timezone` in the body of `/stream` and `/api/answer`, or `docsgpt.timezone` on the
+  [OpenAI-compatible API](/API/openai-compatible).
+- The turn that carries a chat on once a [background job](/Tools/background-jobs) finishes: UTC.
+
+A name that isn't a known IANA time zone is ignored, and the run reads UTC. A workflow run that waited for a
+person keeps the zone it started with. So does a turn that paused for a tool call: it goes on with the system
+prompt it already rendered, whatever zone the request that resumes it names. The built-in prompts print
+`system.date`, so they stay in UTC.
 
 #### 2. **`source`** - Retrieved Documents
 Access RAG (Retrieval-Augmented Generation) document context:

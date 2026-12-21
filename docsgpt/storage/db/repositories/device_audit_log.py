@@ -63,6 +63,44 @@ class DeviceAuditLogRepository:
         ).fetchone()
         return row_to_dict(row)
 
+    def record_decision(self, invocation_id: str, decision: str) -> bool:
+        """Replace ``dispatched`` with the device's answer to the command.
+
+        The answer is stored as the device sends it (``accepted``, ``denied``
+        or ``auto_approved``), with one exception: the device accepts every
+        command it doesn't block, so an ``accepted`` command the server ran
+        without asking anyone (``approval_mode = 'full'``: full access or a
+        "don't ask again" pattern) is stored as ``auto_approved``.
+        ``decision_reason`` keeps the server's own reason.
+
+        The first answer wins: the row changes only while it still reads
+        ``dispatched``, so a second answer for the same invocation (a buggy or
+        compromised device sending ``denied`` and then ``accepted``) changes
+        nothing.
+
+        Args:
+            invocation_id: The invocation the device answered.
+            decision: The device's answer.
+
+        Returns:
+            Whether a row was updated: False for an unknown invocation or one
+            that was already answered.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                UPDATE device_audit_log
+                SET decision = CASE
+                    WHEN :decision = 'accepted' AND approval_mode = 'full' THEN 'auto_approved'
+                    ELSE :decision
+                END
+                WHERE invocation_id = :invocation_id AND decision = 'dispatched'
+                """
+            ),
+            {"invocation_id": invocation_id, "decision": decision},
+        )
+        return result.rowcount > 0
+
     def record_result(
         self,
         invocation_id: str,

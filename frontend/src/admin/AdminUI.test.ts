@@ -156,14 +156,21 @@ describe('categoryTone', () => {
 
 describe('outcomeTone', () => {
   // The values below are the only ones the writers produce: guardrails emit
-  // triggered/not_evaluated, the device feed emits dispatched.
+  // triggered/not_evaluated, the device feed emits dispatched until the
+  // device answers accepted, denied or auto_approved.
   it('flags a guardrail that fired', () => {
     expect(outcomeTone('triggered')).toBe('destructive');
   });
 
   // Activity.test covers Not evaluated, the sole status among these events.
-  it('reads a dispatched device command as a success', () => {
-    expect(outcomeTone('dispatched')).toBe('success');
+  it('gives each device answer its own tone', () => {
+    expect(outcomeTone('accepted')).toBe('success');
+    expect(outcomeTone('denied')).toBe('destructive');
+    expect(outcomeTone('auto_approved')).toBe('info');
+  });
+
+  it('keeps an unanswered device command from reading as an approval', () => {
+    expect(outcomeTone('dispatched')).toBe('neutral');
   });
 
   it('leaves an unfamiliar outcome muted', () => {
@@ -175,6 +182,9 @@ describe('outcomeLabel', () => {
   it('humanizes the values the journals write', () => {
     expect(outcomeLabel('not_evaluated')).toBe('Not evaluated');
     expect(outcomeLabel('dispatched')).toBe('Dispatched');
+    expect(outcomeLabel('accepted')).toBe('Approved');
+    expect(outcomeLabel('denied')).toBe('Denied');
+    expect(outcomeLabel('auto_approved')).toBe('Auto-approved');
   });
 
   it('stays legible for an unknown value', () => {

@@ -73,6 +73,8 @@ v1_bp = Blueprint("v1", __name__, url_prefix="/v1")
 # default); ``reference`` keeps the files out of it for the tools to work on.
 ATTACHMENTS_MODES = ("auto", "reference")
 
+_DONE_FRAME = "data: [DONE]\n\n"
+
 
 def _extract_bearer_token() -> Optional[str]:
     """Extract API key from Authorization: Bearer header."""
@@ -236,7 +238,7 @@ def _error_frames(response: Response) -> Generator[str, None, None]:
     if not isinstance(body, dict) or "error" not in body:
         body = {"error": {"message": "Internal server error", "type": "server_error"}}
     yield f"data: {json.dumps(body)}\n\n"
-    yield "data: [DONE]\n\n"
+    yield _DONE_FRAME
 
 
 def _stream_after_parsing(
@@ -333,8 +335,12 @@ def _response_usage(agent: Any) -> Dict[str, Any]:
     the accumulator carries provider-exact counts whenever the upstream
     reported them (see ``_prefer_provider_usage``), including
     ``prompt_tokens_details.cached_tokens`` and ``cache_write_tokens``.
+    A workflow agent's own ``token_usage`` is preferred: it adds every agent
+    node's LLM to its own, which ``agent.llm`` alone would miss.
     """
-    tokens = getattr(getattr(agent, "llm", None), "token_usage", {}) or {}
+    tokens = getattr(agent, "token_usage", None)
+    if not isinstance(tokens, dict):
+        tokens = getattr(getattr(agent, "llm", None), "token_usage", {}) or {}
     prompt = int(tokens.get("prompt_tokens", 0) or 0)
     completion = int(tokens.get("generated_tokens", 0) or 0)
     usage: Dict[str, Any] = {
@@ -945,8 +951,6 @@ def _stream_response(
         # Translate to standard format
         if event_data.get("type") == "end":
             event_data["finish_reason"] = _response_finish_reason(agent)
-        if event_data.get("type") == "end" and include_usage:
-            yield make_usage_chunk(completion_id, model_name, _response_usage(agent))
         translated = translate_stream_event(
             event_data,
             completion_id,
@@ -954,6 +958,9 @@ def _stream_response(
             strip_reasoning_leak,
             translation_state,
         )
+        # As OpenAI does: the usage chunk follows the finish chunk and comes just before [DONE].
+        if event_data.get("type") == "end" and include_usage and translated and translated[-1] == _DONE_FRAME:
+            translated.insert(-1, make_usage_chunk(completion_id, model_name, _response_usage(agent)))
         for chunk in translated:
             yield chunk
 

@@ -7,8 +7,8 @@ description and, optionally, its comments. With ``include_documents`` the
 picked projects' Linear documents come too. Every document carries its
 Linear URL as ``source``, so answers cite the issue.
 
-Each sync reads everything again (up to ``MAX_ISSUES`` issues and
-``MAX_DOCUMENTS`` documents): the index of a synced source is rebuilt
+Each sync reads everything again (up to ``LINEAR_MAX_ISSUES`` issues and
+``LINEAR_MAX_DOCUMENTS`` documents): the index of a synced source is rebuilt
 whole, so there is nothing to merge an incremental read into.
 """
 
@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError, run_connection_session
+from docsgpt.core.settings import settings
 from docsgpt.parser.remote.base import BaseRemote, tree_segment
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
@@ -105,11 +106,12 @@ class LinearLoader(BaseRemote):
     async def collect(self, session: Any, selection: dict) -> list[Document]:
         """The documents for ``selection``, read over an open MCP session."""
         issues: dict[str, dict] = {}
+        max_issues = int(settings.LINEAR_MAX_ISSUES)
         filters = [(("team", "teamId"), team["id"]) for team in selection["teams"]]
         filters += [(("project", "projectId"), project["id"]) for project in selection["projects"]]
         for names, value in filters:
-            if len(issues) >= linear.MAX_ISSUES:
-                logger.info("Linear sync stopped at %d issues", linear.MAX_ISSUES)
+            if len(issues) >= max_issues:
+                logger.info("Linear sync stopped at %d issues", max_issues)
                 break
             async for issue in linear.paged(
                 session, "list_issues", "issues", {names: value}, limit=None,
@@ -118,7 +120,7 @@ class LinearLoader(BaseRemote):
                 key = linear.issue_identifier(issue) or str(issue.get("id") or "")
                 if key:
                     issues.setdefault(key, issue)
-                    if len(issues) >= linear.MAX_ISSUES:
+                    if len(issues) >= max_issues:
                         break
         documents = []
         for key, issue in issues.items():
@@ -155,7 +157,7 @@ class LinearLoader(BaseRemote):
             return []
         return [
             comment async for comment in linear.paged(
-                session, "list_comments", "comments", {names: key}, limit=linear.MAX_COMMENTS,
+                session, "list_comments", "comments", {names: key}, limit=int(settings.LINEAR_MAX_COMMENTS),
             )
         ]
 
@@ -210,12 +212,13 @@ class LinearLoader(BaseRemote):
         return tree_segment(str(key or linear.name_of(team) or ""), "Issues")
 
     async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
-        """The Linear documents of ``projects``, each read in full, up to ``MAX_DOCUMENTS``."""
+        """The Linear documents of ``projects``, each read in full, up to ``LINEAR_MAX_DOCUMENTS``."""
         documents: list[Document] = []
+        max_documents = int(settings.LINEAR_MAX_DOCUMENTS)
         paths: set[str] = set()
         get_schema = await session.input_schema("get_document")
         for project in projects:
-            if len(documents) >= linear.MAX_DOCUMENTS:
+            if len(documents) >= max_documents:
                 break
             # Skipped records must not consume the imported-document limit.
             async for record in linear.paged(
@@ -241,7 +244,7 @@ class LinearLoader(BaseRemote):
                     document.extra_info["file_path"] = f"{path[:-3]} ({str(record.get('id') or len(paths))[:8]}).md"
                 paths.add(document.extra_info["file_path"])
                 documents.append(document)
-                if len(documents) >= linear.MAX_DOCUMENTS:
+                if len(documents) >= max_documents:
                     break
         return documents
 

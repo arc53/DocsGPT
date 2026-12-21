@@ -57,6 +57,10 @@ services:
         # with tesseract: add INSTALL_TESSERACT=true to ../.env before
         # rebuilding, or scanned pages fail with an install hint.
         INSTALL_TESSERACT: ${INSTALL_TESSERACT:-false}
+        # Language packs baked with it, tesseract codes joined by + as in
+        # OCR_LANGS (e.g. eng+chi_sim+deu); English only by default. It never
+        # installs tesseract by itself.
+        TESSERACT_LANGS: ${TESSERACT_LANGS:-eng}
     env_file:
       - ../.env
     environment:
@@ -89,6 +93,7 @@ services:
         EXTRAS: ${EXTRAS:-}
         INSTALL_DOCLING: ${INSTALL_DOCLING:-false}
         INSTALL_TESSERACT: ${INSTALL_TESSERACT:-false}
+        TESSERACT_LANGS: ${TESSERACT_LANGS:-eng}
     # Consumes the default queue AND the dedicated `parsing` (read_document /
     # parse_document) and `embeddings` (query embedding) queues. Without `parsing`
     # the read_document await never resolves; without `embeddings` every search
@@ -135,6 +140,7 @@ services:
         EXTRAS: ${EXTRAS:-}
         INSTALL_DOCLING: ${INSTALL_DOCLING:-false}
         INSTALL_TESSERACT: ${INSTALL_TESSERACT:-false}
+        TESSERACT_LANGS: ${TESSERACT_LANGS:-eng}
     command: python -m docsgpt decide-server --host 0.0.0.0 --port 7095 --device cpu
     env_file:
       - ../.env

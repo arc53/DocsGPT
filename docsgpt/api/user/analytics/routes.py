@@ -1,7 +1,7 @@
 """Analytics and reporting routes."""
 
 import datetime
-from typing import Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -21,6 +21,7 @@ from docsgpt.api.user.base import (
     generate_minute_range,
 )
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.workflow_runs.access import ErrorDetailFilter
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid
 from docsgpt.storage.db.redaction import redact_secrets
@@ -120,6 +121,35 @@ def _resolve_agent(conn, api_key_id, user_id):
     api_key = (agent or {}).get("key") or None
     agent_pg_id = str(agent["id"]) if agent else None
     return agent, api_key, agent_pg_id
+
+
+def _readable_workflow_steps(conn, rows: Iterable, user_id: str) -> Dict[int, Any]:
+    """The saved steps of each workflow run on this Logs page, as this reader may read them.
+
+    A failed step prompt's ``error_detail`` describes the prompt's source, so a run's steps keep it
+    only for a reader who may open that workflow, and for a saved prompt read that prompt's text
+    (``ErrorDetailFilter``): the workflow's owner, or someone with ``view`` on an agent that runs
+    it who may also read the prompt. Anyone else who sees the run here, such as a person who started
+    it through an agent shared with them to use, or an agent viewer allowed its logs, gets the
+    steps' public errors alone. Each workflow and prompt is checked once, and only for a run whose
+    steps hold a detail.
+
+    Args:
+        conn: A database connection.
+        rows: The page's rows of the merged timeline.
+        user_id: The reader.
+
+    Returns:
+        The readable steps of each workflow row, by its position in ``rows``.
+    """
+    details = ErrorDetailFilter(conn, request, user_id)
+    readable: Dict[int, Any] = {}
+    for index, row in enumerate(rows):
+        m = row._mapping
+        if m["event_type"] == "workflow":
+            payload = m["payload"] or {}
+            readable[index] = details.steps(payload.get("workflow_id"), payload.get("steps"))
+    return readable
 
 
 def _denied(err: AccessDenied):
@@ -2141,6 +2171,7 @@ class GetUserLogs(Resource):
                                    'workflow_name', w.name,
                                    'result', wr.result,
                                    'steps', wr.steps,
+                                   'workflow_id', wr.workflow_id,
                                    'progress', wr.progress,
                                    'started_at', wr.started_at,
                                    'finished_at', wr.ended_at
@@ -2286,10 +2317,11 @@ class GetUserLogs(Resource):
                 # A row filter no branch of the chosen type has (a label on
                 # scheduled runs) matches nothing.
                 rows = conn.execute(_sql_text(sql), params).fetchall() if branch_sqls else []
+                workflow_steps = _readable_workflow_steps(conn, rows[:page_size], user)
 
             has_more = len(rows) > page_size
             results = []
-            for row in rows[:page_size]:
+            for index, row in enumerate(rows[:page_size]):
                 m = row._mapping
                 payload = m["payload"] or {}
                 item = {
@@ -2359,7 +2391,7 @@ class GetUserLogs(Resource):
                             "status": payload.get("status"),
                             "workflow_name": payload.get("workflow_name"),
                             "result": payload.get("result"),
-                            "steps": payload.get("steps"),
+                            "steps": workflow_steps[index],
                             "workflow_progress": payload.get("progress"),
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),

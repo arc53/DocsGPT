@@ -45,14 +45,15 @@ from docsgpt.vectorstore.lexical import query_terms, tokenize
 
 logger = logging.getLogger(__name__)
 
-#: A question that asks for a list, a count or a table (English only).
+#: A question that asks for a list, a count or a table (English only). The things it asks
+#: for are plural: "What version of X supports Y?" asks for one.
 LIST_QUESTION = re.compile(
     r"\b("
     r"list (out|all|of all|every)|(a|the|full|complete) list of|"
-    r"(which|what) (\w+ ){0,3}(models?|products?|documents?|files?|reports?|certificates?|versions?|labs?|tests?)\b|"
+    r"(which|what) (\w+ ){0,3}(models|products|documents|files|reports|certificates|versions|labs|tests)\b|"
     r"how many|"
-    r"all (the |of the )?(\w+ ){0,2}(models?|products?|documents?|files?|reports?|tests?|labs?|laborator\w*|"
-    r"certificates?|versions?)|"
+    r"all (the |of the )?(\w+ ){0,2}(models|products|documents|files|reports|tests|labs|laboratories|"
+    r"certificates|versions)\b|"
     r"table of|tabular|in a table"
     r")",
     re.IGNORECASE,

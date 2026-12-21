@@ -163,7 +163,8 @@ request that sends a stored thought back as `reasoning_content`. A working templ
 
 - Add new `openai_compatible` providers (Mistral, Together, Fireworks,
   Ollama, vLLM, ...) — one YAML per provider, each with its own
-  `api_key_env` and `base_url`.
+  `api_key_env` and `base_url`. Leave `api_key_env` out for a server
+  that takes no key: its models are then sent no key.
 - Extend an existing provider's catalog by dropping a YAML with the
   same `provider:` value as the built-in (e.g. `provider: anthropic`
   with extra models).

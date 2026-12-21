@@ -198,6 +198,9 @@ export type ParameterGroupType = {
       value: string | number;
       filled_by_llm: boolean;
       required?: boolean;
+      // A credential the imported spec requires. `required` follows the
+      // "Filled by" switch; this keeps what the spec asked for.
+      spec_required?: boolean;
       // A saved secret header / query value: the server sends `value: ""`
       // and this flag; an empty value on save keeps the stored one.
       has_value?: boolean;

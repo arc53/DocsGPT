@@ -200,19 +200,13 @@ class TestSpecParser:
     def test_resolve_ref_unsupported_path(self):
         from docsgpt.agents.tools.spec_parser import _resolve_ref
 
-        result = _resolve_ref({"$ref": "#/external/foo"}, {}, {})
+        result = _resolve_ref({"$ref": "#/external/foo"}, {})
         assert result is None
 
     def test_resolve_ref_not_dict(self):
         from docsgpt.agents.tools.spec_parser import _resolve_ref
 
-        result = _resolve_ref("not a dict", {}, {})
-        assert result is None
-
-    def test_traverse_path_missing(self):
-        from docsgpt.agents.tools.spec_parser import _traverse_path
-
-        result = _traverse_path({"a": {"b": 1}}, ["a", "c"])
+        result = _resolve_ref("not a dict", {})
         assert result is None
 
     def test_full_parse_spec(self):
@@ -1426,7 +1420,7 @@ class TestConversationRoutes:
                 "docsgpt.api.user.conversations.routes.conversations_collection"
             ) as mc:
                 mc.delete_many.side_effect = Exception("db error")
-                resp = client.get("/api/delete_all_conversations")
+                resp = client.delete("/api/delete_all_conversations")
             assert resp.status_code == 400
 
     def test_get_conversations_exception(self, app):

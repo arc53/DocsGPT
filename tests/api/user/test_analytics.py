@@ -5,6 +5,7 @@ Uses the ephemeral ``pg_conn`` fixture so analytics SQL runs against a real
 """
 
 import datetime
+import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -1197,6 +1198,155 @@ class TestUnifiedLogsWorkflowBranch:
         assert by_level["error"]["workflow_name"] == "My Flow"
         # Summary falls back to the workflow name when inputs lack a query.
         assert by_level["info"]["question"] == "My Flow"
+
+
+_PROMPT_PUBLIC = "Summarize: This step failed because its prompt uses a filter that doesn't exist."
+_PROMPT_DETAIL = "Summarize, prompt line 3. Unknown filter 'summarise'."
+_INLINE_DETAIL = "Summarize, prompt line 1. Undefined variable 'topic'."
+
+
+def _detail_steps():
+    """A failed step and a loop item (with its own failed step), each holding a prompt's detail."""
+    failed = {
+        "node_id": "summarize", "node_type": "agent", "status": "failed",
+        "error": _PROMPT_PUBLIC, "error_detail": _PROMPT_DETAIL,
+    }
+    loop = {
+        "node_id": "loop", "node_type": "loop", "status": "failed", "error": _PROMPT_PUBLIC,
+        "items": [{
+            "item_index": 0, "status": "failed", "error": _PROMPT_PUBLIC, "error_detail": _PROMPT_DETAIL,
+            "steps": [dict(failed, node_id="body")],
+        }],
+    }
+    return [failed, loop]
+
+
+def _logged_details(steps):
+    """Every error_detail in a Logs row's steps: step, loop item and the item's steps."""
+    found = []
+    for step in steps or []:
+        found.append(step.get("error_detail"))
+        for item in step.get("items") or []:
+            found.append(item.get("error_detail"))
+            found.extend(sub.get("error_detail") for sub in item.get("steps") or [])
+    return [d for d in found if d is not None]
+
+
+class TestLogsWorkflowErrorDetail:
+    """A failed step prompt's detail quotes the workflow's prompt source: the Logs view keeps it only for a
+    reader who may open the workflow, and gives anyone else the step's public error alone."""
+
+    def _flow(self, pg_conn, owner="wf-owner"):
+        """The owner's workflow and the workflow agent that runs it."""
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+
+        wf = str(WorkflowsRepository(pg_conn).create(owner, "Flow")["id"])
+        agent = AgentsRepository(pg_conn).create(
+            owner, "flow", "published", agent_type="workflow", workflow_id=wf, key="wf-detail-key",
+        )
+        return wf, str(agent["id"])
+
+    def _failed_run(self, pg_conn, wf, agent_id, starter):
+        import datetime as _dt
+
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        WorkflowRunsRepository(pg_conn).create(
+            wf, starter, "failed", inputs={"query": "q", "agent_id": agent_id},
+            steps=_detail_steps(), started_at=now, ended_at=now,
+        )
+
+    def test_logs_strip_error_detail_for_an_ordinary_reader(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-viewer", "viewer")
+        self._failed_run(pg_conn, wf, agent_id, "wf-viewer")
+
+        logs = _post_logs(app, pg_conn, "wf-viewer", {"event_type": "workflow"}).json["logs"]
+
+        assert len(logs) == 1
+        steps = logs[0]["steps"]
+        assert _logged_details(steps) == []
+        assert steps[0]["error"] == _PROMPT_PUBLIC
+        assert steps[1]["items"][0]["error"] == _PROMPT_PUBLIC
+        assert steps[1]["items"][0]["steps"][0]["error"] == _PROMPT_PUBLIC
+        assert "workflow_id" not in logs[0]
+
+    def test_logs_keep_error_detail_for_a_reader_who_can_view_the_workflow(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        logs = _post_logs(app, pg_conn, "wf-owner", {"event_type": "workflow"}).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in logs] == [[_PROMPT_DETAIL] * 3] * 2
+
+    def test_an_agent_editor_reading_its_logs_gets_the_detail(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-editor", "editor")
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        logs = _post_logs(
+            app, pg_conn, "wf-editor", {"event_type": "workflow", "api_key_id": agent_id}
+        ).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in logs] == [[_PROMPT_DETAIL] * 3]
+
+    def test_a_token_without_workflows_read_gets_no_detail(self, app, pg_conn):
+        from docsgpt.api.user.analytics.routes import GetUserLogs
+
+        wf, agent_id = self._flow(pg_conn)
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        def _logs(scopes):
+            with _patch_analytics_db(pg_conn), app.test_request_context(
+                "/api/get_user_logs", method="POST", json={"event_type": "workflow"}
+            ):
+                from flask import request
+
+                request.decoded_token = {"sub": "wf-owner", "auth_method": "pat", "scopes": scopes}
+                return GetUserLogs().post().json["logs"]
+
+        assert _logged_details(_logs(["analytics:read"])[0]["steps"]) == []
+        assert _logged_details(_logs(["analytics:read", "workflows:read"])[0]["steps"]) == [_PROMPT_DETAIL] * 3
+
+    def _saved_prompt_run(self, pg_conn, wf, agent_id):
+        """A failed run whose steps rendered the owner's private saved prompt, next to one inline step."""
+        import datetime as _dt
+
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+
+        prompt_id = str(PromptsRepository(pg_conn).create("wf-owner", "Private", "{{ foo secretword }}")["id"])
+        steps = _detail_steps()
+        steps[0]["error_prompt_id"] = prompt_id
+        item = steps[1]["items"][0]
+        item["error_prompt_id"] = prompt_id
+        item["steps"][0]["error_prompt_id"] = prompt_id
+        steps.append({
+            "node_id": "inline", "node_type": "agent", "status": "failed",
+            "error": _PROMPT_PUBLIC, "error_detail": _INLINE_DETAIL,
+        })
+        now = _dt.datetime.now(_dt.timezone.utc)
+        WorkflowRunsRepository(pg_conn).create(
+            wf, "wf-owner", "failed", inputs={"query": "q", "agent_id": agent_id},
+            steps=steps, started_at=now, ended_at=now,
+        )
+
+    def test_a_saved_prompts_detail_needs_access_to_that_prompt(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-editor", "editor")
+        self._saved_prompt_run(pg_conn, wf, agent_id)
+
+        editor = _post_logs(
+            app, pg_conn, "wf-editor", {"event_type": "workflow", "api_key_id": agent_id}
+        ).json["logs"]
+        owner = _post_logs(app, pg_conn, "wf-owner", {"event_type": "workflow"}).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in editor] == [[_INLINE_DETAIL]]
+        assert [_logged_details(log["steps"]) for log in owner] == [[_PROMPT_DETAIL] * 3 + [_INLINE_DETAIL]]
+        assert "error_prompt_id" not in json.dumps(editor + owner)
 
 
 class TestSharedAgentVisibility:

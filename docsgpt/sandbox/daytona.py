@@ -137,6 +137,9 @@ class DaytonaSandbox(CodeSandbox):
         # pay for) two cloud sandboxes for one session.
         self._creating: set = set()
         self._create_cv = threading.Condition(self._lock)
+        # Fresh creates in flight that hold a slot under ``max_sandboxes`` but are not
+        # in ``_handles`` yet; counted with it so simultaneous opens can't pass the cap.
+        self._reserved = 0
 
     # -- Helpers ---------------------------------------------------------
 
@@ -192,7 +195,8 @@ class DaytonaSandbox(CodeSandbox):
         Raises:
             SandboxGoneError: The sandbox was confirmed gone before its workspace
                 could be primed. Nothing is cached, so a retry cold-starts.
-            RuntimeError: ``max_sandboxes`` live sandboxes already exist.
+            RuntimeError: A fresh create is needed and ``max_sandboxes`` sandboxes are
+                already live or being created. Reattaching is never refused.
         """
         self._validate_session_id(session_id)
         # Wait out any in-flight create/reattach for this session, then reuse its
@@ -222,26 +226,39 @@ class DaytonaSandbox(CodeSandbox):
                 )
                 self._forget_handle(session_id, reattached)
 
+            # Reserve the slot under the lock before creating: a check released before
+            # the (slow) create would let sessions opened at the same moment all pass.
+            # Only a fresh create is capped; the reattach above reuses a sandbox that
+            # already exists, and refusing it would strand a paid resource.
             with self._lock:
-                if len(self._handles) >= self._max_sandboxes:
+                if len(self._handles) + self._reserved >= self._max_sandboxes:
                     raise RuntimeError(
                         f"Daytona sandbox cap reached ({self._max_sandboxes} live); refusing to create another"
                     )
-
-            sandbox = self._create_sandbox(session_id)
-            # Crash-safe register: if anything between create and registration raises,
-            # delete the just-created sandbox so it cannot orphan as a paid resource.
+                self._reserved += 1
+            reserved = True
             try:
-                sandbox_id = sandbox.id
-                handle = _Handle(sandbox, sandbox_id, _WORKSPACE_ROOT)
-                with self._lock:
-                    self._handles[session_id] = handle
-            except Exception:
+                sandbox = self._create_sandbox(session_id)
+                # Crash-safe register: if anything between create and registration raises,
+                # delete the just-created sandbox so it cannot orphan as a paid resource.
                 try:
-                    self._client.delete(sandbox)
-                except Exception as del_exc:  # noqa: BLE001 - cleanup is best-effort
-                    logger.warning("Failed to delete orphaned Daytona sandbox during open: %s", del_exc)
-                raise
+                    sandbox_id = sandbox.id
+                    handle = _Handle(sandbox, sandbox_id, _WORKSPACE_ROOT)
+                    with self._lock:
+                        self._handles[session_id] = handle
+                        # The handle now holds the slot the reservation kept.
+                        self._reserved -= 1
+                        reserved = False
+                except Exception:
+                    try:
+                        self._client.delete(sandbox)
+                    except Exception as del_exc:  # noqa: BLE001 - cleanup is best-effort
+                        logger.warning("Failed to delete orphaned Daytona sandbox during open: %s", del_exc)
+                    raise
+            finally:
+                if reserved:
+                    with self._lock:
+                        self._reserved -= 1
             if not self._prime(handle):
                 # ``_prime`` only reports False once ``_sandbox_gone`` confirms it.
                 # Caching a dead handle would be worse than failing here: ``open``
