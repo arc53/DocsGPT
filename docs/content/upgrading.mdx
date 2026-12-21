@@ -208,6 +208,44 @@ of the response, now bounds the whole request too: an API that sends its respons
 seconds, now times out. If an API you call answers with more, raise `API_TOOL_MAX_RESPONSE_BYTES`; for a slow
 one, raise `API_TOOL_TIMEOUT_SECONDS`. Both settings are new.
 
+#### A prompt that fails to render fails an unattended run
+
+When an agent's prompt fails to render (an unknown filter, a syntax error, a render over its size limit), a
+scheduled or webhook run now fails with the render error, as a chat turn already did, and so does a
+[continuation turn](/Tools/background-jobs), the turn an agent takes on its own when a background job finishes.
+Before, the run went on with the template's source as its system prompt, and for an agent with a plain-text
+prompt that was the built-in prompt's skeleton without the agent's own text.
+
+A workflow's AI Agent step now fails if its system prompt can't render. Previously it sent the prompt
+unrendered. The workflow stops by default.
+A [Loop node](/Agents/nodes#loop-node) can instead skip the failed item or keep its error and continue.
+Chat and the other callers see a short reason for the step, such as "This step failed because its prompt uses a
+filter that does not exist." The builder's **Preview** names the step, the prompt line and the error without
+showing the run's values. For a saved prompt, you need to be able to read it to see that detail.
+
+A schedule that "worked" with such a prompt now records failed runs, and a recurring one pauses itself after
+`SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them in a row; a webhook run ends `FAILURE`; a continuation posts
+nothing, and the job's result waits for the user's next message or `check_job`. The rest of a run that paused
+for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
+with. Fix the prompt: the prompt page shows the syntax faults it can find.
+
+#### A webhook run that failed inside the agent reports `failed`
+
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
+needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
+result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
+`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
+one that read only `result.result.answer` gets the same answer as before.
+
+#### A Code node's Timeout above 60 seconds now takes effect
+
+A workflow Code node's **Timeout** used to be cut to `SANDBOX_EXEC_TIMEOUT` (60 seconds by default). It now
+takes the same maximum as the Code Executor tool, `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds by default). A node
+without a timeout still gets 60 seconds, but a saved node that asked for more now gets it, so its runs can take
+longer and hold a sandbox session for that time. Scheduled and webhook runs are still stopped at their own limits
+(`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
+timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

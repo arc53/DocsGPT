@@ -403,6 +403,7 @@ DocsGPT adds an optional `docsgpt` object to both requests and responses for fea
 | `conversation_id` | Continue a stored conversation (see [Continuing a conversation](#continuing-a-conversation)). A top-level `conversation_id` works too. |
 | `session_id` | Link requests into one conversation (see [Session headers](#session-headers)). |
 | `passthrough` | Values for the agent's `{{ passthrough.* }}` prompt variables, such as `{"user_id": "emp-42"}`. Kept with the conversation and shown on each turn in [Logs](/Using/analytics-and-logs). See [`passthrough`](/Agents/prompts#3-passthrough---request-parameters). |
+| `timezone` | IANA time zone, such as `"Europe/Berlin"`, for the prompt's `{{ system.local_date }}`, `{{ system.local_time }}` and `{{ system.timezone }}`. Left out, or not a known zone: UTC. Tool results that resume a stored turn don't change it: the turn goes on with the system prompt it already rendered. See [`system`](/Agents/prompts#1-system---system-metadata). |
 
 The standard OpenAI `user` field (your end user's id) arrives as `passthrough.user`, unless `docsgpt.passthrough` sets `user` itself.
 

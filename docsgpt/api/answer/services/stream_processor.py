@@ -24,6 +24,7 @@ from docsgpt.api.answer.services.passthrough import stored_passthrough
 from docsgpt.decisions.record import DecisionRecord, activate as activate_decision_record
 from docsgpt.error import bounded_error_text
 from docsgpt.prompts.composer import compose_preset, is_composed_preset
+from docsgpt.templates.namespaces import local_zone_name
 from docsgpt.api.answer.services.prompt_renderer import (
     PromptRenderer,
     format_docs_for_prompt,
@@ -258,6 +259,19 @@ def get_prompt(prompt_id: str, prompts_collection=None) -> str:
 
 _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 
+
+def is_preset_prompt_id(prompt_id: Any) -> bool:
+    """Whether ``prompt_id`` names a built-in prompt (a composed chat preset or ``reduce``), not a saved one.
+
+    Args:
+        prompt_id: A prompt id or preset name.
+
+    Returns:
+        True for a preset, whose text is the same for everyone.
+    """
+    pid = str(prompt_id)
+    return is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW
+
 # Tools whose approval is decided per call from live state, not the stored
 # ``require_approval`` flags (see ``ToolExecutor.check_pause``).
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
@@ -287,7 +301,7 @@ def authorized_prompt_id(
     if prompt_id is None or prompt_id == "":
         return prompt_id
     pid = str(prompt_id)
-    if is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW:
+    if is_preset_prompt_id(pid):
         return prompt_id
     from docsgpt.api.user.resource_access import (
         REASON_OWNER_LOST_ACCESS,
@@ -753,6 +767,9 @@ class StreamProcessor:
         # ``pre_fetch_docs``); None when no pre-fetch ran.
         self.search_outcome: Optional[SearchOutcome] = None
         self.agent_config = {}
+        # The workflow builder's Preview of its canvas graph, decided once by
+        # ``_is_builder_preview`` while the agent is configured.
+        self.builder_preview = False
         self.retriever_config = {}
         self.is_shared_usage = False
         self.shared_token = None
@@ -2379,6 +2396,7 @@ class StreamProcessor:
                     self.agent_config["workflow_owner"] = self._preview_workflow_owner(
                         preview_workflow_id, self.decoded_token.get("sub")
                     )
+                self.builder_preview = self._is_builder_preview()
 
             self.workspace_team_id = self._chat_workspace(caller, has_agent=False)
             caller = self.decoded_token.get("sub") if isinstance(self.decoded_token, dict) else None
@@ -2407,6 +2425,30 @@ class StreamProcessor:
             # An explicit json_object request beats an agent-configured schema
             # (otherwise the configured json_schema would silently override it).
             self.agent_config["json_schema"] = None
+
+    def _is_builder_preview(self) -> bool:
+        """Whether this request is the workflow builder's Preview of its canvas graph.
+
+        The one place that decides it. The Preview is an in-app ``/stream``
+        turn with no agent that carries the graph itself (``workflow`` as a
+        dict), from a signed-in caller: the graph's author. Agent runs (their
+        own, shared or by link), API-key and widget calls, ``/v1``, ``/answer``
+        and every resume are not, and neither is a request nobody signed in to.
+        Nothing in the request body can claim it.
+
+        Returns:
+            True only for the builder's Preview.
+        """
+        if self.trace_source != "stream" or self.external_caller:
+            return False
+        if self.data.get("api_key") or self.data.get("tool_actions"):
+            return False
+        if self.agent_id or self.agent_key or self.is_shared_usage or self._agent_data is not None:
+            return False
+        if not isinstance(self.data.get("workflow"), dict):
+            return False
+        caller = self.decoded_token.get("sub") if isinstance(self.decoded_token, dict) else None
+        return bool(caller) and caller == self.initial_user_id
 
     @staticmethod
     def _preview_workflow_owner(workflow_id: Any, caller: Optional[str]) -> Optional[str]:
@@ -2828,6 +2870,18 @@ class StreamProcessor:
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         executor.workspace_team_id = getattr(self, "workspace_team_id", None)
         return executor
+
+    def _local_timezone(self) -> Optional[str]:
+        """The time zone the request names (``timezone``), or None for UTC.
+
+        The web app sends the browser's zone; it fills ``{{ system.local_date }}``,
+        ``{{ system.local_time }}`` and ``{{ system.timezone }}``. A request with
+        none, or with a name that is no known zone, gets UTC and still runs.
+
+        Returns:
+            The zone's IANA name, or None.
+        """
+        return local_zone_name((self.data or {}).get("timezone"))
 
     def _enabled_tool_names(self) -> Optional[set]:
         """Resolve the tool names enabled for this turn, for ``tools.enabled`` gating.
@@ -3350,6 +3404,7 @@ class StreamProcessor:
         agent = AgentCreator.create_agent(agent_key, **agent_kwargs)
         agent.conversation_id = conversation_id
         agent.initial_user_id = self.initial_user_id
+        agent.local_timezone = self._local_timezone()
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
@@ -3554,6 +3609,7 @@ class StreamProcessor:
                 persona=self._persona,
                 artifact_parent={"conversation_id": self.conversation_id},
                 sources_attached=self._has_active_docs(),
+                local_timezone=self._local_timezone(),
             )
 
         # Use the user_id that resolved the model so owner-scoped BYOM
@@ -3737,6 +3793,8 @@ class StreamProcessor:
             workflow_owner = self.agent_config.get("workflow_owner")
             if workflow_owner:
                 agent_kwargs["workflow_owner"] = workflow_owner
+            if getattr(self, "builder_preview", False) is True:
+                agent_kwargs["show_prompt_detail"] = True
             # The bounded values: the run's state is stored with the run.
             if self.passthrough:
                 agent_kwargs["passthrough"] = self.passthrough
@@ -3745,6 +3803,8 @@ class StreamProcessor:
 
         agent.conversation_id = self.conversation_id
         agent.initial_user_id = self.initial_user_id
+        # A workflow's steps render their prompts in the same zone.
+        agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.

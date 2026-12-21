@@ -482,6 +482,7 @@ def _run(
             run_kind=checkpoint.get("run_kind") or ("published" if trigger in ("webhook", "api") else None),
             team_id=checkpoint.get("team_id"),
             workflow_resume=resume,
+            local_timezone=checkpoint.get("timezone"),
         )
     except NoPayerError:
         _end_run(claimed, checkpoint, request, PAYER_LEFT, output=resume["output"])
