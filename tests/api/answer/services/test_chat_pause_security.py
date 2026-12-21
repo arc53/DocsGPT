@@ -19,6 +19,7 @@ from docsgpt.api.answer.services.continuation_service import ContinuationService
 from docsgpt.api.answer.services.stream_processor import StreamProcessor
 from docsgpt.security.encryption import encrypt_json
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.connector_policies import ConnectorPoliciesRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
@@ -281,6 +282,141 @@ def test_reconnected_account_under_same_connection_id_is_a_new_decision(db: Conn
     run.assert_not_called()
 
 
+_KINDS = {
+    "oauth": ("google_drive", "google_drive", "alice@example.test", None),
+    "mcp_oauth": ("mcp:https://mcp.example.test", "custom_mcp", "mcp.example.test", "https://mcp.example.test"),
+    "api_key": ("telegram", "telegram", "bot", None),
+}
+_SECRETS = {
+    "oauth": {"token_info": {"access_token": "access-1", "refresh_token": "refresh-1"}},
+    "mcp_oauth": {"tokens": {"access_token": "access-1", "refresh_token": "refresh-1"}, "grant_id": "grant-1"},
+    "api_key": {"credentials": {"token": "first-bot"}},
+}
+
+
+def _connection(db: Connection, kind: str) -> str:
+    """A connected account of one kind, as its sign-in or pasted key stored it, on a connector switched on."""
+    provider, key, label, server = _KINDS[kind]
+    ConnectorPoliciesRepository(db).upsert(key, enabled=True)
+    return str(
+        db.execute(
+            text(
+                "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status, account_label, "
+                "user_email, server_url, session_token, encrypted_credentials) VALUES ('alice', :provider, :key, "
+                ":kind, 'connected', :label, :email, :server, :session, :secret) RETURNING id"
+            ),
+            {
+                "provider": provider,
+                "key": key,
+                "kind": kind,
+                "label": label,
+                "email": label if kind == "oauth" else None,
+                "server": server,
+                "session": str(uuid.uuid4()) if kind == "oauth" else None,
+                "secret": encrypt_json(_SECRETS[kind], "alice"),
+            },
+        ).scalar()
+    )
+
+
+def _rewrite(db: Connection, connection_id: str, secrets: dict) -> None:
+    """Store secrets the way a token refresh does: same row, freshly encrypted blob."""
+    from docsgpt.connectors import service
+
+    row = db.execute(
+        text("SELECT * FROM connector_sessions WHERE id = CAST(:id AS uuid)"), {"id": connection_id}
+    ).mappings().one()
+    service.write_secrets(db, dict(row), secrets, status="connected", last_error=None)
+
+
+def _refreshed(kind: str) -> dict:
+    """The same account's secrets after its access token was renewed."""
+    secrets = json.loads(json.dumps(_SECRETS[kind]))
+    for tokens in (secrets.get("token_info"), secrets.get("tokens")):
+        if tokens:
+            tokens.update(access_token="access-2", refresh_token="refresh-2")
+    return secrets
+
+
+@pytest.mark.parametrize("kind", ["oauth", "mcp_oauth", "api_key"])
+def test_unchanged_secrets_rewritten_keep_the_approval(db: Connection, kind: str) -> None:
+    """Every write re-encrypts the blob with a new salt; the same secrets are still the same account."""
+    connection_id = _connection(db, kind)
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()], connection_id=connection_id)
+    conversation = _pause(db, tool)
+    _rewrite(db, connection_id, _SECRETS[kind])
+    run, _ = _execute(_resume(conversation))
+    run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+@pytest.mark.parametrize("kind", ["oauth", "mcp_oauth"])
+def test_token_refresh_keeps_the_approval(db: Connection, kind: str) -> None:
+    """A renewed access (and rotated refresh) token is the same account, not a new decision."""
+    connection_id = _connection(db, kind)
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()], connection_id=connection_id)
+    conversation = _pause(db, tool)
+    _rewrite(db, connection_id, _refreshed(kind))
+    run, _ = _execute(_resume(conversation))
+    run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+@pytest.mark.parametrize("kind", ["oauth", "mcp_oauth"])
+def test_sign_in_again_under_same_connection_is_a_new_decision(db: Connection, kind: str) -> None:
+    """A new sign-in may be another account even where nothing names it, so it needs a fresh approval."""
+    connection_id = _connection(db, kind)
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()], connection_id=connection_id)
+    conversation = _pause(db, tool)
+    if kind == "oauth":
+        db.execute(
+            text("UPDATE connector_sessions SET session_token = :token WHERE id = CAST(:id AS uuid)"),
+            {"id": connection_id, "token": str(uuid.uuid4())},
+        )
+    else:
+        _rewrite(db, connection_id, {**_refreshed(kind), "grant_id": "grant-2"})
+    run, _ = _execute(_resume(conversation))
+    run.assert_not_called()
+
+
+def test_two_approved_calls_survive_the_first_ones_token_refresh(db: Connection) -> None:
+    """Loading the first approved call renews the token; the second call on that account still runs."""
+    connection_id = _connection(db, "oauth")
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()], connection_id=connection_id)
+    conversation = str(ConversationsRepository(db).create("alice", "Paused")["id"])
+    token = {"sub": "alice"}
+    executor = ToolExecutor(user="alice", decoded_token=token)
+    tools = {"0": tool}
+    schemas = executor.prepare_tools_for_llm(tools)
+    pending = [
+        executor.check_pause(tools, SimpleNamespace(id=f"c{n}", name="send_message", arguments=body), "OpenAILLM")
+        for n, body in ((1, '{"body":"one"}'), (2, '{"body":"two"}'))
+    ]
+    agent = SimpleNamespace(tool_executor=executor, tools=schemas, llm_name="openai", llm=None, retriever_config=None)
+    assert BaseAnswerResource.__new__(BaseAnswerResource)._save_pause_state(
+        agent=agent,
+        continuation={"messages": [], "tools_dict": tools, "pending_tool_calls": pending},
+        conversation_id=conversation,
+        decoded_token=token,
+        model_id="gpt-test",
+        model_user_id=None,
+        user_api_key=None,
+        agent_id=None,
+        paused_sources=[],
+        reserved_message_id=None,
+        request_id=None,
+        tool_calls=[],
+    )
+    approvals = [{"call_id": "c1", "decision": "approved"}, {"call_id": "c2", "decision": "approved"}]
+    resumed, messages, tools, calls, answers, reasoning = StreamProcessor({}, token).resume_from_tool_actions(
+        approvals, conversation
+    )
+    resumed._llm_gen = Mock(return_value=iter(()))
+    resumed._handle_response = Mock(return_value=iter(()))
+    run = Mock(side_effect=lambda *a, **kw: _rewrite(db, connection_id, _refreshed("oauth")) or "done")
+    resumed.tool_executor._get_or_load_tool = Mock(return_value=SimpleNamespace(execute_action=run))
+    list(resumed.gen_continuation(messages, tools, calls, answers, reasoning))
+    assert [c.kwargs["body"] for c in run.call_args_list] == ["one", "two"]
+
+
 def test_agent_grant_revoked_after_pending(db: Connection) -> None:
     """The agent's tools still exist and the owner still has access, but the caller has lost it."""
     tool = UserToolsRepository(db).create("bob", "example", actions=[_action()])
@@ -391,14 +527,18 @@ def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: p
     assert "live lookup" not in str(events)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_implicit_mcp_account_is_bound_to_approval(db: Connection, changed: bool) -> None:
-    """Legacy OAuth tools pick the latest connection for their server, even with no connection id."""
+@pytest.mark.parametrize("change", [None, "account", "sign_in"])
+def test_implicit_mcp_account_is_bound_to_approval(db: Connection, change: str | None) -> None:
+    """Legacy OAuth tools pick the latest connection for their server, even with no connection id.
+
+    Signing in again writes the same row, and only its new grant id shows the account may differ.
+    """
     statement = text(
         "INSERT INTO connector_sessions (user_id, provider, auth_kind, status, account_label, encrypted_credentials) "
-        "VALUES ('alice', 'mcp:https://example.test', 'mcp_oauth', 'connected', :label, :blob)"
+        "VALUES ('alice', 'mcp:https://example.test', 'mcp_oauth', 'connected', :label, :blob) RETURNING id"
     )
-    db.execute(statement, {"label": "first", "blob": "first-encrypted-blob"})
+    first = encrypt_json({"tokens": {"access_token": "first"}, "grant_id": "first"}, "alice")
+    connection_id = str(db.execute(statement, {"label": "first", "blob": first}).scalar())
     tool = UserToolsRepository(db).create(
         "alice",
         "mcp_tool",
@@ -406,14 +546,16 @@ def test_implicit_mcp_account_is_bound_to_approval(db: Connection, changed: bool
         config={"server_url": "https://example.test/mcp", "auth_type": "oauth"},
     )
     conversation = _pause(db, tool)
-    assert "first-encrypted-blob" not in json.dumps(
-        ContinuationService().load_state(conversation, "alice"), default=str
-    )
+    assert first not in json.dumps(ContinuationService().load_state(conversation, "alice"), default=str)
     resume = _resume(conversation)
 
     def reconnect() -> None:
+        if change == "sign_in":
+            _rewrite(db, connection_id, {"tokens": {"access_token": "second"}, "grant_id": "second"})
+            return
         db.execute(text("UPDATE connector_sessions SET updated_at = now() - interval '1 day' WHERE user_id = 'alice'"))
-        db.execute(statement, {"label": "second", "blob": "second-encrypted-blob"})
+        second = encrypt_json({"tokens": {"access_token": "second"}, "grant_id": "second"}, "alice")
+        db.execute(statement, {"label": "second", "blob": second})
 
-    run, _ = _execute(resume, after_pending=reconnect if changed else None)
-    assert run.call_count == (0 if changed else 1)
+    run, _ = _execute(resume, after_pending=reconnect if change else None)
+    assert run.call_count == (1 if change is None else 0)

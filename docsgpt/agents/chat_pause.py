@@ -19,6 +19,7 @@ from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.secret_key import resolve_jwt_secret_key
 from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import AgentConfig
+from docsgpt.security.encryption import CredentialDecryptionError
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 from docsgpt.storage.db.session import db_readonly
@@ -52,13 +53,39 @@ def _action(tool: dict, name: str) -> dict | None:
     return actions[0]
 
 
+def _grant(row: Mapping) -> dict:
+    """What in a connection's secrets names its account, leaving out the tokens a refresh rewrites.
+
+    A refresh rewrites ``token_info`` (built-in OAuth) or ``tokens`` (MCP OAuth),
+    and every write encrypts with a new salt, so neither the blob nor the tokens
+    can tell a refresh from another account. Pasted credentials are the account
+    itself. An MCP sign-in stores a new ``grant_id`` that refreshes keep. A
+    built-in OAuth sign-in instead writes a new ``session_token`` column and
+    names its account in ``account_label`` / ``user_email``.
+
+    Args:
+        row: The ``connector_sessions`` row.
+
+    Returns:
+        Values that only ever enter the keyed digest in :func:`_binding`.
+
+    Raises:
+        CredentialDecryptionError: The secrets can't be decrypted.
+    """
+    from docsgpt.connectors import service
+
+    secrets = service.read_secrets(dict(row))
+    return {"credentials": secrets.get("credentials"), "grant_id": secrets.get("grant_id")}
+
+
 def _binding(executor: Any, tool: dict, pending: Mapping, *, implicit_mcp: dict | None = None) -> str | None:
     """Identify one approval without saving fixed arguments, account data or credential blobs.
 
     Include the original call and the resolved parameter sections, even when
     the card masks a fixed value. A connection can be replaced in place, or
     member mode can pick another account without the tool row changing.
-    A Connect card deliberately has no usable account to bind yet.
+    The account is bound by its identity (:func:`_grant`), so a token refresh
+    keeps the approval. A Connect card deliberately has no usable account to bind yet.
     """
     action = _action(tool, pending["action_name"])
     if not action or tool.get("client_side") or (not _row_id(tool) and tool.get("id") != "wiki"):
@@ -107,12 +134,14 @@ def _binding(executor: Any, tool: dict, pending: Mapping, *, implicit_mcp: dict 
                 "account_label",
                 "account_name",
                 "user_email",
-                "encrypted_credentials",
+                "session_token",
             )
         }
         account["mode"] = mode
-        if not row.get("encrypted_credentials"):
-            account.update(token_info=row.get("token_info"), session_data=row.get("session_data"))
+        try:
+            account["grant"] = _grant(row)
+        except CredentialDecryptionError:
+            return None
     call = {k: pending.get(k) for k in ("call_id", "name", "tool_id", "tool_name", "action_name", "arguments")}
     identity = {k: tool.get(k) for k in ("id", "name", "user_id", "connection_id", "connector_key", "credential_mode")}
     # A change from Ask to Always allow alone needn't invalidate an approval.

@@ -1637,6 +1637,7 @@ class DocsGPTOAuth(OAuthClientProvider):
                 self.redis_client.delete(
                     f"{self.redis_prefix}state:{self.extracted_state}"
                 )
+                self.token_storage.new_grant = True
                 return AuthorizationCodeResult(
                     code=code,
                     state=returned_state,
@@ -1748,6 +1749,8 @@ class DBTokenStorage(TokenStorage):
         self._unsaved: Optional[dict] = {} if connected_by or stage_account else None
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
+        # Set once a sign-in returns a code: the tokens it is exchanged for start a new grant.
+        self.new_grant = False
 
     @staticmethod
     def get_base_url(url: str) -> str:
@@ -1845,7 +1848,13 @@ class DBTokenStorage(TokenStorage):
         # Kept beside the token: a later process cannot tell from
         # ``expires_in`` alone whether it has expired.
         self.expires_at = time.time() + tokens.expires_in if tokens.expires_in else None
-        await asyncio.to_thread(self._merge, {"tokens": token_dump, "tokens_expires_at": self.expires_at})
+        patch = {"tokens": token_dump, "tokens_expires_at": self.expires_at}
+        if self.new_grant:
+            # Nothing else names the account a sign-in chose, and a refresh keeps this id, so a paused chat
+            # approval can tell a renewed token from a new sign-in (see ``chat_pause._binding``).
+            patch["grant_id"] = secrets.token_hex(16)
+            self.new_grant = False
+        await asyncio.to_thread(self._merge, patch)
         logger.info("Saved tokens for %s", base_url)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
