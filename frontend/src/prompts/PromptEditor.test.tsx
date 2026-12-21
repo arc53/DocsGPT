@@ -133,6 +133,36 @@ describe('PromptEditor', () => {
     expect(setContent).toHaveBeenCalledWith('Route it. {{ agent.ticket }}');
   });
 
+  it('lists the local date and time after the UTC ones in System variables', async () => {
+    const setContent = vi.fn();
+    await render({ content: 'Today:', setContent });
+    const system = Array.from(menus()).find(
+      (menu) =>
+        menu.textContent === 'modals.prompts.systemVariablesDropdownLabel',
+    )!;
+    await act(async () => {
+      system.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+    );
+    const prefix = 'modals.prompts.systemVariableOptions.';
+    const keys = items.map((el) => el.textContent!.replace(prefix, ''));
+    const at = keys.indexOf('systemDate');
+    expect(keys.slice(at, at + 6)).toEqual([
+      'systemDate',
+      'systemTime',
+      'systemLocalDate',
+      'systemLocalTime',
+      'systemTimezone',
+      'systemTimestamp',
+    ]);
+    await act(async () => items[at + 2].click());
+    expect(setContent).toHaveBeenCalledWith('Today: {{ system.local_date }}');
+  });
+
   it("sits on the page's background", async () => {
     await render();
     for (const label of labels())

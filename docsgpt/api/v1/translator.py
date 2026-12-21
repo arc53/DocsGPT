@@ -578,6 +578,8 @@ def translate_request(
         passthrough = extract_passthrough(data)
         if passthrough:
             result["passthrough"] = passthrough
+        if docsgpt_ext.get("timezone"):
+            result["timezone"] = docsgpt_ext["timezone"]
         return result
 
     # Normal request — extract the question (text) from the last user message,
@@ -625,6 +627,9 @@ def translate_request(
     passthrough = extract_passthrough(data)
     if passthrough:
         result["passthrough"] = passthrough
+    # The zone of the prompt's ``system.local_*`` variables; the processor checks the name.
+    if docsgpt.get("timezone"):
+        result["timezone"] = docsgpt["timezone"]
 
     if response_schema is not None:
         result["json_schema"] = response_schema

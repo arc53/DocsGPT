@@ -196,6 +196,42 @@ class TestDelete:
         assert repo.list_for_user("user-1") == []
         assert len(repo.list_for_user("user-2")) == 1
 
+    def test_delete_all_for_user_keeps_unlisted_chats_with_their_traces_and_artifacts(self, pg_conn):
+        """An agent's API, widget or share chats are stored under its owner's id, unlisted: they stay."""
+        from unittest.mock import patch
+
+        from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+        from docsgpt.storage.db.repositories.request_traces import RequestTracesRepository
+
+        repo = _repo(pg_conn)
+        listed = str(repo.create("user-1", "mine")["id"])
+        hidden = str(repo.create("user-1", "via the agent's key", visibility="hidden")["id"])
+        traces, artifacts = RequestTracesRepository(pg_conn), ArtifactsRepository(pg_conn)
+        for cid in (listed, hidden):
+            traces.insert({
+                "id": str(uuid.uuid4()), "request_id": f"req-{cid}", "message_id": None, "conversation_id": cid,
+                "activity_id": None, "workflow_run_id": None, "user_id": "user-1", "agent_id": None,
+                "source": "stream", "name": "stream", "status": "ok", "started_at_ns": 1, "duration_ms": 1,
+                "span_count": 0, "dropped_spans": 0, "summary": {}, "spans": [], "otel_trace_id": None,
+            })
+            artifacts.create_artifact(
+                "user-1", "document", conversation_id=cid, filename="a.txt", storage_path=f"artifacts/{cid}/a.txt",
+            )
+
+        with patch.object(ConversationsRepository, "_reap_artifact_storage") as reap:
+            assert repo.delete_all_for_user("user-1") == 1
+
+        def _count(table: str, cid: str) -> int:
+            return pg_conn.execute(
+                text(f"SELECT count(*) FROM {table} WHERE conversation_id = CAST(:cid AS uuid)"), {"cid": cid}
+            ).scalar()
+
+        assert repo.get_any(listed, "user-1") is None
+        assert repo.get_any(hidden, "user-1") is not None
+        assert (_count("request_traces", listed), _count("artifacts", listed)) == (0, 0)
+        assert (_count("request_traces", hidden), _count("artifacts", hidden)) == (1, 1)
+        reap.assert_called_once_with([f"artifacts/{listed}/a.txt"])
+
 
 # ------------------------------------------------------------------
 # Messages

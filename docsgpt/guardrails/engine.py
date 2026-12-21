@@ -6,6 +6,7 @@ import logging
 from threading import Lock, Thread
 from time import monotonic
 import copy
+import dataclasses
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from docsgpt import tracing
@@ -428,6 +429,23 @@ class GuardrailEngine:
             if redacted != decision.text:
                 decision.text = redacted
                 decision.redacted = True
+
+    def record_as(self, decision: StageDecision, item_ref: str) -> None:
+        """Record an item decision again for another item that shares its text, and so its verdicts.
+
+        A verdict cached by text stands for every item with that text; this
+        writes the journal rows of one more of them, under its own ref.
+
+        Args:
+            decision: A decision from ``evaluate_items``.
+            item_ref: The other item's ref.
+        """
+        self._record(
+            dataclasses.replace(
+                decision,
+                verdicts=[dataclasses.replace(verdict, item_ref=item_ref) for verdict in decision.verdicts],
+            )
+        )
 
     def _record(self, decision: StageDecision) -> None:
         if self.recorder is None:

@@ -168,6 +168,84 @@ docker compose run --rm backend alembic -c docsgpt/alembic.ini downgrade <revisi
 
 Newest first. Each note says what an existing deployment has to do.
 
+### Upgrading to 1.4.0
+
+These apply to the release after 1.3.0.
+
+#### A search whose query can't be embedded fails
+
+When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
+`POST /api/search` now answers `500` and the MCP server's `search_docs` tool returns a tool error. Both
+returned an empty list before, so the search widget said nothing matched; it now says the search failed. A
+search over a source with no index yet still returns no results. If searches start failing after the upgrade,
+start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
+`EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
+
+#### Delete all conversations is a `DELETE` and keeps agent chats
+
+`/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
+only the chats in the caller's chat list in the current workspace: conversations made through an agent's API
+key, widget or share link are kept, with their traces and artifacts, in that agent's **Logs**. A script or
+personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
+an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
+
+#### `openai_text-embedding-3-small` is a built-in model
+
+With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
+from DocsGPT's model list instead of asking the server. If your server answers another width under that name, set
+`EMBEDDINGS_NAME` to another name the server answers to (its own id for the model, or a new alias you add on the
+server) and run `python -m docsgpt.scripts.reembed`; see
+[Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
+
+#### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
+
+The API Tool now reads at most 8,000,000 bytes of a response body, counted after decompression. It read the
+whole body before, however large. A successful response over that fails the action with
+`Response too large: the API's response is over the 8000000-byte limit (API_TOOL_MAX_RESPONSE_BYTES).`, and
+the model gets that error instead of the data. An error response's body is cut at the same size, so its status
+code still reaches the model. The 90-second timeout, which bounded the connect and each wait for the next part
+of the response, now bounds the whole request too: an API that sends its response slowly, over more than 90
+seconds, now times out. If an API you call answers with more, raise `API_TOOL_MAX_RESPONSE_BYTES`; for a slow
+one, raise `API_TOOL_TIMEOUT_SECONDS`. Both settings are new.
+
+#### A prompt that fails to render fails an unattended run
+
+When an agent's prompt fails to render (an unknown filter, a syntax error, a render over its size limit), a
+scheduled or webhook run now fails with the render error, as a chat turn already did, and so does a
+[continuation turn](/Tools/background-jobs), the turn an agent takes on its own when a background job finishes.
+Before, the run went on with the template's source as its system prompt, and for an agent with a plain-text
+prompt that was the built-in prompt's skeleton without the agent's own text.
+
+A workflow's AI Agent step now fails if its system prompt can't render. Previously it sent the prompt
+unrendered. The workflow stops by default.
+A [Loop node](/Agents/nodes#loop-node) can instead skip the failed item or keep its error and continue.
+Chat and the other callers see a short reason for the step, such as "This step failed because its prompt uses a
+filter that does not exist." The builder's **Preview** names the step, the prompt line and the error without
+showing the run's values. For a saved prompt, you need to be able to read it to see that detail.
+
+A schedule that "worked" with such a prompt now records failed runs, and a recurring one pauses itself after
+`SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them in a row; a webhook run ends `FAILURE`; a continuation posts
+nothing, and the job's result waits for the user's next message or `check_job`. The rest of a run that paused
+for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
+with. Fix the prompt: the prompt page shows the syntax faults it can find.
+
+#### A webhook run that failed inside the agent reports `failed`
+
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
+needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
+result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
+`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
+one that read only `result.result.answer` gets the same answer as before.
+
+#### A Code node's Timeout above 60 seconds now takes effect
+
+A workflow Code node's **Timeout** used to be cut to `SANDBOX_EXEC_TIMEOUT` (60 seconds by default). It now
+takes the same maximum as the Code Executor tool, `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds by default). A node
+without a timeout still gets 60 seconds, but a saved node that asked for more now gets it, so its runs can take
+longer and hold a sandbox session for that time. Scheduled and webhook runs are still stopped at their own limits
+(`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
+timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

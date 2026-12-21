@@ -5,6 +5,7 @@ import json
 import pytest
 
 from docsgpt.agents.tools.spec_parser import (
+    MAX_SECURITY_ALTERNATIVES,
     _extract_metadata,
     _generate_action_name,
     _get_base_url,
@@ -212,27 +213,38 @@ class TestParamToProperty:
 class TestResolveRef:
     def test_no_ref(self):
         obj = {"type": "string"}
-        assert _resolve_ref(obj, {}, {}) == obj
+        assert _resolve_ref(obj, {}) == obj
 
     def test_components_ref(self):
-        components = {"schemas": {"User": {"type": "object", "properties": {"name": {"type": "string"}}}}}
+        spec = {"components": {"schemas": {"User": {"type": "object", "properties": {"name": {"type": "string"}}}}}}
         obj = {"$ref": "#/components/schemas/User"}
-        result = _resolve_ref(obj, components, {})
+        result = _resolve_ref(obj, spec)
         assert result["type"] == "object"
 
     def test_definitions_ref(self):
-        definitions = {"Pet": {"type": "object"}}
+        spec = {"definitions": {"Pet": {"type": "object"}}}
         obj = {"$ref": "#/definitions/Pet"}
-        result = _resolve_ref(obj, {}, definitions)
+        result = _resolve_ref(obj, spec)
         assert result["type"] == "object"
 
     def test_unsupported_ref(self):
         obj = {"$ref": "#/external/something"}
-        assert _resolve_ref(obj, {}, {}) is None
+        assert _resolve_ref(obj, {}) is None
 
     def test_non_dict_returns_none(self):
-        assert _resolve_ref("string", {}, {}) is None
-        assert _resolve_ref(42, {}, {}) is None
+        assert _resolve_ref("string", {}) is None
+        assert _resolve_ref(42, {}) is None
+
+    def test_a_ref_to_a_non_dict_returns_none(self):
+        assert _resolve_ref({"$ref": "#/a"}, {"a": "string_value"}) is None
+
+    def test_a_ref_chain_and_escapes_are_followed(self):
+        spec = {"x": {"$ref": "#/a~1b/c~0d"}, "a/b": {"c~d": {"type": "string"}}}
+        assert _resolve_ref({"$ref": "#/x"}, spec) == {"type": "string"}
+
+    def test_a_self_ref_returns_none(self):
+        spec = {"x": {"$ref": "#/x"}}
+        assert _resolve_ref({"$ref": "#/x"}, spec) is None
 
 
 @pytest.mark.unit
@@ -471,20 +483,6 @@ paths:
         assert "name" in actions[0]["body"]["properties"]
         assert actions[0]["body_content_type"] == "application/json"
 
-    def test_traverse_path_key_error(self):
-        """Cover lines 173-176: _traverse_path returns None on KeyError."""
-        from docsgpt.agents.tools.spec_parser import _traverse_path
-
-        result = _traverse_path({"a": {"b": 1}}, ["a", "c"])
-        assert result is None
-
-    def test_traverse_path_non_dict_result(self):
-        """Cover line 175-176: _traverse_path returns None for non-dict result."""
-        from docsgpt.agents.tools.spec_parser import _traverse_path
-
-        result = _traverse_path({"a": "string_value"}, ["a"])
-        assert result is None
-
     def test_openapi_request_body_form_urlencoded(self):
         """Cover lines 152-153: OpenAPI 3.x request body with form-urlencoded."""
         spec = json.dumps(
@@ -518,6 +516,37 @@ paths:
         assert actions[0]["body_content_type"] == "application/x-www-form-urlencoded"
         assert "username" in actions[0]["body"]["properties"]
 
+    def test_ref_to_an_empty_property_name_resolves_to_that_property(self):
+        spec = json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "T", "version": "1"},
+                "components": {"schemas": {"X": {"properties": {"": {"type": "integer"}}}}},
+                "paths": {
+                    "/items": {
+                        "post": {
+                            "operationId": "createItem",
+                            "requestBody": {
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "count": {"$ref": "#/components/schemas/X/properties/"},
+                                            },
+                                        }
+                                    }
+                                }
+                            },
+                            "responses": {},
+                        }
+                    }
+                },
+            }
+        )
+        _, actions = parse_spec(spec)
+        assert actions[0]["body"]["properties"]["count"]["type"] == "integer"
+
 
 # ---------------------------------------------------------------------------
 # Coverage — additional uncovered lines: 205, 209, 213, 216-217, 222, 228
@@ -536,7 +565,7 @@ class TestSpecParserAdditionalCoverage:
             {"name": "X-Auth", "in": "header", "required": False, "description": "Auth header"},
             {"name": "id", "in": "path", "required": True, "description": "Path param"},
         ]
-        query_params, headers = _categorize_parameters(parameters, {}, {})
+        query_params, headers = _categorize_parameters(parameters, {})
         assert "q" in query_params
         assert "X-Auth" in headers
         assert "id" in query_params  # path params go to query_params
@@ -548,7 +577,7 @@ class TestSpecParserAdditionalCoverage:
         parameters = [
             {"in": "query"},  # no name
         ]
-        query_params, headers = _categorize_parameters(parameters, {}, {})
+        query_params, headers = _categorize_parameters(parameters, {})
         assert len(query_params) == 0
         assert len(headers) == 0
 
@@ -918,3 +947,442 @@ paths:
 
         assert is_read_only("api_tool", by_name["listPets"]) is True
         assert is_read_only("api_tool", by_name["addPet"]) is False
+
+
+def _params_spec(parameters, components, paths_extra=None):
+    paths = {"/pets": {"get": {"operationId": "listPets", "parameters": parameters,
+                               "responses": {"200": {"description": "OK"}}}}}
+    paths.update(paths_extra or {})
+    return json.dumps({
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}], "paths": paths, "components": components,
+    })
+
+
+@pytest.mark.unit
+class TestRefResolution:
+    def test_a_parameter_behind_a_ref_to_a_ref_is_imported(self):
+        components = {"parameters": {
+            "Limit": {"$ref": "#/components/parameters/PageLimit"},
+            "PageLimit": {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+        }}
+        _meta, actions = parse_spec(_params_spec([{"$ref": "#/components/parameters/Limit"}], components))
+
+        assert actions[0]["query_params"]["properties"]["limit"]["type"] == "integer"
+
+    def test_an_escaped_pointer_is_decoded(self):
+        shared = {"get": {"operationId": "other", "parameters": [
+            {"name": "X-Trace", "in": "header", "schema": {"type": "string"}},
+        ], "responses": {"200": {"description": "OK"}}}}
+        parameters = [{"$ref": "#/paths/~1shared~0v1/get/parameters/0"}]
+        _meta, actions = parse_spec(_params_spec(parameters, {}, {"/shared~v1": shared}))
+
+        pets = next(a for a in actions if a["name"] == "listPets")
+        assert "X-Trace" in pets["headers"]["properties"]
+
+    def test_a_ref_cycle_drops_only_that_parameter(self):
+        components = {"parameters": {
+            "A": {"$ref": "#/components/parameters/B"},
+            "B": {"$ref": "#/components/parameters/A"},
+        }}
+        parameters = [
+            {"$ref": "#/components/parameters/A"},
+            {"name": "q", "in": "query", "schema": {"type": "string"}},
+        ]
+        _meta, actions = parse_spec(_params_spec(parameters, components))
+
+        assert list(actions[0]["query_params"]["properties"]) == ["q"]
+
+    def test_an_external_ref_stays_unresolved(self):
+        parameters = [{"$ref": "https://example.com/common.yaml#/parameters/Limit"}]
+        _meta, actions = parse_spec(_params_spec(parameters, {}))
+
+        assert actions[0]["query_params"]["properties"] == {}
+
+    def test_a_request_body_schema_behind_a_ref_chain_is_imported(self):
+        components = {"schemas": {
+            "NewPet": {"$ref": "#/components/schemas/Pet"},
+            "Pet": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }}
+        spec = json.loads(_params_spec([], components))
+        spec["paths"]["/pets"]["post"] = {"operationId": "addPet", "requestBody": {"content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/NewPet"}}}},
+            "responses": {"200": {"description": "OK"}}}
+        _meta, actions = parse_spec(json.dumps(spec))
+
+        add = next(a for a in actions if a["name"] == "addPet")
+        assert "name" in add["body"]["properties"]
+
+    def test_a_swagger_body_parameter_behind_a_ref_is_imported(self):
+        spec = {
+            "swagger": "2.0", "info": {"title": "Pets", "version": "1"}, "host": "api.example.com",
+            "parameters": {"PetBody": {"name": "body", "in": "body", "schema": {"$ref": "#/definitions/Pet"}}},
+            "definitions": {"Pet": {"type": "object", "properties": {"name": {"type": "string"}}}},
+            "paths": {"/pets": {"post": {"operationId": "addPet", "parameters": [{"$ref": "#/parameters/PetBody"}],
+                                         "responses": {"200": {"description": "OK"}}}}},
+        }
+        _meta, actions = parse_spec(json.dumps(spec))
+
+        assert "name" in actions[0]["body"]["properties"]
+
+
+SCHEMES = {
+    "bearerAuth": {"type": "http", "scheme": "bearer"},
+    "basicAuth": {"type": "http", "scheme": "basic", "description": "Your account email and password."},
+    "headerKey": {"type": "apiKey", "in": "header", "name": "X-Api-Key"},
+    "queryKey": {"type": "apiKey", "in": "query", "name": "api_key"},
+    "cookieKey": {"type": "apiKey", "in": "cookie", "name": "session"},
+    "oauth": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "https://a.example/t", "scopes": {}}}},
+    "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://a.example/.well-known/openid-configuration"},
+}
+
+
+def _secured_spec(security=None, op_security=None, parameters=None):
+    operation = {"operationId": "getPet", "responses": {"200": {"description": "OK"}}}
+    if op_security is not None:
+        operation["security"] = op_security
+    if parameters is not None:
+        operation["parameters"] = parameters
+    spec = {
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {"/pets": {"get": operation}},
+        "components": {"securitySchemes": SCHEMES},
+    }
+    if security is not None:
+        spec["security"] = security
+    return json.dumps(spec)
+
+
+def _only_action(spec):
+    _meta, actions = parse_spec(spec)
+    assert len(actions) == 1
+    return actions[0]
+
+
+@pytest.mark.unit
+class TestSecuritySchemes:
+    def test_bearer_becomes_an_empty_authorization_header(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}]))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["value"] == ""
+        assert entry["filled_by_llm"] is False
+        assert entry["required"] is True
+        assert entry["description"] == "HTTP bearer token (bearerAuth). Enter: Bearer <token>"
+
+    def test_basic_becomes_an_authorization_header_with_the_scheme_description(self):
+        action = _only_action(_secured_spec(security=[{"basicAuth": []}]))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["filled_by_llm"] is False
+        assert entry["description"] == "Your account email and password."
+
+    def test_an_api_key_in_a_header_is_named_after_the_header(self):
+        action = _only_action(_secured_spec(security=[{"headerKey": []}]))
+
+        assert action["headers"]["properties"]["X-Api-Key"]["filled_by_llm"] is False
+        assert "Authorization" not in action["headers"]["properties"]
+
+    def test_an_api_key_in_the_query_becomes_a_query_parameter(self):
+        action = _only_action(_secured_spec(security=[{"queryKey": []}]))
+
+        entry = action["query_params"]["properties"]["api_key"]
+        assert entry == {"type": "string", "description": "API key (queryKey).", "value": "",
+                         "filled_by_llm": False, "required": True, "spec_required": True}
+
+    def test_a_required_credential_is_marked_as_the_spec_requires_it(self):
+        # ``required`` follows who fills the field once the person switches it;
+        # ``spec_required`` keeps what the spec said, for the "Needs a value" tag.
+        action = _only_action(_secured_spec(security=[{"headerKey": [], "queryKey": []}]))
+
+        assert action["headers"]["properties"]["X-Api-Key"]["spec_required"] is True
+        assert action["query_params"]["properties"]["api_key"]["spec_required"] is True
+
+    def test_an_operation_security_overrides_the_global_one(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], op_security=[{"queryKey": []}]))
+
+        assert "Authorization" not in action["headers"]["properties"]
+        assert "api_key" in action["query_params"]["properties"]
+
+    def test_an_empty_operation_security_means_no_auth(self):
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], op_security=[]))
+
+        assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
+
+    def test_schemes_required_together_are_all_added(self):
+        action = _only_action(_secured_spec(security=[{"headerKey": [], "queryKey": []}]))
+
+        assert "X-Api-Key" in action["headers"]["properties"]
+        assert "api_key" in action["query_params"]["properties"]
+
+    @pytest.mark.parametrize(
+        ("schemes", "parameter"),
+        [
+            ({"bearerAuth": SCHEMES["bearerAuth"], "basicAuth": SCHEMES["basicAuth"]}, "Authorization"),
+            ({"first": SCHEMES["headerKey"], "second": {**SCHEMES["headerKey"], "name": "x-api-key"}}, "x-api-key"),
+            ({"first": SCHEMES["queryKey"], "second": SCHEMES["queryKey"]}, "api_key"),
+        ],
+    )
+    def test_two_required_credentials_cannot_share_a_destination(self, schemes: dict, parameter: str) -> None:
+        """An unusable combination never imports a partial set of credentials."""
+        spec = json.loads(_secured_spec(security=[{name: [] for name in schemes}]))
+        spec["components"]["securitySchemes"] = schemes
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["headers"]["properties"] == {}
+        assert actions[0]["query_params"]["properties"] == {}
+        assert metadata["warnings"] == [
+            {"action": "getPet", "action_index": 0, "parameter": parameter, "reason": "duplicate_credential"}
+        ]
+
+    @pytest.mark.parametrize("fallback", [{"queryKey": []}, {}])
+    def test_a_duplicate_credential_uses_the_next_alternative(self, fallback: dict) -> None:
+        """An available fallback or anonymous access needs no warning."""
+        conflict = {"headerKey": [], "bearerAuth": [], "basicAuth": []}
+        metadata, actions = parse_spec(_secured_spec(security=[conflict, fallback]))
+
+        assert actions[0]["headers"]["properties"] == {}
+        assert list(actions[0]["query_params"]["properties"]) == (["api_key"] if fallback else [])
+        assert metadata["warnings"] == []
+
+    def test_distinct_destinations_can_share_a_spelling(self) -> None:
+        """Header names are case insensitive, query names are case sensitive and separate."""
+        spec = json.loads(_secured_spec(security=[{"header": [], "queryKey": [], "upper": []}]))
+        spec["components"]["securitySchemes"].update({
+            "header": {**SCHEMES["headerKey"], "name": "api_key"},
+            "upper": {**SCHEMES["queryKey"], "name": "API_KEY"},
+        })
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert list(actions[0]["headers"]["properties"]) == ["api_key"]
+        assert set(actions[0]["query_params"]["properties"]) == {"api_key", "API_KEY"}
+        assert metadata["warnings"] == []
+
+    def test_oauth_and_openid_connect_are_skipped(self):
+        for name in ("oauth", "oidc", "cookieKey"):
+            action = _only_action(_secured_spec(security=[{name: []}]))
+
+            assert action["headers"]["properties"] == {}, name
+            assert action["query_params"]["properties"] == {}, name
+
+    def test_the_first_alternative_that_can_be_mapped_is_used(self):
+        action = _only_action(_secured_spec(security=[{"oauth": ["read"]}, {"bearerAuth": []}, {"queryKey": []}]))
+
+        assert "Authorization" in action["headers"]["properties"]
+        assert action["query_params"]["properties"] == {}
+
+    @pytest.mark.parametrize(
+        "security",
+        [
+            [{}, {"bearerAuth": []}],
+            [{"bearerAuth": []}, {}],
+            [{"oauth": ["read"]}, {"bearerAuth": []}, {}],
+        ],
+        ids=["listed-first", "listed-last", "after-an-unmapped-one"],
+    )
+    def test_optional_auth_adds_the_entry_as_not_required(self, security):
+        # {} lets anonymous calls through wherever it is listed: the row is there
+        # to fill in, but the action doesn't need a value to work.
+        action = _only_action(_secured_spec(security=security))
+
+        entry = action["headers"]["properties"]["Authorization"]
+        assert entry["value"] == ""
+        assert entry["filled_by_llm"] is False
+        assert entry["required"] is False
+        assert "spec_required" not in entry
+
+    def test_only_optional_auth_adds_nothing(self):
+        action = _only_action(_secured_spec(security=[{}]))
+
+        assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
+
+    def test_anonymous_access_after_the_mapping_limit_applies_to_all_inheriting_operations(self) -> None:
+        """A global anonymous alternative makes earlier credentials optional unless overridden."""
+        security = [{"bearerAuth": []}] * MAX_SECURITY_ALTERNATIVES + [{}]
+        spec = json.loads(_secured_spec(security=security))
+        spec["paths"]["/users"] = {"get": {"operationId": "getUser"}}
+        spec["paths"]["/private"] = {"get": {"operationId": "private", "security": [{"bearerAuth": []}]}}
+
+        _, actions = parse_spec(json.dumps(spec))
+
+        keys = {a["name"]: a["headers"]["properties"]["Authorization"] for a in actions}
+        for name in ("getPet", "getUser"):
+            assert keys[name]["required"] is False
+            assert "spec_required" not in keys[name]
+        assert keys["private"]["spec_required"] is True
+
+    def test_schemes_past_the_mapping_limit_are_still_skipped(self) -> None:
+        """Only the anonymous access check reaches the whole list."""
+        requirements = [{"oauth": []}] * MAX_SECURITY_ALTERNATIVES + [{"bearerAuth": []}]
+        action = _only_action(_secured_spec(op_security=requirements))
+        assert action["headers"]["properties"] == {}
+
+    def test_optional_auth_with_nothing_mappable_adds_nothing(self):
+        action = _only_action(_secured_spec(security=[{"oauth": ["read"]}, {}]))
+
+        assert action["headers"]["properties"] == {}
+        assert action["query_params"]["properties"] == {}
+
+    def test_an_auth_header_replaces_a_parameter_the_llm_would_fill(self):
+        parameters = [{"name": "authorization", "in": "header", "required": True, "schema": {"type": "string"}}]
+        action = _only_action(_secured_spec(security=[{"bearerAuth": []}], parameters=parameters))
+
+        headers = action["headers"]["properties"]
+        assert list(headers) == ["Authorization"]
+        assert headers["Authorization"]["filled_by_llm"] is False
+
+    def test_a_scheme_behind_a_ref_is_resolved_and_an_external_one_skipped(self):
+        spec = json.loads(_secured_spec(security=[{"local": []}]))
+        spec["components"]["securitySchemes"]["local"] = {"$ref": "#/components/securitySchemes/bearerAuth"}
+        spec["components"]["securitySchemes"]["remote"] = {"$ref": "https://example.com/auth.yaml#/Bearer"}
+        assert "Authorization" in _only_action(json.dumps(spec))["headers"]["properties"]
+
+        spec["security"] = [{"remote": []}]
+        assert _only_action(json.dumps(spec))["headers"]["properties"] == {}
+
+    def test_swagger_security_definitions_are_imported(self):
+        spec = {
+            "swagger": "2.0", "info": {"title": "Pets", "version": "1"}, "host": "api.example.com",
+            "securityDefinitions": {"basic": {"type": "basic"},
+                                    "key": {"type": "apiKey", "in": "header", "name": "X-Key"}},
+            "security": [{"basic": []}],
+            "paths": {
+                "/pets": {"get": {"operationId": "list", "responses": {"200": {"description": "OK"}}}},
+                "/keys": {"get": {"operationId": "keys", "security": [{"key": []}],
+                                  "responses": {"200": {"description": "OK"}}}},
+            },
+        }
+        _meta, actions = parse_spec(json.dumps(spec))
+        by_name = {a["name"]: a for a in actions}
+
+        assert by_name["list"]["headers"]["properties"]["Authorization"]["filled_by_llm"] is False
+        assert list(by_name["keys"]["headers"]["properties"]) == ["X-Key"]
+
+    def test_no_security_adds_nothing(self):
+        action = _only_action(_secured_spec())
+
+        assert action["headers"]["properties"] == {}
+
+    def test_a_spec_without_collisions_has_no_warnings(self):
+        metadata, _actions = parse_spec(_secured_spec(security=[{"queryKey": []}]))
+
+        assert metadata["warnings"] == []
+
+
+def _colliding_spec(security):
+    """A ``GET /pets/{id}`` spec whose query API key ``key`` is also named ``id``."""
+    spec = {
+        "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {"/pets/{id}": {"get": {
+            "operationId": "getPet",
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "OK"}},
+        }}},
+        "components": {"securitySchemes": {
+            "key": {"type": "apiKey", "in": "query", "name": "id"},
+            "bearer": {"type": "http", "scheme": "bearer"},
+        }},
+        "security": security,
+    }
+    return json.dumps(spec)
+
+
+@pytest.mark.unit
+class TestQueryKeyNamedLikeAPathParameter:
+    """A query API key named like a URL placeholder never replaces the path parameter."""
+
+    def test_warning_identifies_the_action_after_name_normalization(self) -> None:
+        """The warning targets its operation even when names coincide and a bad operation was skipped."""
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["paths"] = {
+            "/pets": {"get": {"operationId": "get_pet", "security": []}},
+            "/bad/{id}": {"get": {"operationId": "bad", "description": 1}},
+            "/pets/{id}": {"get": {"operationId": "get.pet"}},
+        }
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert [action["name"] for action in actions] == ["get_pet", "get_pet"]
+        assert metadata["warnings"] == [{"action": "get_pet", "action_index": 1, "parameter": "id"}]
+
+    @staticmethod
+    def _assert_id_is_the_path_parameter(action):
+        assert action["query_params"]["properties"]["id"] == {
+            "type": "string", "description": "", "value": "", "filled_by_llm": True, "required": True,
+        }
+
+    def test_the_collision_alone_keeps_the_path_parameter_and_warns(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
+
+    def test_a_later_usable_alternative_is_imported_without_a_warning(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}, {"bearer": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        authorization = actions[0]["headers"]["properties"]["Authorization"]
+        assert authorization["filled_by_llm"] is False
+        assert authorization["required"] is True
+        assert metadata["warnings"] == []
+
+    def test_a_multi_credential_requirement_adds_neither_credential_and_warns(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": [], "bearer": []}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
+
+    def test_optional_auth_adds_nothing_and_does_not_warn(self):
+        metadata, actions = parse_spec(_colliding_spec([{"key": []}, {}]))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == []
+
+    def test_a_placeholder_in_the_server_url_is_reserved_too(self):
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["servers"] = [{"url": "https://{id}.example.com"}]
+        spec["paths"] = {"/pets": {"get": {"operationId": "listPets", "responses": {"200": {"description": "OK"}}}}}
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["query_params"]["properties"] == {}
+        assert metadata["warnings"] == [{"action": "listPets", "action_index": 0, "parameter": "id"}]
+
+    def test_a_late_operation_anonymous_alternative_suppresses_the_collision_warning(self) -> None:
+        """Operation-level anonymous access holds even after the mapping limit."""
+        spec = json.loads(_colliding_spec([{"bearer": []}]))
+        operation = spec["paths"]["/pets/{id}"]["get"]
+        operation["security"] = [{"key": []}] * MAX_SECURITY_ALTERNATIVES + [{}]
+
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert actions[0]["headers"]["properties"] == {}
+        assert metadata["warnings"] == []
+
+    def test_an_unmappable_alternative_with_a_collision_does_not_warn(self):
+        spec = json.loads(_colliding_spec([{"key": [], "oauth": []}]))
+        spec["components"]["securitySchemes"]["oauth"] = SCHEMES["oauth"]
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        self._assert_id_is_the_path_parameter(actions[0])
+        assert metadata["warnings"] == []
+
+    def test_a_query_key_named_like_a_plain_query_parameter_still_replaces_it(self):
+        spec = json.loads(_colliding_spec([{"key": []}]))
+        spec["paths"] = {"/pets": {"get": {
+            "operationId": "listPets",
+            "parameters": [{"name": "id", "in": "query", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "OK"}},
+        }}}
+        metadata, actions = parse_spec(json.dumps(spec))
+
+        assert actions[0]["query_params"]["properties"]["id"]["filled_by_llm"] is False
+        assert metadata["warnings"] == []

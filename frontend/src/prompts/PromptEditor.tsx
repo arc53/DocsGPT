@@ -90,6 +90,18 @@ const systemVariableOptionDefinitions = [
     value: 'system.time',
   },
   {
+    labelKey: 'modals.prompts.systemVariableOptions.systemLocalDate',
+    value: 'system.local_date',
+  },
+  {
+    labelKey: 'modals.prompts.systemVariableOptions.systemLocalTime',
+    value: 'system.local_time',
+  },
+  {
+    labelKey: 'modals.prompts.systemVariableOptions.systemTimezone',
+    value: 'system.timezone',
+  },
+  {
     labelKey: 'modals.prompts.systemVariableOptions.systemTimestamp',
     value: 'system.timestamp',
   },

@@ -119,7 +119,7 @@ Once you have the `task_id`, periodically send a `GET` request to the `/api/task
 - **`status`**: The current state of the task: `PENDING`, `PROGRESS`, `SUCCESS` or `FAILURE` (Celery can also report `STARTED` or `RETRY`).
 - **`result`**: `{"current": <percent>}` while the status is `PROGRESS`, the outcome when it is `SUCCESS`, and the error text when it is `FAILURE`.
 
-A successful run nests the agent's output under `result.result`:
+A successful run nests the agent's output under `result.result`, with the tokens the agent's model used as `prompt_tokens` and `generated_tokens` (for a workflow, summed over its steps):
 
 ```json
 {
@@ -130,7 +130,9 @@ A successful run nests the agent's output under `result.result`:
       "answer": "Order 4567 shipped on May 2...",
       "sources": [],
       "tool_calls": [],
-      "thought": ""
+      "thought": "",
+      "prompt_tokens": 1830,
+      "generated_tokens": 142
     }
   }
 }
@@ -162,7 +164,22 @@ The `task_id` is the only credential the poll needs, so keep it as private as th
 
 Two more cases to handle:
 
-- **A run that fails inside the agent still ends `SUCCESS`.** When the model or a workflow node reports an error during the run, the task finishes with `"status": "success"` and an empty or partial `answer`; the error itself is not in the result. An empty `answer` usually means the run failed; the agent's logs in DocsGPT (**Settings > Logs**) show why.
+- **A run that fails inside the agent ends `SUCCESS` with `"status": "failed"`.** When the model or a workflow node reports an error during the run, or the agent needed a tool the run refused, the task finishes with `"status": "failed"`, the reason as `error_type` (such as `stream_error` or `tool_not_allowed`) and its message as `error`, and what the run produced before it failed (an empty or partial `answer`, the tool calls it made) under `result`. The agent's logs in DocsGPT (**Settings > Logs**) have the details.
+
+  ```json
+  {
+    "status": "SUCCESS",
+    "result": {
+      "status": "failed",
+      "error_type": "stream_error",
+      "error": "...",
+      "result": {
+        "answer": "", "sources": [], "tool_calls": [], "thought": "",
+        "prompt_tokens": 512, "generated_tokens": 0
+      }
+    }
+  }
+  ```
 - **A crashed run is not retried.** If the run raises an error (for example the model provider is unreachable), the task ends `FAILURE` and the agent does not run again on its own: a retry would repeat any tool actions that already took effect. To try again, send the webhook again, with a new `Idempotency-Key` if you set one. If the worker process itself dies mid-run (a restart or a deploy), the task is delivered again and the agent runs from the start.
 
 <Tabs items={['cURL', 'Python', 'JavaScript']}>
@@ -191,7 +208,7 @@ Two more cases to handle:
             if outcome.get("status") == "success":
                 print(outcome["result"]["answer"])
             else:
-                print(f"Agent did not run: {outcome}")
+                print(f"Run did not succeed: {outcome}")
             break
         if status == "FAILURE":
             print(f"Run failed: {data.get('result')}")
@@ -219,7 +236,7 @@ Two more cases to handle:
           if (outcome.status === 'success') {
             console.log(outcome.result.answer);
           } else {
-            console.log('Agent did not run:', outcome);
+            console.log('Run did not succeed:', outcome);
           }
           break;
         }
