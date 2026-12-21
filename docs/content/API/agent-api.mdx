@@ -328,7 +328,7 @@ Each entry in `pending_tool_calls` identifies one call. Use the server's ISO 860
         "action_name": "create_ticket",
         "arguments": {"title": "Printer on fire"},
         "pause_type": "awaiting_approval",
-        "expires_at": "2026-12-21T12:00:00+00:00"
+        "expires_at": "2026-12-21T12:00:00.123456+00:00"
       }
     ]
   }
@@ -344,10 +344,16 @@ curl -X POST http://localhost:7091/api/answer \
     "api_key": "your_agent_api_key",
     "conversation_id": "<conversation_id>",
     "tool_actions": [
-      {"call_id": "call_abc123", "decision": "approved"}
+      {
+        "call_id": "call_abc123",
+        "expires_at": "2026-12-21T12:00:00.123456+00:00",
+        "decision": "approved"
+      }
     ]
   }'
 ```
+
+Include the original `expires_at` string on each action, keeping any fractional seconds. A model can reuse a `call_id` in a later round. The server checks the timestamp along with the ID so a reply from an old tab can't approve the later call. Older clients can omit `expires_at`.
 
 Each action names a `call_id` and one of:
 
