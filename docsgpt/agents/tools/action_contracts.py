@@ -225,8 +225,12 @@ def resolve_pointer(root: Any, ref: str) -> Any:
     """The value a local JSON pointer (``#/components/schemas/Pet``) names in ``root``, or None."""
     if not isinstance(ref, str) or not ref.startswith("#") or len(ref) > MAX_REF_CHARS:
         return None
+    parts = ref[1:].split("/")
+    # Only the leading empty token goes: "#" is the root, and "#/a/" names the key "" under "a" (RFC 6901).
+    if parts[0] == "":
+        parts = parts[1:]
     node = root
-    for part in [p for p in ref[1:].split("/") if p]:
+    for part in parts:
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(node, dict) and part in node:
             node = node[part]

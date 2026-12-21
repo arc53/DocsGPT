@@ -21,6 +21,7 @@ from docsgpt.agents.tools.action_contracts import (
     is_read_only,
     mcp_returns,
     mcp_structured,
+    resolve_pointer,
     returns_schema,
     schema_descriptions,
     structured_value,
@@ -637,3 +638,14 @@ def test_schema_descriptions_walks_nested_schemas():
     schema = {"description": "top", "properties": {"a": {"description": "a", "items": {"description": "item"}}},
               "anyOf": [{"description": "alt"}]}
     assert schema_descriptions(schema) == ["top", "a", "alt", "item"]
+
+
+@pytest.mark.unit
+class TestResolvePointer:
+    def test_a_trailing_slash_names_the_empty_key(self):
+        root = {"a": {"": {"type": "integer"}, "b": 1}}
+        assert resolve_pointer(root, "#/a/") == {"type": "integer"}
+
+    def test_the_bare_fragment_is_the_root(self):
+        root = {"a": 1}
+        assert resolve_pointer(root, "#") is root

@@ -2721,6 +2721,8 @@
     },
     "importSpec": {
       "actionsFound": "{{count}} 件のアクションが見つかりました",
+      "authConflict": "{{action}} の認証をインポートできませんでした。2 つの認証情報が同じフィールド「{{parameter}}」を使用しています。",
+      "authNotImported": "{{action}} の認証をインポートできませんでした。API キーとパスパラメーターまたは URL のプレースホルダーが同じ名前「{{parameter}}」を使っています。",
       "baseUrl": "ベースURL",
       "cancel": "キャンセル",
       "description": "OpenAPI 3.x または Swagger 2.0 の仕様ファイルをアップロードして、アクションを自動生成します。",
@@ -6128,6 +6130,7 @@
       },
       "method": "メソッド",
       "name": "名前",
+      "needsValue": "値の入力が必要",
       "noActionsFound": "アクションが見つかりません",
       "noActionsMatch": "検索に一致するアクションがありません",
       "noToolsFound": "ツールが見つかりません",

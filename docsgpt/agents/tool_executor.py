@@ -1641,6 +1641,8 @@ class ToolExecutor:
         ``required: true`` itself (the form imported API actions use). An
         object parameter's own ``required`` list names its nested fields; it
         is kept on the parameter and never makes the parameter itself required.
+        ``spec_required`` (an imported credential the spec requires) is for the
+        settings page only and is left out too.
         """
         params = {"type": "object", "properties": {}, "required": []}
         listed: set = set()
@@ -1654,7 +1656,8 @@ class ToolExecutor:
             params["properties"][k] = {
                 key: value
                 for key, value in v.items()
-                if key not in ("filled_by_llm", "value") and not (key == "required" and not isinstance(value, list))
+                if key not in ("filled_by_llm", "value", "spec_required")
+                and not (key == "required" and not isinstance(value, list))
             }
             if (v.get("required") is True or k in listed) and k not in params["required"]:
                 params["required"].append(k)

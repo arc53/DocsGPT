@@ -197,6 +197,17 @@ from DocsGPT's model list instead of asking the server. If your server answers a
 server) and run `python -m docsgpt.scripts.reembed`; see
 [Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
 
+#### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
+
+The API Tool now reads at most 8,000,000 bytes of a response body, counted after decompression. It read the
+whole body before, however large. A successful response over that fails the action with
+`Response too large: the API's response is over the 8000000-byte limit (API_TOOL_MAX_RESPONSE_BYTES).`, and
+the model gets that error instead of the data. An error response's body is cut at the same size, so its status
+code still reaches the model. The 90-second timeout, which bounded the connect and each wait for the next part
+of the response, now bounds the whole request too: an API that sends its response slowly, over more than 90
+seconds, now times out. If an API you call answers with more, raise `API_TOOL_MAX_RESPONSE_BYTES`; for a slow
+one, raise `API_TOOL_TIMEOUT_SECONDS`. Both settings are new.
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.
