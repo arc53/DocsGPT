@@ -144,16 +144,20 @@ class TeamsRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
-    def search(self, q: Optional[str] = None, without_quota: bool = False, limit: int = 20) -> list[dict]:
+    def search(
+        self, q: Optional[str] = None, without_quota: bool = False, limit: int = 20, bucket: str = "all"
+    ) -> list[dict]:
         """Teams matching a picker query, shaped like :meth:`list_all` — global-admin only.
 
         Args:
             q: Case-insensitive substring of the team name or slug; ``None`` or
                 blank matches every team.
-            without_quota: Only teams with no team-scope ``all``-bucket quota
-                policy (enabled or not) — the teams an admin can still give an
-                allowance to.
+            without_quota: Only teams with no team-scope quota policy in
+                ``bucket`` (enabled or not) — the teams an admin can still give
+                an allowance in that bucket to.
             limit: The most rows to return.
+            bucket: The quota bucket ``without_quota`` looks at: ``all``,
+                ``direct`` or ``agent``.
 
         Returns:
             Team rows with ``member_count``, newest first (ties broken by id).
@@ -166,8 +170,9 @@ class TeamsRepository:
         if without_quota:
             clauses.append(
                 "NOT EXISTS (SELECT 1 FROM quota_policies p WHERE p.scope = 'team' "
-                "AND p.bucket = 'all' AND p.subject_id = CAST(t.id AS text))"
+                "AND p.bucket = :bucket AND p.subject_id = CAST(t.id AS text))"
             )
+            params["bucket"] = bucket
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         result = self._conn.execute(
             text(

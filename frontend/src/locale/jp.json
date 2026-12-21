@@ -6117,6 +6117,13 @@
         "defaultServerName": "マイ MCP サーバー",
         "discoveredTools_one": "{{formatted}} 件のアクションが見つかりました",
         "discoveredTools_other": "{{formatted}} 件のアクションが見つかりました",
+        "duplicate": {
+          "create": "新規作成",
+          "description": "別の設定を作成するか、保存済みのサーバーを更新します。更新すると、設定が置き換わり、アクションの権限が初期値に戻ります。",
+          "select": "更新するサーバーを選択してください。",
+          "title": "このサーバーアドレスは保存済みです",
+          "update": "既存のサーバーを更新"
+        },
         "errors": {
           "apiKeyRequired": "API キーは必須です",
           "invalidUrl": "有効な URL を入力してください",

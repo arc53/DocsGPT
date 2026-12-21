@@ -6185,6 +6185,13 @@
         "defaultServerName": "My MCP server",
         "discoveredTools_one": "{{formatted}} action found",
         "discoveredTools_other": "{{formatted}} actions found",
+        "duplicate": {
+          "create": "Create new",
+          "description": "Create a separate configuration or update a saved server. Updating replaces its settings and resets action permissions to their defaults.",
+          "select": "Select the server to update.",
+          "title": "This server address is already saved",
+          "update": "Update existing"
+        },
         "errors": {
           "apiKeyRequired": "API key is required",
           "invalidUrl": "Enter a valid URL",

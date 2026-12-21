@@ -178,12 +178,22 @@ const EVENT_LABELS: Record<string, string> = {
   'agent.key_regenerated': 'Agent key rotated',
   'agent.webhook_regenerated': 'Agent webhook URL reset',
   'agent.webhook_turned_off': 'Agent webhook turned off',
+  'prompt.created': 'Prompt created',
+  'prompt.updated': 'Prompt updated',
+  'prompt.deleted': 'Prompt deleted',
   'conversation.deleted': 'Conversation deleted',
   'conversation.deleted_all': 'All conversations deleted',
   'device.run_command': 'Device command',
   'tool_call.approved': 'Tool call approved',
   'tool_call.denied': 'Tool call denied',
   'tool.action_permission_changed': 'Tool permission changed',
+  'tool.created': 'Tool added',
+  'tool.updated': 'Tool updated',
+  'tool.config_changed': 'Tool settings changed',
+  'tool.actions_changed': 'Tool actions changed',
+  // Read as "switched on" or "switched off" when the row's detail says which.
+  'tool.status_changed': 'Tool switched on or off',
+  'tool.deleted': 'Tool deleted',
   'request.created': 'Request made',
   'request.answered': 'Request answered',
   'request.expired': 'Request expired',
@@ -197,7 +207,8 @@ const EVENT_LABELS: Record<string, string> = {
 
 /**
  * How an audit event reads. A team model added by copying a person's own
- * (`detail.copied`) says so.
+ * (`detail.copied`) says so, and a tool switch says which way it went
+ * (`detail.status`).
  *
  * Args:
  *   event: The event name.
@@ -212,6 +223,8 @@ export function eventLabel(
 ): string {
   if (event === 'team.model_added' && detail?.copied === true)
     return 'Team model copied from Personal';
+  if (event === 'tool.status_changed' && typeof detail?.status === 'boolean')
+    return detail.status ? 'Tool switched on' : 'Tool switched off';
   const known = EVENT_LABELS[event];
   if (known) return known;
   // "source.reingested" -> "Source reingested"
@@ -225,6 +238,8 @@ const DANGER_EVENTS = new Set([
   'scim_deactivated',
   'source.deleted',
   'agent.deleted',
+  'prompt.deleted',
+  'tool.deleted',
   'conversation.deleted',
   'conversation.deleted_all',
   'team.delete',

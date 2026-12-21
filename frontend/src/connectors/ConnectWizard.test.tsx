@@ -1529,6 +1529,9 @@ describe('ConnectWizard', () => {
       mcpToolId: 'tool-3',
     });
     await click('settings.connectors.wizard.signIn');
+    expect(mcpApi.testMCPConnection.mock.calls[0][0]).toMatchObject({
+      id: 'tool-3',
+    });
     await act(async () => {
       store.dispatch(
         sseEventReceived({
@@ -1635,6 +1638,134 @@ describe('ConnectWizard', () => {
 
       expect(refField()?.value).toBe(REF);
       expect(signIn()?.disabled).toBe(false);
+    });
+  });
+
+  describe('matching personal MCP presets', () => {
+    const duplicate = {
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'mcp_server_exists',
+        matches: [
+          {
+            id: 'old',
+            display_name: 'Saved diagrams',
+            server_url: drawio.mcp_url,
+          },
+        ],
+      }),
+    };
+
+    it('updates only the selected preset and shows that account even when another is newer', async () => {
+      mcpApi.saveMCPServer
+        .mockResolvedValueOnce(duplicate)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            id: 'old',
+            connection_id: 'selected',
+          }),
+        });
+      service.listConnections.mockResolvedValue({
+        success: true,
+        connections: [
+          {
+            id: 'another',
+            connector_key: drawio.key,
+            updated_at: '2026-11-01',
+          },
+          {
+            id: 'selected',
+            connector_key: drawio.key,
+            updated_at: '2026-10-01',
+          },
+        ],
+      });
+      const onClose = vi.fn();
+      await render(drawio, onClose);
+      await click('settings.connectors.status.connect');
+      expect(document.body.textContent).toContain('Saved diagrams');
+      await click('settings.tools.mcp.duplicate.update');
+      const chosen = mcpApi.saveMCPServer.mock.calls[1][0];
+      expect(chosen).toMatchObject({ id: 'old', on_duplicate: 'update' });
+      expect(chosen).not.toHaveProperty('status');
+      expect(service.getConnection.mock.calls[0][0]).toBe('selected');
+      await click('settings.connectors.wizard.done');
+      expect(onClose).toHaveBeenCalledWith(true, []);
+    });
+
+    it('starts a separate OAuth sign-in from the choice and saves only that task', async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      mcpApi.testMCPConnection
+        .mockResolvedValueOnce(duplicate)
+        .mockResolvedValueOnce({
+          json: async () => ({ requires_oauth: true, task_id: 'fresh' }),
+        });
+      mcpApi.saveMCPServer.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          id: 'new',
+          connection_id: 'separate',
+        }),
+      });
+      const onClose = vi.fn();
+      const store = await render(
+        { ...drawio, auth_kind: 'mcp_oauth' },
+        onClose,
+      );
+      await click('settings.connectors.wizard.signIn');
+      expect(mcpApi.saveMCPServer).not.toHaveBeenCalled();
+      await click('settings.tools.mcp.duplicate.create');
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(mcpApi.testMCPConnection.mock.calls[1][0]).toMatchObject({
+        on_duplicate: 'create',
+      });
+      for (const id of ['stale', 'fresh']) {
+        await act(async () => {
+          store.dispatch(
+            sseEventReceived({
+              id: `done-${id}`,
+              type: 'mcp.oauth.completed',
+              scope: { kind: 'mcp_oauth', id },
+              payload: { tools: [] },
+            }),
+          );
+        });
+      }
+      expect(mcpApi.saveMCPServer).toHaveBeenCalledTimes(1);
+      const chosen = mcpApi.saveMCPServer.mock.calls[0][0];
+      expect(chosen).toMatchObject({
+        on_duplicate: 'create',
+        config: { oauth_task_id: 'fresh' },
+      });
+      expect(chosen).not.toHaveProperty('id');
+      await click('settings.connectors.wizard.done');
+      expect(onClose).toHaveBeenCalledWith(true, ['new']);
+      open.mockRestore();
+    });
+
+    it('ignores a duplicate response after the preset wizard was cancelled', async () => {
+      let respond!: (value: unknown) => void;
+      mcpApi.saveMCPServer.mockReturnValueOnce(
+        new Promise((done) => {
+          respond = done;
+        }),
+      );
+      const onClose = vi.fn();
+      await render(drawio, onClose);
+      await click('settings.connectors.status.connect');
+      await click('cancel');
+      await act(async () => respond(duplicate));
+      expect(onClose).toHaveBeenCalledWith(false);
+      expect(document.body.textContent).not.toContain('Saved diagrams');
+      expect(document.body.textContent).not.toContain(
+        'settings.tools.mcp.errors.saveFailed',
+      );
+      expect(mcpApi.saveMCPServer).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -87,6 +87,28 @@ class TestGrant:
         assert UserRolesRepository(patched_db).role_names_for("__system__") == []
 
 
+class TestAuthTypeWarning:
+    @pytest.mark.parametrize("auth_type", [None, "simple_jwt", "session_jwt"])
+    def test_grant_outside_oidc_warns_and_still_grants(self, patched_db, monkeypatch, capsys, auth_type):
+        monkeypatch.setattr(grant_admin.settings, "AUTH_TYPE", auth_type)
+        assert grant_admin.main(["alice", "--force"]) == 0
+        assert UserRolesRepository(patched_db).role_names_for("alice") == ["admin"]
+        err = capsys.readouterr().err
+        assert "AUTH_TYPE" in err
+        assert "oidc" in err
+
+    def test_grant_under_oidc_prints_no_warning(self, patched_db, monkeypatch, capsys):
+        monkeypatch.setattr(grant_admin.settings, "AUTH_TYPE", "oidc")
+        assert grant_admin.main(["alice", "--force"]) == 0
+        assert "AUTH_TYPE" not in capsys.readouterr().err
+
+    def test_list_and_revoke_do_not_warn(self, patched_db, monkeypatch, capsys):
+        monkeypatch.setattr(grant_admin.settings, "AUTH_TYPE", "simple_jwt")
+        assert grant_admin.main(["--list"]) == 0
+        assert grant_admin.main(["alice", "--revoke"]) == 0
+        assert "AUTH_TYPE" not in capsys.readouterr().err
+
+
 class TestRevoke:
     def test_revoke_removes_manual_only_and_audits(self, patched_db):
         repo = UserRolesRepository(patched_db)

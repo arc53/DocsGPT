@@ -6113,6 +6113,13 @@
         "defaultServerName": "我的 MCP 服务器",
         "discoveredTools_one": "发现 {{formatted}} 个操作",
         "discoveredTools_other": "发现 {{formatted}} 个操作",
+        "duplicate": {
+          "create": "新建",
+          "description": "创建单独的配置或更新已保存的服务器。更新会替换服务器设置，并将操作权限重置为默认值。",
+          "select": "选择要更新的服务器。",
+          "title": "此服务器地址已保存",
+          "update": "更新现有服务器"
+        },
         "errors": {
           "apiKeyRequired": "API 密钥为必填项",
           "invalidUrl": "输入有效的 URL",

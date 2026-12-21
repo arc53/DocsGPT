@@ -157,7 +157,7 @@ OIDC_ALLOWED_GROUPS=<object id of the users group>
 OIDC_ADMIN_GROUPS=<object id of the admins group>
 ```
 
-When a user belongs to more than 200 groups, Entra leaves the `groups` claim out of the ID token and points to Microsoft Graph instead. DocsGPT doesn't query Graph, and Entra's userinfo endpoint doesn't return groups, so with `OIDC_ALLOWED_GROUPS` set that user is denied with `not_authorized`; without an allowlist they sign in, but `OIDC_ADMIN_GROUPS` leaves their admin role unchanged. *Groups assigned to the application* only emits the groups assigned to the enterprise app, which keeps the claim short (assigning groups needs Entra ID P1 or P2). It only counts **direct** membership, though: a user who is in an assigned group only through a nested group gets no ID for it and fails the allowlist. App roles avoid the limit but not the nesting restriction (see step 2 of the app-role setup above).
+When a user belongs to more than 200 groups, Entra leaves the `groups` claim out of the ID token and points to Microsoft Graph instead. DocsGPT doesn't query Graph, and Entra's userinfo endpoint doesn't return groups, so with `OIDC_ALLOWED_GROUPS` set that user is denied with `not_authorized` (the API log names the groups overage, and the `oidc_login_denied` audit event carries `metadata.groups_overage: true`); without an allowlist they sign in, but `OIDC_ADMIN_GROUPS` leaves their admin role unchanged. *Groups assigned to the application* only emits the groups assigned to the enterprise app, which keeps the claim short (assigning groups needs Entra ID P1 or P2). It only counts **direct** membership, though: a user who is in an assigned group only through a nested group gets no ID for it and fails the allowlist. App roles avoid the limit but not the nesting restriction (see step 2 of the app-role setup above).
 
 ### Session renewal and sign-out with Entra [#entra-id-sessions]
 
@@ -192,7 +192,7 @@ Entra reports its own errors as `AADSTS` codes, either on the Microsoft sign-in 
 | `auth_failed`, and the API log shows `AADSTS7000215` or `AADSTS7000222` | The client secret is wrong (215) or expired (222). Create a new secret and update `OIDC_CLIENT_SECRET` — use the secret's **Value**, not its ID. |
 | `auth_failed`, and the API log reports an invalid issuer | `OIDC_ISSUER` uses the `common` or `organizations` authority. Use `https://login.microsoftonline.com/<tenant-id>/v2.0`. |
 | `missing_claim` with `OIDC_USER_ID_CLAIM=oid` | `profile` is missing from `OIDC_SCOPES`; Entra only emits `oid` with that scope. |
-| `not_authorized` for some users only | They have no role assignment (with `OIDC_GROUPS_CLAIM=roles`), they're in more than 200 groups and the `groups` claim was left out, or they're only nested members of the assigned group (Entra's group assignment, for both app roles and *Groups assigned to the application*, covers direct members only) — see [Restrict access with app roles or groups](#entra-id-access). |
+| `not_authorized` for some users only | They have no role assignment (with `OIDC_GROUPS_CLAIM=roles`), they're in more than 200 groups and the `groups` claim was left out (the API log line says "groups overage"), or they're only nested members of the assigned group (Entra's group assignment, for both app roles and *Groups assigned to the application*, covers direct members only) — see [Restrict access with app roles or groups](#entra-id-access). |
 | Signing out ends on Microsoft's "You signed out" page | `OIDC_FRONTEND_URL` isn't registered as a **Web** redirect URI. |
 
 ## Restricting sign-in by group
@@ -303,7 +303,7 @@ They differ whenever someone acts on someone else: an admin deactivating an acco
 A `BEFORE INSERT` trigger fills both columns for any row that arrives without an `actor_id`, applying the same rules as the migration's backfill. That keeps attribution intact for a writer from a release that predates the columns — during a rolling deployment, for instance — instead of rejecting the insert or flattening the actor to a sentinel.
 
 The events this page covers are `oidc_login`, `oidc_login_denied` (`metadata.reason` is `not_authorized` or
-`account_disabled`), `oidc_refresh`, `backchannel_logout`, `scim_created` / `scim_deactivated` /
+`account_disabled`; `metadata.groups_overage` is `true` when an [Entra groups overage](#entra-id-access) left the groups claim out), `oidc_refresh`, `backchannel_logout`, `scim_created` / `scim_deactivated` /
 `scim_reactivated`, and `role_granted` / `role_revoked` with `metadata.source` = `oidc_group` for a group-driven
 change. The same table also records admin, team, quota, token and data-plane events; the full list is the
 [audit event table](/Deploying/Access-Control#audit-log).
