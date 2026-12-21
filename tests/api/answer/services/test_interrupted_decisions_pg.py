@@ -346,7 +346,9 @@ def test_stream_interrupted_after_acceptance_keeps_the_answer(
 ) -> None:
     """A disconnect or failure keeps the accepted answer and the latest source snapshot."""
     from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from docsgpt.streaming.event_replay import _check_producer_liveness, read_snapshot_lines
     from tests.api.answer.test_base_routes import _patch_db_session
+    from tests.api.answer.test_snapshot_tail_integration import _patch_journal_session
 
     question = {"call_id": "q", "name": "ask_user", "pause_type": "awaiting_answer", "arguments": {"questions": []}}
     turn = _paused_turn(pg_conn, pending=[PENDING, question])
@@ -386,7 +388,7 @@ def test_stream_interrupted_after_acceptance_keeps_the_answer(
             with pytest.raises(GeneratorExit):
                 list(stream)
         else:
-            list(stream)
+            assert "server_error" in list(stream)[-1]
         assert repo.load_state_any(conv, USER) is None
         wake.assert_called_once_with(conv)
 
@@ -395,6 +397,15 @@ def test_stream_interrupted_after_acceptance_keeps_the_answer(
     assert message["sources"] == (sources if sources is not None else [{"title": "Original"}])
     assert message["status"] == "complete"
     assert [c["result"] for c in message["tool_calls"][-2:]] == ["ok", "Dubai"]
+    # The live client saw the interruption. A reconnect should see the
+    # recovered message finish, either in the journal or via the watchdog.
+    with _patch_journal_session(pg_conn):
+        lines, _, terminal = read_snapshot_lines(mid, None, USER)
+        assert any("So far." in line for line in lines)
+        if terminal:
+            assert '"type": "end"' in lines[-1]
+        else:
+            assert _check_producer_liveness(mid, USER, 90) == {"type": "end"}
 
 
 def test_recovery_preserves_tool_errors_after_stringification(pg_conn):

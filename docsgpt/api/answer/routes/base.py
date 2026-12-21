@@ -1382,7 +1382,7 @@ class BaseAnswerResource:
             artifact_describer.tool_calls(prior_tool_calls)
 
         def _unrecorded_error(payload: dict | None = None) -> str:
-            """Report a lost or uncertain claim without writing to another stream's journal."""
+            """Report the failure to this client without making it the saved turn's outcome."""
             if journal_writer is not None:
                 journal_writer.close()
             return format_sse_event(
@@ -2508,9 +2508,9 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
-            if recovered is False:
-                # Cleanup can still finish the accepted turn. A journaled
-                # error would end replay even after that recovery succeeds.
+            if recovered is not None:
+                # An accepted turn was recovered here or left for cleanup.
+                # Replay gets its terminal status from the saved message.
                 yield _unrecorded_error(error_event)
                 return
             yield _emit(error_event)
