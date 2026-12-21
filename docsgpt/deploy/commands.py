@@ -1319,8 +1319,16 @@ def _forget_shell_settings(env: Mapping[str, str]) -> None:
             os.environ.pop(name, None)
 
 
-def _catalog_key_names(env: Mapping[str, str]) -> list[str]:
-    """The ``api_key_env`` variables the ``openai_compatible`` model YAMLs name, built-in and operator ones."""
+def _catalog_keys(env: Mapping[str, str]) -> tuple[list[str], bool]:
+    """The keys the ``openai_compatible`` model YAMLs need, built-in and operator ones.
+
+    Args:
+        env: The settings file's values.
+
+    Returns:
+        The ``api_key_env`` variables the YAMLs name, sorted, and whether any YAML names none: such a YAML
+        describes a server that takes no key, so its models load without one.
+    """
     from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 
     directories = [BUILTIN_MODELS_DIR]
@@ -1329,8 +1337,10 @@ def _catalog_key_names(env: Mapping[str, str]) -> list[str]:
     try:
         catalogs = load_model_yamls(directories)
     except Exception:  # noqa: BLE001 - the model check reports a catalog that does not load
-        return []
-    return sorted({c.api_key_env for c in catalogs if c.provider == "openai_compatible" and c.api_key_env})
+        return [], False
+    compatible = [c for c in catalogs if c.provider == "openai_compatible"]
+    keys = sorted({c.api_key_env for c in compatible if c.api_key_env})
+    return keys, any(not c.api_key_env for c in compatible)
 
 
 def _check_provider(env: Mapping[str, str]) -> Check:
@@ -1342,9 +1352,10 @@ def _check_provider(env: Mapping[str, str]) -> Check:
         # OPENAI_BASE_URL plus LLM_NAME registers the server's own models (Ollama, vLLM, ...), no YAML needed.
         if env.get("OPENAI_BASE_URL") and env.get("LLM_NAME"):
             return Check("provider", "ok", f"{provider} at {_endpoint(env['OPENAI_BASE_URL'])}")
-        # Otherwise its models carry their own keys, named by each model YAML's api_key_env.
-        keys = _catalog_key_names(env)
-        if not any(env.get(key) for key in keys):
+        # Otherwise its models carry their own keys, named by each model YAML's api_key_env; a YAML naming none
+        # describes a keyless server, whose models load without a key.
+        keys, keyless = _catalog_keys(env)
+        if not keyless and not any(env.get(key) for key in keys):
             example = f" such as {keys[0]}" if keys else ""
             return Check("provider", "fail", f"openai_compatible is configured but no model YAML's key{example} is set")
         return Check("provider", "ok", provider)

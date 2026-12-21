@@ -1426,7 +1426,7 @@ class TestConversationRoutes:
                 "docsgpt.api.user.conversations.routes.conversations_collection"
             ) as mc:
                 mc.delete_many.side_effect = Exception("db error")
-                resp = client.get("/api/delete_all_conversations")
+                resp = client.delete("/api/delete_all_conversations")
             assert resp.status_code == 400
 
     def test_get_conversations_exception(self, app):
