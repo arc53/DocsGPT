@@ -327,17 +327,21 @@ def paused_message_view(
     prior = agent_config.get("prior_turn")
     earlier = agent_config.get("prior_tool_calls")
     partial = prior if isinstance(prior, dict) else {}
+    saved_sources = agent_config.get("retrieved_docs") or []
     resuming = state.get("status") == "resuming" and reason is None
     observed = state.get("observed_calls")
     if resuming or (reason == "interrupted" and observed is None):
         # The claim separates the saved prefix from this attempt, even when
         # old events expired or the same pause was released and retried.
         partial = MessageEventsRepository(conn).reconstruct_partial(
-            message_id, since=state.get("resumed_at") if partial else None, prior=partial,
+            message_id, since=state.get("resumed_at") if partial else None,
+            prior={"sources": saved_sources, **partial},
         )
         observed = partial["tool_calls"]
     elif not partial or not isinstance(earlier, list):
         journal = MessageEventsRepository(conn).reconstruct_partial(message_id)
+        if saved_sources:
+            journal["sources"] = saved_sources
         partial = {**journal, **partial}
         if not isinstance(earlier, list):
             earlier = journal["tool_calls"]
@@ -363,9 +367,8 @@ def paused_message_view(
     if exposed:
         response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
 
-    sources = client_sources(
-        [doc for doc in (agent_config.get("retrieved_docs") or partial.get("sources") or []) if isinstance(doc, dict)]
-    )
+    # A source event is a full replacement, including an empty search result.
+    sources = client_sources([doc for doc in partial.get("sources", saved_sources) if isinstance(doc, dict)])
     for source in sources:
         if isinstance(source.get("text"), str):
             source["text"] = source["text"][:1000]

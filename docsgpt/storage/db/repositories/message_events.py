@@ -214,7 +214,7 @@ class MessageEventsRepository:
             message_id: The reserved message.
             since: Replay only events written since this continuation claim.
                 Sequence numbers can restart after journal cleanup.
-            prior: Saved answer, thought and segment order before the claim.
+            prior: Saved answer, thought, sources and segment order before the claim.
         """
         rows = self._conn.execute(
             text(
@@ -232,7 +232,7 @@ class MessageEventsRepository:
         prior = prior or {}
         response_parts: list[str] = [prior.get("response") or ""]
         thought_parts: list[str] = [prior.get("thought") or ""]
-        sources: list = []
+        sources: list = prior.get("sources") or []
         tool_calls: list = []
         # Per-call overlay: maps call_id -> index into ``tool_calls`` so a
         # later event for the same call replaces the earlier one in place

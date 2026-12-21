@@ -992,6 +992,7 @@ class BaseAnswerResource:
             Server-sent event strings
         """
         response_full, thought, source_log_docs, tool_calls = "", "", [], []
+        sources_received = False
         # A resumed turn's calls from the rounds before its approval pauses: the
         # message keeps them with the calls this stream makes.
         prior_tool_calls: List[Dict] = list((_continuation or {}).get("prior_tool_calls") or [])
@@ -1386,9 +1387,10 @@ class BaseAnswerResource:
             if not _continuation or not isinstance(claim, tuple):
                 return None
             try:
-                return ContinuationService().finish_interrupted(
-                    claim, {"response": response_full, "thought": thought, "segments": segments.items}, tool_calls
-                )
+                progress = {"response": response_full, "thought": thought, "segments": segments.items}
+                if sources_received:
+                    progress["sources"] = source_log_docs
+                return ContinuationService().finish_interrupted(claim, progress, tool_calls)
             except Exception:
                 # Never stamp the message terminally failed while the saved
                 # checkpoint is the only copy of a person's answers.
@@ -1557,6 +1559,7 @@ class BaseAnswerResource:
                     # Copies without the prompt-only keys: these go to the
                     # client and the stored turn; the agent keeps its own.
                     source_log_docs = client_sources(line["sources"])
+                    sources_received = True
                     for source in source_log_docs:
                         truncated_source = source.copy()
                         if "text" in truncated_source:

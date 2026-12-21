@@ -764,7 +764,10 @@ class TestGetMessageTail:
         assert data["response"] == "Checking."
         assert data["tool_calls"] == [{"call_id": "earlier", "status": "completed"}]
 
-    def test_tail_appends_resumed_text_after_the_first_round_aged_out(self, app: Flask, pg_conn: Connection) -> None:
+    @pytest.mark.parametrize("clear_sources", [True, False])
+    def test_tail_appends_resumed_text_after_the_first_round_aged_out(
+        self, app: Flask, pg_conn: Connection, clear_sources: bool,
+    ) -> None:
         """A resumed stream may start numbering events from zero again."""
         from flask import request
         from sqlalchemy import text
@@ -782,6 +785,7 @@ class TestGetMessageTail:
             pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_approval"}],
             agent_config={
                 "reserved_message_id": mid, "prior_tool_calls": [],
+                "retrieved_docs": [{"title": "Original"}],
                 "prior_turn": {"response": "First.", "thought": "Plan.", "segments": segments},
             },
         )
@@ -790,16 +794,20 @@ class TestGetMessageTail:
         pg_conn.execute(
             text("UPDATE pending_tool_state SET resumed_at = now() WHERE conversation_id = :c"), {"c": conv}
         )
-        MessageEventsRepository(pg_conn).bulk_record(mid, [
+        events = MessageEventsRepository(pg_conn)
+        events.bulk_record(mid, [
             (0, "tool_call", {"data": {"call_id": "c1", "status": "completed"}}),
             (1, "answer", {"answer": "\n\nDone."}),
         ])
+        if clear_sources:
+            events.record(mid, 2, "source", {"source": []})
         with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"):
             request.decoded_token = {"sub": owner}
             data = GetMessageTail().get(mid).json
         assert data["status"] == "streaming"
         assert data["response"] == "First.\n\nDone."
         assert data["thought"] == "Plan."
+        assert data["sources"] == ([] if clear_sources else [{"title": "Original"}])
         assert data["segments"] == segments + [{"kind": "text", "length": 7}]
         assert data["tool_calls"] == [{"call_id": "c1", "status": "completed"}]
 

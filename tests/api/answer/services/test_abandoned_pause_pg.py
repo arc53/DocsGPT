@@ -518,7 +518,10 @@ def test_interrupted_resume_restores_only_new_progress(pg_conn: Connection, expi
     repo = PendingToolStateRepository(pg_conn)
     repo.save_state(
         conv, USER, messages=[], tools_dict={}, tool_schemas=[], pending_tool_calls=[PENDING],
-        agent_config={"reserved_message_id": mid, "prior_turn": prior, "prior_tool_calls": COMPLETED},
+        agent_config={
+            "reserved_message_id": mid, "prior_turn": prior, "prior_tool_calls": COMPLETED,
+            "retrieved_docs": [{"title": "Original"}],
+        },
     )
     pg_conn.execute(text("UPDATE message_events SET created_at = now() - interval '2 days' WHERE message_id = :mid"),
                     {"mid": mid})
@@ -535,6 +538,7 @@ def test_interrupted_resume_restores_only_new_progress(pg_conn: Connection, expi
         (seq, "thought", {"thought": "Next"}),
         (seq + 1, "answer", {"answer": "\n\nAfter."}),
         (seq + 2, "tool_call", {"data": later}),
+        (seq + 3, "source", {"source": [{"title": "New"}]}),
     ])
 
     (state,) = repo.lock_for_retirement()
@@ -542,6 +546,7 @@ def test_interrupted_resume_restores_only_new_progress(pg_conn: Connection, expi
     message = _message(pg_conn, mid)
     assert message["response"] == "Before.\n\nAfter."
     assert message["thought"] == "Next"
+    assert message["sources"] == [{"title": "New"}]
     assert message["message_metadata"]["segments"] == prior["segments"] + [
         {"kind": "thought", "length": 4}, {"kind": "text", "length": 8}, {"kind": "tool", "call_id": "later"},
     ]

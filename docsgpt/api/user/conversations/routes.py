@@ -607,7 +607,7 @@ class GetMessageTail(Resource):
                     if partial:
                         response = partial["response"]
                         thought = partial["thought"] or thought
-                        sources = partial["sources"] or sources
+                        sources = partial["sources"] if pause else partial["sources"] or sources
                         tool_calls = partial["tool_calls"] if pause else partial["tool_calls"] or tool_calls
                         segments = partial["segments"] or None
         except Exception as err:

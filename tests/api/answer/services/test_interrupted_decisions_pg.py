@@ -6,7 +6,8 @@ from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import text
+from flask import Flask
+from sqlalchemy import Connection, text
 
 from docsgpt.api.answer.services.continuation_service import ContinuationService, ContinuationNotPendingError
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
@@ -128,15 +129,26 @@ def test_generic_reconciliation_leaves_an_expired_turn_for_atomic_retirement(pg_
     assert not ReconciliationRepository(pg_conn).find_and_lock_executed_tool_calls()
 
 
-@pytest.mark.parametrize("exception", [RuntimeError, GeneratorExit])
-def test_stream_interrupted_after_acceptance_keeps_the_answer(pg_conn, flask_app, exception):
-    """A disconnect or failure before all cards emit cannot discard an accepted answer."""
+@pytest.mark.parametrize(("exception", "sources"), [
+    (RuntimeError, [{"title": "New", "text": "x" * 300}]),
+    (GeneratorExit, []),
+    (RuntimeError, None),
+])
+def test_stream_interrupted_after_acceptance_keeps_the_answer(
+    pg_conn: Connection, flask_app: Flask, exception: type[BaseException], sources: list[dict] | None,
+) -> None:
+    """A disconnect or failure keeps the accepted answer and the latest source snapshot."""
     from docsgpt.api.answer.routes.base import BaseAnswerResource
     from tests.api.answer.test_base_routes import _patch_db_session
 
     question = {"call_id": "q", "name": "ask_user", "pause_type": "awaiting_answer", "arguments": {"questions": []}}
     turn = _paused_turn(pg_conn, pending=[PENDING, question])
     conv, mid = turn["conversation_id"], turn["message_id"]
+    pg_conn.execute(text("""
+        UPDATE pending_tool_state
+        SET agent_config = jsonb_set(agent_config::jsonb, '{retrieved_docs}', '[{"title":"Original"}]')::json
+        WHERE conversation_id = :conv
+    """), {"conv": conv})
     repo = PendingToolStateRepository(pg_conn)
     claimed = repo.claim_state(conv, USER)
     agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
@@ -146,6 +158,8 @@ def test_stream_interrupted_after_acceptance_keeps_the_answer(pg_conn, flask_app
         agent.accepted_pause = ContinuationService().accept_decisions(
             claimed["id"], claimed["resumed_at"], {"q": "Dubai"}, ["call-5"]
         )
+        if sources is not None:
+            yield {"sources": sources}
         yield {"answer": "So far."}
         raise exception()
 
@@ -171,6 +185,7 @@ def test_stream_interrupted_after_acceptance_keeps_the_answer(pg_conn, flask_app
 
     message = _message(pg_conn, mid)
     assert message["response"] == "Before. So far."
+    assert message["sources"] == (sources if sources is not None else [{"title": "Original"}])
     assert message["status"] == "complete"
     assert [c["result"] for c in message["tool_calls"][-2:]] == ["ok", "Dubai"]
 
