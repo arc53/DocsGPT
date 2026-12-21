@@ -196,7 +196,9 @@ class MessageEventsRepository:
         )
         return int(result.rowcount or 0)
 
-    def reconstruct_partial(self, message_id: str) -> dict:
+    def reconstruct_partial(
+        self, message_id: str, *, since: str | None = None, prior: Mapping[str, Any] | None = None,
+    ) -> dict:
         """Rebuild partial response/thought/sources/tool_calls from journal events.
 
         ``answer``/``thought`` chunks concat in seq order; ``source``
@@ -207,6 +209,12 @@ class MessageEventsRepository:
         classic agent yields one at end-of-turn even when paused, and
         wiping the overlay there would erase the live awaiting-approval
         entry).
+
+        Args:
+            message_id: The reserved message.
+            since: Replay only events written since this continuation claim.
+                Sequence numbers can restart after journal cleanup.
+            prior: Saved answer, thought and segment order before the claim.
         """
         rows = self._conn.execute(
             text(
@@ -214,14 +222,16 @@ class MessageEventsRepository:
                 SELECT sequence_no, event_type, payload
                 FROM message_events
                 WHERE message_id = CAST(:message_id AS uuid)
+                  AND created_at >= COALESCE(CAST(:since AS timestamptz), '-infinity')
                 ORDER BY sequence_no ASC
                 """
             ),
-            {"message_id": str(message_id)},
+            {"message_id": str(message_id), "since": since},
         ).fetchall()
 
-        response_parts: list[str] = []
-        thought_parts: list[str] = []
+        prior = prior or {}
+        response_parts: list[str] = [prior.get("response") or ""]
+        thought_parts: list[str] = [prior.get("thought") or ""]
         sources: list = []
         tool_calls: list = []
         # Per-call overlay: maps call_id -> index into ``tool_calls`` so a
@@ -249,6 +259,7 @@ class MessageEventsRepository:
         # in that order, not with every tool card above the text.
         segment_holder: dict = {}
         segments = AnswerSegments(segment_holder)
+        segments.restore(prior.get("segments"))
 
         for row in rows:
             payload = row.payload
@@ -266,6 +277,8 @@ class MessageEventsRepository:
                     thought_parts.append(chunk)
                     segments.thought(chunk)
             elif etype == "guardrail" and payload.get("retract"):
+                response_parts.clear()
+                thought_parts.clear()
                 segments.reset()
             elif etype == "source":
                 src = payload.get("source")

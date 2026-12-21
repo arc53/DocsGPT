@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
 
 @pytest.fixture
@@ -762,6 +763,45 @@ class TestGetMessageTail:
         assert data["status"] == "streaming"
         assert data["response"] == "Checking."
         assert data["tool_calls"] == [{"call_id": "earlier", "status": "completed"}]
+
+    def test_tail_appends_resumed_text_after_the_first_round_aged_out(self, app: Flask, pg_conn: Connection) -> None:
+        """A resumed stream may start numbering events from zero again."""
+        from flask import request
+        from sqlalchemy import text
+
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+        owner = "owner"
+        conv, mid = self._seed_in_flight_message(pg_conn, owner)
+        repo = PendingToolStateRepository(pg_conn)
+        segments = [{"kind": "text", "length": 6}, {"kind": "tool", "call_id": "c1"}]
+        repo.save_state(
+            conv, owner, messages=[], tools_dict={}, tool_schemas=[],
+            pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_approval"}],
+            agent_config={
+                "reserved_message_id": mid, "prior_tool_calls": [],
+                "prior_turn": {"response": "First.", "thought": "Plan.", "segments": segments},
+            },
+        )
+        assert repo.claim_state(conv, owner, ["c1"])
+        # The journal uses the transaction timestamp, shared by this test's writes.
+        pg_conn.execute(
+            text("UPDATE pending_tool_state SET resumed_at = now() WHERE conversation_id = :c"), {"c": conv}
+        )
+        MessageEventsRepository(pg_conn).bulk_record(mid, [
+            (0, "tool_call", {"data": {"call_id": "c1", "status": "completed"}}),
+            (1, "answer", {"answer": "\n\nDone."}),
+        ])
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"):
+            request.decoded_token = {"sub": owner}
+            data = GetMessageTail().get(mid).json
+        assert data["status"] == "streaming"
+        assert data["response"] == "First.\n\nDone."
+        assert data["thought"] == "Plan."
+        assert data["segments"] == segments + [{"kind": "text", "length": 7}]
+        assert data["tool_calls"] == [{"call_id": "c1", "status": "completed"}]
 
     def test_failed_tail_carries_the_error_code(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail

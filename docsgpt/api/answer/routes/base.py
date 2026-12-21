@@ -1849,6 +1849,10 @@ class BaseAnswerResource:
                             )
 
                     response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
+                    # Commit the prefix before another request can claim the
+                    # pause. Recovery replays events written since that claim.
+                    if journal_writer is not None:
+                        journal_writer.flush()
                     expires_at = conversation_id and self._save_pause_state(
                         agent=agent,
                         continuation=continuation,

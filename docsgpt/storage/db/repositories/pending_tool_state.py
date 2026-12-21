@@ -122,7 +122,7 @@ class PendingToolStateRepository:
         """
         row = self._conn.execute(
             text("""
-                SELECT user_id, status, agent_config, pending_tool_calls, expires_at,
+                SELECT user_id, status, agent_config, pending_tool_calls, expires_at, resumed_at,
                        expires_at <= clock_timestamp() AS expired
                 FROM pending_tool_state
                 WHERE conversation_id = CAST(:conv_id AS uuid) AND user_id = :user_id

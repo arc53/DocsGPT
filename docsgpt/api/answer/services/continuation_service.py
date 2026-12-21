@@ -328,19 +328,20 @@ def paused_message_view(
     earlier = agent_config.get("prior_tool_calls")
     partial = prior if isinstance(prior, dict) else {}
     resuming = state.get("status") == "resuming" and reason is None
-    if resuming or not partial or not isinstance(earlier, list):
+    observed = state.get("observed_calls")
+    if resuming or (reason == "interrupted" and observed is None):
+        # The claim separates the saved prefix from this attempt, even when
+        # old events expired or the same pause was released and retried.
+        partial = MessageEventsRepository(conn).reconstruct_partial(
+            message_id, since=state.get("resumed_at") if partial else None, prior=partial,
+        )
+        observed = partial["tool_calls"]
+    elif not partial or not isinstance(earlier, list):
         journal = MessageEventsRepository(conn).reconstruct_partial(message_id)
-        if resuming:
-            # A second tab can arrive between the claim and the next event.
-            # Keep the saved prefix if journal retention removed those events.
-            if journal["response"].startswith(partial.get("response") or ""):
-                partial = journal
-            earlier = merge_tool_calls(earlier or [], journal["tool_calls"])
-        else:
-            partial = {**journal, **partial}
-            if not isinstance(earlier, list):
-                earlier = journal["tool_calls"]
-    earlier = [call for call in earlier if isinstance(call, dict) and call.get("status") not in _WAITING]
+        partial = {**journal, **partial}
+        if not isinstance(earlier, list):
+            earlier = journal["tool_calls"]
+    earlier = [call for call in earlier or [] if isinstance(call, dict) and call.get("status") not in _WAITING]
     pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
     if resuming:
         # Only the stream holding the claim can resolve these calls.
@@ -352,10 +353,9 @@ def paused_message_view(
     else:
         cards = [{**pending_call_card(call), "expires_at": state["expires_at"]} for call in pending]
     tool_calls = merge_tool_calls(earlier, cards)
-    if state.get("observed_calls"):
-        tool_calls = merge_tool_calls(tool_calls, [
-            call for call in state["observed_calls"] if call.get("status") not in _WAITING | {"pending"}
-        ])
+    if observed:
+        unfinished = _WAITING if resuming else _WAITING | {"pending"}
+        tool_calls = merge_tool_calls(tool_calls, [call for call in observed if call.get("status") not in unfinished])
     response, thought = partial.get("response", ""), partial.get("thought", "")
     # The journal was sealed when the paused stream ended; seal again so a
     # secret the owner showed the assistant can never reach the stored row.
