@@ -1,6 +1,7 @@
 import i18n from 'i18next';
 
 import { baseURL } from '../api/client';
+import { ApiError } from '../api/services/apiError';
 import {
   reportWorkspaceRefusal,
   requestWorkspace,
@@ -24,7 +25,7 @@ import {
   quotaErrorParams,
 } from './quotaError';
 import { ToolCallsType } from './types';
-import { CONNECTION_LOST } from './curatedError';
+import { CONNECTION_LOST, readStreamError } from './curatedError';
 
 /**
  * Mirrors the backend's ``_SEQUENCE_NO_RE`` (application/api/answer/
@@ -476,6 +477,7 @@ export function handleFetchAnswer(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<
   | {
       result: any;
@@ -510,6 +512,9 @@ export function handleFetchAnswer(
     visibility: save_conversation ? 'listed' : 'hidden',
   };
 
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
+
   if (modelId) {
     payload.model_id = modelId;
   }
@@ -524,12 +529,13 @@ export function handleFetchAnswer(
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   return conversationService
     .answer(payload, token, signal, headers)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
+    .then(async (response) => {
+      if (response.ok) return response.json();
+      if (skipPauseExpiresAt !== undefined && response.status === 409) {
+        const { message, code } = readStreamError(await response.json());
+        throw new ApiError(response.status, message, code);
       }
+      throw new Error(response.statusText);
     })
     .then((data) => {
       const result = data.answer;

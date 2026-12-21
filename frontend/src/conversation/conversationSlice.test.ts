@@ -305,6 +305,41 @@ const makeStore = () =>
     },
   });
 
+it('binds a non-streaming send and reloads the chat on a stale skip', async () => {
+  const { handleFetchAnswer: answer } = await vi.importActual<
+    typeof import('./conversationHandlers')
+  >('./conversationHandlers');
+  vi.mocked(handleFetchAnswer).mockImplementationOnce(answer);
+  const send = vi.spyOn(conversationService, 'answer').mockResolvedValueOnce(
+    Response.json(
+      {
+        error: 'This request is no longer pending.',
+        code: 'tool_call_not_pending',
+      },
+      { status: 409 },
+    ),
+  );
+  const reload = vi
+    .spyOn(conversationService, 'getConversation')
+    .mockResolvedValueOnce(
+      Response.json({ queries: [{ prompt: 'Original', status: 'complete' }] }),
+    );
+  const store = makeStore();
+  store.dispatch(setConversationId('chat'));
+  store.dispatch(addQuery({ prompt: 'Unsent' }));
+  const deadline = '2099-06-01T10:11:12.123456+00:00';
+  await store.dispatch(
+    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+  );
+  expect(send.mock.calls[0][0]).toMatchObject({
+    skip_pause_expires_at: deadline,
+  });
+  expect(reload).toHaveBeenCalledWith('chat', 'tok');
+  expect(store.getState().conversation.queries[0].prompt).toBe('Original');
+  send.mockRestore();
+  reload.mockRestore();
+});
+
 describe('fetchAnswer — attachment ids on the wire', () => {
   beforeEach(() => {
     vi.mocked(handleFetchAnswer)
@@ -334,7 +369,7 @@ describe('fetchAnswer — attachment ids on the wire', () => {
     expect(store.getState().upload.attachments).toHaveLength(1);
   });
 
-  it("sends the composer's picked folders as the last argument", async () => {
+  it("sends the composer's picked folders", async () => {
     const store = configureStore({
       reducer: {
         conversation: reducer,

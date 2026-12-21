@@ -10,6 +10,7 @@ import {
 
 import type { Agent } from '../agents/types';
 import activityService from '../api/services/activityService';
+import { ApiError } from '../api/services/apiError';
 import conversationService from '../api/services/conversationService';
 import devicesService from '../api/services/devicesService';
 import {
@@ -550,6 +551,7 @@ async function answerQuestion(
     );
   }
 
+  let rejectedSkip: string | undefined;
   if (state.preference) {
     const agentKey = state.preference.selectedAgent?.key;
     if (USE_V1_API && agentKey) {
@@ -883,8 +885,13 @@ async function answerQuestion(
                   conversationId: currentConversationId,
                 }),
               );
+            } else if (
+              data.type === 'error' &&
+              arg.skipPauseExpiresAt !== undefined &&
+              data.code === NOT_PENDING_CODE
+            ) {
+              rejectedSkip = readStreamError(data).message;
             } else if (data.type === 'error') {
-              // set status to 'failed'
               dispatch(conversationSlice.actions.setStatus('failed'));
               dispatch(
                 conversationSlice.actions.raiseError({
@@ -925,20 +932,6 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
       );
-      // The server refused the skip before saving anything. Restore the
-      // actual chat, including turns an optimistic edit may have removed.
-      const current = (getState() as RootState).conversation;
-      if (
-        arg.skipPauseExpiresAt !== undefined &&
-        !signal.aborted &&
-        currentConversationId &&
-        current.conversationId === currentConversationId &&
-        current.queries[targetIndexForKey]?.errorCode === NOT_PENDING_CODE
-      ) {
-        await dispatch(
-          reloadAfterRejectedSkip(currentConversationId, question),
-        );
-      }
     } else {
       const answer = await handleFetchAnswer(
         question,
@@ -953,7 +946,12 @@ async function answerQuestion(
         modelId,
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
-      );
+        arg.skipPauseExpiresAt,
+      ).catch((error: unknown) => {
+        if (!(error instanceof ApiError) || error.code !== NOT_PENDING_CODE)
+          throw error;
+        rejectedSkip = error.message;
+      });
       if (answer) {
         // A title is a name, not a path: shown whole (`API / Authentication`).
         const sourcesPrepped = answer.sources;
@@ -981,6 +979,27 @@ async function answerQuestion(
         void refreshConversationList(getState, dispatch);
         dispatch(conversationSlice.actions.setStatus('idle'));
       }
+    }
+    // The server refused the skip before saving anything. Restore the
+    // actual chat, including turns an optimistic edit may have removed.
+    const current = (getState() as RootState).conversation;
+    if (
+      rejectedSkip !== undefined &&
+      !signal.aborted &&
+      currentConversationId &&
+      current.conversationId === currentConversationId &&
+      current.queries[targetIndexForKey]?.idempotencyKey === idempotencyKey
+    ) {
+      dispatch(conversationSlice.actions.setStatus('failed'));
+      dispatch(
+        conversationSlice.actions.raiseError({
+          conversationId: currentConversationId,
+          index: targetIndexForKey,
+          message: rejectedSkip,
+          code: NOT_PENDING_CODE,
+        }),
+      );
+      await dispatch(reloadAfterRejectedSkip(currentConversationId, question));
     }
   }
   return {

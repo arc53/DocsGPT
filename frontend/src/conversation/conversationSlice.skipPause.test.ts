@@ -135,3 +135,21 @@ it('leaves another chat alone when it opens during a rejected edit’s reload', 
   );
   expect(store.getState().conversation.queries).toEqual([{ prompt: 'Other' }]);
 });
+
+it('does not mark a replacement row with a late rejection of the old send', async () => {
+  refuseSkip();
+  const load = vi
+    .spyOn(conversationService, 'getConversation')
+    .mockResolvedValue(Response.json({ queries: [] }));
+  const store = makeStore();
+  store.dispatch(addQuery({ prompt: 'Unsent' }));
+  const send = store.dispatch(
+    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+  );
+  store.dispatch(setConversation([{ prompt: 'Newer snapshot' }]));
+  await send;
+  expect(load).not.toHaveBeenCalled();
+  expect(store.getState().conversation.queries).toEqual([
+    { prompt: 'Newer snapshot' },
+  ]);
+});
