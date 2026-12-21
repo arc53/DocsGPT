@@ -1848,6 +1848,7 @@ def update_mcp_secrets(
     connection_id: Optional[str] = None,
     status: Optional[str] = None,
     connected_by: Optional[str] = None,
+    audit_reconnect: bool = False,
 ) -> dict:
     """Merge ``patch`` into an MCP connection's secrets (``None`` drops a key).
 
@@ -1870,6 +1871,7 @@ def update_mcp_secrets(
         status: A status to set.
         connected_by: For a team's connection only, the person whose
             sign-in this is.
+        audit_reconnect: Record a team reconnect with its first successful credential write.
 
     Returns:
         The connection row after the update.
@@ -1902,7 +1904,8 @@ def update_mcp_secrets(
             row = repo.merge_session_data(
                 user_id, mcp_provider(base_url), base_url, {}, connected_by=connected_by,
             )
-        taking_over = connected_by is not None and row.get("connected_by") != connected_by
+        previous_actor = (row or {}).get("connected_by")
+        taking_over = connected_by is not None and previous_actor != connected_by
         if taking_over:
             # The account becomes this person's: the pause check is theirs.
             row = {**row, "connected_by": connected_by}
@@ -1933,6 +1936,14 @@ def update_mcp_secrets(
             fields["auth_kind"] = "mcp_oauth"
             fields["display_name"] = preset.name if preset else base_url.split("://")[-1]
         write_secrets(conn, row, secrets, **fields)
+        if audit_reconnect and connected_by and connection_id:
+            # The worker commits the replacement before discovery and the later tool save.
+            from docsgpt.api.connector.connections import audit_team_connection
+
+            audit_team_connection(
+                conn, connected_by, "team.connection_reconnected", row,
+                replaced=taking_over, previous_connected_by=previous_actor,
+            )
         if fields.get("status") == STATUS_CONNECTED:
             resume_sources(conn, str(row["id"]))
         return repo.get(str(row["id"]))

@@ -329,15 +329,25 @@ class TestSaveTeamServer:
         assert resp.status_code == 400
         assert UserToolsRepository(pg_conn).list_for_user(principal) == []
 
-    def test_a_reconnect_cannot_recreate_a_deleted_tool(self, app, pg_conn, team):
+    @pytest.mark.parametrize("repeat_id", [False, True])
+    def test_a_reconnect_cannot_recreate_a_deleted_tool(self, app, pg_conn, team, repeat_id):
         """The connection can outlive a tool that another Admin removed during sign-in."""
         tid, principal = team
-        row = _mcp_row(pg_conn, principal, connected_by="adam")
-        body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
-                "connection_id": row}
-        resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): _completed(row)})
+        row = _mcp_row(pg_conn, principal, connected_by="ana")
+        storage = _storage(principal, connected_by="adam", connection_id=row)
+        with _db(pg_conn):
+            asyncio.run(storage.set_tokens(_token()))
+            asyncio.run(storage.set_client_info(_client_info()))
+        [(actor, meta)] = _audit_events(pg_conn, "team.connection_reconnected")
+        assert actor == "adam" and meta["previous_connected_by"] == "ana" and meta["replaced"]
+        body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team"}
+        if repeat_id:
+            body["connection_id"] = row
+        completed = _completed(row, reconnected=True, previous_connected_by="ana")
+        resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): completed})
         assert resp.status_code == 409
         assert UserToolsRepository(pg_conn).list_for_user(principal) == []
+        assert len(_audit_events(pg_conn, "team.connection_reconnected")) == 1
 
     def test_a_reconnect_updates_the_teams_tool_on_that_connection(self, app, pg_conn, team):
         tid, principal = team
@@ -447,6 +457,14 @@ class TestSignInTask:
         completed = capture.calls[-1]
         assert completed[1] == "mcp.oauth.completed"
         assert completed[2]["connection_id"] == "conn-1"
+        assert completed[2]["reconnected"] is False
+
+    def test_team_reconnect_is_marked_even_without_a_previous_actor(self, monkeypatch, team):
+        _, principal = team
+        cfg = _config(connection_id="conn-1", oauth_previous_connected_by=None)
+        result, capture, _ = _run_task(monkeypatch, cfg, principal, "adam")
+        assert result["success"] is True
+        assert capture.calls[-1][2]["reconnected"] is True
 
     def test_a_team_sign_in_without_a_person_never_runs(self, monkeypatch, team):
         _, principal = team

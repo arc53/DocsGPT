@@ -1718,6 +1718,7 @@ class DBTokenStorage(TokenStorage):
         self.connection_id = connection_id
         self.connected_by = connected_by
         self._unsaved: Optional[dict] = {} if connected_by else None
+        self._audit_reconnect = bool(connected_by and connection_id)
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
 
@@ -1790,7 +1791,9 @@ class DBTokenStorage(TokenStorage):
             connection_id=self.connection_id,
             status=service.STATUS_CONNECTED,
             connected_by=self.connected_by,
+            audit_reconnect=self._audit_reconnect,
         )
+        self._audit_reconnect = False
         self.connection_id = str(row["id"])
 
     def _delete(self) -> None:

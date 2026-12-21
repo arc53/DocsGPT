@@ -209,6 +209,29 @@ class TestMcpResave:
         fresh = p.apply_default_permissions("mcp_tool", [{"name": "submit", **change}])
         assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == "ask"
 
+    def test_widening_app_visibility_requires_approval(self) -> None:
+        """A grant made for an app cannot authorize direct model calls."""
+        config = {"server_url": "https://example.com/mcp"}
+        old = {"name": "submit", "access": "write", "require_approval": False, "ui": {"visibility": ["app"]}}
+        tool = {"config": config, "actions": [old]}
+        for ui in ({"visibility": ["app", "model"]}, {}):
+            fresh = p.apply_default_permissions("mcp_tool", [{"name": "submit", "ui": ui}])
+            assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == "ask"
+
+    def test_legacy_missing_pin_defaults_do_not_change_a_write_schema(self) -> None:
+        """Legacy parameters may omit both pin fields. Preserve actual nested schema keys."""
+        config = {"server_url": "https://example.com/mcp"}
+        spec = {"type": "object", "properties": {"value": {"type": "string"}}}
+        old = {"name": "submit", "access": "write", "require_approval": False,
+               "parameters": {"properties": {"data": spec}}}
+        tool = {"config": config, "actions": [old]}
+        for prop, expected in [(spec, "always"), ({"type": "object", "properties": {}}, "ask")]:
+            fresh = p.apply_default_permissions("mcp_tool", [{
+                "name": "submit", "parameters": {"properties": {"data": {**prop, "filled_by_llm": True, "value": ""}}},
+            }])
+            assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == expected
+        assert "value" not in spec
+
     def test_legacy_actions_use_the_runtime_access_rules(self) -> None:
         """A missing access stamp is ambiguous until the old action has been classified."""
         config = {"server_url": "https://example.com/mcp"}

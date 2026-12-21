@@ -613,7 +613,10 @@ def _audit_team_sign_in(conn: Connection, user: str, team: TeamSignIn, row: dict
     """Record a team's new or reconnected MCP sign-in on the team's audit trail."""
     from docsgpt.api.connector.connections import audit_team_connection
 
-    if team.access is None:
+    if result.get("reconnected"):
+        # The token writer already audited this sign-in, even if a later tool save fails.
+        return
+    if team.access is None and not result.get("previous_connected_by"):
         audit_team_connection(
             conn, user, "team.connection_added", row,
             connector_key=row.get("connector_key"), account_label=row.get("account_label"),
@@ -969,8 +972,6 @@ class MCPServerSave(Resource):
                 if connection_id and auth_type != "oauth":
                     # The secret lives on the connection only.
                     storage_config.pop("encrypted_credentials", None)
-                # A preset's tool rebuilt from its connection gets the same project back.
-                service.remember_url_parameters(conn, connection_id, storage_config.get("server_url"))
                 fields_out = {
                     "display_name": display_name,
                     "custom_name": display_name,
@@ -1013,7 +1014,11 @@ class MCPServerSave(Resource):
                         # The sign-in has already committed. Match and lock together so a concurrent
                         # configuration edit cannot cause a second lookup to abort the reconnect audit.
                         existing_by_name = repo.lock_mcp_by_connection(owner_id, connection_id)
-                        if team.connection_id and existing_by_name is None:
+                        # The completed task knows this even when the save omits the optional ID.
+                        reconnect = team.connection_id or oauth_result.get("reconnected") or oauth_result.get(
+                            "previous_connected_by"
+                        )
+                        if reconnect and existing_by_name is None:
                             # A reconnect must never recreate a tool deleted during sign-in.
                             raise _MCPToolChanged
                     elif team_owned:
@@ -1068,6 +1073,8 @@ class MCPServerSave(Resource):
                         }
                     if team_owned and status_bool:
                         UserToolPreferencesRepository(conn).set_in_chat(user, saved_id, True)
+                # Only a successfully persisted tool may update the project used for rebuilding it.
+                service.remember_url_parameters(conn, connection_id, storage_config.get("server_url"))
                 if filing is not None and (existing_doc is not None or filing[1]):
                     FolderItemsRepository(conn).file(filing[0], "tool", saved_id, filing[1])
                 if team_row is not None:

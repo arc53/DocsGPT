@@ -10042,6 +10042,7 @@ def mcp_oauth(
         tool_config["oauth_redirect_publish"] = publish_awaiting_redirect
         # Who connected a team's account comes from the route, never the client's config.
         tool_config.pop("oauth_connected_by", None)
+        reconnecting = "oauth_previous_connected_by" in tool_config
         previous_connected_by = tool_config.pop("oauth_previous_connected_by", None)
         if actor_id:
             tool_config["oauth_connected_by"] = actor_id
@@ -10061,6 +10062,7 @@ def mcp_oauth(
             # A team's save finds the connection its sign-in wrote here.
             written = {
                 "connection_id": mcp_tool.oauth_connection_id, "previous_connected_by": previous_connected_by,
+                "reconnected": reconnecting,
             } if actor_id else {}
 
             publish_oauth(

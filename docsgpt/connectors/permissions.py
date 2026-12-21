@@ -143,6 +143,19 @@ def apply_default_permissions(
     return stamped
 
 
+def _write_contract(action: dict) -> tuple:
+    """Compare caller visibility and input schemas without the owner's per-parameter pins."""
+    params = action.get("parameters")
+    if isinstance(params, dict) and isinstance(params.get("properties"), dict):
+        properties = {
+            name: {k: v for k, v in spec.items() if k not in ("value", "filled_by_llm")}
+            if isinstance(spec, dict) else spec
+            for name, spec in params["properties"].items()
+        }
+        params = {**params, "properties": properties}
+    return params, action.get("description"), action.get("annotations"), action.get("ui")
+
+
 def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[dict]:
     """Keep action choices and fixed inputs when saving the same MCP server again.
 
@@ -178,7 +191,7 @@ def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[di
                 or previous.get("headers")
                 or config.get("headers")
                 or action_access("mcp_tool", old) != ACCESS_WRITE
-                or any(old.get(key) != action.get(key) for key in ("parameters", "description", "annotations"))
+                or _write_contract(old) != _write_contract(action)
             ):
                 action["require_approval"] = True
             elif "require_approval" in old:
