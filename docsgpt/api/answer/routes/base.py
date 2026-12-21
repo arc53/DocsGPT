@@ -2576,6 +2576,7 @@ class BaseAnswerResource:
                     ),
                     "agent_id": agent_id,
                     "agent_type": agent.__class__.__name__,
+                    "is_v1": getattr(agent, "is_v1", False) is True,
                     # The sources so far, in full and in
                     # citation order: the resumed agent
                     # starts from them, so a hit after the

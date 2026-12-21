@@ -195,33 +195,19 @@ class TestRevertStaleResuming:
         loaded = repo.load_state(conv["id"], "user-1")
         assert loaded["status"] == "pending"
 
-    def test_bumps_expires_at_to_protect_from_ttl_sweep(self, pg_conn):
-        # A row reverted just past its original TTL would be wiped by
-        # cleanup_expired in the same tick — bump expires_at on revert
-        # so the user gets a fresh window to retry.
+    def test_restart_at_hour_24_preserves_the_original_deadline(self, pg_conn):
+        """A stale claim gets back exactly the remaining 48 hours."""
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
-        repo.save_state(conv["id"], "user-1", **_sample_state())
+        repo.save_state(conv["id"], "user-1", **_sample_state(), ttl_seconds=72 * 3600)
         repo.mark_resuming(conv["id"], "user-1")
-        self._backdate_resumed(pg_conn, conv["id"], "user-1", 660)
-        pg_conn.execute(
-            text(
-                "UPDATE pending_tool_state "
-                "SET expires_at = clock_timestamp() - interval '1 second' "
-                "WHERE conversation_id = CAST(:conv_id AS uuid)"
-            ),
-            {"conv_id": conv["id"]},
-        )
-
-        repo.revert_stale_resuming(grace_seconds=600)
-        # Same tick: the original expires_at was set to "now" (ttl=0)
-        # and is well past — without the bump, cleanup_expired would
-        # delete the just-reverted row.
-        deleted = repo.cleanup_expired()
-        assert deleted == []
-        loaded = repo.load_state(conv["id"], "user-1")
-        assert loaded is not None
-        assert loaded["status"] == "pending"
+        before = pg_conn.execute(text("""
+            UPDATE pending_tool_state SET created_at = created_at - interval '24 hours',
+                expires_at = expires_at - interval '24 hours', resumed_at = resumed_at - interval '11 minutes'
+            WHERE conversation_id = :id RETURNING expires_at
+        """), {"id": conv["id"]}).scalar_one()
+        assert repo.revert_stale_resuming() == 1
+        assert repo.load_state(conv["id"], "user-1")["expires_at"] == before.isoformat()
 
 
 class TestReleaseClaim:
@@ -248,39 +234,24 @@ class TestReleaseClaim:
         # ...and the next resume attempt can take it straight away.
         assert repo.claim_state(conv["id"], "user-1") is not None
 
-    def test_bumps_expires_at_to_protect_from_the_ttl_sweep(self, pg_conn):
-        """A claim released after a long resume must not come back expired.
-
-        ``claim_state``/``mark_resuming`` gate on ``expires_at``, and flipping
-        to ``pending`` also hides the row from ``revert_stale_resuming``, which
-        matches ``resuming`` only. Without the bump, releasing a claim on a row
-        whose TTL lapsed mid-resume DELETES the user's rescue instead of
-        speeding it up — the turn is reported retryable but can never be
-        re-claimed. This is the sibling of
-        ``TestRevertStaleResuming::test_bumps_expires_at_to_protect_from_ttl_sweep``.
-        """
-        conv = _conv(pg_conn)
+    def test_recovery_after_expiry_never_reopens_a_pause(self, pg_conn):
+        """Neither a failed resume nor a stale claim grants a new response window."""
         repo = _repo(pg_conn)
-        repo.save_state(conv["id"], "user-1", **_sample_state())
-        repo.claim_state(conv["id"], "user-1")
-        # The resume outlived the row's TTL before it failed.
-        pg_conn.execute(
-            text(
-                """
-                UPDATE pending_tool_state
-                SET expires_at = clock_timestamp() - interval '1 minute'
-                WHERE conversation_id = CAST(:conv_id AS uuid)
-                """
-            ),
-            {"conv_id": conv["id"]},
-        )
-
-        assert repo.release_claim(conv["id"], "user-1") is True
-
-        reclaimed = repo.load_state(conv["id"], "user-1")
-        assert reclaimed is not None, "released claim came back already expired"
-        assert repo.claim_state(conv["id"], "user-1") is not None
-        assert repo.cleanup_expired() == []
+        for stale in (False, True):
+            conv_id = _conv(pg_conn)["id"]
+            repo.save_state(conv_id, "user-1", **_sample_state())
+            assert repo.claim_state(conv_id, "user-1")
+            pg_conn.execute(text("""
+                UPDATE pending_tool_state SET expires_at = clock_timestamp(),
+                    resumed_at = clock_timestamp() - interval '11 minutes'
+                WHERE conversation_id = :id
+            """), {"id": conv_id})
+            if stale:
+                assert repo.revert_stale_resuming() == 1
+            else:
+                assert repo.release_claim(conv_id, "user-1")
+            assert repo.claim_state(conv_id, "user-1") is None
+            assert len(repo.cleanup_expired()) == 1
 
     def test_does_not_shorten_a_healthy_ttl(self, pg_conn):
         """A failed resume must never cut short a row with time left."""
@@ -290,7 +261,7 @@ class TestReleaseClaim:
         repo.claim_state(conv["id"], "user-1")
         before = repo.load_state_any(conv["id"], "user-1")["expires_at"]
 
-        repo.release_claim(conv["id"], "user-1", ttl_extension_seconds=1)
+        repo.release_claim(conv["id"], "user-1")
 
         after = repo.load_state_any(conv["id"], "user-1")["expires_at"]
         assert after == before

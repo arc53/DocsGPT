@@ -20,7 +20,6 @@ TTL index.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Optional, Sequence
 
 from sqlalchemy import Connection, text
@@ -55,11 +54,6 @@ class PendingToolStateRepository:
         replays them to the model, and a re-sorted tools block or tool call
         misses the provider prompt cache.
         """
-        now = datetime.now(timezone.utc)
-        expires = datetime.fromtimestamp(
-            now.timestamp() + ttl_seconds, tz=timezone.utc,
-        )
-
         result = self._conn.execute(
             text(
                 """
@@ -72,7 +66,7 @@ class PendingToolStateRepository:
                      CAST(:messages AS json), CAST(:pending AS json),
                      CAST(:tools_dict AS json), CAST(:schemas AS json),
                      CAST(:agent_config AS json), CAST(:client_tools AS json),
-                     :created_at, :expires_at)
+                     statement_timestamp(), statement_timestamp() + make_interval(secs => :ttl))
                 ON CONFLICT (conversation_id, user_id) DO UPDATE SET
                     messages = EXCLUDED.messages,
                     pending_tool_calls = EXCLUDED.pending_tool_calls,
@@ -99,8 +93,7 @@ class PendingToolStateRepository:
                     json.dumps(client_tools, cls=PGNativeJSONEncoder)
                     if client_tools is not None else None
                 ),
-                "created_at": now,
-                "expires_at": expires,
+                "ttl": ttl_seconds,
             },
         )
         return row_to_dict(result.fetchone())
@@ -260,7 +253,6 @@ class PendingToolStateRepository:
         self,
         conversation_id: str,
         user_id: str,
-        ttl_extension_seconds: int = PENDING_STATE_TTL_SECONDS,
     ) -> bool:
         """Flip a ``resuming`` row back to ``pending`` so a retry can claim it.
 
@@ -274,14 +266,8 @@ class PendingToolStateRepository:
         Deliberately narrow: it matches on ``status = 'resuming'`` only, so it
         can never resurrect a row another request has since deleted.
 
-        Extends ``expires_at`` like :meth:`revert_stale_resuming` does. A
-        resume claimed near the end of the TTL that fails minutes later would
-        otherwise be handed back already expired: ``load_state`` and
-        ``mark_resuming`` both gate on ``expires_at > clock_timestamp()``, and
-        flipping to ``pending`` also hides the row from
-        :meth:`revert_stale_resuming`, which matches ``resuming`` only — so
-        releasing the claim would REMOVE the rescue instead of speeding it up.
-        ``GREATEST`` so a failed resume can never shorten a healthy TTL.
+        Keep the original deadline. A failed attempt that outlived it is
+        ready for cleanup and cannot accept another decision.
 
         Returns:
             True when a claim was released.
@@ -290,12 +276,7 @@ class PendingToolStateRepository:
             text(
                 """
                 UPDATE pending_tool_state
-                SET status = 'pending',
-                    resumed_at = NULL,
-                    expires_at = GREATEST(
-                        expires_at,
-                        clock_timestamp() + make_interval(secs => :ttl)
-                    )
+                SET status = 'pending', resumed_at = NULL
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
                   AND status = 'resuming'
@@ -304,7 +285,6 @@ class PendingToolStateRepository:
             {
                 "conv_id": conversation_id,
                 "user_id": user_id,
-                "ttl": ttl_extension_seconds,
             },
         )
         return result.rowcount > 0
@@ -312,23 +292,19 @@ class PendingToolStateRepository:
     def revert_stale_resuming(
         self,
         grace_seconds: int = 600,
-        ttl_extension_seconds: int = PENDING_STATE_TTL_SECONDS,
     ) -> int:
-        """Revert ``resuming`` rows older than ``grace_seconds`` to ``pending``; bump TTL."""
+        """Return stale claims to pending without moving the original deadline."""
         result = self._conn.execute(
             text(
                 """
                 UPDATE pending_tool_state
-                SET status = 'pending',
-                    resumed_at = NULL,
-                    expires_at = clock_timestamp()
-                                 + make_interval(secs => :ttl)
+                SET status = 'pending', resumed_at = NULL
                 WHERE status = 'resuming'
                   AND resumed_at
                       < clock_timestamp() - make_interval(secs => :grace)
                 """
             ),
-            {"grace": grace_seconds, "ttl": ttl_extension_seconds},
+            {"grace": grace_seconds},
         )
         return result.rowcount
 
@@ -342,7 +318,7 @@ class PendingToolStateRepository:
 
         Only ``pending`` rows: a ``resuming`` row is a decision running now,
         and its own stream finalizes the message; one stuck past the grace is
-        handed back to ``pending`` with a fresh TTL by
+        handed back to ``pending`` with its original deadline by
         :meth:`revert_stale_resuming` instead.
         """
         # clock_timestamp() — not now() — since the latter is frozen to the
@@ -351,7 +327,7 @@ class PendingToolStateRepository:
         result = self._conn.execute(
             text(
                 "DELETE FROM pending_tool_state "
-                "WHERE expires_at < clock_timestamp() AND status = 'pending' "
+                "WHERE expires_at <= clock_timestamp() AND status = 'pending' "
                 "RETURNING conversation_id, user_id, agent_config, pending_tool_calls"
             )
         )

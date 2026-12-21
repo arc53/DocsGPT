@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from sqlalchemy import Connection
 
 from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, question_payload
+from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, WAIT_SECONDS
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.conversations import (
@@ -18,15 +19,13 @@ from docsgpt.storage.db.repositories.conversations import (
     MessageUpdateOutcome,
 )
 from docsgpt.storage.db.repositories.pending_tool_state import (
+    PENDING_STATE_TTL_SECONDS,
     PendingToolStateRepository,
 )
 from docsgpt.storage.db.serialization import coerce_pg_native as _make_serializable
 from docsgpt.storage.db.session import db_readonly, db_session
 
 logger = logging.getLogger(__name__)
-
-# TTL for pending states — auto-cleaned after this period
-PENDING_STATE_TTL_SECONDS = 30 * 60  # 30 minutes
 
 # Re-export so the existing tests at tests/api/answer/services/test_continuation_service_pg.py
 # can keep importing ``_make_serializable`` from here.
@@ -123,6 +122,21 @@ _DECISIONS = frozenset({"approved", "denied"})
 
 #: Fields of a pending call the chat keeps on a call it shows (device, service).
 _SHOWN_PENDING_KEYS = ("device_id", "connector_key", "connector_name", "access", "sent_arguments")
+
+
+def pause_ttl_seconds(calls: List[Dict], config: Mapping[str, Any]) -> int:
+    """Choose one wait for the round, including a mix of approvals and questions.
+
+    Outside clients answer their own calls. A Connect prompt also uses
+    awaiting_approval, but signing in alone keeps the short client wait.
+    """
+    if not config.get("external_api_caller") and not config.get("is_v1"):
+        for call in calls:
+            if is_awaiting_answer(call) or (
+                call.get("pause_type") == "awaiting_approval" and not call.get("connection_required")
+            ):
+                return WAIT_SECONDS[DEFAULT_WAIT]
+    return PENDING_STATE_TTL_SECONDS
 
 
 def answered_call_ids(tool_actions: Any) -> List[str]:
@@ -396,7 +410,7 @@ class ContinuationService:
             client_tools: Client-provided tool schemas for client-side execution.
 
         Returns:
-            The string ID (conversation_id as provided) of the saved state.
+            The ISO 8601 deadline stored by Postgres, for the stream and chat cards.
         """
         with db_session() as conn:
             conv = ConversationsRepository(conn).get_by_legacy_id(conversation_id)
@@ -414,7 +428,7 @@ class ContinuationService:
                     f"{conversation_id!r} is neither a PG UUID nor a "
                     f"backfilled legacy Mongo id."
                 )
-            PendingToolStateRepository(conn).save_state(
+            saved = PendingToolStateRepository(conn).save_state(
                 pg_conv_id,
                 user,
                 messages=_make_serializable(messages),
@@ -423,13 +437,14 @@ class ContinuationService:
                 tool_schemas=_make_serializable(tool_schemas),
                 agent_config=_make_serializable(agent_config),
                 client_tools=_make_serializable(client_tools) if client_tools else None,
+                ttl_seconds=pause_ttl_seconds(pending_tool_calls, agent_config),
             )
 
         logger.info(
             f"Saved continuation state for conversation {conversation_id} "
             f"with {len(pending_tool_calls)} pending tool call(s)"
         )
-        return conversation_id
+        return saved["expires_at"]
 
     def load_state(
         self, conversation_id: str, user: str
