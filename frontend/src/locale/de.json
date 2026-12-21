@@ -401,11 +401,23 @@
         "requestLimit": "Anfragelimit",
         "requestLimiting": "Anfrage-Limitierung",
         "requestLimitingDescription": "Begrenze die täglich an diesen Agenten gestellten Anfragen",
+        "searchCalls": "Wissenssuchen",
+        "searchCallsCount": "Wissenssuchen pro Antwort",
+        "searchCallsDescription": "Höchstzahl an Suchen im Wissen des Agenten pro Antwort. Darüber antwortet der Agent mit dem, was er gefunden hat. 0 setzt kein Limit. Aus: die Einstellung dieser Instanz.",
+        "searchCallsRange": "Gib {{min, number}} bis {{max, number}} Suchen ein.",
         "systemPromptOverride": "Prompt-Überschreibung erlauben",
         "systemPromptOverrideDescription": "Erlaubt v1-API-Aufrufern, den System-Prompt dieses Agenten zu ersetzen",
         "tokenLimit": "Token-Limit",
         "tokenLimiting": "Token-Limitierung",
         "tokenLimitingDescription": "Begrenze die täglich von diesem Agenten verwendbaren Tokens",
+        "toolRounds": "Tool-Runden",
+        "toolRoundsCount": "Tool-Runden pro Antwort",
+        "toolRoundsDescription": "Höchstzahl an Runden mit Tool-Aufrufen pro Antwort. Darüber antwortet der Agent ohne Tools. Aus: die Einstellung dieser Instanz.",
+        "toolRoundsRange": "Gib {{min, number}} bis {{max, number}} Runden ein.",
+        "turnDeadline": "Zeitlimit für Tools",
+        "turnDeadlineDescription": "Legt fest, wie lange der Agent Tools aufrufen kann. Die Wartezeit auf das Modell zählt mit. Der Agent schließt die laufende Runde ab und antwortet dann ohne Tools. 0 bedeutet kein Zeitlimit. Ist der Schalter aus, gilt die Einstellung der Instanz.",
+        "turnDeadlineRange": "Gib {{min, number}} bis {{max, number}} Sekunden ein.",
+        "turnDeadlineSeconds": "Zeitlimit für Tools in Sekunden",
         "unattended": {
           "ask": "In der Aktivität fragen und warten",
           "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
@@ -619,6 +631,7 @@
         "enterRequestLimit": "Anfrage-Limit eingeben",
         "enterTokenLimit": "Token-Limit eingeben",
         "historyLimitDefault": "Zusammenfassung nahe am Kontextlimit",
+        "instanceDefault": "Instanz-Standard",
         "selectDefaultModel": "Standardmodell auswählen",
         "selectModels": "Modelle für diesen Agenten auswählen",
         "selectSources": "Wissen auswählen",
@@ -893,12 +906,18 @@
         "errors": {
           "instructionRequired": "Anweisungen sind erforderlich.",
           "runAtInPast": "Wähle ein Datum/eine Uhrzeit in der Zukunft.",
-          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden."
+          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden.",
+          "tooFrequentHours_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Stunde aus. Wähle einen selteneren Takt.",
+          "tooFrequentHours_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Stunden aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Minute aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Minuten aus. Wähle einen selteneren Takt."
         },
         "frequency": {
           "daily": "Täglich",
+          "hourly": "Stündlich",
           "monthly": "Monatlich",
           "once": "Einmalig",
+          "weekdays": "Werktags",
           "weekly": "Wöchentlich",
           "yearly": "Jährlich"
         },
@@ -2095,6 +2114,9 @@
           "name": "einen Namen",
           "origins": "seine erlaubten Ursprünge",
           "prompt": "einen Prompt",
+          "searchCalls": "ein gültiges Limit für Wissenssuchen",
+          "toolRounds": "ein gültiges Limit für Tool-Runden",
+          "turnDeadline": "ein gültiges Zeitlimit für Tools",
           "unattendedApprovals": "eine benannte Person für Tool-Freigaben"
         },
         "next": "Weiter: {{step}}",
@@ -2676,10 +2698,18 @@
       "resetKey": "Schlüssel zurücksetzen",
       "resetKeyConfirm": "API-Schlüssel für \"{{name}}\" zurücksetzen?",
       "resetKeyConsequence": "Der aktuelle Schlüssel funktioniert sofort nicht mehr, alles, was ihn verwendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
+      "resetUrl": "URL zurücksetzen",
+      "resetWebhookConfirm": "Webhook-URL für \"{{name}}\" zurücksetzen?",
+      "resetWebhookConsequence": "Die aktuelle URL funktioniert sofort nicht mehr, jeder Dienst, der an sie sendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
       "teamLocked": "{{team}} ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "teamLockedNoTeam": "Dieses Team ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "test": "Testen",
       "title": "Zugriffsdetails",
+      "turnOff": "Ausschalten",
+      "turnOffWebhook": "Webhook ausschalten",
+      "turnOffWebhookConfirm": "Webhook für \"{{name}}\" ausschalten?",
+      "turnOffWebhookConsequence": "Die URL funktioniert sofort nicht mehr. Wenn du den Webhook wieder einschaltest, wird eine neue URL erstellt.",
+      "webhookActions": "Webhook-Aktionen",
       "webhookUrl": "Webhook-URL"
     },
     "chunk": {
@@ -2755,6 +2785,8 @@
     "importSpec": {
       "actionsFound_one": "{{count}} Aktion gefunden",
       "actionsFound_other": "{{count}} Aktionen gefunden",
+      "authConflict": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil zwei Anmeldeverfahren dasselbe Feld „{{parameter}}“ verwenden.",
+      "authNotImported": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil der API-Schlüssel und ein Pfadparameter oder URL-Platzhalter denselben Namen „{{parameter}}“ haben.",
       "baseUrl": "Basis-URL",
       "cancel": "Abbrechen",
       "description": "Lade eine OpenAPI 3.x- oder Swagger 2.0-Spezifikationsdatei hoch, um automatisch Aktionen zu generieren.",
@@ -2791,10 +2823,13 @@
         "sourceCount": "Anzahl der abgerufenen Dokumente",
         "sourceDocuments": "Dokumentenobjekte-Liste",
         "sourceSummaries": "Alias für Inhalte (abwärtskompatibel)",
-        "systemDate": "Aktuelles Datum (JJJJ-MM-TT)",
+        "systemDate": "Aktuelles Datum, UTC (JJJJ-MM-TT)",
+        "systemLocalDate": "Lokales Datum (JJJJ-MM-TT)",
+        "systemLocalTime": "Lokale Uhrzeit (HH:MM:SS)",
         "systemRequestId": "Eindeutige Anfrage-ID",
-        "systemTime": "Aktuelle Uhrzeit (HH:MM:SS)",
+        "systemTime": "Aktuelle Uhrzeit, UTC (HH:MM:SS)",
         "systemTimestamp": "ISO 8601 Zeitstempel",
+        "systemTimezone": "Lokale Zeitzone (z. B. Europe/Berlin)",
         "systemUserId": "Aktuelle Benutzer-ID"
       },
       "systemVariablesDropdownLabel": "System-Variablen",
@@ -2813,6 +2848,8 @@
       "searchPlaceholder": "Konversationen durchsuchen"
     },
     "shareConv": {
+      "chunks": "Abzurufende Chunks (Top-k)",
+      "chunksHint": "Gilt, sofern die Quelle keinen eigenen Wert festlegt.",
       "create": "Erstellen",
       "label": "Öffentliche Seite zum Teilen erstellen",
       "note": "Quelldokument, persönliche Informationen und weitere Konversationen bleiben privat",
@@ -2851,7 +2888,8 @@
         "description": "Loslassen, um deine Anhänge hochzuladen",
         "title": "Anhänge hier ablegen"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu 25 MB",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB (Audio bis zu {{audioSize}} MB)",
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",
@@ -2859,9 +2897,10 @@
         "initialContentTooLarge": "Zu lang für die erste Seite: Eine Wiki-Seite fasst bis zu 1 MB Text. Kürze ihn und füge den Rest als Seiten hinzu, sobald das Wiki erstellt ist."
       },
       "file": "Vom Gerät hochladen",
-      "filesRejected": "Nicht hinzugefügt (größer als 25 MB oder kein unterstützter Dateityp): {{files}}",
+      "filesRejected": "Nicht hinzugefügt (größer als {{size}} MB oder kein unterstützter Dateityp): {{files}}",
       "fromService": "Aus einem Dienst",
       "github": {
+        "branchOrFolder": "Du kannst nur ganze Repositorys hinzufügen. DocsGPT liest den Standard-Branch. Füge stattdessen https://github.com/{{repo}} ein.",
         "connect": "GitHub verbinden",
         "privateHint": "Privates Repository? Verbinde dein GitHub-Konto, um es zu synchronisieren."
       },
@@ -3284,6 +3323,7 @@
       },
       "showAll": "Alle {{formatted}} anzeigen",
       "showFewer": "Weniger anzeigen",
+      "showMore": "Mehr anzeigen",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Bezahlt von den Personen, die chatten",
@@ -3649,7 +3689,8 @@
           "last15Days": "Keine Gespräche in den letzten 15 Tagen",
           "last24Hours": "Keine Gespräche in den letzten 24 Stunden",
           "last30Days": "Keine Gespräche in den letzten 30 Tagen",
-          "last7Days": "Keine Gespräche in den letzten 7 Tagen"
+          "last7Days": "Keine Gespräche in den letzten 7 Tagen",
+          "last90Days": "Keine Gespräche in den letzten 90 Tagen"
         },
         "noConversationsDescription": "Einblicke erscheinen einige Minuten nach jedem Gespräch.",
         "notEnough": "Noch nicht genug Daten (bisher {{formatted}})",
@@ -6118,8 +6159,7 @@
         "cancel": "Abbrechen",
         "credentialNames": {
           "apiKey": "API-Schlüssel",
-          "bearer": "Token",
-          "password": "Passwort"
+          "bearer": "Token"
         },
         "defaultServerName": "Mein MCP-Server",
         "discoveredTools_one": "{{formatted}} Aktion gefunden",
@@ -6160,7 +6200,10 @@
         "reconnectServer": "Server erneut verbinden",
         "save": "Speichern",
         "savedKeyHint": "Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
+        "savedPasswordHint": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten (nur solange der Server unverändert ist).",
+        "savedUsernameHint": "Ein Benutzername ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
         "serverChangedNotice": "Der Server hat sich geändert, daher werden die gespeicherten Zugangsdaten ({{credential}}) gelöscht. Gib sie für den neuen Server ein, um zu speichern.",
+        "serverChangedNoticeBasic": "Der Server hat sich geändert, daher werden der gespeicherte Benutzername und das Passwort gelöscht. Gib beide für den neuen Server ein, um zu speichern.",
         "serverName": "Servername",
         "serverUrl": "Server-URL",
         "sharedByEditor": "Geteilt von {{owner}} · du bist Bearbeiter",
@@ -6182,6 +6225,7 @@
       },
       "method": "Methode",
       "name": "Name",
+      "needsValue": "Wert fehlt",
       "noActionsFound": "Keine Aktionen gefunden",
       "noActionsMatch": "Keine Aktionen passen zu deiner Suche",
       "noToolsFound": "Keine Werkzeuge gefunden",

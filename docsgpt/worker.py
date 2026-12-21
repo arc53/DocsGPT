@@ -7177,6 +7177,9 @@ def agent_webhook_worker(self, agent_id, payload):
     limit stopped mid-way returns the same status, with what it did. The
     payer's allowance is ``agent_paused`` with only the paused message (the
     caller reads it by task id), the agent's own limit ``quota_exceeded``.
+    A run that ended with any other error (a failed stream, a refused tool
+    it needed) returns ``failed`` with its ``error_type`` and ``error``, and
+    what it did under ``result``.
     """
     self.update_state(state="PROGRESS", meta={"current": 1})
     try:
@@ -7246,6 +7249,9 @@ def agent_webhook_worker(self, agent_id, payload):
             "sources": outcome.get("sources", []),
             "tool_calls": outcome.get("tool_calls", []),
             "thought": outcome.get("thought", ""),
+            # What the run's model calls used, as ``/v1`` reports a chat's usage.
+            "prompt_tokens": int(outcome.get("prompt_tokens") or 0),
+            "generated_tokens": int(outcome.get("generated_tokens") or 0),
         }
         if outcome.get("error_type") in RUN_LIMIT_ERROR_TYPES:
             # Stopped mid-run by the payer's allowance or the agent's limit: what it did is kept.
@@ -7263,6 +7269,18 @@ def agent_webhook_worker(self, agent_id, payload):
 
             logging.info(f"Webhook run for agent {agent_id} waits for an answer", extra={"agent_id": agent_id})
             return {"status": "waiting", "result": result, "waiting": waiting_view(outcome["waiting"])}
+        if outcome.get("error_type"):
+            # The run returned rather than raised, but did not do its job (a failed stream, a refused
+            # tool it needed): failed, as the scheduler records it, with what it did kept.
+            logging.warning(
+                f"Webhook run for agent {agent_id} failed: {outcome.get('error_type')}", extra={"agent_id": agent_id}
+            )
+            return {
+                "status": "failed",
+                "error_type": outcome["error_type"],
+                "error": outcome.get("error"),
+                "result": result,
+            }
     except QuotaExceededError as e:
         # Returned, not raised: retrying cannot succeed before the quota resets.
         logging.warning(

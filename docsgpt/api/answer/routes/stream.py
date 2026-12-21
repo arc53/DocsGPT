@@ -159,6 +159,13 @@ class StreamResource(Resource, BaseAnswerResource):
                 required=False,
                 description="Dynamic parameters to inject into prompt template",
             ),
+            "timezone": fields.String(
+                required=False,
+                description=(
+                    "IANA time zone (such as 'Europe/Berlin') of the prompt's system.local_date, "
+                    "system.local_time and system.timezone. Left out, or not a known zone: UTC"
+                ),
+            ),
             "capabilities": fields.List(
                 fields.String,
                 required=False,

@@ -1,7 +1,7 @@
 """Analytics and reporting routes."""
 
 import datetime
-from typing import Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -21,6 +21,7 @@ from docsgpt.api.user.base import (
     generate_minute_range,
 )
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.workflow_runs.access import ErrorDetailFilter
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid
 from docsgpt.storage.db.redaction import redact_secrets
@@ -55,6 +56,7 @@ _FILTER_BUCKETS = {
     "last_7_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_15_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_30_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
+    "last_90_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
 }
 
 
@@ -77,6 +79,7 @@ def _range_for_filter(filter_option: str):
             "last_7_days": 6,
             "last_15_days": 14,
             "last_30_days": 29,
+            "last_90_days": 89,
         }[filter_option]
         start_date = end_date - datetime.timedelta(days=days)
         start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -120,6 +123,35 @@ def _resolve_agent(conn, api_key_id, user_id):
     api_key = (agent or {}).get("key") or None
     agent_pg_id = str(agent["id"]) if agent else None
     return agent, api_key, agent_pg_id
+
+
+def _readable_workflow_steps(conn, rows: Iterable, user_id: str) -> Dict[int, Any]:
+    """The saved steps of each workflow run on this Logs page, as this reader may read them.
+
+    A failed step prompt's ``error_detail`` describes the prompt's source, so a run's steps keep it
+    only for a reader who may open that workflow, and for a saved prompt read that prompt's text
+    (``ErrorDetailFilter``): the workflow's owner, or someone with ``view`` on an agent that runs
+    it who may also read the prompt. Anyone else who sees the run here, such as a person who started
+    it through an agent shared with them to use, or an agent viewer allowed its logs, gets the
+    steps' public errors alone. Each workflow and prompt is checked once, and only for a run whose
+    steps hold a detail.
+
+    Args:
+        conn: A database connection.
+        rows: The page's rows of the merged timeline.
+        user_id: The reader.
+
+    Returns:
+        The readable steps of each workflow row, by its position in ``rows``.
+    """
+    details = ErrorDetailFilter(conn, request, user_id)
+    readable: Dict[int, Any] = {}
+    for index, row in enumerate(rows):
+        m = row._mapping
+        if m["event_type"] == "workflow":
+            payload = m["payload"] or {}
+            readable[index] = details.steps(payload.get("workflow_id"), payload.get("steps"))
+    return readable
 
 
 def _denied(err: AccessDenied):
@@ -942,6 +974,11 @@ def _previous_start(start: datetime.datetime, end: datetime.datetime) -> datetim
     return start - (end - start)
 
 
+def _retention_cutoff() -> datetime.datetime:
+    """The oldest time whose labels are all still kept (``ANALYTICS_RETENTION_DAYS`` ago, as the cleanup cuts)."""
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=settings.ANALYTICS_RETENTION_DAYS)
+
+
 def _utc_iso(value) -> Optional[str]:
     if not hasattr(value, "astimezone"):
         return value
@@ -986,7 +1023,8 @@ class GetConversationInsights(Resource):
             "'series' is in 'bucket_unit': the filter's own unit while its buckets average 10 analyzed answers, "
             "else the next coarser one (minute to hour, hour to day, day to week). A week is named by its first day "
             "in the window and carries its last as 'bucket_end'. 'previous' holds answer_status, reaction and "
-            "sentiment totals over the period of the same length just before the window."
+            "sentiment totals over the period of the same length just before the window, or null when that period "
+            "starts before 'retention_days' (ANALYTICS_RETENTION_DAYS) ago, since its labels are no longer all kept."
         )
     )
     def post(self):
@@ -1013,6 +1051,7 @@ class GetConversationInsights(Resource):
             "available": available,
             "backfill_days": backfill_days,
             "labelling_from": _utc_iso(labelling_from),
+            "retention_days": settings.ANALYTICS_RETENTION_DAYS,
             "coverage": dict(_EMPTY_COVERAGE),
             "languages": {},
             "language_warnings": [],
@@ -1059,14 +1098,19 @@ class GetConversationInsights(Resource):
                 bucket_sums = repo.label_sums(
                     scope, schema_hash, start_date, end_date, series_labels, bucket_format=pg_fmt
                 )
-                # The period of the same length just before the window, for the headline figures' change.
+                # The period of the same length just before the window, for the headline figures' change;
+                # none once it reaches past the retained labels, as a partly purged period would mislead.
                 previous_end = start_date - datetime.timedelta(microseconds=1)
                 previous_start = previous_end - (end_date - start_date)
                 previous_labels = list(insights.PREVIOUS_LABELS)
-                previous_counts = repo.label_counts(
-                    scope, schema_hash, previous_start, previous_end, previous_labels
-                )
-                previous_sums = repo.label_sums(scope, schema_hash, previous_start, previous_end, previous_labels)
+                previous_kept = previous_start >= _retention_cutoff()
+                if previous_kept:
+                    previous_counts = repo.label_counts(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
+                    previous_sums = repo.label_sums(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
 
             buckets = list(_intervals_for_filter(filter_option, start_date, end_date))
             unit = insights.bucket_unit(filter_unit, buckets, int((counts.get("answer_status") or {}).get("n") or 0))
@@ -1074,7 +1118,9 @@ class GetConversationInsights(Resource):
             if unit != filter_unit:
                 buckets, ends, bucket_counts, bucket_sums = insights.rebucket(buckets, bucket_counts, bucket_sums, unit)
             result["bucket_unit"] = unit
-            result["previous"] = insights.totals(previous_labels, previous_counts, previous_sums)
+            result["previous"] = (
+                insights.totals(previous_labels, previous_counts, previous_sums) if previous_kept else None
+            )
             totals = insights.totals(labels, counts, sums)
             result["totals"] = totals
             result["languages"] = insights.languages(counts)
@@ -1142,7 +1188,9 @@ class GetDocsGaps(Resource):
             "trend, and up to five example questions (gaps at even odds or better). Groups with "
             "under half an expected gap are left out; key null means no source was retrieved. "
             "previous_labelled counts the labelled answers in the window before, so a group with no "
-            "earlier gaps can be told from a window that was never labelled; by page, each row's "
+            "earlier gaps can be told from a window that was never labelled. previous_labelled and every row's "
+            "previous_expected are null when the window before starts more than ANALYTICS_RETENTION_DAYS ago, "
+            "since its labels are no longer all kept. By page, each row's "
             "source names the source most of its answers retrieved the page from (null if unknown)."
         )
     )
@@ -1181,13 +1229,16 @@ class GetDocsGaps(Resource):
                 repo = ConversationLabelsRepository(conn)
                 schema_hash = analytics_schema.SCHEMA_HASH
                 previous_start = _previous_start(start_date, end_date)
+                # As the headline figures: no trend once the window before reaches past the retained
+                # labels, as a partly purged period would mislead. An empty window before reads nothing.
+                previous_kept = previous_start >= _retention_cutoff()
                 groups = repo.gap_groups(
                     group_by, scope, schema_hash, start_date, end_date,
-                    previous_start, limit, MIN_GROUP_GAPS,
+                    previous_start if previous_kept else start_date, limit, MIN_GROUP_GAPS,
                 )
                 result["previous_labelled"] = repo.gap_labelled(
                     scope, schema_hash, previous_start, start_date
-                )
+                ) if previous_kept else None
                 examples = repo.gap_examples(
                     group_by, scope, schema_hash, start_date, end_date,
                     [group["key"] for group in groups],
@@ -1216,6 +1267,7 @@ class GetDocsGaps(Resource):
                     by_key.get(group["key"], []),
                     names.get(group["key"], group["key"]) if group_by == "source" else group["name"],
                     names.get(group["source_id"]) if group_by == "page" else None,
+                    compared=previous_kept,
                 )
                 for group in groups
             ]
@@ -2141,6 +2193,7 @@ class GetUserLogs(Resource):
                                    'workflow_name', w.name,
                                    'result', wr.result,
                                    'steps', wr.steps,
+                                   'workflow_id', wr.workflow_id,
                                    'progress', wr.progress,
                                    'started_at', wr.started_at,
                                    'finished_at', wr.ended_at
@@ -2286,10 +2339,11 @@ class GetUserLogs(Resource):
                 # A row filter no branch of the chosen type has (a label on
                 # scheduled runs) matches nothing.
                 rows = conn.execute(_sql_text(sql), params).fetchall() if branch_sqls else []
+                workflow_steps = _readable_workflow_steps(conn, rows[:page_size], user)
 
             has_more = len(rows) > page_size
             results = []
-            for row in rows[:page_size]:
+            for index, row in enumerate(rows[:page_size]):
                 m = row._mapping
                 payload = m["payload"] or {}
                 item = {
@@ -2359,7 +2413,7 @@ class GetUserLogs(Resource):
                             "status": payload.get("status"),
                             "workflow_name": payload.get("workflow_name"),
                             "result": payload.get("result"),
-                            "steps": payload.get("steps"),
+                            "steps": workflow_steps[index],
                             "workflow_progress": payload.get("progress"),
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),

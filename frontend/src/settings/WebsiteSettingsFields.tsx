@@ -109,6 +109,8 @@ export function useWebsiteSettings(sourceId: string, enabled: boolean) {
       !!settings &&
       !!baseline &&
       JSON.stringify(settings) !== JSON.stringify(baseline),
+    /** An unrelated edit must preserve a schedule saved elsewhere. */
+    scheduleChanged: settings?.syncFrequency !== baseline?.syncFrequency,
     /** Takes the current settings as saved. */
     markSaved: () => setBaseline(settings),
     reports,

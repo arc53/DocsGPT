@@ -225,8 +225,19 @@ work, with these values for the step:
   as in the **Message**, by bare name, such as `{{ category }}`.
 
 Text without `{{` is sent as written: unlike a plain-text prompt in chat, it
-isn't wrapped in the built-in prompt. A prompt that fails to render is sent as
-written too.
+isn't wrapped in the built-in prompt. If the system prompt fails to render,
+for example because of an unknown filter, the step fails and the run stops by
+default. In a [Loop node](#loop-node), use **When an item fails** to continue
+by skipping the failed item or keeping its error in the results.
+
+Chat, the chat widget, shared links and the API show a short reason, such as
+"This step failed because its prompt references an undefined variable."
+The builder's **Preview** names the step, the prompt line and the error, such
+as "Summarize, prompt line 3. Unknown filter 'summarise'." So do the **Logs** view and the
+[run API](/API/personal-access-tokens#reading-workflow-runs), for people who
+can view the workflow. When the step uses a saved prompt, the Preview, Logs and
+the run API show this detail only to someone who can read that prompt. Neither
+the short reason nor the detail shows the run's values.
 
 In the stored graph, a step's saved prompt is its `prompt_id`: a prompt's id,
 or `default`, `creative` or `strict`. When `prompt_id` is `null`, the step runs
@@ -375,7 +386,13 @@ Both modes run the same way:
 
 A case whose expression fails to evaluate at run time is skipped and the next
 case is tried, so a workflow that always lands on **else** usually means an
-expression is referencing a variable that no earlier node writes.
+expression is referencing a variable that no earlier node writes. The step
+still finishes as a success, but the error is logged and the step's output,
+stored as `node_<node_id>_output`, says what happened: `branch` (the name of
+the case taken, `Condition 2` for an unnamed one, or `else`) and
+`failed_cases`, each with its `case` and `error`. **Execution details** and the
+run's steps under the chat answer show it. A step where no case failed has no
+output.
 
 ### AI decision
 
@@ -520,8 +537,11 @@ The **Code Node** runs a Python script in a sandboxed session bound to the workf
   a model's `[D#:L#]` citations without parsing the files itself.
 - **Output variable**: an extra name for the node's output, which is always
   saved as `node_<node_id>_output`.
-- **Timeout (seconds)**: optional. It can't exceed `SANDBOX_EXEC_TIMEOUT`, which
-  is also the default.
+- **Timeout (seconds)**: optional. Without it a run gets `SANDBOX_EXEC_TIMEOUT`
+  (60 by default); a larger value is honoured up to `SANDBOX_EXEC_MAX_TIMEOUT`
+  (1000 by default), the same maximum as the Code Executor tool. A scheduled or
+  webhook run still stops at its own limit (`SCHEDULE_RUN_TIMEOUT`,
+  `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default).
 - **Step details in the chat stream**: see
   [Step details in the stream](#step-details-in-the-stream).
 - **Structured output (JSON schema)**: optional; see the output rules below.

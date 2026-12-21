@@ -72,6 +72,7 @@ from docsgpt.api.user.resource_access import (
 from docsgpt.connectors.resolve import carry_removed_connection
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import validate_model_id
+from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
@@ -114,12 +115,9 @@ logger = logging.getLogger(__name__)
 API_VERSION = "docsgpt.arc53.com/v1"
 KIND = "Agent"
 
-# Import safety bounds (DoS): cap the document size and the number of
-# child resources a single import may reference / create.
-MAX_IMPORT_BYTES = 512 * 1024
-MAX_LIST_ITEMS = 100
-MAX_WORKFLOW_NODES = 200
-MAX_WORKFLOW_EDGES = 400
+# Import safety bounds (DoS) are settings (``AGENT_IMPORT_MAX_*``): the document's size in bytes, the request
+# body's, and the number of child resources one import may reference or create. Export holds a file to the same
+# bounds (``_check_export_bounds``, ``check_export_size``), so an agent never exports a file its import refuses.
 
 
 class AgentImportError(Exception):
@@ -474,8 +472,8 @@ def _sanitize_api_tool_actions(raw, tool_label: str, warnings: list) -> dict:
     """
     if not isinstance(raw, dict):
         return {}
-    if len(raw) > MAX_LIST_ITEMS:
-        raise AgentImportError(f"Too many api_tool actions (max {MAX_LIST_ITEMS})")
+    if len(raw) > settings.AGENT_IMPORT_MAX_API_ACTIONS:
+        raise AgentImportError(f"Too many api_tool actions (max {settings.AGENT_IMPORT_MAX_API_ACTIONS})")
     out: dict[str, Any] = {}
     for name, action in raw.items():
         if not isinstance(action, dict):
@@ -973,20 +971,6 @@ def _serialize_workflow(
             model_name_by_id[entry] = entry
     prompts, prompt_key_by_id = _serialize_node_prompts(conn, prompt_ids, user)
 
-    # ``parse_agent_yaml`` bounds these sections at import (DoS cap), so a
-    # graph referencing more would export a file that import then rejects —
-    # refuse here with a clear message instead.
-    if (
-        len(tools) > MAX_LIST_ITEMS
-        or len(sources) > MAX_LIST_ITEMS
-        or len(model["available"]) > MAX_LIST_ITEMS
-        or len(prompts) > MAX_LIST_ITEMS
-    ):
-        raise AgentExportError(
-            "This workflow references more than "
-            f"{MAX_LIST_ITEMS} tools, sources, models or prompts and cannot be exported"
-        )
-
     # Pass 2: emit nodes/edges with agent node configs rewritten to the
     # portable keys. (Node settings sit under ``config`` here; the workflow
     # API's wire shape calls that field ``data`` — import converts.)
@@ -1208,6 +1192,7 @@ def serialize_agent(
         if node_prompts:
             # The saved prompts the graph's steps run, keyed ``prompt-N`` in their configs.
             spec["prompts"] = node_prompts
+    _check_export_bounds(spec)
     return {
         "apiVersion": API_VERSION,
         "kind": KIND,
@@ -1226,6 +1211,100 @@ def _str_representer(dumper, data):
 
 
 _AgentYamlDumper.add_representer(str, _str_representer)
+
+
+def _size_label(size: int) -> str:
+    """A byte bound as it is usually set: ``512 KB``, ``2 MB``, else ``1,000 bytes``."""
+    if size % (1024 * 1024) == 0:
+        return f"{size // (1024 * 1024)} MB"
+    if size % 1024 == 0:
+        return f"{size // 1024} KB"
+    return f"{size:,} bytes"
+
+
+def _document_bytes(text: str) -> int:
+    """The size of an agent document as import measures it: its UTF-8 bytes, not its characters."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _document_too_large() -> AgentImportError:
+    """The import refusal of a document over ``AGENT_IMPORT_MAX_BYTES``, naming the bound."""
+    return AgentImportError(
+        f"The agent file is larger than {_size_label(settings.AGENT_IMPORT_MAX_BYTES)}, the most an import accepts"
+    )
+
+
+def _over_count_bound(spec: dict) -> Optional[tuple[str, int, int]]:
+    """The first section of ``spec`` with more entries than an import accepts.
+
+    Counts the reference lists (``sources``, ``tools``, ``prompts``, ``model.available``) and, for a workflow
+    agent, the graph's nodes and edges. Import and export both read it, so the two hold the same bounds.
+
+    Args:
+        spec: An agent document's ``spec``.
+
+    Returns:
+        ``(what, count, bound)`` for the first section over its bound, or None when every one fits.
+    """
+    references = settings.AGENT_IMPORT_MAX_REFERENCES
+    model = spec.get("model")
+    sections = [(key, spec.get(key), references) for key in ("sources", "tools", "prompts")]
+    sections.append(("models", model.get("available") if isinstance(model, dict) else None, references))
+    workflow = spec.get("workflow")
+    if spec.get("agent_type") == "workflow" and isinstance(workflow, dict):
+        sections.append(("workflow nodes", workflow.get("nodes"), settings.AGENT_IMPORT_MAX_WORKFLOW_NODES))
+        sections.append(("workflow edges", workflow.get("edges"), settings.AGENT_IMPORT_MAX_WORKFLOW_EDGES))
+    for what, value, bound in sections:
+        if isinstance(value, list) and len(value) > bound:
+            return what, len(value), bound
+    return None
+
+
+def _check_export_bounds(spec: dict) -> None:
+    """Refuse an export whose counts an import of the file would refuse.
+
+    The reference lists, the workflow's nodes and edges (see :func:`_over_count_bound`) and the actions of
+    each API tool: import refuses a tool with more actions than ``AGENT_IMPORT_MAX_API_ACTIONS`` when it
+    creates it, which it does on any instance that lacks the tool.
+
+    Args:
+        spec: The export document's ``spec``.
+
+    Raises:
+        AgentExportError: A count is over its bound; the message names the bound.
+    """
+    if over := _over_count_bound(spec):
+        what, count, bound = over
+        raise AgentExportError(
+            f"This agent can't be exported: it has {count} {what}, and an import accepts at most {bound}"
+        )
+    bound = settings.AGENT_IMPORT_MAX_API_ACTIONS
+    for tool in spec.get("tools") or []:
+        actions = (tool.get("config") or {}).get("actions") if tool.get("type") == "api_tool" else None
+        if isinstance(actions, dict) and len(actions) > bound:
+            label = tool.get("display_name") or tool.get("name") or "api_tool"
+            raise AgentExportError(
+                f"This agent can't be exported: its API tool '{label}' has {len(actions)} actions, "
+                f"and an import accepts at most {bound}"
+            )
+
+
+def check_export_size(text: str) -> None:
+    """Refuse an exported YAML document larger than an import accepts, measured in UTF-8 bytes as import does.
+
+    Args:
+        text: The document :func:`agent_to_yaml` wrote.
+
+    Raises:
+        AgentExportError: The document is over ``AGENT_IMPORT_MAX_BYTES``; the message names the bound.
+    """
+    size = _document_bytes(text)
+    bound = settings.AGENT_IMPORT_MAX_BYTES
+    if size > bound:
+        raise AgentExportError(
+            f"This agent can't be exported: its file would be {size:,} bytes, over the "
+            f"{_size_label(bound)} ({bound:,} bytes) an import accepts"
+        )
 
 
 def agent_to_yaml(export: dict) -> str:
@@ -1248,7 +1327,8 @@ def _validate_workflow_shape(spec: dict) -> None:
     """Shallow-validate ``spec.workflow`` (deep graph validation runs at apply).
 
     A missing key or explicit null is allowed — a draft workflow agent may have
-    no graph yet; only a present block must be well-formed and bounded.
+    no graph yet; only a present block must be well-formed. Its node and edge
+    counts are bounded first, by :func:`_over_count_bound`.
     """
     workflow = spec.get("workflow")
     if workflow is None:
@@ -1259,10 +1339,6 @@ def _validate_workflow_shape(spec: dict) -> None:
     edges = workflow.get("edges")
     if not isinstance(nodes, list) or not isinstance(edges, list):
         raise AgentImportError("spec.workflow.nodes and spec.workflow.edges must be lists")
-    if len(nodes) > MAX_WORKFLOW_NODES:
-        raise AgentImportError(f"Too many workflow nodes (max {MAX_WORKFLOW_NODES})")
-    if len(edges) > MAX_WORKFLOW_EDGES:
-        raise AgentImportError(f"Too many workflow edges (max {MAX_WORKFLOW_EDGES})")
     for node in nodes:
         if not isinstance(node, dict) or not node.get("id") or not node.get("type"):
             raise AgentImportError("Every workflow node needs an 'id' and a 'type'")
@@ -1272,9 +1348,20 @@ def _validate_workflow_shape(spec: dict) -> None:
 
 
 def parse_agent_yaml(text: str) -> dict:
-    """Parse and shallow-validate an agent YAML document."""
-    if text and len(text) > MAX_IMPORT_BYTES:
-        raise AgentImportError("Import document too large")
+    """Parse and shallow-validate an agent YAML document.
+
+    Args:
+        text: The document.
+
+    Returns:
+        The parsed document.
+
+    Raises:
+        AgentImportError: The document is malformed, unsupported, or over a bound (its UTF-8 bytes, a
+            reference list, the workflow's nodes or edges); a bound's message names it.
+    """
+    if text and _document_bytes(text) > settings.AGENT_IMPORT_MAX_BYTES:
+        raise _document_too_large()
     try:
         doc = yaml.load(text, Loader=_SafeNoAliasLoader)
     except yaml.YAMLError as exc:
@@ -1290,6 +1377,9 @@ def parse_agent_yaml(text: str) -> dict:
         raise AgentImportError("Missing or invalid 'spec'")
     if not spec.get("name"):
         raise AgentImportError("spec.name is required")
+    if over := _over_count_bound(spec):
+        what, _, bound = over
+        raise AgentImportError(f"Too many {what} (max {bound})")
     if spec.get("agent_type") == "workflow":
         _validate_workflow_shape(spec)
     # Held to the same rules as the agent routes; a file without them has none.
@@ -1297,13 +1387,6 @@ def parse_agent_yaml(text: str) -> dict:
         spec["starters"] = normalize_starters(spec.get("starters"))
     except StartersError as exc:
         raise AgentImportError(f"spec.starters: {exc}") from exc
-    for key in ("sources", "tools", "prompts"):
-        value = spec.get(key)
-        if isinstance(value, list) and len(value) > MAX_LIST_ITEMS:
-            raise AgentImportError(f"Too many {key} (max {MAX_LIST_ITEMS})")
-    available = (spec.get("model") or {}).get("available")
-    if isinstance(available, list) and len(available) > MAX_LIST_ITEMS:
-        raise AgentImportError(f"Too many models (max {MAX_LIST_ITEMS})")
     return doc
 
 
@@ -2906,14 +2989,31 @@ def _describes_custom_models(doc: dict) -> bool:
     return any(isinstance(entry, dict) for entry in available)
 
 
-def _read_import_payload(req):
+def _read_import_payload(req) -> tuple[str, dict]:
     """Pull (yaml_text, resolution) from a JSON body or uploaded file.
 
     Enforces a body-size cap before reading so a giant document can't be
-    buffered into memory.
+    buffered into memory. The body's bound (``AGENT_IMPORT_MAX_REQUEST_BYTES``)
+    is apart from the document's (``AGENT_IMPORT_MAX_BYTES``, checked here on an
+    uploaded or raw document and by :func:`parse_agent_yaml` on a JSON one): a
+    JSON body escapes the YAML and carries the resolution, so it is larger than
+    the document it holds. The body's bound is never below the document's.
+
+    Args:
+        req: The Flask request.
+
+    Returns:
+        The YAML text and the resolution (empty unless the body is JSON).
+
+    Raises:
+        AgentImportError: The body or the document is over its bound; the message names it.
     """
-    if req.content_length and req.content_length > MAX_IMPORT_BYTES:
-        raise AgentImportError("Import document too large")
+    document_bound = settings.AGENT_IMPORT_MAX_BYTES
+    body_bound = max(settings.AGENT_IMPORT_MAX_REQUEST_BYTES, document_bound)
+    if req.content_length and req.content_length > body_bound:
+        raise AgentImportError(
+            f"The import request is larger than {_size_label(body_bound)}, the most an import accepts"
+        )
     content_type = req.content_type or ""
     if "application/json" in content_type:
         data = req.get_json(silent=True) or {}
@@ -2926,15 +3026,15 @@ def _read_import_payload(req):
     # other body makes Werkzeug parse it as a form and use up the stream, so
     # ``curl --data-binary @agent.yaml`` (sent as form-urlencoded) read empty.
     if content_type.startswith("multipart/form-data") and "file" in req.files:
-        raw = req.files["file"].read(MAX_IMPORT_BYTES + 1)
-        if len(raw) > MAX_IMPORT_BYTES:
-            raise AgentImportError("Import document too large")
+        raw = req.files["file"].read(document_bound + 1)
+        if len(raw) > document_bound:
+            raise _document_too_large()
         return raw.decode("utf-8", "replace"), {}
     # Raw body: read from the stream with a hard cap so a chunked request
     # (no Content-Length) can't be buffered unbounded into memory.
-    raw = req.stream.read(MAX_IMPORT_BYTES + 1)
-    if len(raw) > MAX_IMPORT_BYTES:
-        raise AgentImportError("Import document too large")
+    raw = req.stream.read(document_bound + 1)
+    if len(raw) > document_bound:
+        raise _document_too_large()
     return raw.decode("utf-8", "replace"), {}
 
 
@@ -3038,11 +3138,13 @@ class ExportAgent(Resource):
                 export = serialize_agent(
                     conn, agent, owner_id, exporter=tree_owner, model_endpoints=model_endpoints
                 )
+                body = agent_to_yaml(export)
+                # Import measures the file in bytes; refuse here a file it would refuse.
+                check_export_size(body)
             except AgentExportError as exc:
                 return make_response(
                     jsonify({"success": False, "message": str(exc)}), 400
                 )
-        body = agent_to_yaml(export)
         filename = f"{export['metadata'].get('slug') or 'agent'}.agent.yaml"
         response = make_response(body, 200)
         response.headers["Content-Type"] = "application/x-yaml; charset=utf-8"

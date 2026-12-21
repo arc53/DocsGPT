@@ -419,11 +419,23 @@
         "requestLimit": "Límite de solicitudes",
         "requestLimiting": "Límite de solicitudes",
         "requestLimitingDescription": "Limita el total diario de solicitudes que se pueden hacer a este agente",
+        "searchCalls": "Búsquedas de conocimiento",
+        "searchCallsCount": "Búsquedas de conocimiento por respuesta",
+        "searchCallsDescription": "Máximo de búsquedas en el conocimiento del agente en una respuesta. Al superarlo, el agente responde con lo que encontró. 0 no fija ningún límite. Desactivado, se usa el ajuste de esta instancia.",
+        "searchCallsRange": "Introduce entre {{min, number}} y {{max, number}} búsquedas.",
         "systemPromptOverride": "Permitir sobrescribir el prompt",
         "systemPromptOverrideDescription": "Permitir que los llamadores de la API v1 reemplacen el prompt del sistema de este agente",
         "tokenLimit": "Límite de tokens",
         "tokenLimiting": "Límite de tokens",
         "tokenLimitingDescription": "Limita el total diario de tokens que puede usar este agente",
+        "toolRounds": "Rondas de herramientas",
+        "toolRoundsCount": "Rondas de herramientas por respuesta",
+        "toolRoundsDescription": "Máximo de rondas de llamadas a herramientas en una respuesta. Al superarlo, el agente responde sin herramientas. Desactivado, se usa el ajuste de esta instancia.",
+        "toolRoundsRange": "Introduce entre {{min, number}} y {{max, number}} rondas.",
+        "turnDeadline": "Tiempo límite de herramientas",
+        "turnDeadlineDescription": "Limita el tiempo durante el que el agente puede llamar a herramientas, incluida la espera de la respuesta del modelo. El agente termina la ronda en curso y luego responde sin herramientas. Usa 0 para no establecer un límite. Si desactivas la opción, se aplica el ajuste de la instancia.",
+        "turnDeadlineRange": "Introduce entre {{min, number}} y {{max, number}} segundos.",
+        "turnDeadlineSeconds": "Tiempo límite de herramientas en segundos",
         "unattended": {
           "ask": "Preguntar en Actividad y esperar",
           "askHint": "La ejecución se pausa hasta que alguien apruebe o deniegue la acción.",
@@ -638,6 +650,7 @@
         "enterRequestLimit": "Ingresar límite de solicitudes",
         "enterTokenLimit": "Ingresar límite de tokens",
         "historyLimitDefault": "Se resume cerca del límite de contexto",
+        "instanceDefault": "Predeterminado de la instancia",
         "selectDefaultModel": "Seleccionar modelo predeterminado",
         "selectModels": "Seleccionar modelos para este agente",
         "selectSources": "Seleccionar conocimiento",
@@ -922,12 +935,20 @@
         "errors": {
           "instructionRequired": "Las instrucciones son obligatorias.",
           "runAtInPast": "Elige una fecha y hora en el futuro.",
-          "saveFailed": "No se pudo guardar la programación."
+          "saveFailed": "No se pudo guardar la programación.",
+          "tooFrequentHours_many": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} horas. Elige un horario menos frecuente.",
+          "tooFrequentHours_one": "Esta instancia ejecuta una programación como máximo una vez por hora. Elige un horario menos frecuente.",
+          "tooFrequentHours_other": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} horas. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_many": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} minutos. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_one": "Esta instancia ejecuta una programación como máximo una vez por minuto. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_other": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} minutos. Elige un horario menos frecuente."
         },
         "frequency": {
           "daily": "Diario",
+          "hourly": "Cada hora",
           "monthly": "Mensual",
           "once": "Una vez",
+          "weekdays": "Días laborables",
           "weekly": "Semanal",
           "yearly": "Anual"
         },
@@ -2151,6 +2172,9 @@
           "name": "un nombre",
           "origins": "sus orígenes permitidos",
           "prompt": "un prompt",
+          "searchCalls": "un límite de búsquedas de conocimiento válido",
+          "toolRounds": "un límite de rondas de herramientas válido",
+          "turnDeadline": "un tiempo límite de herramientas válido",
           "unattendedApprovals": "a alguien elegido para aprobar sus llamadas a herramientas"
         },
         "next": "Siguiente: {{step}}",
@@ -2782,10 +2806,18 @@
       "resetKey": "Restablecer clave",
       "resetKeyConfirm": "¿Restablecer la clave de API de \"{{name}}\"?",
       "resetKeyConsequence": "La clave actual deja de funcionar de inmediato, así que todo lo que la use debe actualizarse. No se puede deshacer.",
+      "resetUrl": "Restablecer URL",
+      "resetWebhookConfirm": "¿Restablecer la URL del webhook de \"{{name}}\"?",
+      "resetWebhookConsequence": "La URL actual deja de funcionar de inmediato, así que todo servicio que envíe datos a ella debe actualizarse. No se puede deshacer.",
       "teamLocked": "{{team}} está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "teamLockedNoTeam": "Este equipo está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "test": "Probar",
       "title": "Detalles de acceso",
+      "turnOff": "Desactivar",
+      "turnOffWebhook": "Desactivar webhook",
+      "turnOffWebhookConfirm": "¿Desactivar el webhook de \"{{name}}\"?",
+      "turnOffWebhookConsequence": "La URL deja de funcionar de inmediato. Al activar el webhook de nuevo se crea una URL nueva.",
+      "webhookActions": "Acciones del webhook",
       "webhookUrl": "URL del webhook"
     },
     "chunk": {
@@ -2862,6 +2894,8 @@
       "actionsFound_many": "{{count}} acciones encontradas",
       "actionsFound_one": "{{count}} acción encontrada",
       "actionsFound_other": "{{count}} acciones encontradas",
+      "authConflict": "No se pudo importar la autenticación de {{action}} porque dos credenciales usan el mismo campo «{{parameter}}».",
+      "authNotImported": "No se pudo importar la autenticación de {{action}} porque su clave de API y un parámetro de ruta o marcador de la URL comparten el nombre \"{{parameter}}\".",
       "baseUrl": "URL base",
       "cancel": "Cancelar",
       "description": "Sube un archivo de especificación OpenAPI 3.x o Swagger 2.0 para generar acciones automáticamente.",
@@ -2898,10 +2932,13 @@
         "sourceCount": "Número de documentos recuperados",
         "sourceDocuments": "Lista de objetos de documentos",
         "sourceSummaries": "Alias del contenido (compatibilidad retroactiva)",
-        "systemDate": "Fecha actual (YYYY-MM-DD)",
+        "systemDate": "Fecha actual, UTC (YYYY-MM-DD)",
+        "systemLocalDate": "Fecha local (YYYY-MM-DD)",
+        "systemLocalTime": "Hora local (HH:MM:SS)",
         "systemRequestId": "Identificador único de solicitud",
-        "systemTime": "Hora actual (HH:MM:SS)",
+        "systemTime": "Hora actual, UTC (HH:MM:SS)",
         "systemTimestamp": "Marca de tiempo ISO 8601",
+        "systemTimezone": "Zona horaria local (p. ej. Europe/Berlin)",
         "systemUserId": "ID del usuario actual"
       },
       "systemVariablesDropdownLabel": "Variables del sistema",
@@ -2920,6 +2957,8 @@
       "searchPlaceholder": "Buscar conversaciones"
     },
     "shareConv": {
+      "chunks": "Fragmentos a recuperar (top-k)",
+      "chunksHint": "Se usa salvo que la fuente fije el suyo.",
       "create": "Crear",
       "label": "Crear una página pública para compartir",
       "note": "El documento fuente, información personal y conversaciones posteriores permanecerán privadas",
@@ -2958,7 +2997,8 @@
         "description": "Suelta para subir tus archivos adjuntos",
         "title": "Suelta los archivos adjuntos aquí"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta 25 MB cada uno",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno (audio hasta {{audioSize}} MB)",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
@@ -2966,9 +3006,10 @@
         "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
-      "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",
+      "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
+        "branchOrFolder": "Solo puedes añadir repositorios completos. DocsGPT lee la rama predeterminada. Pega https://github.com/{{repo}} en su lugar.",
         "connect": "Conectar GitHub",
         "privateHint": "¿Repositorio privado? Conecta tu cuenta de GitHub para sincronizarlo."
       },
@@ -3401,6 +3442,7 @@
       },
       "showAll": "Ver todos ({{formatted}})",
       "showFewer": "Ver menos",
+      "showMore": "Ver más",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Pagados por las personas que chatean",
@@ -3785,7 +3827,8 @@
           "last15Days": "No hay conversaciones en los últimos 15 días",
           "last24Hours": "No hay conversaciones en las últimas 24 horas",
           "last30Days": "No hay conversaciones en los últimos 30 días",
-          "last7Days": "No hay conversaciones en los últimos 7 días"
+          "last7Days": "No hay conversaciones en los últimos 7 días",
+          "last90Days": "No hay conversaciones en los últimos 90 días"
         },
         "noConversationsDescription": "La información aparece unos minutos después de cada conversación.",
         "notEnough": "Aún no hay datos suficientes ({{formatted}} por ahora)",
@@ -6364,8 +6407,7 @@
         "cancel": "Cancelar",
         "credentialNames": {
           "apiKey": "clave de API",
-          "bearer": "token",
-          "password": "contraseña"
+          "bearer": "token"
         },
         "defaultServerName": "Mi servidor MCP",
         "discoveredTools_many": "{{formatted}} acciones encontradas",
@@ -6407,7 +6449,10 @@
         "reconnectServer": "Reconectar servidor",
         "save": "Guardar",
         "savedKeyHint": "Hay una clave guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedPasswordHint": "Hay una contraseña guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedUsernameHint": "Hay un nombre de usuario guardado. Déjalo vacío para conservarlo (solo mientras el servidor no cambie).",
         "serverChangedNotice": "El servidor cambió, así que se borrarán las credenciales guardadas ({{credential}}). Introdúcelas para el nuevo servidor para guardar.",
+        "serverChangedNoticeBasic": "El servidor cambió, así que se borrarán el nombre de usuario y la contraseña guardados. Introdúcelos para el nuevo servidor para guardar.",
         "serverName": "Nombre del servidor",
         "serverUrl": "URL del servidor",
         "sharedByEditor": "Compartido por {{owner}} · eres editor",
@@ -6429,6 +6474,7 @@
       },
       "method": "Método",
       "name": "Nombre",
+      "needsValue": "Falta un valor",
       "noActionsFound": "No se encontraron acciones",
       "noActionsMatch": "No hay acciones que coincidan con tu búsqueda",
       "noToolsFound": "No se encontraron herramientas",

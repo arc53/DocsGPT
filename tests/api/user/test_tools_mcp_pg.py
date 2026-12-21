@@ -513,6 +513,59 @@ class TestMCPServerSave:
         team = repo.get_any(str(existing["id"]), user)["actions"][0]["parameters"]["properties"]["team"]
         assert team["filled_by_llm"] is False and team["value"] == "ENG"
 
+    @pytest.mark.parametrize("sent,expected", [
+        # Both left empty: the saved username and password, as the form sends a kept secret.
+        ({}, {"username": "alice", "password": "s3cret"}),
+        ({"username": "bob"}, {"username": "bob", "password": "s3cret"}),
+        ({"password": "n3w"}, {"username": "alice", "password": "n3w"}),
+    ])
+    def test_a_basic_server_test_and_save_reuse_its_saved_username_and_password(
+        self, app, pg_conn, sent, expected,
+    ):
+        from docsgpt.api.user.tools.mcp import MCPServerSave, TestMCPServerConfig
+        from docsgpt.security.encryption import encrypt_tool_credentials
+        from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+        user = "u-mcp-basic-kept"
+        repo = UserToolsRepository(pg_conn)
+        existing = repo.create(
+            user, "mcp_tool",
+            config={
+                "server_url": "https://example.com/mcp",
+                "auth_type": "basic",
+                "encrypted_credentials": encrypt_tool_credentials({"username": "alice", "password": "s3cret"}, user),
+            },
+            display_name="My MCP",
+        )
+        config = {"transport_type": "http", "server_url": "https://example.com/mcp", "auth_type": "basic", **sent}
+        fake_tool = MagicMock()
+        fake_tool.test_connection.return_value = {"success": True, "message": "OK", "tools_count": 0, "tools": []}
+        fake_tool.get_actions_metadata.return_value = []
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.tools.mcp.MCPTool", return_value=fake_tool,
+        ) as built, patch(
+            "docsgpt.api.user.tools.mcp._mcp_connection", return_value=None,
+        ):
+            with app.test_request_context(
+                "/api/mcp_server/test", method="POST", json={"id": str(existing["id"]), "config": dict(config)},
+            ):
+                from flask import request
+                request.decoded_token = {"sub": user}
+                tested = TestMCPServerConfig().post()
+            tested_with = built.call_args.kwargs["config"]["auth_credentials"]
+            with app.test_request_context(
+                "/api/mcp_server/save", method="POST",
+                json={"id": str(existing["id"]), "displayName": "My MCP", "config": dict(config)},
+            ):
+                from flask import request
+                request.decoded_token = {"sub": user}
+                saved = MCPServerSave().post()
+            saved_with = built.call_args.kwargs["config"]["auth_credentials"]
+
+        assert tested.status_code == 200 and tested.json["success"] is True
+        assert saved.status_code == 200
+        assert tested_with == expected and saved_with == expected
+
     def test_a_save_that_cannot_read_stored_secrets_keeps_them(self, app, pg_conn):
         from docsgpt.api.user.tools.mcp import MCPServerSave
         from docsgpt.security.encryption import encrypt_tool_credentials

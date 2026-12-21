@@ -66,6 +66,21 @@ English pack into locally built backend and worker images; `setup.sh` writes
 it when you answer yes to the OCR question after choosing to build images
 locally.
 
+The `TESSERACT_LANGS` build argument picks the language packs baked in with
+it: tesseract language codes joined by `+`, as in `OCR_LANGS`. Each code is
+installed as the `tesseract-ocr-<code>` package with `_` written as `-`, so
+`chi_sim` brings `tesseract-ocr-chi-sim`. Codes are lowercase letters, digits
+and underscores; any other value fails the build. The default, `eng`, keeps the
+English pack only, and English comes with tesseract whatever the list says.
+Compose forwards `TESSERACT_LANGS` from `.env` like the switch, and it changes
+nothing unless `INSTALL_TESSERACT=true`:
+
+```dotenv
+INSTALL_TESSERACT=true
+TESSERACT_LANGS=eng+chi_sim+deu
+OCR_LANGS=eng+chi_sim+deu
+```
+
 With pre-built images the switch is the image variant: every tag is
 published twice, slim (`arc53/docsgpt:<tag>`) and `-docling`
 (`arc53/docsgpt:<tag>-docling`), and the latter bakes tesseract, the docling
@@ -232,8 +247,9 @@ install hint (text-layer documents are unaffected).
 A language listed in `OCR_LANGS` whose tesseract pack is not installed fails
 every scanned page loudly (tesseract exits with "Error opening data file
 ... chi_sim.traineddata"), on both backends. Install the pack before
-listing it: `apt-get install tesseract-ocr-chi-sim` in the image, or on
-macOS download `chi_sim.traineddata` into `$(brew --prefix)/share/tessdata`.
+listing it: build the image with `TESSERACT_LANGS=eng+chi_sim` (or
+`apt-get install tesseract-ocr-chi-sim`), or on macOS download
+`chi_sim.traineddata` into `$(brew --prefix)/share/tessdata`.
 </Callout>
 
 ## DeepSeek-OCR
@@ -493,9 +509,9 @@ With `OCR_BACKEND=docling`, OCR behavior is different for PDFs vs images:
 
 The engine and its languages come from `OCR_ENGINE` and `OCR_LANGS` (see the
 table above). `INSTALL_TESSERACT=true` installs only the English tesseract
-pack; for other languages install their packs in the image (e.g.
-`apt-get install tesseract-ocr-chi-sim`) and list them in `OCR_LANGS`
-(`eng+chi_sim`).
+pack by default; for other languages name their packs in the `TESSERACT_LANGS`
+build argument (`eng+chi_sim`, see [Installing tesseract](#installing-tesseract))
+and list them in `OCR_LANGS` (`eng+chi_sim`).
 
 <Callout type="warning">
 Upgrading from a RapidOCR-based deployment? RapidOCR covered English *and*

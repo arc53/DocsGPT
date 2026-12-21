@@ -99,7 +99,7 @@ tells open tabs once it is done.
   it is queued. A block replaces the text with a "withheld by a content policy" note; a redaction masks what it
   matched. Every later reader (the continuation, the user's next message, `check_job`, the job card) gets the
   scanned text. If the agent's guardrails cannot be set up, the job still finishes, and its result and last
-  output are stored as that note rather than unscanned.
+  output are stored as that note rather than unscanned. An event's data is queued as that note the same way.
 - **Bounded.** At most `AUTO_RESUME_MAX_CONSECUTIVE` continuations follow one another without a user message.
 
 [Monitors, trigger links and approval links](/Tools/monitors) resume the conversation the same way, with

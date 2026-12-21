@@ -132,11 +132,11 @@ class TestDeleteAllConversations:
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.conversations.routes import DeleteAllConversations
 
-        with app.test_request_context("/api/delete_all_conversations"):
+        with app.test_request_context("/api/delete_all_conversations", method="DELETE"):
             from flask import request
 
             request.decoded_token = None
-            response = DeleteAllConversations().get()
+            response = DeleteAllConversations().delete()
 
         assert response.status_code == 401
 
@@ -289,12 +289,12 @@ class TestDeleteAllConversationsHappy:
         _seed_conversation(pg_conn, user, name="b")
 
         with _patch_conversations_db(pg_conn), app.test_request_context(
-            "/api/delete_all_conversations"
+            "/api/delete_all_conversations", method="DELETE"
         ):
             from flask import request
 
             request.decoded_token = {"sub": user}
-            response = DeleteAllConversations().get()
+            response = DeleteAllConversations().delete()
 
         assert response.status_code == 200
         assert ConversationsRepository(pg_conn).list_for_user(user) == []
@@ -311,11 +311,11 @@ class TestDeleteAllConversationsHappy:
 
         with patch(
             "docsgpt.api.user.conversations.routes.db_session", _broken
-        ), app.test_request_context("/api/delete_all_conversations"):
+        ), app.test_request_context("/api/delete_all_conversations", method="DELETE"):
             from flask import request
 
             request.decoded_token = {"sub": "u"}
-            response = DeleteAllConversations().get()
+            response = DeleteAllConversations().delete()
 
         assert response.status_code == 400
 

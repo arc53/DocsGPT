@@ -454,6 +454,8 @@ class TestBuildActions:
         assert off == {
             "delete_agent", "delete_agent_folder", "delete_folder", "delete_schedule", "delete_source",
             "delete_chunk", "delete_prompt", "delete_tool", "delete_workflow", "delete_conversation", "ask_agent",
+            # A DELETE too: it takes a webhook away from whatever posts to it.
+            "turn_off_agent_webhook",
         }
 
     def test_a_form_route_is_sent_as_a_form(self):
@@ -476,7 +478,7 @@ class TestCatalog:
 
     def test_what_agents_never_get(self):
         catalog = {(entry.path, entry.method) for entry in CATALOG}
-        assert ("/api/delete_all_conversations", "GET") not in catalog
+        assert ("/api/delete_all_conversations", "DELETE") not in catalog
         assert not {(path, method) for path, method in catalog if path.startswith("/api/user/models") and method != "GET"}
         assert not {path for path, _ in catalog if path in ("/stream", "/api/upload", "/api/store_attachment")}
 

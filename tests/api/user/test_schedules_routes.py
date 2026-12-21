@@ -635,8 +635,11 @@ class TestRunNow:
 
 
 class TestMinInterval:
-    def test_create_rejects_below_min_interval(self, app, pg_conn):
+    def test_create_rejects_below_min_interval(self, app, pg_conn, monkeypatch):
         from docsgpt.api.user.schedules.routes import AgentSchedules
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_MIN_INTERVAL", 7200)
 
         agent_id = _make_agent(pg_conn)
         with _patch_db(pg_conn), app.test_request_context(
@@ -648,10 +651,17 @@ class TestMinInterval:
             request.decoded_token = {"sub": "u1"}
             resp = AgentSchedules().post(agent_id)
         assert resp.status_code == 400
-        assert "minimum interval" in resp.get_json()["message"]
+        body = resp.get_json()
+        assert "minimum interval" in body["message"]
+        # A code and the minimum, so the app can word the refusal itself.
+        assert body["error"] == "schedule_too_frequent"
+        assert body["min_interval_seconds"] == 7200
 
-    def test_put_rejects_below_min_interval(self, app, pg_conn):
+    def test_put_rejects_below_min_interval(self, app, pg_conn, monkeypatch):
         from docsgpt.api.user.schedules.routes import ScheduleResource
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_MIN_INTERVAL", 7200)
 
         agent_id = _make_agent(pg_conn)
         s = SchedulesRepository(pg_conn).create(
@@ -667,7 +677,10 @@ class TestMinInterval:
             request.decoded_token = {"sub": "u1"}
             resp = ScheduleResource().put(str(s["id"]))
         assert resp.status_code == 400
-        assert "minimum interval" in resp.get_json()["message"]
+        body = resp.get_json()
+        assert "minimum interval" in body["message"]
+        assert body["error"] == "schedule_too_frequent"
+        assert body["min_interval_seconds"] == 7200
 
 
 class TestResumeOnceStale:
@@ -818,6 +831,27 @@ class TestPutRunAt:
         )
         assert resp.status_code == 400
         assert "one-time" in resp.get_json()["message"]
+
+    def test_rejects_cron_on_one_time(self, app, pg_conn):
+        # A one-time task fires at run_at only: a cron would be saved and never used.
+        s = self._once(pg_conn)
+        resp = self._put(app, pg_conn, str(s["id"]), {"cron": "0 9 * * *", "name": "renamed"})
+        assert resp.status_code == 400
+        assert "recurring" in resp.get_json()["message"]
+        row = SchedulesRepository(pg_conn).get(str(s["id"]), "u1")
+        assert row["cron"] is None
+        assert row["name"] != "renamed"
+
+    def test_cron_on_recurring_is_still_saved(self, app, pg_conn):
+        agent_id = _make_agent(pg_conn)
+        s = SchedulesRepository(pg_conn).create(
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="0 9 * * *",
+            next_run_at=_now() + timedelta(hours=1),
+        )
+        resp = self._put(app, pg_conn, str(s["id"]), {"cron": "0 10 * * *"})
+        assert resp.status_code == 200
+        assert SchedulesRepository(pg_conn).get(str(s["id"]), "u1")["cron"] == "0 10 * * *"
 
     def test_paused_task_keeps_next_run_at_empty(self, app, pg_conn):
         s = self._once(pg_conn, status="paused")

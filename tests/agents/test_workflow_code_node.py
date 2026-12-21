@@ -353,15 +353,39 @@ def test_code_node_json_schema_merges_artifact_reference(patch_sandbox):
     assert decision["artifacts"] == [ref]
 
 
-def test_code_node_timeout_clamped_to_cap(patch_sandbox, monkeypatch):
+def test_code_node_timeout_clamped_to_max(patch_sandbox, monkeypatch):
+    """A Code node's timeout takes the Code Executor tool's maximum, not the default."""
     from docsgpt.core.settings import settings
 
     monkeypatch.setattr(settings, "SANDBOX_EXEC_TIMEOUT", 30, raising=False)
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_MAX_TIMEOUT", 500, raising=False)
     engine = _engine()
     node = _code_node(timeout=9999, code="print('x')")
     list(engine._execute_code_node(node))
     manager = patch_sandbox["manager_holder"]["manager"]
-    assert manager.last_timeout == 30.0
+    assert manager.last_timeout == 500.0
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [(None, 30.0), (0, 30.0), (-5, 30.0), ("soon", 30.0), (10, 10.0), (120, 120.0), (500, 500.0), (501, 500.0)],
+)
+def test_resolve_code_timeout_default_and_max(monkeypatch, requested, expected):
+    """No timeout, or a bad one, gets the default; an explicit larger one is honoured up to the maximum."""
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_TIMEOUT", 30, raising=False)
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_MAX_TIMEOUT", 500, raising=False)
+    assert _engine()._resolve_code_timeout(requested) == expected
+
+
+def test_resolve_code_timeout_max_never_below_default(monkeypatch):
+    """A maximum set below the default leaves the default as the cap, as the tool does."""
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_TIMEOUT", 60, raising=False)
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_MAX_TIMEOUT", 20, raising=False)
+    assert _engine()._resolve_code_timeout(9999) == 60.0
 
 
 def test_resolve_input_artifact_ids_from_state_refs_and_raw():

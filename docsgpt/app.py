@@ -163,6 +163,12 @@ def handle_restx_request_entity_too_large(_error):
     return _upload_limit_error_payload(), 413
 
 
+# What an upload request carries besides its file: the form fields and the
+# multipart framing. Held back from the request cap in the file cap /api/config
+# reports, so a file at that cap is not refused with a 413.
+UPLOAD_FORM_ALLOWANCE_BYTES = 64 * 1024
+
+
 @app.before_request
 def enforce_document_upload_request_size_limit():
     """Bound multipart parsing for public file-upload routes only.
@@ -259,6 +265,16 @@ def get_config():
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
+    # Every file goes in one request, so the request cap, less the form's
+    # allowance, bounds a file too.
+    request_room = max(1, int(settings.UPLOAD_MAX_REQUEST_BYTES) - UPLOAD_FORM_ALLOWANCE_BYTES)
+    upload_max_file_bytes = min(int(settings.UPLOAD_MAX_FILE_BYTES), request_room)
+    # An audio file is also held to the transcription cap (0 turns it off),
+    # which refuses the whole upload (stt/upload_limits.py).
+    stt_max_file_bytes = max(0, int(settings.STT_MAX_FILE_SIZE_MB)) * 1024 * 1024
+    upload_max_audio_bytes = (
+        min(stt_max_file_bytes, upload_max_file_bytes) if stt_max_file_bytes else upload_max_file_bytes
+    )
     store = str(settings.VECTOR_STORE or "").lower()
     store_capabilities = VectorCreator.capabilities(store)
     response = {
@@ -308,6 +324,15 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # The upload dialog refuses a file, or an audio file, over the cap
+        # the server enforces.
+        "upload_max_file_bytes": upload_max_file_bytes,
+        "upload_max_audio_bytes": upload_max_audio_bytes,
+        # The instance's per-turn limits, which an agent's Tool rounds, Tool
+        # time limit and Knowledge searches switch on at (0: none).
+        "max_tool_iterations": int(settings.MAX_TOOL_ITERATIONS),
+        "agent_turn_deadline_seconds": int(settings.AGENT_TURN_DEADLINE_SECONDS),
+        "internal_search_max_calls": int(settings.INTERNAL_SEARCH_MAX_CALLS),
     }
     if settings.AUTH_TYPE == "oidc":
         response["oidc"] = {
