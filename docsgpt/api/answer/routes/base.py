@@ -1828,7 +1828,8 @@ class BaseAnswerResource:
                                 exc_info=True,
                             )
 
-                    state_saved = bool(conversation_id) and self._save_pause_state(
+                    response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
+                    expires_at = conversation_id and self._save_pause_state(
                         agent=agent,
                         continuation=continuation,
                         conversation_id=str(conversation_id),
@@ -1849,9 +1850,14 @@ class BaseAnswerResource:
                     # assistant's questions): the approval event, then a toast
                     # or a push and the unread mark unless they watch the chat.
                     # A ``requires_client_execution`` pause is the client's to
-                    # resolve, so nobody is told. Gated on ``state_saved``: a
+                    # resolve, so nobody is told. Gated on the save: a
                     # missing pending_tool_state row would 404 the resume.
-                    if state_saved:
+                    if expires_at:
+                        if pending_pause_event is not None:
+                            data = pending_pause_event["data"]
+                            data["pending_tool_calls"] = [
+                                {**call, "expires_at": expires_at} for call in data["pending_tool_calls"]
+                            ]
                         notify_paused_turn(
                             user_id=decoded_token.get("sub") if decoded_token else None,
                             conversation_id=str(conversation_id),
@@ -2520,7 +2526,7 @@ class BaseAnswerResource:
         tool_calls: List[Dict[str, Any]],
         passthrough: Optional[Dict[str, Any]] = None,
         prior_turn: Optional[Dict[str, Any]] = None,
-    ) -> bool:
+    ) -> Optional[str]:
         """Save a paused turn's continuation state so a later request can resume it.
 
         Args:
@@ -2544,11 +2550,11 @@ class BaseAnswerResource:
                 so far; the resume finalizes its row with them first.
 
         Returns:
-            Whether the state was saved.
+            The stored deadline on success, otherwise None.
         """
         tool_executor = getattr(agent, "tool_executor", None)
         try:
-            ContinuationService().save_state(
+            return ContinuationService().save_state(
                 conversation_id=str(conversation_id),
                 user=(decoded_token or {}).get("sub", "local"),
                 messages=continuation["messages"],
@@ -2638,13 +2644,12 @@ class BaseAnswerResource:
                     tool_executor, "client_tools", None
                 ),
             )
-            return True
         except Exception as e:
             logger.error(
                 f"Failed to save continuation state: {str(e)}",
                 exc_info=True,
             )
-            return False
+            return None
 
     def _finalize_stateless_tool_pause(
         self,

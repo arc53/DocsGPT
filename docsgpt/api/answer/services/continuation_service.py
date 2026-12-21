@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import Connection
 
-from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, question_payload
+from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, pending_call_card, question_payload
 from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, WAIT_SECONDS
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -269,6 +269,67 @@ def ended_on_retired_pause(turn: Mapping[str, Any]) -> bool:
     return any(isinstance(call, Mapping) and call.get("not_run") for call in turn.get("tool_calls") or [])
 
 
+def paused_message_view(
+    conn: Connection, state: Mapping[str, Any], reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the same turn for a reopened card and its final record.
+
+    Args:
+        conn: The connection reading the message.
+        state: The pause for this message.
+        reason: Why the pause ended, or None while it still waits.
+
+    Returns:
+        The public fields of the turn, even when journal retention is shorter
+        than the wait. Older pauses may have only the journal.
+    """
+    from docsgpt.api.answer.segments import merge_tool_calls
+    from docsgpt.monitors import secret_refs
+    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from docsgpt.utils import strip_null_bytes
+
+    agent_config = state.get("agent_config") or {}
+    message_id = str(agent_config.get("reserved_message_id") or "")
+    prior = agent_config.get("prior_turn")
+    earlier = agent_config.get("prior_tool_calls")
+    partial = prior if isinstance(prior, dict) else {}
+    if not partial or not isinstance(earlier, list):
+        journal = MessageEventsRepository(conn).reconstruct_partial(message_id)
+        partial = {**journal, **partial}
+        if not isinstance(earlier, list):
+            earlier = [
+                call for call in journal["tool_calls"]
+                if isinstance(call, dict) and call.get("status") not in _WAITING
+            ]
+    pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
+    cards = [
+        not_run_entry(call, reason) if reason else {**pending_call_card(call), "expires_at": state["expires_at"]}
+        for call in pending
+    ]
+    tool_calls = merge_tool_calls(earlier, cards)
+    response, thought = partial.get("response", ""), partial.get("thought", "")
+    # The journal was sealed when the paused stream ended; seal again so a
+    # secret the owner showed the assistant can never reach the stored row.
+    exposed = secret_refs.exposed_values(str(state.get("user_id") or ""))
+    if exposed:
+        response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
+
+    sources = client_sources(
+        [doc for doc in (agent_config.get("retrieved_docs") or partial.get("sources") or []) if isinstance(doc, dict)]
+    )
+    for source in sources:
+        if isinstance(source.get("text"), str):
+            source["text"] = source["text"][:1000]
+
+    return strip_null_bytes({
+        "response": response,
+        "thought": thought,
+        "sources": sources,
+        "tool_calls": tool_calls,
+        "segments": partial.get("segments") or [],
+    })
+
+
 def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: str) -> Optional[str]:
     """Finalize the message of a pause nobody answered, from its saved state and stream journal.
 
@@ -287,55 +348,16 @@ def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: st
     Returns:
         The message id when the message was finalized, else None.
     """
-    from docsgpt.api.answer.segments import merge_tool_calls
-    from docsgpt.monitors import secret_refs
-    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
-    from docsgpt.utils import strip_null_bytes
-
-    agent_config = state.get("agent_config") or {}
-    message_id = str(agent_config.get("reserved_message_id") or "")
+    message_id = str((state.get("agent_config") or {}).get("reserved_message_id") or "")
     if not looks_like_uuid(message_id):
         return None
 
-    partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
-    pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
-    earlier = agent_config.get("prior_tool_calls")
-    if not isinstance(earlier, list):
-        # A pause saved before the calls were carried in its state: the
-        # journal has them as they were streamed.
-        earlier = [
-            call for call in partial["tool_calls"]
-            if isinstance(call, dict) and call.get("status") not in _WAITING
-        ]
-    tool_calls = merge_tool_calls(earlier, [not_run_entry(call, reason) for call in pending])
-
-    response, thought = partial["response"], partial["thought"]
-    # The journal was sealed when the paused stream ended; seal again so a
-    # secret the owner showed the assistant can never reach the stored row.
-    exposed = secret_refs.exposed_values(str(state.get("user_id") or ""))
-    if exposed:
-        response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
-
-    sources = client_sources(
-        [doc for doc in (agent_config.get("retrieved_docs") or partial["sources"] or []) if isinstance(doc, dict)]
-    )
-    for source in sources:
-        if isinstance(source.get("text"), str):
-            source["text"] = source["text"][:1000]
-
+    fields = paused_message_view(conn, state, reason)
     metadata: Dict[str, Any] = {PAUSE_RETIRED_KEY: reason}
-    if partial["segments"]:
-        metadata["segments"] = partial["segments"]
-    fields = strip_null_bytes(
-        {
-            "response": response,
-            "thought": thought,
-            "sources": sources,
-            "tool_calls": tool_calls,
-            "metadata": metadata,
-            "status": "complete",
-        }
-    )
+    segments = fields.pop("segments")
+    if segments:
+        metadata["segments"] = segments
+    fields.update(metadata=metadata, status="complete")
     repo = ConversationsRepository(conn)
     outcome = repo.update_message_by_id(message_id, fields, only_if_non_terminal=True)
     if outcome is not MessageUpdateOutcome.UPDATED:

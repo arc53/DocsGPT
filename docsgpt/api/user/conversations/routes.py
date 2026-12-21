@@ -9,6 +9,7 @@ from sqlalchemy import text as sql_text
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
+from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
@@ -22,6 +23,7 @@ from docsgpt.storage.db.repositories.conversations import (
     team_visible_sql,
 )
 from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
@@ -587,9 +589,14 @@ class GetMessageTail(Resource):
                 if status in ("pending", "streaming") and (
                     response == TERMINATED_RESPONSE_PLACEHOLDER
                 ):
-                    partial = MessageEventsRepository(conn).reconstruct_partial(
-                        message_id
-                    )
+                    pause = PendingToolStateRepository(conn).message_pause(msg["conversation_id"], user_id, message_id)
+                    if pause:
+                        reason = RETIRED_EXPIRED if pause["expired"] else None
+                        partial = paused_message_view(conn, pause, reason)
+                        if reason:
+                            status = "complete"
+                    else:
+                        partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
                     response = partial["response"]
                     thought = partial["thought"] or thought
                     if partial["sources"]:

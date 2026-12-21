@@ -113,6 +113,24 @@ class PendingToolStateRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def message_pause(self, conversation_id: str, user_id: str, message_id: str) -> Optional[dict]:
+        """Read the owner's pause for this message, even between the deadline and cleanup.
+
+        This is a display snapshot only. Claiming it always checks the clock
+        again, and a later round or another message cannot borrow its cards.
+        """
+        row = self._conn.execute(
+            text("""
+                SELECT user_id, agent_config, pending_tool_calls, expires_at,
+                       expires_at <= clock_timestamp() AS expired
+                FROM pending_tool_state
+                WHERE conversation_id = CAST(:conv_id AS uuid) AND user_id = :user_id
+                  AND agent_config->>'reserved_message_id' = :message_id AND status = 'pending'
+            """),
+            {"conv_id": conversation_id, "user_id": user_id, "message_id": message_id},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def load_state_any(self, conversation_id: str, user_id: str) -> Optional[dict]:
         """Load state regardless of lifecycle for conflict classification."""
         result = self._conn.execute(

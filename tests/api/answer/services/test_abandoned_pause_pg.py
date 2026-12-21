@@ -474,3 +474,32 @@ class TestEdges:
         (source,) = _message(pg_conn, turn["message_id"])["sources"]
         assert source["title"] == "Guide"
         assert len(source["text"]) == 1000
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_partial_answer_survives_a_one_day_journal(pg_conn, published, expired):
+    """The saved turn still supplies the content and order after the journal aged out."""
+    from docsgpt.api.answer.services.continuation_service import ContinuationService
+
+    turn = _paused_turn(pg_conn)
+    mid = turn["message_id"]
+    events = MessageEventsRepository(pg_conn)
+    expected = events.reconstruct_partial(mid)
+    prior = {key: expected[key] for key in ("response", "thought", "segments")}
+    pg_conn.execute(text("""
+        UPDATE pending_tool_state
+        SET agent_config = (agent_config::jsonb || jsonb_build_object('prior_turn', CAST(:prior AS jsonb)))::json,
+            expires_at = clock_timestamp() + make_interval(hours => :hours)
+        WHERE conversation_id = :conv
+    """), {"prior": json.dumps(prior), "hours": 0 if expired else 48, "conv": turn["conversation_id"]})
+    pg_conn.execute(text("UPDATE message_events SET created_at = now() - interval '25 hours' WHERE message_id = :id"),
+                    {"id": mid})
+    assert events.cleanup_older_than(1) > 0
+    with _patch_db(pg_conn):
+        ContinuationService().abandon_pending(turn["conversation_id"], USER)
+
+    message = _message(pg_conn, mid)
+    assert message["response"] == expected["response"]
+    assert message["message_metadata"]["segments"] == expected["segments"]
+    assert message["tool_calls"][:-1] == COMPLETED
+    assert message["tool_calls"][-1]["not_run"] == ("expired" if expired else "moved_on")

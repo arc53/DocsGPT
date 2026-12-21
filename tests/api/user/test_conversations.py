@@ -693,6 +693,46 @@ class TestGetMessageTail:
             {"kind": "tool", "call_id": "c1"},
         ]
 
+    @pytest.mark.parametrize("kind", ["awaiting_answer", "awaiting_approval"])
+    @pytest.mark.parametrize("expired", [False, True])
+    def test_tail_uses_saved_turn_even_without_stream_journal(self, app, pg_conn, kind, expired):
+        """A new session sees the stored deadline, or the outcome before the next cleanup tick."""
+        from flask import request
+
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+        owner = "owner"
+        conv, mid = self._seed_in_flight_message(pg_conn, owner)
+        call = {
+            "call_id": "c1", "tool_name": "ask_user" if kind == "awaiting_answer" else "mail",
+            "name": "action", "pause_type": kind, "arguments": {"questions": [{"label": "Where?"}]},
+            "thought_signature": "private",
+        }
+        saved = PendingToolStateRepository(pg_conn).save_state(
+            conv, owner, messages=[], tools_dict={}, tool_schemas=[], pending_tool_calls=[call],
+            agent_config={"reserved_message_id": mid, "prior_turn": {"response": "Checking."},
+                          "prior_tool_calls": [{"call_id": "first", "status": "completed"}]},
+            ttl_seconds=0 if expired else 1800,
+        )
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"), patch(
+            "docsgpt.monitors.secret_refs.exposed_values", return_value={}
+        ):
+            request.decoded_token = {"sub": owner}
+            data = GetMessageTail().get(mid).json
+        assert data["response"] == "Checking."
+        first, card = data["tool_calls"]
+        assert first["status"] == "completed"
+        assert "thought_signature" not in card
+        if expired:
+            assert data["status"] == "complete"
+            assert card["not_run"] == "expired"
+        else:
+            assert card["status"] == kind
+            assert card["expires_at"] == saved["expires_at"]
+            if kind == "awaiting_answer":
+                assert card["questions"] == call["arguments"]["questions"]
+
     def test_failed_tail_carries_the_error_code(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail
         from docsgpt.storage.db.repositories.conversations import (
