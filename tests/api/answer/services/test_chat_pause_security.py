@@ -462,6 +462,34 @@ def _rewrite(db: Connection, connection_id: str, secrets: dict) -> None:
     service.write_secrets(db, dict(row), secrets, status="connected", last_error=None)
 
 
+@pytest.mark.parametrize("operation", ["unchanged", "changed", "unverified_account"])
+def test_resume_pre_upgrade_tool_snapshot(db: Connection, operation: str) -> None:
+    """An older API saved full tool definitions but no account binding or approval digest."""
+    tools = UserToolsRepository(db)
+    connection = _connection(db, "api_key") if operation == "unverified_account" else None
+    tool = tools.create("alice", "example", actions=[_action()], connection_id=connection)
+    conv = _pause(db, tool, reserve=True)
+    # Reproduce the old writer's full tool snapshot and 30-minute deadline.
+    db.execute(text("""
+        UPDATE pending_tool_state
+        SET agent_config = (agent_config::jsonb - 'chat_pause')::json,
+            tools_dict = jsonb_set(tools_dict::jsonb, '{0}', CAST(:tool AS jsonb))::json,
+            expires_at = created_at + interval '30 minutes'
+        WHERE conversation_id = :conv
+    """), {"conv": conv, "tool": json.dumps(tool)})
+    if operation == "changed":
+        action = _action()
+        action["parameters"]["properties"]["recipient"]["value"] = "someone-else"
+        tools.update(str(tool["id"]), "alice", {"actions": [action]})
+
+    run, events = _execute(_resume(conv))
+    if operation == "unchanged":
+        run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+    else:
+        run.assert_not_called()
+        assert "approval" in events[-1]["error"]
+
+
 def _refreshed(kind: str) -> dict:
     """The same account's secrets after its access token was renewed."""
     secrets = json.loads(json.dumps(_SECRETS[kind]))
