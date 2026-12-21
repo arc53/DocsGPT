@@ -432,6 +432,36 @@ class TestGetSingleConversationHappy:
         assert data["queries"][0]["prompt"] == "hi"
         assert data["queries"][0]["response"] == "hello"
 
+    @pytest.mark.parametrize("viewer, expected_status", [("owner", "streaming"), ("reader", "failed")])
+    def test_reload_shows_only_the_owners_matching_retryable_failure_as_streaming(
+        self, app: Flask, pg_conn: Connection, viewer: str, expected_status: str,
+    ) -> None:
+        """Reloading a chat should only start polling the owner's still-paused message."""
+        from flask import request
+
+        from docsgpt.api.user.conversations.routes import GetSingleConversation
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+        conv = _seed_conversation(pg_conn, "owner")
+        repo = ConversationsRepository(pg_conn)
+        repo.add_shared_user(conv, "reader")
+        failure = {"status": "failed", "metadata": {"resume_retryable": True}}
+        repo.append_message(conv, {"prompt": "First request", **failure})
+        current = repo.append_message(conv, {"prompt": "Second request", **failure})
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "owner", messages=[], tools_dict={}, tool_schemas=[],
+            pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_approval"}],
+            agent_config={"reserved_message_id": str(current["id"])},
+        )
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/get_single_conversation?id={conv}"):
+            request.decoded_token = {"sub": viewer}
+            response = GetSingleConversation().get()
+
+        assert response.status_code == 200
+        assert [query["status"] for query in response.json["queries"]] == ["failed", expected_status]
+
     def test_returns_the_conversation_name(self, app, pg_conn):
         """A chat opened outside the sidebar's loaded page still gets its title."""
         from docsgpt.api.user.conversations.routes import (
@@ -810,6 +840,40 @@ class TestGetMessageTail:
         assert data["sources"] == ([] if clear_sources else [{"title": "Original"}])
         assert data["segments"] == segments + [{"kind": "text", "length": 7}]
         assert data["tool_calls"] == [{"call_id": "c1", "status": "completed"}]
+
+    @pytest.mark.parametrize("status", ["failed", "streaming"])
+    def test_tail_without_a_pause_preserves_the_failure_or_saved_answer(
+        self, app: Flask, pg_conn: Connection, status: str,
+    ) -> None:
+        """A stale journal must not bring back an approval after its pause is gone."""
+        from flask import request
+
+        from docsgpt.api.answer.services.conversation_service import TERMINATED_RESPONSE_PLACEHOLDER
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+
+        owner = "owner"
+        _, mid = self._seed_in_flight_message(pg_conn, owner)
+        saved = TERMINATED_RESPONSE_PLACEHOLDER if status == "failed" else "Saved answer."
+        ConversationsRepository(pg_conn).update_message_by_id(mid, {
+            "status": status,
+            "response": saved,
+            "metadata": {"resume_retryable": True} if status == "failed" else {},
+        })
+        MessageEventsRepository(pg_conn).bulk_record(mid, [
+            (0, "answer", {"answer": "Checking."}),
+            (1, "tool_call", {"data": {"call_id": "c1", "status": "awaiting_approval"}}),
+        ])
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"):
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(mid)
+
+        assert response.status_code == 200
+        assert response.json["status"] == status
+        assert response.json["response"] == saved
+        assert response.json["tool_calls"] == []
 
     def test_failed_tail_carries_the_error_code(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail
