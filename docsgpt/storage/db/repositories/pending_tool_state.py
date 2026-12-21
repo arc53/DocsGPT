@@ -292,29 +292,6 @@ class PendingToolStateRepository:
         )
         return result.rowcount == 1
 
-    def take_interrupted(self, grace_seconds: int = 600) -> list[dict]:
-        """Take accepted decisions abandoned by a worker, excluding live streams.
-
-        The caller writes recovered messages in this transaction. A failure
-        rolls back both operations and the next sweep can try again.
-        """
-        rows = self._conn.execute(
-            text("""
-                DELETE FROM pending_tool_state p
-                WHERE status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
-                  AND resumed_at < clock_timestamp() - make_interval(secs => :grace)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM conversation_messages m
-                      WHERE m.id = CAST(p.agent_config->>'reserved_message_id' AS uuid)
-                        AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
-                            > clock_timestamp() - make_interval(secs => :grace)
-                  )
-                RETURNING conversation_id, user_id, agent_config, pending_tool_calls
-            """),
-            {"grace": grace_seconds},
-        )
-        return [row_to_dict(row) for row in rows]
-
     def release_claim(
         self,
         conversation_id: str,
@@ -374,27 +351,29 @@ class PendingToolStateRepository:
         )
         return result.rowcount
 
-    def cleanup_expired(self) -> list[dict]:
-        """Delete TTL-expired pauses; return what the caller needs to retire them.
+    def lock_for_retirement(self, grace_seconds: int = 600) -> list[dict]:
+        """Lock expired pauses and interrupted decisions for the cleanup task.
 
-        Replaces Mongo's ``expireAfterSeconds=0`` TTL index. Intended to
-        be called from a Celery beat task every 60 seconds. The deleted
-        rows are returned (with the calls that were waiting) so the caller
-        can finalize their messages and revoke the approval prompts.
-
-        Only ``pending`` rows: a ``resuming`` row is a decision running now,
-        and its own stream finalizes the message; one stuck past the grace is
-        handed back to ``pending`` with its original deadline by
-        :meth:`revert_stale_resuming` instead.
+        A worker with an accepted decision may keep executing past the
+        deadline. Only recover its result after both the claim and stream
+        heartbeat are stale. The caller must retire the message and delete
+        its state in the same transaction.
         """
-        # clock_timestamp() — not now() — since the latter is frozen to the
-        # start of the transaction, which would let state that has just
-        # expired survive one more cleanup tick.
-        result = self._conn.execute(
-            text(
-                "DELETE FROM pending_tool_state "
-                "WHERE expires_at <= clock_timestamp() AND status = 'pending' "
-                "RETURNING conversation_id, user_id, agent_config, pending_tool_calls"
-            )
+        rows = self._conn.execute(
+            text("""
+                SELECT conversation_id, user_id, agent_config, pending_tool_calls, status
+                FROM pending_tool_state p
+                WHERE (status = 'pending' AND expires_at <= clock_timestamp())
+                   OR (status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
+                       AND resumed_at < clock_timestamp() - make_interval(secs => :grace)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM conversation_messages m
+                           WHERE m.id::text = p.agent_config->>'reserved_message_id'
+                             AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
+                                 > clock_timestamp() - make_interval(secs => :grace)
+                       ))
+                FOR UPDATE SKIP LOCKED
+            """),
+            {"grace": grace_seconds},
         )
-        return [row_to_dict(r) for r in result.fetchall()]
+        return [row_to_dict(row) for row in rows]

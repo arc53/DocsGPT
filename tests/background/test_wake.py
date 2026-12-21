@@ -443,7 +443,9 @@ class TestContinuation:
         pause_type: str, outcome: str,
     ) -> None:
         """Reading a result at hour 24 leaves the request open and its follow-up queued exactly once."""
+        from docsgpt.api.answer.services.continuation_service import ContinuationService
         from docsgpt.api.user.background_jobs.routes import BackgroundJob
+        from docsgpt.api.user.tasks import cleanup_pending_tool_state
 
         conversation_id, message_id = conversation
         with bg_db.begin() as conn:
@@ -495,13 +497,10 @@ class TestContinuation:
         assert _wakes(bg_db, conversation_id)[0]["attempts"] == 0
         assert _job(bg_db, job["id"])["delivery_state"] == "pending"
 
-        with bg_db.begin() as conn:
-            pauses = PendingToolStateRepository(conn)
-            if outcome == "answer":
-                assert pauses.delete_state(conversation_id, "u1")
-            else:
-                assert len(pauses.cleanup_expired()) == 1
-        wake.schedule_pending(conversation_id)
+        if outcome == "answer":
+            assert ContinuationService().delete_state(conversation_id, "u1")
+        else:
+            assert cleanup_pending_tool_state.run()["deleted"] == 1
         assert scheduled == [(conversation_id, 0)]
         # A racing sweep or duplicate task still produces just one message and notification.
         assert reconciler.sweep()["redelivered"] == 1

@@ -767,7 +767,7 @@ class TestCleanupPendingToolState:
         }
 
     @pytest.mark.unit
-    def test_a_failed_retire_still_clears_the_approval(self, pg_conn):
+    def test_failed_retirement_preserves_the_saved_turn_for_the_next_sweep(self, pg_conn):
         from contextlib import contextmanager
 
         from docsgpt.api.user.tasks import cleanup_pending_tool_state
@@ -787,12 +787,19 @@ class TestCleanupPendingToolState:
         fake_engine = MagicMock()
         fake_engine.begin = _fake_begin
         with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine), patch(
-            "docsgpt.api.answer.services.continuation_service.retire_paused_message",
-            side_effect=RuntimeError("db blip"),
-        ), patch("docsgpt.events.publisher.publish_user_event") as publish:
-            result = cleanup_pending_tool_state.run()
+            "docsgpt.events.publisher.publish_user_event"
+        ) as publish, patch("docsgpt.background.wake.schedule_pending") as schedule:
+            with patch(
+                "docsgpt.api.answer.services.continuation_service.retire_paused_message",
+                side_effect=RuntimeError("db blip"),
+            ):
+                assert cleanup_pending_tool_state.run()["deleted"] == 0
+            assert PendingToolStateRepository(pg_conn).load_state_any(conv["id"], "u-x")
+            publish.assert_not_called()
+            schedule.assert_not_called()
+            assert cleanup_pending_tool_state.run()["deleted"] == 1
+            schedule.assert_called_once_with(str(conv["id"]))
 
-        assert result["deleted"] == 1
         publish.assert_called_once()
         assert publish.call_args.args[2]["reason"] == "expired"
 

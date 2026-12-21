@@ -620,6 +620,9 @@ class ContinuationService:
                 return False
             deleted = PendingToolStateRepository(conn).delete_state(pg_conv_id, user, message_id)
         if deleted:
+            from docsgpt.background.wake import schedule_pending
+
+            schedule_pending(str(pg_conv_id))
             logger.info(
                 f"Deleted continuation state for conversation {conversation_id}"
             )

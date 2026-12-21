@@ -386,7 +386,7 @@ class TestPendingStateRepository:
             {"c": turn["conversation_id"]},
         )
 
-        assert repo.cleanup_expired() == []
+        assert repo.lock_for_retirement() == []
         assert repo.load_state_any(turn["conversation_id"], USER)["status"] == "resuming"
 
     def test_cleanup_returns_the_calls_it_retires(self, pg_conn):
@@ -400,7 +400,7 @@ class TestPendingStateRepository:
             {"c": turn["conversation_id"]},
         )
 
-        (row,) = repo.cleanup_expired()
+        (row,) = repo.lock_for_retirement()
 
         assert [c["call_id"] for c in row["pending_tool_calls"]] == ["call-5"]
         assert row["agent_config"]["reserved_message_id"] == turn["message_id"]

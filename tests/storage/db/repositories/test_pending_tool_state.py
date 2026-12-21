@@ -84,18 +84,18 @@ class TestDeleteState:
 
 
 class TestCleanupExpired:
-    def test_cleanup_removes_expired(self, pg_conn):
+    def test_retirement_locks_expired(self, pg_conn):
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         # Create a state with TTL of 0 seconds (already expired)
         repo.save_state(conv["id"], "user-1", **_sample_state(), ttl_seconds=0)
-        deleted = repo.cleanup_expired()
-        assert len(deleted) >= 1
-        # Deleted rows carry the keys needed to revoke a stale approval toast.
+        expired = repo.lock_for_retirement()
+        assert len(expired) >= 1
+        # Locked rows carry the keys needed to revoke a stale approval toast.
         assert any(
             str(row["conversation_id"]) == conv["id"]
             and row["user_id"] == "user-1"
-            for row in deleted
+            for row in expired
         )
         assert repo.load_state(conv["id"], "user-1") is None
 
@@ -251,7 +251,8 @@ class TestReleaseClaim:
             else:
                 assert repo.release_claim(conv_id, "user-1")
             assert repo.claim_state(conv_id, "user-1") is None
-            assert len(repo.cleanup_expired()) == 1
+            assert len(repo.lock_for_retirement()) == 1
+            assert repo.delete_state(conv_id, "user-1")
 
     def test_does_not_shorten_a_healthy_ttl(self, pg_conn):
         """A failed resume must never cut short a row with time left."""

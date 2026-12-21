@@ -113,3 +113,16 @@ def test_retiring_a_released_retryable_claim_keeps_the_partial_answer(pg_conn):
     assert message["status"] == "complete"
     assert message["tool_calls"][-1]["not_run"] == "moved_on"
     assert "resume_retryable" not in message["message_metadata"]
+
+
+def test_generic_reconciliation_leaves_an_expired_turn_for_atomic_retirement(pg_conn):
+    """An expired pause must keep its partial answer and journal until the pause sweep commits."""
+    turn = _paused_turn(pg_conn)
+    pg_conn.execute(text("UPDATE pending_tool_state SET expires_at = now() WHERE conversation_id = :id"),
+                    {"id": turn["conversation_id"]})
+    pg_conn.execute(text("UPDATE conversation_messages SET timestamp = now() - interval '1 day' WHERE id = :id"),
+                    {"id": turn["message_id"]})
+    pg_conn.execute(text("UPDATE tool_call_attempts SET updated_at = now() - interval '1 day' WHERE message_id = :id"),
+                    {"id": turn["message_id"]})
+    assert not ReconciliationRepository(pg_conn).find_and_lock_stuck_messages()
+    assert not ReconciliationRepository(pg_conn).find_and_lock_executed_tool_calls()
