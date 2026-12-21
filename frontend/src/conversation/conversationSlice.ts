@@ -71,6 +71,7 @@ import {
   type QuestionAction,
   resumeQuestionCall,
 } from './questionCall';
+import { pauseForToolActions } from './toolPause';
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
@@ -584,7 +585,10 @@ async function answerQuestion(
               );
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
-                conversationSlice.actions.setStatus('awaiting_tool_actions'),
+                conversationSlice.actions.pauseForToolActions({
+                  index: targetIndex,
+                  pending: data.data?.pending_tool_calls,
+                }),
               );
             } else if (data.type === 'person_request') {
               dispatch(
@@ -734,7 +738,10 @@ async function answerQuestion(
               );
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
-                conversationSlice.actions.setStatus('awaiting_tool_actions'),
+                conversationSlice.actions.pauseForToolActions({
+                  index: targetIndex,
+                  pending: data.data?.pending_tool_calls,
+                }),
               );
             } else if (data.type === 'workflow_run') {
               dispatch(
@@ -1428,7 +1435,12 @@ async function sendToolActions(
           }),
         );
       } else if (data.type === 'tool_calls_pending') {
-        dispatch(conversationSlice.actions.setStatus('awaiting_tool_actions'));
+        dispatch(
+          conversationSlice.actions.pauseForToolActions({
+            index: targetIndex,
+            pending: data.data?.pending_tool_calls,
+          }),
+        );
       } else if (data.type === 'notice') {
         dispatch(
           conversationSlice.actions.raiseNotice({
@@ -1495,6 +1507,7 @@ export const conversationSlice = createSlice({
   name: 'conversation',
   initialState,
   reducers: {
+    pauseForToolActions,
     addQuery(state, action: PayloadAction<Query>) {
       state.queries.push(action.payload);
     },

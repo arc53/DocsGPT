@@ -10,6 +10,8 @@ export type ToolCallsType = {
   sent_arguments?: Record<string, any>;
   result?: Record<string, any>;
   error?: string;
+  /** The saved pause deadline, in UTC. Older streams may omit it. */
+  expires_at?: string;
   /** Set on a refused call (``tool_not_allowed``, ``connection_required``). */
   error_type?: string;
   /**

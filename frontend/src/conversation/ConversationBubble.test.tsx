@@ -7,6 +7,7 @@ import en from '../locale/en.json';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, opts?: Record<string, unknown>) => {
       const text =
         (key
@@ -101,6 +102,31 @@ describe('ConversationBubble', () => {
     Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === text,
     ) as HTMLButtonElement;
+
+  it('shows the exact local deadline for an approval and omits missing dates', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    const localTime = new Intl.DateTimeFormat('en', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date(expires_at));
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        toolCalls={[
+          { ...pendingCall, expires_at },
+          { ...pendingCall, call_id: 'legacy' },
+        ]}
+        onToolAction={() => {}}
+      />,
+    );
+    expect(container.querySelectorAll('time')).toHaveLength(1);
+    expect(container.querySelector('time')?.dateTime).toBe(expires_at);
+    expect(container.textContent).toContain(`Answer by ${localTime}`);
+  });
 
   it('shows the fixed values a call will send, not what the model asked', async () => {
     await render(

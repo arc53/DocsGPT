@@ -51,6 +51,7 @@ import {
   toolCallTitle,
 } from '../utils/streamingStatusUtils';
 import AnswerFlow from './AnswerFlow';
+import AnswerBy from './AnswerBy';
 import ConnectToolCallBar from './ConnectToolCallBar';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import { connectorIconKey } from '../connectors/i18n';
@@ -1017,6 +1018,7 @@ function ToolCallApprovalBar({
           )
         }
       >
+        {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
         {held && undecided > 0 && <WaitingForOthersNote />}
         {secretRefs.length > 0 && (
           <p

@@ -1077,6 +1077,7 @@ describe('a turn paused for approval, reloaded', () => {
         action_name: 'run_command',
         arguments: {},
         status: 'awaiting_approval',
+        expires_at: '2027-03-11T14:32:00Z',
       },
     ],
     segments: [
@@ -1107,6 +1108,9 @@ describe('a turn paused for approval, reloaded', () => {
         index: 0,
         conversationId: 'c-1',
       }),
+    );
+    expect(store.getState().conversation.queries[0].tool_calls).toEqual(
+      pausedTail.tool_calls,
     );
     // The thunk returns at once (no 10-minute poll), with the chat waiting on the user.
     expect(tail).toHaveBeenCalledTimes(1);
@@ -1626,6 +1630,25 @@ describe('resumeQuestion', () => {
     };
   const waitingCall = (store: ReturnType<typeof makeStore>) =>
     pendingQuestionCall(store.getState().conversation.queries);
+
+  it('picks up a new deadline when the resumed stream pauses again', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    const call = { ...pausedTurn.tool_calls[0], call_id: 'ask-2' };
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([
+        { type: 'tool_call', data: call },
+        {
+          type: 'tool_calls_pending',
+          data: { pending_tool_calls: [{ call_id: 'ask-2', expires_at }] },
+        },
+      ]),
+    );
+    const store = makeStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+    );
+    expect(waitingCall(store)).toEqual({ ...call, expires_at });
+  });
 
   it('brings the cards back when the server refuses the resume', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import { QuestionCards } from '../components/QuestionCards';
+import AnswerBy from './AnswerBy';
 import { Card } from '../components/ui/card';
 import {
   type QuestionAction,
@@ -99,6 +100,11 @@ export default function QuestionBlock({
             <QuestionCards
               questions={questions}
               active={active}
+              meta={
+                state === 'awaiting' && call.expires_at ? (
+                  <AnswerBy expiresAt={call.expires_at} />
+                ) : undefined
+              }
               onAnswer={(answer) => onAction?.(call.call_id, { answer })}
               onSkip={() => onAction?.(call.call_id, { skipped: true })}
               skipLabel={t('questions.justAnswer')}

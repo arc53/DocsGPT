@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string) => key }),
 }));
 
 import QuestionBlock from './QuestionBlock';
@@ -101,6 +101,17 @@ describe('QuestionBlock', () => {
     expect(card('q1').getAttribute('data-slot')).toBe('card');
     expect(button('questions.sendAnswers')).toBeDefined();
     expect(button('questions.justAnswer')).toBeDefined();
+  });
+
+  it('shows the saved deadline on each waiting card only', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    await render({ ...paused, expires_at });
+    for (const id of ['q1', 'q2']) {
+      expect(card(id).querySelector('time')?.dateTime).toBe(expires_at);
+      expect(card(id).textContent).toContain('personRequests.answerByLong');
+    }
+    await render(saved({ status: 'skipped', expires_at }));
+    expect(container.querySelector('time')).toBeNull();
   });
 
   it('resumes with the composed answers, or with Just answer', async () => {
