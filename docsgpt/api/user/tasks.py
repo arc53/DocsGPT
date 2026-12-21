@@ -1143,9 +1143,16 @@ def cleanup_pending_tool_state(self):
         PendingToolStateRepository,
     )
 
+    from docsgpt.api.answer.services import continuation_service
+
     engine = get_engine()
     with engine.begin() as conn:
         repo = PendingToolStateRepository(conn)
+        # A decision committed before a crash is settled, even when the
+        # action's result never reached the stream. Never offer it again.
+        interrupted = repo.take_interrupted()
+        for row in interrupted:
+            continuation_service.retire_paused_message(conn, row, "interrupted")
         reverted = repo.revert_stale_resuming(grace_seconds=600)
         cleared = repo.cleanup_expired()
 
@@ -1155,8 +1162,6 @@ def cleanup_pending_tool_state(self):
     # the durable ``tool.approval.required`` envelope replays on reconnect
     # and the UI toast lingers for a conversation that can no longer be
     # resumed.
-    from docsgpt.api.answer.services import continuation_service
-
     for row in cleared:
         user_id = row.get("user_id")
         conversation_id = row.get("conversation_id")

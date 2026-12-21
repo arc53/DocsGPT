@@ -9,7 +9,7 @@ from sqlalchemy import text as sql_text
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
-from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view
+from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view, resuming_message_view
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
@@ -356,6 +356,13 @@ class GetSingleConversation(Resource):
                         # reload lays out text, reasoning and tool calls as live.
                         "segments": metadata.get("segments"),
                     }
+                    if (
+                        metadata.get("resume_retryable") and not outsider
+                        and PendingToolStateRepository(conn).message_pause(conv_pg_id, user_id, query["message_id"])
+                    ):
+                        # Failed before accepting a decision. The same message
+                        # still owns the pause, so let the client tail it.
+                        query["status"] = "streaming"
                     if metadata:
                         query["metadata"] = metadata
                     # A summary row an earlier version stored: the client hides
@@ -586,26 +593,28 @@ class GetMessageTail(Resource):
                 sources = msg.get("sources") or []
                 tool_calls = msg.get("tool_calls") or []
                 segments = (msg.get("message_metadata") or {}).get("segments")
-                if status in ("pending", "streaming") and (
-                    response == TERMINATED_RESPONSE_PLACEHOLDER
-                ):
+                retryable = (msg.get("message_metadata") or {}).get("resume_retryable")
+                if status in ("pending", "streaming") or retryable:
                     pause = PendingToolStateRepository(conn).message_pause(msg["conversation_id"], user_id, message_id)
-                    if pause:
+                    if pause and pause["status"] == "resuming":
+                        status = "streaming"
+                        partial = resuming_message_view(conn, message_id)
+                    elif pause:
+                        status = "streaming"
                         reason = RETIRED_EXPIRED if pause["expired"] else None
                         partial = paused_message_view(conn, pause, reason)
                         if reason:
                             status = "complete"
-                    else:
+                    elif status != "failed" and response == TERMINATED_RESPONSE_PLACEHOLDER:
                         partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
-                    response = partial["response"]
-                    thought = partial["thought"] or thought
-                    if partial["sources"]:
-                        sources = partial["sources"]
-                    if partial["tool_calls"]:
-                        tool_calls = partial["tool_calls"]
-                    # The order it streamed in, so a reload (a turn paused for
-                    # approval) places its tool cards where they were.
-                    segments = partial["segments"] or None
+                    else:
+                        partial = None
+                    if partial:
+                        response = partial["response"]
+                        thought = partial["thought"] or thought
+                        sources = partial["sources"] or sources
+                        tool_calls = partial["tool_calls"] if pause else partial["tool_calls"] or tool_calls
+                        segments = partial["segments"] or None
         except Exception as err:
             current_app.logger.error(
                 f"Error tailing message {message_id}: {err}", exc_info=True

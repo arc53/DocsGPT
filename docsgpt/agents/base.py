@@ -5,7 +5,7 @@ import logging
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from docsgpt.activity.flags import check_stream
 from docsgpt.core.run_budget import RoundDeferred, StreamCancelled, is_budget_exhausted
@@ -802,6 +802,9 @@ class BaseAgent(ABC):
     ) -> Generator[Dict, None, None]:
         pass
 
+    # Set only for a durable, interactive chat claim. Headless runs have their own decision lifecycle.
+    accept_pause: Optional[Callable[[Dict[str, str], List[str]], None]] = None
+
     def gen_continuation(
         self,
         messages: List[Dict],
@@ -898,6 +901,13 @@ class BaseAgent(ABC):
         if reasoning_content:
             resumed_assistant["reasoning_content"] = reasoning_content
         messages.append(resumed_assistant)
+
+        # Persist only what passed both screens. A lost claim must stop the
+        # entire batch before the first side effect, including a mixed round.
+        answers = {key: self._guard_tool_result_text(value) if value else "" for key, value in answers.items()}
+        if self.accept_pause is not None:
+            approved_ids = [key for key, action in actions_by_id.items() if action.get("decision") == "approved"]
+            self.accept_pause(answers, approved_ids)
 
         # Now process each pending call and append tool result messages
         for pending in pending_tool_calls:
@@ -1185,7 +1195,7 @@ class BaseAgent(ABC):
 
         call_id = pending["call_id"]
         if answer:
-            result, status = self._guard_tool_result_text(answer), "success"
+            result, status = answer, "success"
         else:
             result, status = SKIPPED_TEXT, "skipped"
         tc = ToolCall(id=call_id, name=pending["name"], arguments=pending["arguments"])

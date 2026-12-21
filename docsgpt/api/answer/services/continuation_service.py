@@ -269,6 +269,46 @@ def ended_on_retired_pause(turn: Mapping[str, Any]) -> bool:
     return any(isinstance(call, Mapping) and call.get("not_run") for call in turn.get("tool_calls") or [])
 
 
+def _interrupted_calls(
+    conn: Connection, state: Mapping[str, Any], pending: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Restore accepted answers and recorded results, never retry an uncertain side effect."""
+    from docsgpt.agents.tool_executor import result_status, truncate_tool_result
+    from docsgpt.agents.tools.ask_user import SKIPPED_TEXT
+    from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
+
+    config = state["agent_config"]
+    accepted = config["accepted_calls"]
+    results = ToolCallAttemptsRepository(conn).completed_results(config["reserved_message_id"], state["user_id"])
+    cards = []
+    for call in pending:
+        call_id = call["call_id"]
+        card = pending_call_card(call)
+        if is_awaiting_answer(call):
+            answer = accepted["answers"].get(call_id)
+            card.update(status="success" if answer else "skipped", result=truncate_tool_result(answer or SKIPPED_TEXT))
+        elif call_id in results:
+            result = results[call_id]
+            card.update(status=result_status(result), result=truncate_tool_result(result))
+        elif call_id in accepted["approved"] or call.get("pause_type") == "requires_client_execution":
+            card.update(
+                status="error", result="The turn was interrupted. Check whether this action ran before retrying."
+            )
+        else:
+            card.update(status="denied", result="Tool execution denied by user.")
+        cards.append(card)
+    return cards
+
+
+def resuming_message_view(conn: Connection, message_id: str) -> Dict[str, Any]:
+    """Tail an active resume without offering already claimed cards to another tab."""
+    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+
+    partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
+    partial["tool_calls"] = [call for call in partial["tool_calls"] if call.get("status") not in _WAITING]
+    return partial
+
+
 def paused_message_view(
     conn: Connection, state: Mapping[str, Any], reason: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -302,10 +342,12 @@ def paused_message_view(
                 if isinstance(call, dict) and call.get("status") not in _WAITING
             ]
     pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
-    cards = [
-        not_run_entry(call, reason) if reason else {**pending_call_card(call), "expires_at": state["expires_at"]}
-        for call in pending
-    ]
+    if agent_config.get("accepted_calls"):
+        cards = _interrupted_calls(conn, state, pending)
+    elif reason:
+        cards = [not_run_entry(call, reason) for call in pending]
+    else:
+        cards = [{**pending_call_card(call), "expires_at": state["expires_at"]} for call in pending]
     tool_calls = merge_tool_calls(earlier, cards)
     response, thought = partial.get("response", ""), partial.get("thought", "")
     # The journal was sealed when the paused stream ended; seal again so a
@@ -331,7 +373,7 @@ def paused_message_view(
 
 
 def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: str) -> Optional[str]:
-    """Finalize the message of a pause nobody answered, from its saved state and stream journal.
+    """Finalize an unanswered pause or recover a decision interrupted by a restart.
 
     The message keeps what the turn did: its text so far, every call from
     every approval round (the ones that ran, as they ran), and the calls the
@@ -343,7 +385,7 @@ def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: st
         conn: The transaction to write in (the one that took the pause, when
             there is one, so the two land together).
         state: The ``pending_tool_state`` row that was taken.
-        reason: :data:`RETIRED_MOVED_ON` or :data:`RETIRED_EXPIRED`.
+        reason: Why the pause ended, including an interrupted accepted decision.
 
     Returns:
         The message id when the message was finalized, else None.
@@ -529,6 +571,18 @@ class ContinuationService:
         _publish_decided(str(pg_conv_id), user, claimed)
         return claimed
 
+    def accept_decisions(
+        self, state_id: str, resumed_at: str, answers: Dict[str, str], approved: List[str],
+    ) -> None:
+        """Fence execution to the current claim and retain only screened answers.
+
+        Raises:
+            ContinuationNotPendingError: Recovery or another tab overtook this worker.
+        """
+        with db_session() as conn:
+            if not PendingToolStateRepository(conn).accept_decisions(state_id, resumed_at, answers, approved):
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
     def delete_state(
         self, conversation_id: str, user: str, message_id: Optional[str] = None,
     ) -> bool:
@@ -644,9 +698,7 @@ class ContinuationService:
 def _publish_decided(conversation_id: str, user: str, state: Dict[str, Any]) -> None:
     """Tell the user's tabs the turn's approval was decided, so its toast stops asking.
 
-    ``tool.approval.required`` was only cleared when a pause failed or
-    expired; one the user approved or denied in the chat kept surfacing as a
-    toast elsewhere for half an hour. Best-effort: a failure is logged.
+    Best-effort: a failure is logged. The saved state remains authoritative.
     """
     message_id = (state.get("agent_config") or {}).get("reserved_message_id")
     publish_pause_retired(user, conversation_id, message_id, "decided")

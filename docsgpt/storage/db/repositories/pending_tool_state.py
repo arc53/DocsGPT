@@ -121,11 +121,11 @@ class PendingToolStateRepository:
         """
         row = self._conn.execute(
             text("""
-                SELECT user_id, agent_config, pending_tool_calls, expires_at,
+                SELECT user_id, status, agent_config, pending_tool_calls, expires_at,
                        expires_at <= clock_timestamp() AS expired
                 FROM pending_tool_state
                 WHERE conversation_id = CAST(:conv_id AS uuid) AND user_id = :user_id
-                  AND agent_config->>'reserved_message_id' = :message_id AND status = 'pending'
+                  AND agent_config->>'reserved_message_id' = :message_id
             """),
             {"conv_id": conversation_id, "user_id": user_id, "message_id": message_id},
         ).fetchone()
@@ -267,6 +267,48 @@ class PendingToolStateRepository:
         )
         return result.rowcount > 0
 
+    def accept_decisions(self, state_id: str, resumed_at: str, answers: dict, approved: list[str]) -> bool:
+        """Commit a screened decision before dispatch, only for this exact claim.
+
+        A claimed row can be given back until this point. From here on, a
+        failure recovers the outcome and never reopens the calls. Only this
+        terminal snapshot is updated, leaving ordered model inputs untouched.
+        """
+        result = self._conn.execute(
+            text("""
+                UPDATE pending_tool_state
+                SET agent_config = jsonb_set(agent_config::jsonb, '{accepted_calls}', CAST(:accepted AS jsonb))::json
+                WHERE id = CAST(:id AS uuid) AND status = 'resuming'
+                  AND resumed_at = CAST(:claimed AS timestamptz)
+                  AND agent_config->'accepted_calls' IS NULL
+            """),
+            {"id": state_id, "claimed": resumed_at, "accepted": json.dumps({"answers": answers, "approved": approved})},
+        )
+        return result.rowcount == 1
+
+    def take_interrupted(self, grace_seconds: int = 600) -> list[dict]:
+        """Take accepted decisions abandoned by a worker, excluding live streams.
+
+        The caller writes recovered messages in this transaction. A failure
+        rolls back both operations and the next sweep can try again.
+        """
+        rows = self._conn.execute(
+            text("""
+                DELETE FROM pending_tool_state p
+                WHERE status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
+                  AND resumed_at < clock_timestamp() - make_interval(secs => :grace)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_messages m
+                      WHERE m.id = CAST(p.agent_config->>'reserved_message_id' AS uuid)
+                        AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
+                            > clock_timestamp() - make_interval(secs => :grace)
+                  )
+                RETURNING conversation_id, user_id, agent_config, pending_tool_calls
+            """),
+            {"grace": grace_seconds},
+        )
+        return [row_to_dict(row) for row in rows]
+
     def release_claim(
         self,
         conversation_id: str,
@@ -297,7 +339,7 @@ class PendingToolStateRepository:
                 SET status = 'pending', resumed_at = NULL
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
-                  AND status = 'resuming'
+                  AND status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                 """
             ),
             {
@@ -317,7 +359,7 @@ class PendingToolStateRepository:
                 """
                 UPDATE pending_tool_state
                 SET status = 'pending', resumed_at = NULL
-                WHERE status = 'resuming'
+                WHERE status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                   AND resumed_at
                       < clock_timestamp() - make_interval(secs => :grace)
                 """

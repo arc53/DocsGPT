@@ -106,8 +106,8 @@ class ReconciliationRepository:
                              AND pts.expires_at > now())
                             OR
                             (pts.status = 'resuming'
-                             AND pts.resumed_at
-                                 > now() - interval '10 minutes')
+                             AND (pts.resumed_at > now() - interval '10 minutes'
+                                  OR pts.agent_config->'accepted_calls' IS NOT NULL))
                         )
                   )
                   AND NOT EXISTS (
@@ -237,8 +237,8 @@ class ReconciliationRepository:
                              AND pts.expires_at > now())
                             OR
                             (pts.status = 'resuming'
-                             AND pts.resumed_at
-                                 > now() - interval '10 minutes')
+                             AND (pts.resumed_at > now() - interval '10 minutes'
+                                  OR pts.agent_config->'accepted_calls' IS NOT NULL))
                         )
                   )
                 ORDER BY tca.updated_at ASC

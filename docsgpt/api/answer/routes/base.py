@@ -17,7 +17,12 @@ from docsgpt import tracing
 from docsgpt.api.answer.segments import AnswerSegments, merge_tool_calls
 from docsgpt.background.context import bind_turn as bind_background_turn
 from docsgpt.background.fold import fold_turn as fold_background_turn
-from docsgpt.api.answer.services.continuation_service import ContinuationService
+from docsgpt.api.answer.services.continuation_service import (
+    NOT_PENDING_CODE,
+    NOT_PENDING_MESSAGE,
+    ContinuationNotPendingError,
+    ContinuationService,
+)
 from docsgpt.agents.attachment_budget import AttachmentPlan, plan_listing
 from docsgpt.api.answer.services.artifact_delivery import ArtifactDescriber
 from docsgpt.api.answer.services.conversation_service import (
@@ -2345,6 +2350,15 @@ class BaseAnswerResource:
                 # Raised here, not by a close(): the generator ends normally.
                 return
             raise
+        except ContinuationNotPendingError:
+            # This stream lost its claim before dispatch. Leave the winning
+            # stream's claim, journal and reserved message untouched.
+            if journal_writer is not None:
+                journal_writer.close()
+            yield format_sse_event(
+                {"type": "error", "error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE}, sequence_no
+            )
+            return
         except StreamSuperseded as e:
             # Deliberately ahead of the generic handler below: this is not a
             # failure and must not be finalized as one. The row is gone, so

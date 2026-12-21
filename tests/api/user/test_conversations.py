@@ -733,6 +733,32 @@ class TestGetMessageTail:
             if kind == "awaiting_answer":
                 assert card["questions"] == call["arguments"]["questions"]
 
+    def test_a_second_tab_stops_offering_a_claimed_card(self, app, pg_conn):
+        """An old waiting event in the journal cannot resurrect an approval while the first tab resumes."""
+        from flask import request
+
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+        owner = "owner"
+        conv, mid = self._seed_in_flight_message(pg_conn, owner)
+        MessageEventsRepository(pg_conn).record(
+            mid, 0, "tool_call", {"data": {"call_id": "c1", "status": "awaiting_approval"}},
+        )
+        repo = PendingToolStateRepository(pg_conn)
+        repo.save_state(
+            conv, owner, messages=[], tools_dict={}, tool_schemas=[],
+            pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_approval"}],
+            agent_config={"reserved_message_id": mid},
+        )
+        assert repo.claim_state(conv, owner, ["c1"])
+        with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{mid}/tail"):
+            request.decoded_token = {"sub": owner}
+            data = GetMessageTail().get(mid).json
+        assert data["status"] == "streaming"
+        assert data["tool_calls"] == []
+
     def test_failed_tail_carries_the_error_code(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail
         from docsgpt.storage.db.repositories.conversations import (

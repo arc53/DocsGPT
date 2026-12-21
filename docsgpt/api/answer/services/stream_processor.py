@@ -3414,6 +3414,12 @@ class StreamProcessor:
         resumer = original_token.get("sub") if isinstance(original_token, dict) else None
         self._run_reader = "" if request_key else (resumer or "")
         agent = self._answers_read_by_caller(agent)
+        if (
+            state.get("resumed_at") and agent_config.get("reserved_message_id")
+            and not agent_config.get("external_api_caller")
+            and any(call.get("pause_type") in ("awaiting_answer", "awaiting_approval") for call in pending_tool_calls)
+        ):
+            agent.accept_pause = functools.partial(cont_service.accept_decisions, state["id"], state["resumed_at"])
         # The paused rounds' decisions, continued in the next round.
         self.decision_record.resume(agent_config.get("decisions"))
         agent.decision_record = self.decision_record

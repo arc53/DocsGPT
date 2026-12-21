@@ -310,6 +310,22 @@ class ToolCallAttemptsRepository:
         )
         return result.rowcount > 0
 
+    def completed_results(self, message_id: str, user_id: str) -> dict[str, Any]:
+        """Return only this user's executed results for a crashed approval round.
+
+        The executor namespaces each journal key by message. Exclude application
+        payloads and credentials when projecting the result back into chat.
+        """
+        rows = self._conn.execute(
+            text("""
+                SELECT call_id, result->'result' AS result FROM tool_call_attempts
+                WHERE message_id = CAST(:mid AS uuid) AND user_id = :uid AND status IN ('executed', 'confirmed')
+            """),
+            {"mid": message_id, "uid": user_id},
+        )
+        prefix = f"{message_id}:"
+        return {row.call_id[len(prefix):]: row.result for row in rows if row.call_id.startswith(prefix)}
+
     def get_app_result(self, message_id: str, call_id: str) -> Optional[dict]:
         """The MCP App view result journaled for a call of a message, or None.
 
