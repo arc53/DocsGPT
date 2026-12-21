@@ -465,7 +465,7 @@ class TestContinuation:
         with bg_db.connect() as conn:
             [run] = list_history(conn, "u1", kind="job")["runs"]
             assert run["id"] == job["id"]
-        with Flask(__name__).test_request_context(f"/api/background_jobs/{run['id']}"):
+        with Flask(__name__).test_request_context(f"/api/background_jobs/{run['id']}?result=stored"):
             request.decoded_token = {"sub": "u1"}
             assert BackgroundJob().get(run["id"]).get_json()["result"] == "42"
 
