@@ -3352,17 +3352,25 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)
-        tool_executor.chat_resume = ChatResume(state, authorize)
-        if live:
-            allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
-            tool_executor.api_write_allowlist.intersection_update(allowed)
         resumer = original_token.get("sub") if isinstance(original_token, dict) else None
         self._run_reader = "" if request_key else (resumer or "")
-        with run_reader(self._run_reader):
-            tools_dict = restore_tools(tool_executor, tools_dict, credentials)
-        apply_resume_caller_rules(
-            tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
-        )
+        try:
+            tool_executor.chat_resume = ChatResume(state, authorize)
+            if live:
+                allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
+                tool_executor.api_write_allowlist.intersection_update(allowed)
+            with run_reader(self._run_reader):
+                tools_dict = restore_tools(tool_executor, tools_dict, credentials)
+            apply_resume_caller_rules(
+                tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
+            )
+        except Exception:
+            # The stream has not started yet, so its cleanup cannot return this claim.
+            try:
+                cont_service.release_claim(conversation_id, self.initial_user_id)
+            except Exception:
+                logger.warning("Failed to release a resume claim after tool restoration failed", exc_info=True)
+            raise
         # A turn that offered questions still does after its resume when the
         # resuming client draws forms too; one that asked already can't again.
         if offered_questions(agent_config.get("questions")):

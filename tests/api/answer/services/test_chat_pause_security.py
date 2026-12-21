@@ -15,7 +15,7 @@ from sqlalchemy.engine import Connection
 
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.routes.base import BaseAnswerResource
-from docsgpt.api.answer.services.continuation_service import ContinuationService
+from docsgpt.api.answer.services.continuation_service import ContinuationService, ResumeInProgressError
 from docsgpt.api.answer.services.stream_processor import StreamProcessor
 from docsgpt.security.encryption import encrypt_json
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -655,6 +655,31 @@ def test_changed_arguments_cannot_reuse_approval(db: Connection) -> None:
     resume[3][0]["arguments"]["body"] = "other"
     run, _ = _execute(resume)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("preclaimed", [False, True])
+def test_failed_tool_restore_releases_pause_for_retry(
+    db: Connection, monkeypatch: pytest.MonkeyPatch, preclaimed: bool
+) -> None:
+    """A failed live lookup leaves the same pause available until a retry takes the claim."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    service = ContinuationService()
+    pending = service.load_state(conversation, "alice")
+    assert pending is not None
+    claimed = service.claim_state(conversation, "alice", call_ids=["c1"]) if preclaimed else None
+    actions = [{"call_id": "c1", "decision": "approved", "expires_at": pending["expires_at"]}]
+    with monkeypatch.context() as patch:
+        patch.setattr(ToolExecutor, "get_tools", Mock(side_effect=RuntimeError("live lookup unavailable")))
+        with pytest.raises(RuntimeError, match="live lookup unavailable"):
+            StreamProcessor({}, {"sub": "alice"}).resume_from_tool_actions(actions, conversation, claimed_state=claimed)
+
+    assert service.load_state(conversation, "alice") == pending
+    resumed = StreamProcessor({}, {"sub": "alice"}).resume_from_tool_actions(actions, conversation)
+    with pytest.raises(ResumeInProgressError):
+        _resume(conversation)
+    run, _ = _execute(resumed)
+    run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
 
 
 def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
