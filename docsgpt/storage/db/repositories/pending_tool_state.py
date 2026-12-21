@@ -25,7 +25,7 @@ from typing import Optional, Sequence
 
 from sqlalchemy import Connection, text
 
-from docsgpt.storage.db.base_repository import row_to_dict
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 
 PENDING_STATE_TTL_SECONDS = 30 * 60  # 1800 seconds
@@ -151,6 +151,9 @@ class PendingToolStateRepository:
     ) -> Optional[dict]:
         """Atomically claim one live pending continuation and return it.
 
+        A retry reuses the failed stream's message. Restore it before the
+        first heartbeat, which can run before the decision is accepted.
+
         Args:
             conversation_id: The conversation.
             user_id: The owner of the state.
@@ -194,7 +197,27 @@ class PendingToolStateRepository:
             params,
         )
         row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        if row is None:
+            return None
+        claimed = row_to_dict(row)
+        message_id = claimed["agent_config"].get("reserved_message_id")
+        if looks_like_uuid(message_id):
+            # Hold the pause lock through the message update, as retirement
+            # does. A separate statement sees a failure committed while the
+            # claim waited on that lock.
+            self._conn.execute(
+                text("""
+                    UPDATE conversation_messages
+                    SET status = 'streaming',
+                        message_metadata = message_metadata
+                            - 'resume_retryable' - 'error' - 'error_code' - 'error_params'
+                    WHERE id = CAST(:mid AS uuid) AND conversation_id = CAST(:conv AS uuid)
+                      AND user_id = :user AND status = 'failed'
+                      AND message_metadata->'resume_retryable' = 'true'::jsonb
+                """),
+                {"mid": message_id, "conv": conversation_id, "user": user_id},
+            )
+        return claimed
 
     def delete_state(
         self, conversation_id: str, user_id: str, message_id: Optional[str] = None,

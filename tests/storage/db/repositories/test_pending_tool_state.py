@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-import pytest
-from sqlalchemy import text
+from contextlib import nullcontext
+from unittest.mock import patch
 
-from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+import pytest
+from sqlalchemy import Connection, text
+
+from docsgpt.storage.db.repositories.conversations import (
+    ConversationsRepository,
+    HeartbeatState,
+    MessageUpdateOutcome,
+)
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 
 
@@ -249,6 +256,110 @@ class TestRevertStaleResuming:
         assert (conv["id"] in locked) is stale
         if not stale:
             assert repo.load_state_any(conv["id"], "user-1")["status"] == "resuming"
+
+
+class TestResumeRetry:
+    """A retry writes the same message as the stream that gave the pause back."""
+
+    @staticmethod
+    def _released_pause(pg_conn: Connection) -> tuple[str, str]:
+        """Release a claim as the failing stream does before finalizing the message."""
+        conv = _conv(pg_conn)["id"]
+        messages = ConversationsRepository(pg_conn)
+        mid = messages.reserve_message(conv, prompt="p", placeholder_response="", status="streaming")["id"]
+        repo = _repo(pg_conn)
+        state = _sample_state()
+        state["agent_config"]["reserved_message_id"] = mid
+        state["pending_tool_calls"] = [{"call_id": "tc", "name": "search", "pause_type": "awaiting_approval"}]
+        repo.save_state(conv, "user-1", **state)
+        first = repo.claim_state(conv, "user-1")
+        assert repo.release_claim(conv, "user-1", (first["id"], first["resumed_at"]))
+        return conv, mid
+
+    def test_delayed_failure_after_release_cannot_stop_the_next_retry(self, pg_conn: Connection) -> None:
+        """Release and failure use separate transactions. A new claim can win between them."""
+        conv, mid = self._released_pause(pg_conn)
+        messages = ConversationsRepository(pg_conn)
+        assert _repo(pg_conn).claim_state(conv, "user-1")
+        messages.update_message_by_id(
+            mid, {"status": "failed", "metadata": {"resume_retryable": True}}, only_if_non_terminal=True,
+        )
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.STAMPED
+        assert "resume_retryable" not in messages.get_messages(conv)[0]["metadata"]
+
+    @pytest.mark.parametrize("crashed", [False, True])
+    def test_retry_survives_cleanup_only_while_heartbeating(self, pg_conn: Connection, crashed: bool) -> None:
+        """Protect both sides of acceptance, then finish normally or recover after a crash."""
+        from docsgpt.api.user.tasks import cleanup_pending_tool_state
+
+        conv, mid = self._released_pause(pg_conn)
+        messages = ConversationsRepository(pg_conn)
+        repo = _repo(pg_conn)
+        failure = {
+            "resume_retryable": True, "error": "oops", "error_code": "server_error", "error_params": {"n": 1},
+            "keep": "yes",
+        }
+        assert messages.update_message_by_id(
+            mid, {"status": "failed", "metadata": failure}, only_if_non_terminal=True,
+        ) is MessageUpdateOutcome.UPDATED
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.TERMINAL
+        assert repo.claim_state(conv, "user-1", ["wrong-call"]) is None
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.TERMINAL
+
+        retry = repo.claim_state(conv, "user-1", ["tc"])
+        # The ticker starts before screening the decision. A terminal result would stop it for good.
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.STAMPED
+        current = messages.get_messages(conv)[0]
+        assert current["status"] == "streaming"  # Activity and Stop use the stored status.
+        assert current["metadata"].keys() == {"keep", "last_heartbeat_at"}
+        assert repo.accept_decisions(retry["id"], retry["resumed_at"], {}, ["tc"])
+        pg_conn.execute(text("""
+            UPDATE pending_tool_state SET resumed_at = clock_timestamp() - interval '11 minutes',
+                expires_at = clock_timestamp() - interval '1 second' WHERE conversation_id = :id
+        """), {"id": conv})
+        pg_conn.execute(text("""
+            UPDATE conversation_messages SET message_metadata = jsonb_set(message_metadata,
+                '{last_heartbeat_at}', to_jsonb(clock_timestamp() - interval '11 minutes')) WHERE id = :mid
+        """), {"mid": mid})
+        if not crashed:
+            assert messages.heartbeat_message_state(mid) is HeartbeatState.STAMPED
+        with patch("docsgpt.storage.db.engine.get_engine") as engine, patch(
+            "docsgpt.events.publisher.publish_user_event"
+        ), patch("docsgpt.background.wake.schedule_pending"), patch(
+            "docsgpt.monitors.secret_refs.exposed_values", return_value={}
+        ):
+            engine.return_value.begin.return_value = nullcontext(pg_conn)
+            assert cleanup_pending_tool_state.run() == {"reverted": 0, "deleted": int(crashed)}
+        if crashed:
+            assert repo.load_state_any(conv, "user-1") is None
+            assert messages.get_messages(conv)[0]["metadata"]["pause_retired"] == "interrupted"
+        else:
+            assert repo.load_state_any(conv, "user-1")["status"] == "resuming"
+            assert messages.update_message_by_id(
+                mid, {"status": "complete", "response": "answer"},
+                only_if_non_terminal=True, reclaim_reconciler_failed=True,
+            ) is MessageUpdateOutcome.UPDATED
+            assert messages.get_messages(conv)[0]["response"] == "answer"
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.TERMINAL
+
+    @pytest.mark.parametrize("case", ["failed", "complete", "other_user", "other_conversation", "other_message"])
+    def test_claim_leaves_unrelated_terminal_messages_alone(self, pg_conn: Connection, case: str) -> None:
+        """Only a retryable failure reserved by this exact pause can become live again."""
+        conv = _conv(pg_conn)["id"]
+        messages = ConversationsRepository(pg_conn)
+        status = "complete" if case == "complete" else "failed"
+        metadata = {} if case == "failed" else {"resume_retryable": True}
+        mid = messages.append_message(conv, {"status": status, "metadata": metadata})["id"]
+        target = messages.append_message(conv, {})["id"] if case == "other_message" else mid
+        user = "someone-else" if case == "other_user" else "user-1"
+        cid = _conv(pg_conn)["id"] if case == "other_conversation" else conv
+        state = _sample_state()
+        state["agent_config"]["reserved_message_id"] = target
+        repo = _repo(pg_conn)
+        repo.save_state(cid, user, **state)
+        assert repo.claim_state(cid, user)
+        assert messages.heartbeat_message_state(mid) is HeartbeatState.TERMINAL
+        assert messages.get_messages(conv)[0]["metadata"] == metadata
 
 
 class TestReleaseClaim:
