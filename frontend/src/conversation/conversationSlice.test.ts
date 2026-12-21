@@ -1507,6 +1507,14 @@ it('hydrates supporting details and order from a failed time-limit tail', () => 
   });
 });
 
+const frames =
+  (events: object[]) =>
+  async (...args: Parameters<typeof handleSubmitToolActions>) => {
+    for (const event of events)
+      args[4](new MessageEvent('message', { data: JSON.stringify(event) }));
+    return undefined as never;
+  };
+
 describe('resumeQuestion', () => {
   const pausedTurn = {
     prompt: 'write the QBR deck',
@@ -1621,15 +1629,6 @@ describe('resumeQuestion', () => {
     );
   });
 
-  // The server refused the resume before it ran (a 400, a 429, a dropped
-  // connection): it still waits, so the cards come back to try again.
-  const frames =
-    (events: object[]) =>
-    async (...args: Parameters<typeof handleSubmitToolActions>) => {
-      for (const event of events)
-        args[4](new MessageEvent('message', { data: JSON.stringify(event) }));
-      return undefined as never;
-    };
   const waitingCall = (store: ReturnType<typeof makeStore>) =>
     pendingQuestionCall(store.getState().conversation.queries);
 
@@ -2287,11 +2286,15 @@ describe('approval decisions in a turn with several waiting calls', () => {
       device_id: 'dev-1',
       arguments: { command: `ls ${call_id}` },
     });
-    const storeWithDeviceTurn = () => {
+    const storeWithDeviceTurn = (messageId?: string) => {
       const store = storeWithTurn();
       store.dispatch(
         setConversation([
-          { prompt: 'list', tool_calls: [deviceCall('d1'), deviceCall('d2')] },
+          {
+            prompt: 'list',
+            messageId,
+            tool_calls: [deviceCall('d1'), deviceCall('d2')],
+          },
         ]),
       );
       return store;
@@ -2333,21 +2336,183 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
     });
 
-    // Another chat opened from the sidebar before the server answered:
-    // loading it leaves the decision's stream running.
+    const approveBoth = async (store: ReturnType<typeof storeWithTurn>) => {
+      for (const callId of ['d1', 'd2']) {
+        await store.dispatch(
+          decideToolCall({ callId, decision: 'approved', sticky: true }),
+        );
+      }
+    };
+    const registered = () =>
+      vi
+        .mocked(devicesService.addAutoApprovePattern)
+        .mock.calls.map(([, command]) => command);
+
+    // Opening a chat from the sidebar leaves the decision's stream running.
     const otherChat = [{ prompt: 'another chat', response: 'its answer' }];
     const opensAnotherChat =
       (
         store: ReturnType<typeof storeWithTurn>,
         events: object[],
       ): typeof handleSubmitToolActions =>
-      async (_conversationId, _actions, _token, _signal, onEvent) => {
+      async (...args) => {
         store.dispatch(setConversation(otherChat));
         store.dispatch(setConversationId('conv-2'));
-        for (const event of events)
-          onEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
-        return undefined as never;
+        store.dispatch(setStatus('idle'));
+        return frames(events)(...args);
       };
+
+    describe('when polling takes over', () => {
+      const lostResume = [
+        { type: 'message_id', message_id: 'm-1' },
+        { type: 'tool_call', data: { call_id: 'd1', status: 'completed' } },
+        { type: 'tool_call', data: { call_id: 'd2', status: 'pending' } },
+        { type: 'error', code: 'connection_lost', message_id: 'm-1' },
+      ];
+      const snapshot = (second: object, status = 'complete') => ({
+        message_id: 'm-1',
+        status,
+        tool_calls: [
+          { ...deviceCall('d1'), status: 'completed' },
+          { ...deviceCall('d2'), ...second },
+        ],
+      });
+      const poll = (second: object, status?: string) =>
+        ({ ok: true, json: async () => snapshot(second, status) }) as Response;
+
+      let tail: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          frames(lostResume),
+        );
+        tail = vi.spyOn(conversationService, 'tailMessage');
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        tail.mockRestore();
+      });
+
+      it('registers a pending command once across the stream and repeated snapshots', async () => {
+        vi.useFakeTimers();
+        tail
+          .mockResolvedValueOnce(poll({ status: 'success' }, 'streaming'))
+          .mockResolvedValueOnce(poll({ status: 'completed' }));
+        await approveBoth(storeWithDeviceTurn('m-1'));
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(tail).toHaveBeenCalledTimes(2);
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        expect(load).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { status: 'denied', not_run: 'expired' },
+        { status: 'completed', error_type: 'tool_not_allowed' },
+      ])(
+        'consumes a refusal even if a later snapshot reuses its id ($status)',
+        async (refusal) => {
+          vi.useFakeTimers();
+          tail
+            .mockResolvedValueOnce(poll(refusal, 'streaming'))
+            .mockResolvedValueOnce(poll({ status: 'completed' }));
+          await approveBoth(storeWithDeviceTurn('m-1'));
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(tail).toHaveBeenCalledTimes(2);
+          expect(registered()).toEqual(['ls d1']);
+        },
+      );
+
+      it('carries only outstanding commands from a reload into its poll', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [snapshot({ status: 'pending' }, 'streaming')],
+          }),
+        });
+        const result = Promise.withResolvers<Response>();
+        tail.mockReturnValueOnce(result.promise);
+        await approveBoth(store);
+        expect(registered()).toEqual(['ls d1']);
+        result.resolve(poll({ status: 'completed' }));
+        await vi.waitFor(() =>
+          expect(store.getState().conversation.status).toBe('idle'),
+        );
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+      });
+
+      it('keeps following the approved command without touching another open chat', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          opensAnotherChat(store, lostResume),
+        );
+        tail.mockResolvedValueOnce(poll({ status: 'completed' }, 'failed'));
+        await approveBoth(store);
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        expect(store.getState().conversation).toMatchObject({
+          queries: otherChat,
+          status: 'idle',
+        });
+        expect(load).not.toHaveBeenCalled();
+      });
+
+      it('keeps a confirmed command when a different chat loads before the recovery read returns', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        const result = Promise.withResolvers<Response>();
+        load.mockReturnValueOnce(result.promise).mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ queries: otherChat }),
+        });
+        const sending = approveBoth(store);
+        await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+        await store.dispatch(loadConversation({ id: 'conv-2' }));
+        result.resolve({
+          ok: true,
+          json: async () => ({ queries: [snapshot({ status: 'denied' })] }),
+        } as Response);
+        await sending;
+        expect(registered()).toEqual(['ls d1']);
+        expect(store.getState().conversation.conversationId).toBe('conv-2');
+      });
+
+      it('ignores a completion in another message with the same call id', async () => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          frames([
+            ...lostResume.slice(0, -1),
+            { ...lostResume.at(-1), message_id: 'other' },
+          ]),
+        );
+        tail.mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ...snapshot({ status: 'completed' }),
+            message_id: 'other',
+          }),
+        });
+        await approveBoth(storeWithDeviceTurn('m-1'));
+        expect(registered()).toEqual(['ls d1']);
+      });
+
+      it('ignores late frames and a competing completion after an abort', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          async (...args) => {
+            handleAbort();
+            store.dispatch(setStatus('idle'));
+            return frames(lostResume)(...args);
+          },
+        );
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({ queries: [snapshot({ status: 'completed' })] }),
+        });
+        await approveBoth(store);
+        expect(tail).not.toHaveBeenCalled();
+        expect(registered()).toEqual([]);
+      });
+    });
 
     it('registers only completed commands even after switching chats', async () => {
       const store = storeWithDeviceTurn();
@@ -2372,11 +2537,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
         ]),
       );
 
-      for (const callId of ['d1', 'd2']) {
-        await store.dispatch(
-          decideToolCall({ callId, decision: 'approved', sticky: true }),
-        );
-      }
+      await approveBoth(store);
       expect(addPattern).toHaveBeenCalledTimes(1);
       expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
       expect(store.getState().conversation.queries).toEqual(otherChat);
@@ -2481,11 +2642,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
           { ...deviceCall('d2'), status: 'completed' },
         ]),
       );
-      for (const callId of ['d1', 'd2']) {
-        await store.dispatch(
-          decideToolCall({ callId, decision: 'approved', sticky: true }),
-        );
-      }
+      await approveBoth(store);
       expect(addPattern).toHaveBeenCalledTimes(2);
       expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
       expect(addPattern.mock.calls[1].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
