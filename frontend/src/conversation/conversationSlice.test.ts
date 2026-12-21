@@ -2457,6 +2457,20 @@ describe('approval decisions in a turn with several waiting calls', () => {
         expect(load).not.toHaveBeenCalled();
       });
 
+      it('keeps a newer answer loading when the previous command finishes polling', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        const result = Promise.withResolvers<Response>();
+        tail.mockReturnValueOnce(result.promise);
+        await approveBoth(store);
+        store.dispatch(addQuery({ prompt: 'next', messageId: 'm-2' }));
+        store.dispatch(setStatus('loading'));
+        result.resolve(poll({ status: 'completed' }));
+        await vi.waitFor(() =>
+          expect(registered()).toEqual(['ls d1', 'ls d2']),
+        );
+        expect(store.getState().conversation.status).toBe('loading');
+      });
+
       it('keeps a confirmed command when a different chat loads before the recovery read returns', async () => {
         const store = storeWithDeviceTurn('m-1');
         vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);

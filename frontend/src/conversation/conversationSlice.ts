@@ -1028,7 +1028,9 @@ export const tailInFlightMessage = createAsyncThunk<
       );
     };
     const setStatus = (status: Status) => {
-      if (showingMessage())
+      // A late poll may still settle its command after another answer starts.
+      const { queries } = (getState() as RootState).conversation;
+      if (showingMessage() && index === lastShownIndex(queries))
         dispatch(conversationSlice.actions.setStatus(status));
     };
     setStatus('loading');
