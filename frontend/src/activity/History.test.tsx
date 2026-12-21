@@ -81,21 +81,22 @@ const PAGE = {
 describe('History page', () => {
   let container: HTMLDivElement;
   let root: Root;
+  const runDetail = {
+    run: {
+      id: 'r1',
+      schedule_id: 's1',
+      status: 'success',
+      scheduled_for: new Date().toISOString(),
+      trigger_source: 'cron',
+      output_truncated: false,
+      prompt_tokens: 0,
+      generated_tokens: 0,
+    },
+  };
   beforeEach(() => {
     jobs.getJobResult.mockReset();
     activity.history.mockReset().mockResolvedValue(PAGE);
-    schedules.getRun.mockReset().mockResolvedValue({
-      run: {
-        id: 'r1',
-        schedule_id: 's1',
-        status: 'success',
-        scheduled_for: new Date().toISOString(),
-        trigger_source: 'cron',
-        output_truncated: false,
-        prompt_tokens: 0,
-        generated_tokens: 0,
-      },
-    });
+    schedules.getRun.mockReset().mockResolvedValue(runDetail);
     traces.last = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -225,7 +226,39 @@ describe('History page', () => {
     await render();
     await act(async () => row('schedule').click());
     expect(schedules.getRun).toHaveBeenCalledWith('s1', 'r1', 'tok');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'agents.schedules.runDetails.title',
+    );
   });
+
+  it.each(['resolves', 'rejects'])(
+    'keeps only the selected job when an earlier schedule lookup %s',
+    async (outcome) => {
+      activity.history.mockResolvedValue({
+        runs: [run({}), run({ kind: 'job', id: 'j1', schedule_id: null })],
+        has_more: false,
+      });
+      jobs.getJobResult.mockResolvedValue({
+        job_id: 'j1',
+        status: 'completed',
+        result: 'Job output',
+      });
+      const detail = Promise.withResolvers<typeof runDetail>();
+      schedules.getRun.mockReturnValueOnce(detail.promise);
+      const store = await render();
+      await act(async () => row('schedule').click());
+      expect(schedules.getRun).toHaveBeenCalledTimes(1);
+      await act(async () => row('job').click());
+      await act(async () => {
+        if (outcome === 'resolves') detail.resolve(runDetail);
+        else detail.reject(new Error('gone'));
+      });
+      const panels = document.querySelectorAll('[role="dialog"]');
+      expect(panels).toHaveLength(1);
+      expect(panels[0].textContent).toContain('Job output');
+      expect(store.getState().actionToast.current).toBeNull();
+    },
+  );
 
   it('opens the stored job output and files in History, leaving the chat and requests alone', async () => {
     activity.history.mockResolvedValue({

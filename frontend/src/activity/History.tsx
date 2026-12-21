@@ -314,7 +314,17 @@ export default function History() {
     else void load(0);
   }, [revision, loaded, load, refreshHead]);
 
+  // A schedule lookup can outlive the selection, including a request opened
+  // via the URL. Only the latest selection may open a drawer or show an error.
+  const detailSeq = useRef(0);
+  useEffect(() => {
+    return () => {
+      detailSeq.current += 1;
+    };
+  }, [filterKey, requestId, token]);
+
   const open = async (run: HistoryRun) => {
+    const seq = ++detailSeq.current;
     if (run.kind === 'request') {
       openRequest(run.request?.id ?? run.id);
     } else if (run.kind === 'job') {
@@ -326,8 +336,9 @@ export default function History() {
           run.id,
           token,
         );
-        setActiveRun(detail);
+        if (seq === detailSeq.current) setActiveRun(detail);
       } catch {
+        if (seq !== detailSeq.current) return;
         dispatch(
           showActionToast({
             variant: 'destructive',
