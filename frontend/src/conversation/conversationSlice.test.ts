@@ -1734,6 +1734,59 @@ describe('resumeQuestion', () => {
     }
   });
 
+  it.each([
+    {
+      saved: 'the other tab’s answer',
+      calls: [{ ...pausedTurn.tool_calls[0], status: 'success', result: 'Q2' }],
+    },
+    { saved: 'no calls', calls: [] },
+  ])(
+    'drops the losing decision when the reload fails and the failed tail has $saved',
+    async ({ calls }) => {
+      const store = makeStore();
+      store.dispatch(
+        updateQuery({
+          index: 0,
+          query: { messageId: 'm-1', response: 'partial' },
+        }),
+      );
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        frames([{ type: 'error', code: 'resume_in_progress' }]),
+      );
+      const load = vi
+        .spyOn(conversationService, 'getConversation')
+        .mockRejectedValue(new TypeError('Failed to fetch'));
+      const tail = vi
+        .spyOn(conversationService, 'tailMessage')
+        .mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            status: 'failed',
+            tool_calls: calls,
+            response: 'placeholder',
+            error: 'Generation failed.',
+            error_code: 'server_error',
+          }),
+        } as Response);
+      try {
+        await store.dispatch(
+          resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+        );
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(tail).toHaveBeenCalledTimes(1);
+        const { queries, status } = store.getState().conversation;
+        expect(status).toBe('failed');
+        expect(queries[0].error).toBe('Generation failed.');
+        expect(queries[0].errorCode).toBe('server_error');
+        expect(queries[0].response).toBeUndefined();
+        expect(queries[0].tool_calls).toEqual(calls);
+      } finally {
+        load.mockRestore();
+        tail.mockRestore();
+      }
+    },
+  );
+
   it('does not reopen a chat after a late reply and a navigation', async () => {
     const store = makeStore();
     vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {

@@ -1958,6 +1958,14 @@ export const conversationSlice = createSlice({
       const status = tail?.status as MessageStatus | undefined;
       query.messageStatus = status;
       query.lastHeartbeatAt = tail?.last_heartbeat_at ?? query.lastHeartbeatAt;
+      // Even a failed run can settle a pause in another tab. Its saved
+      // calls (including an empty list) replace our waiting decisions.
+      if (
+        Array.isArray(tail?.tool_calls) &&
+        (tail.tool_calls.length > 0 || isWaitingOnUser(query.tool_calls))
+      ) {
+        query.tool_calls = tail.tool_calls;
+      }
       if (status === 'failed') {
         // Surface as error so the placeholder text never renders.
         const stored = readStoredError(
@@ -1987,12 +1995,6 @@ export const conversationSlice = createSlice({
       }
       if (Array.isArray(tail?.sources) && tail.sources.length > 0) {
         query.sources = tail.sources;
-      }
-      if (
-        Array.isArray(tail?.tool_calls) &&
-        (tail.tool_calls.length > 0 || isWaitingOnUser(query.tool_calls))
-      ) {
-        query.tool_calls = tail.tool_calls;
       }
       // The order the turn streamed in, rebuilt by the server from its
       // journal: without it every tool card renders above the text.
