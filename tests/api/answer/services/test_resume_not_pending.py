@@ -78,17 +78,23 @@ class TestResumeRefusesWhatIsNotPending:
         # Still a ValueError for callers that catch the old error.
         assert isinstance(raised.value, ValueError)
 
-    def test_a_decision_for_another_pause_is_refused_and_the_claim_returned(self, resume):
-        """A stale tab approving an abandoned call must not resolve (and deny) a later pause."""
+    @pytest.mark.parametrize("claimed_at", [CLAIM[1], None])
+    def test_a_stale_decision_returns_only_an_identifiable_claim(
+        self, resume: tuple, claimed_at: str | None,
+    ) -> None:
+        """A stale tab may only release the claim whose timestamp it received."""
         from docsgpt.api.answer.services.continuation_service import ContinuationNotPendingError
 
         sp, service = resume
-        service.claim_state.return_value = _state(["call-9"])
+        service.claim_state.return_value = {**_state(["call-9"]), "resumed_at": claimed_at}
 
         with pytest.raises(ContinuationNotPendingError):
             sp.resume_from_tool_actions([{"call_id": "call-5", "decision": "approved"}], CONV_ID)
 
-        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
+        if claimed_at is None:
+            service.release_claim.assert_not_called()
+        else:
+            service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     def test_a_decision_for_this_pause_resumes(self, resume):
         sp, service = resume
