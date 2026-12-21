@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import nullcontext
 from functools import partial
 from unittest.mock import MagicMock, patch
@@ -304,6 +305,70 @@ def test_old_tab_cannot_approve_a_reused_provider_call_id(pg_conn):
         with pytest.raises(ContinuationNotPendingError):
             service.claim_state(conv, USER, ["call-5"], expires_at=old["expires_at"])
         assert service.claim_state(conv, USER, ["call-5"], expires_at=new)
+
+
+def test_live_retry_survives_cleanup_and_saves_its_final_answer(pg_conn: Connection, flask_app: Flask) -> None:
+    """A long retry can pass the stale-claim cutoff before its last token arrives."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from docsgpt.api.user.tasks import cleanup_pending_tool_state
+    from docsgpt.streaming.event_replay import _check_producer_liveness
+    from tests.api.answer.test_base_routes import _patch_db_session
+    from tests.api.answer.test_snapshot_tail_integration import _patch_journal_session
+
+    turn = _paused_turn(pg_conn)
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    pg_conn.execute(text("""
+        UPDATE conversation_messages SET status = 'failed',
+        message_metadata = '{"resume_retryable": true, "error": "retry", "error_code": "server_error"}'
+        WHERE id = :mid
+    """), {"mid": mid})
+    repo = PendingToolStateRepository(pg_conn)
+    claim = repo.claim_state(conv, USER)
+    agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
+
+    def resume(**_kwargs: object) -> Iterator[dict]:
+        """Accept the decision and keep producing text across the cleanup sweep."""
+        agent.accepted_pause = ContinuationService().accept_decisions(claim["id"], claim["resumed_at"], {}, ["call-5"])
+        yield {"answer": "Recovered"}
+        yield {"answer": " answer."}
+
+    agent.gen_continuation.side_effect = resume
+    engine = MagicMock()
+    engine.begin.side_effect = lambda: nullcontext(pg_conn)
+    with (
+        flask_app.app_context(),
+        _patch_db_session(pg_conn),
+        _patch_db(pg_conn),
+        _patch_journal_session(pg_conn),
+        patch("docsgpt.events.publisher.publish_user_event"),
+        patch("docsgpt.background.wake.schedule_pending"),
+        patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}),
+    ):
+        stream = BaseAnswerResource().complete_stream(
+            question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
+            model_id="gpt-4", should_persist=True,
+            _continuation={
+                "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING], "tool_actions": [],
+                "reserved_message_id": mid, "request_id": "req-1", "resume_claim": (claim["id"], claim["resumed_at"]),
+            },
+        )
+        assert "message_id" in next(stream)
+        assert "Recovered" in next(stream)
+        pg_conn.execute(text("""
+            UPDATE pending_tool_state SET resumed_at = clock_timestamp() - interval '11 minutes'
+            WHERE conversation_id = :id
+        """), {"id": conv})
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=engine):
+            cleanup = cleanup_pending_tool_state.run()
+        liveness = _check_producer_liveness(mid, USER, 90)
+        list(stream)
+
+    message = _message(pg_conn, mid)
+    assert message["response"] == "Recovered answer."
+    assert message["status"] == "complete"
+    assert cleanup["deleted"] == 0
+    assert liveness is None
+    assert repo.load_state_any(conv, USER) is None
 
 
 def test_retiring_a_released_retryable_claim_keeps_the_partial_answer(pg_conn):
