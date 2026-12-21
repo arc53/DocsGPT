@@ -938,7 +938,12 @@ const TAIL_MAX_POLL_DURATION_MS = 10 * 60 * 1000;
 export const NOT_PENDING_CODE = 'tool_call_not_pending';
 
 /** Why a ``tool.approval.cleared`` means the open chat shows a stale approval. */
-const APPROVAL_RETIRED_REASONS = new Set(['moved_on', 'expired', 'decided']);
+const APPROVAL_RETIRED_REASONS = new Set([
+  'moved_on',
+  'expired',
+  'decided',
+  'interrupted',
+]);
 
 /** Whether a turn's calls include one paused for the user to decide, answer or run. */
 export function isWaitingOnUser(toolCalls: unknown): boolean {

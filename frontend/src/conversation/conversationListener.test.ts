@@ -688,6 +688,19 @@ describe('conversation listener — tool.approval.cleared', () => {
     );
   });
 
+  it('shows the saved answer once an interrupted resume stops streaming', async () => {
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(sseEventReceived(CLEARED('interrupted')));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+
+    store.dispatch(conversationSlice.actions.setStatus('failed'));
+    await settle();
+    expect(store.getState().conversation.queries[0]?.response).toBe(
+      'Set it up.',
+    );
+  });
+
   it('ignores a decision about a different turn and the local submission stream', async () => {
     const store = makeStore('conv-1', 'idle');
     store.dispatch(setConversation([{ ...waiting, messageId: 'other' }]));
