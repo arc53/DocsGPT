@@ -110,6 +110,7 @@ vi.mock('../components/ArtifactPanel', () => ({
 }));
 vi.mock('./SharedAgentCard', () => ({ default: () => null }));
 vi.mock('../conversation/conversationSlice', () => ({
+  NOT_PENDING_CODE: 'tool_call_not_pending',
   addQuery: vi.fn(),
   expireToolPause: vi.fn(),
   decideToolCall: vi.fn((args: unknown) => ({ type: 'decideToolCall', args })),

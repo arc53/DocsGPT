@@ -1965,6 +1965,7 @@
       "secretRefs": "批准后，运行时会填入 {{refs}} 的签名密钥。助手永远看不到它。",
       "sendAnyway": "仍然发送",
       "skip": "跳过",
+      "skipChanged": "待处理的请求已更改。你的消息“{{question}}”未发送。",
       "skipTitle": "跳过待处理的请求？",
       "skipWarning": "发送此消息将跳过此对话中所有待处理的工具调用和问题，之后将无法再回应这些请求。",
       "state": {

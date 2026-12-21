@@ -2036,6 +2036,7 @@
       "secretRefs": "L’approbation renseigne le secret de signature de {{refs}} lors de l’exécution. L’assistant ne le voit jamais.",
       "sendAnyway": "Envoyer quand même",
       "skip": "Ignorer",
+      "skipChanged": "Les demandes en attente ont changé. Votre message « {{question}} » n’a pas été envoyé.",
       "skipTitle": "Ignorer les demandes en attente ?",
       "skipWarning": "Si vous envoyez ce message, tous les appels d’outils et toutes les questions en attente dans cette discussion seront ignorés. Vous ne pourrez plus y répondre.",
       "state": {

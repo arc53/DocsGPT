@@ -2002,6 +2002,7 @@
       "secretRefs": "Approving fills in the signing secret of {{refs}} when this runs. The assistant never sees it.",
       "sendAnyway": "Send anyway",
       "skip": "Skip",
+      "skipChanged": "The pending requests changed. Your message “{{question}}” wasn’t sent.",
       "skipTitle": "Skip pending requests?",
       "skipWarning": "Sending this message will skip all pending tool calls and questions in this chat. You won’t be able to respond to them later.",
       "state": {

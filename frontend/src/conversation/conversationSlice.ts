@@ -342,6 +342,8 @@ export type LoadConversationArgs = {
   // A reload of the open chat: dropped when another chat (or a new one) is
   // open by the time it lands, which it would otherwise replace.
   whileOpen?: boolean;
+  // Show a notice on the last visible turn when the reload applies.
+  notice?: string;
   // A dropped approval may be settled by this read or its message tail.
   autoApprove?: {
     messageId?: string;
@@ -441,6 +443,8 @@ export const loadConversation = createAsyncThunk<
     return { data: null, stale: true };
 
   const mappedQueries = (data.queries || []).map(mapServerQueryToClient);
+  if (args.notice && mappedQueries.length)
+    mappedQueries[lastShownIndex(mappedQueries)].notice = args.notice;
   if (agent !== undefined) dispatch(setSelectedAgent(agent));
   dispatch(conversationSlice.actions.setConversation(mappedQueries));
   dispatch(
@@ -469,6 +473,20 @@ export const loadConversation = createAsyncThunk<
   }
   return { data, stale: false };
 });
+
+/** Keep a rejected send visible when the server's chat replaces its local row. */
+export function reloadAfterRejectedSkip(id: string, question: string) {
+  return loadConversation({
+    id,
+    force: true,
+    whileOpen: true,
+    unlessStreaming: true,
+    notice: i18next.t('conversation.toolApproval.skipChanged', {
+      question,
+      interpolation: { escapeValue: false },
+    }),
+  });
+}
 
 type FetchAnswerArgs = {
   question: string;
@@ -907,6 +925,20 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
       );
+      // The server refused the skip before saving anything. Restore the
+      // actual chat, including turns an optimistic edit may have removed.
+      const current = (getState() as RootState).conversation;
+      if (
+        arg.skipPauseExpiresAt !== undefined &&
+        !signal.aborted &&
+        currentConversationId &&
+        current.conversationId === currentConversationId &&
+        current.queries[targetIndexForKey]?.errorCode === NOT_PENDING_CODE
+      ) {
+        await dispatch(
+          reloadAfterRejectedSkip(currentConversationId, question),
+        );
+      }
     } else {
       const answer = await handleFetchAnswer(
         question,

@@ -61,6 +61,10 @@ vi.mock('./conversationSlice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./conversationSlice')>()),
   fetchAnswer: (arg: unknown) => ({ type: 'fetchAnswer', payload: arg }),
   loadConversation: (arg: unknown) => ({ type: 'load', payload: arg }),
+  reloadAfterRejectedSkip: (id: string, question: string) => ({
+    type: 'reloadAfterRejectedSkip',
+    payload: { id, question },
+  }),
   resumeQuestion: (arg: unknown) => ({ type: 'resumeQuestion', payload: arg }),
 }));
 
@@ -303,6 +307,27 @@ describe('Conversation, a turn paused on questions', () => {
     await act(async () => send('Unrelated task'));
     expect(sent('fetchAnswer')).toHaveLength(1);
     expect(sent('fetchAnswer')[0].payload.skipPauseExpiresAt).toBeUndefined();
+  });
+
+  it('retries a failed reload without resending over an unseen pause', async () => {
+    state.conversation.queries = [
+      {
+        prompt: 'Unsent',
+        error: 'This request is no longer pending.',
+        errorCode: 'tool_call_not_pending',
+      },
+    ];
+    await act(async () => root.render(<Conversation />));
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="conversation.retry"]')!
+        .click(),
+    );
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    expect(sent('conversation/resendQuery')).toHaveLength(0);
+    expect(sent('reloadAfterRejectedSkip')).toMatchObject([
+      { payload: { id: 'conv-1', question: 'Unsent' } },
+    ]);
   });
 
   it('retires an open chat at its stored deadline, without resetting it on reopen', async () => {

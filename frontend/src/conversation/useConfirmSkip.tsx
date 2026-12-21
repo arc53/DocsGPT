@@ -1,8 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useDispatch, useSelector } from 'react-redux';
 
 import ConfirmationModal from '../modals/ConfirmationModal';
+import { selectConversationId } from '../preferences/preferenceSlice';
+import type { AppDispatch } from '../store';
 import type { Query } from './conversationModels';
+import { NOT_PENDING_CODE, reloadAfterRejectedSkip } from './conversationSlice';
 import { lastShownIndex } from './shownQueries';
 import { needsDecision } from './toolPause';
 
@@ -17,6 +21,8 @@ export type EditConfirmation = {
  */
 export function useConfirmSkip(queries: Query[], blocked: boolean) {
   const { t } = useTranslation();
+  const dispatch = useDispatch<AppDispatch>();
+  const conversationId = useSelector(selectConversationId);
   const turn = queries[lastShownIndex(queries)];
   const waiting = turn?.tool_calls?.filter(needsDecision);
   // The held send captures this render's deadline before an edit can remove
@@ -34,6 +40,15 @@ export function useConfirmSkip(queries: Query[], blocked: boolean) {
   if (pending && !asking) setPending(null);
 
   const confirmSkip = (send: () => void) => {
+    // If recovery failed, Retry must re-read the chat before a new send
+    // can be confirmed. The local row hides the pause in the other tab.
+    const rejected = queries.find(
+      (query) => query.errorCode === NOT_PENDING_CODE,
+    );
+    if (rejected && conversationId) {
+      void dispatch(reloadAfterRejectedSkip(conversationId, rejected.prompt));
+      return;
+    }
     if (waiting?.length) setPending({ turn, send });
     else send();
   };

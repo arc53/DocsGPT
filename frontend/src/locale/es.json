@@ -2036,6 +2036,7 @@
       "secretRefs": "Al aprobar, se inserta el secreto de firma de {{refs}} cuando se ejecute. El asistente nunca lo ve.",
       "sendAnyway": "Enviar de todos modos",
       "skip": "Omitir",
+      "skipChanged": "Las solicitudes pendientes cambiaron. No se envió tu mensaje «{{question}}».",
       "skipTitle": "¿Omitir las solicitudes pendientes?",
       "skipWarning": "Si envías este mensaje, se omitirán todas las llamadas a herramientas y preguntas pendientes de este chat. No podrás responder más tarde.",
       "state": {
