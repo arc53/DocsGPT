@@ -81,3 +81,65 @@ def test_denied_ack_unblocks_drain(monkeypatch, fake_redis):
     )
     assert chunks and chunks[-1]["stream"] == "control"
     assert chunks[-1]["error"] == "denied"
+
+
+def test_a_denial_after_an_accept_does_not_end_the_invocation(monkeypatch, fake_redis):
+    # The first answer stands, as in the audit row: a later denial must not end the run.
+    monkeypatch.setattr(
+        "docsgpt.devices.broker.get_redis_instance", lambda: fake_redis
+    )
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    broker = DeviceBroker()
+    broker.dispatch_invocation(
+        "dev_3", "user_3", {"invocation_id": "inv_twice", "action": "run_command"}
+    )
+
+    assert broker.submit_ack("inv_twice", "accepted") == "accepted"
+    assert broker.submit_ack("inv_twice", "denied", reason="changed my mind") == "accepted"
+
+    inv = broker.get_invocation("inv_twice")
+    assert inv is not None
+    assert inv.decision == "accepted"
+    assert inv.completed is False
+    chunks = list(broker.drain_output("inv_twice", timeout=0.05, deadline=time.time()))
+    assert not [c for c in chunks if c.get("error") == "denied"]
+
+
+def test_a_repeated_denial_finishes_an_invocation_a_failed_write_left_open(monkeypatch, fake_redis):
+    # The device retries an ack the server answered with a 503: the same answer re-applies its writes.
+    monkeypatch.setattr(
+        "docsgpt.devices.broker.get_redis_instance", lambda: fake_redis
+    )
+    broker = DeviceBroker()
+    broker.dispatch_invocation(
+        "dev_4", "user_4", {"invocation_id": "inv_retry", "action": "run_command"}
+    )
+    real_xadd = fake_redis.xadd
+    calls = {"n": 0}
+
+    def flaky_xadd(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("redis went away")
+        return real_xadd(*args, **kwargs)
+
+    monkeypatch.setattr(fake_redis, "xadd", flaky_xadd)
+
+    assert broker.submit_ack("inv_retry", "denied") is None
+    assert broker.submit_ack("inv_retry", "denied") == "denied"
+
+    inv = broker.get_invocation("inv_retry")
+    assert inv is not None
+    assert inv.decision == "denied"
+    assert inv.completed is True
+    chunks = list(broker.drain_output("inv_retry", timeout=0.05, deadline=time.time() + 1.0))
+    assert chunks and chunks[-1]["stream"] == "control"
+    assert chunks[-1]["error"] == "denied"
+
+
+def test_an_ack_without_redis_or_for_an_unknown_invocation_stands_for_nothing(monkeypatch, fake_redis):
+    # None tells the route the broker couldn't store the answer (a 503 the device retries).
+    monkeypatch.setattr("docsgpt.devices.broker.get_redis_instance", lambda: None)
+    assert DeviceBroker().submit_ack("inv_any", "accepted") is None
+    monkeypatch.setattr("docsgpt.devices.broker.get_redis_instance", lambda: fake_redis)
+    assert DeviceBroker().submit_ack("inv_unknown", "accepted") is None

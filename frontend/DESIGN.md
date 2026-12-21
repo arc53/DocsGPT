@@ -156,7 +156,7 @@ Patterns:
   lighter purple (#b89cf8) in dark. A pressed `IconButton` uses the same tint through
   `pressed`. Use `ToggleChip` for a choice in a wrapping row. That is for one thing
   switched on or off. Picking one value of several (a 7d / 30d / 90d range,
-  a schedule's frequency, a filter row) is a `ToggleGroup`, whose on item has
+  a schedule's weekday, a filter row) is a `ToggleGroup`, whose on item has
   the `outline` look with no hue (see ToggleGroup).
 - Row states: an open or selected list row is `bg-secondary` (ListRow and
   TableRow `selected`, CommandItem `checked`, Logs' open row); hover is
@@ -467,6 +467,7 @@ One glyph per verb:
 | Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
 | Save draft       | `Save`       | Remove from a row                | `X`                               |
 | Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
+| Turn off         | `PowerOff`   |                                  |                                   |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of
@@ -1222,7 +1223,9 @@ thumb in both themes (see Elevation).
 `TimePicker` picks a time of day as two `SelectTrigger`s, hours and minutes,
 with a `value`/`onChange` pair in 24-hour `"HH:MM"`. `minuteStep` sets the
 minute list's step (default 1), `ariaLabel` names the group and each select,
-and `showIcon={false}` drops the leading clock. Never a native
+and `showIcon={false}` drops the leading clock. `minutesOnly` keeps only the
+minutes select, after the ":", for a minute past every hour (the schedule
+form's Hourly). Never a native
 `<input type="time">`, which ignores dark mode.
 
 `Calendar` is react-day-picker styled with the theme tokens, its days `ghost`
@@ -1291,7 +1294,7 @@ and its className takes layout only (`shrink-0`, `self-start`, a margin).
 An item's tally is its `count` prop (see Counts).
 
 - **Width.** Pass `fill` when the group is the only control on its row, a
-  form field (a schedule's frequency and weekday, the connect wizard's
+  form field (a schedule's weekday, the connect wizard's
   sign-in method, keep/delete in Remove, a workflow panel's mode): the track
   is `w-full flex-nowrap` and each item `flex-1 min-w-0 px-1`, so the row
   ends where the field under it ends. Everywhere else (toolbars, header

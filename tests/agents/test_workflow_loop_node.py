@@ -380,6 +380,30 @@ def test_condition_in_the_body_ends_the_item_on_a_branch(node_agent):
     assert engine.state["results"] == ["quiet a", "b", "quiet c"]
 
 
+def test_a_condition_case_error_does_not_become_the_item_result(node_agent):
+    """A condition that ends the item keeps the last agent's output as the result, even when a case failed."""
+    body = [
+        _agent("shout", parent="each"),
+        _node(
+            "check",
+            NodeType.CONDITION,
+            parent="each",
+            cases=[{"name": "Has tier", "expression": "item.tier == 'gold'", "sourceHandle": "gold"}],
+        ),
+    ]
+    edges = [_edge("shout", "check")]
+    engine = _engine(
+        {"items": "items", "output_variable": "results"},
+        body,
+        body_edges=edges,
+        state={"items": [{"name": "a"}, {"name": "b"}]},
+    )
+
+    _run(engine)
+
+    assert engine.state["results"] == ["A", "B"]
+
+
 def test_empty_list_gives_empty_results(node_agent):
     engine = _engine(
         {"items": "items", "output_variable": "results"}, [_agent("summarize", parent="each")], state={"items": []}

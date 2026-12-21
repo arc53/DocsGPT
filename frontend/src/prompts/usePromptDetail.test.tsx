@@ -234,6 +234,7 @@ describe('usePromptDetail', () => {
       id: own.id,
       name: own.name,
       current: false,
+      sameWorkspace: true,
     });
   });
 });

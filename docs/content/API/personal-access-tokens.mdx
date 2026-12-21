@@ -136,6 +136,7 @@ curl -H "Authorization: Bearer $DOCSGPT_TOKEN" \
 ```
 
 - `include` picks the extras: `steps` (each step's status, timing, error and tool calls, and a loop node's items with their own steps), `state` (the run's final state) and `artifacts` (the files the run produced; its input documents are left out). Without `include` the run comes back with its status and timing only.
+- If an AI Agent step's **system prompt** fails to render, the step and any affected loop item can include `error_detail`, such as "Summarize, prompt line 3. Unknown filter 'summarise'." You need permission to view the workflow and the `workflows:read` scope. For a saved prompt, you also need permission to read that prompt and the `prompts:read` scope. Otherwise you get only the short `error`. If the step's **Message** fails to render, the step uses the original message text and records no `error_detail` for that failure.
 - A state value larger than 32 KB is left out of `state` and listed in `state_truncated`. Fetch it whole with `?state_key=report`.
 - `error` is the first failed step's error when the run failed.
 
@@ -155,7 +156,7 @@ A `write` scope includes the matching `read` scope.
 | --- | --- |
 | `agents:read` | View agents, agent folders, guardrail events and export agent definitions |
 | `agents:write` | Create, update, delete, share and import (apply) agents, and manage agent folders and file agents in them |
-| `agents:keys` | Regenerate agent API keys and read incoming webhook URLs |
+| `agents:keys` | Regenerate agent API keys, and read, reset and turn off incoming webhook URLs |
 | `sources:read` | View sources, their files, chunks and ingestion task status, and Knowledge folders |
 | `sources:write` | Upload, ingest, sync, edit and delete sources and chunks, and manage Knowledge folders and file sources in them |
 | `prompts:read` / `prompts:write` | View / create, update and delete prompts |

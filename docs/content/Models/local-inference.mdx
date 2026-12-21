@@ -72,7 +72,7 @@ DocsGPT uses a **Model Registry** to decide which models the model picker offers
 
 ### Automatic Model Detection
 
-At startup the registry loads the model catalog (`docsgpt/core/models/*.yaml`, plus any YAMLs in `MODELS_CONFIG_DIR`) and registers the models of every provider that has a key: the provider's own variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...) or `API_KEY` for the provider named in `LLM_PROVIDER`. See [Provider API keys](/Models/cloud-providers#provider-api-keys) for the full list. The hosted DocsGPT model is always registered unless `OPENAI_BASE_URL` is set.
+At startup the registry loads the model catalog (`docsgpt/core/models/*.yaml`, plus any YAMLs in `MODELS_CONFIG_DIR`) and registers the models of every provider that has a key: the provider's own variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...) or `API_KEY` for the provider named in `LLM_PROVIDER`. An `openai_compatible` YAML registers its models when the variable its `api_key_env` names is set, or always when it names none (a server that takes no key). See [Provider API keys](/Models/cloud-providers#provider-api-keys) for the full list. The hosted DocsGPT model is always registered unless `OPENAI_BASE_URL` is set.
 
 ### Custom OpenAI-Compatible Models
 

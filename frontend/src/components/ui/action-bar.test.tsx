@@ -269,9 +269,8 @@ describe('fitActionBar: the steps, in order', () => {
 });
 
 // The workflow builder toolbar, mock row 9 (Proposed). Natural widths, in
-// px, read from the mock's strips in Chromium (design-review/concepts/
-// buttons/mock.html, row 9); start = crumb + 8 + status badge, `min` with the
-// name at 12ch. The status text carries its 8px margin. `back` (the crumb as
+// px, read from the mock's strips in Chromium; start = crumb + 8 + status
+// badge, `min` with the name at 12ch. The status text carries its 8px margin. `back` (the crumb as
 // ‹, the name at 12ch) and `icon` (the picker as its glyph) are read from the
 // one-row bands of mock-audit section 2's Design drawing.
 const BUILDER = {

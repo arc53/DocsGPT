@@ -88,6 +88,7 @@ import {
   selectSourceDocs,
   selectToken,
   selectPrompts,
+  selectTurnLimitDefaults,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import { PRESET_PROMPT_IDS } from '../prompts/promptAccess';
@@ -144,6 +145,7 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import TurnLimitRows from './components/TurnLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
   offersUnattendedApprovals,
@@ -157,6 +159,12 @@ import {
   isHistoryLimitInvalid,
   largestModelWindow,
 } from './contextLimit';
+import {
+  hiddenInvalidTurnLimits,
+  isTurnLimitInvalid,
+  offersTurnLimits,
+  turnLimitsConfigToSave,
+} from './turnLimits';
 import { useAnalyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import AgentPreview from './AgentPreview';
 import AllowedOriginsSetting, {
@@ -244,6 +252,9 @@ type PublishBlocker =
   | 'agentType'
   | 'jsonSchema'
   | 'contextLimit'
+  | 'toolRounds'
+  | 'turnDeadline'
+  | 'searchCalls'
   | 'origins'
   | 'unattendedApprovals'
   | 'guardrails';
@@ -255,6 +266,9 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   agentType: 'agents.form.sections.agentType',
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
+  toolRounds: 'agents.form.advanced.toolRounds',
+  turnDeadline: 'agents.form.advanced.turnDeadline',
+  searchCalls: 'agents.form.advanced.searchCalls',
   origins: 'agents.form.advanced.origins.label',
   unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
@@ -267,6 +281,9 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
 const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
   'guardrails',
@@ -275,6 +292,9 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
 const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
 ];
@@ -315,6 +335,9 @@ function agentSavePayload(agent: Agent, jsonSchemaText: string) {
       analytics: analyticsOf(agent.config?.analytics),
       context_window_limit: agent.config?.context_window_limit ?? null,
       history_token_limit: agent.config?.history_token_limit ?? null,
+      max_tool_rounds: agent.config?.max_tool_rounds ?? null,
+      turn_deadline_seconds: agent.config?.turn_deadline_seconds ?? null,
+      max_search_calls: agent.config?.max_search_calls ?? null,
     },
   };
 }
@@ -338,6 +361,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const token = useSelector(selectToken);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const analyticsAvailability = useAnalyticsAvailability();
+  // What the Tool rounds, Tool time limit and Knowledge searches rows switch on at.
+  const turnLimitDefaults = useSelector(selectTurnLimitDefaults);
   const sourceDocs = useSelector(selectSourceDocs);
 
   const prompts = useSelector(selectPrompts);
@@ -569,6 +594,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       agent.config?.history_token_limit,
       agent.config?.context_window_limit,
     );
+  // Tool rounds, tool time limit and knowledge searches stop a turn's tool
+  // rounds; a research agent has none, so they show (and block) only where
+  // they apply.
+  const turnLimitsShown = offersTurnLimits(agent.agent_type);
 
   /**
    * What keeps Publish off, in form order: the drafter's done line names
@@ -583,6 +612,27 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['agentType', !agent.agent_type],
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
+      [
+        'toolRounds',
+        turnLimitsShown &&
+          isTurnLimitInvalid('max_tool_rounds', agent.config?.max_tool_rounds),
+      ],
+      [
+        'turnDeadline',
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'turn_deadline_seconds',
+            agent.config?.turn_deadline_seconds,
+          ),
+      ],
+      [
+        'searchCalls',
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'max_search_calls',
+            agent.config?.max_search_calls,
+          ),
+      ],
       ['origins', originsIncomplete(agent.config)],
       [
         'unattendedApprovals',
@@ -1787,11 +1837,16 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     // What the server stores, kept as the saved config below: an allowlist
     // change saves onto it and must not send the pre-save approvals back.
     const savedConfig = unattendedApprovalsConfigToSave(
-      configToSave(agent.config),
+      turnLimitsConfigToSave(configToSave(agent.config), agent.agent_type),
       agent.agent_type,
       approvalsWorkspace,
     );
     formData.append('config', JSON.stringify(savedConfig));
+    // The hidden limits that went as null stay null on the form after it.
+    const clearedLimits = hiddenInvalidTurnLimits(
+      configToSave(agent.config),
+      agent.agent_type,
+    );
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1858,11 +1913,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         updated_at: data.updated_at ?? agent.updated_at,
         ...(publish ? { key: data.key || agent.key, status } : {}),
       };
-      // Edits made while the save was out stay.
-      setAgent((prev) => ({ ...prev, ...saved }));
+      // Edits made while the save was out stay, a cleared limit's too.
+      setAgent((prev) => {
+        const cleared = clearedLimits.filter((key) =>
+          Object.is(prev.config?.[key], agent.config?.[key]),
+        );
+        if (cleared.length === 0) return { ...prev, ...saved };
+        const nulls = Object.fromEntries(cleared.map((key) => [key, null]));
+        return { ...prev, ...saved, config: { ...prev.config, ...nulls } };
+      });
       initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
-      markSaved(saving);
+      markSaved({
+        ...saving,
+        config: {
+          ...saving.config,
+          ...Object.fromEntries(clearedLimits.map((key) => [key, null])),
+        },
+      });
       if (avatar.file) clearAvatar();
       drafted.clear(savedValues);
       // What is on the agent now is what the tool picker keeps rows for.
@@ -3092,6 +3160,27 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }))
                           }
                         />
+                        {turnLimitsShown && (
+                          <TurnLimitRows
+                            values={{
+                              max_tool_rounds: agent.config?.max_tool_rounds,
+                              turn_deadline_seconds:
+                                agent.config?.turn_deadline_seconds,
+                              max_search_calls: agent.config?.max_search_calls,
+                            }}
+                            defaults={turnLimitDefaults}
+                            disabled={!canEditPolicy}
+                            onChange={(key, limit) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  [key]: limit,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                         <DraftedSettingRow
                           label={t('agents.form.advanced.tokenLimiting')}
                           description={t(

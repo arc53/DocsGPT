@@ -51,6 +51,9 @@ class TestListQuestion:
         "Give me a list of the test labs",
         "Show it in a table",
         "all the RIDR models",
+        "What versions of the firmware are supported?",
+        "List the reports of all the accredited laboratories",
+        "all of the test laboratories",
     ])
     def test_list_questions(self, question):
         assert is_list_question(question)
@@ -59,6 +62,10 @@ class TestListQuestion:
         "What is the MTBF of RIDR80FL60CWP?",
         "Which CPU does MODEL1X use?",
         "Explain the impact test",
+        "What version of the firmware supports Bluetooth?",
+        "Which model has the longest MTBF?",
+        "Is that all the document says about cooling?",
+        "Are these all the laboratory results?",
         None,
     ])
     def test_other_questions(self, question):

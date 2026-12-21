@@ -1,5 +1,6 @@
 """The agent tool loop's limits: per-agent round cap, turn deadline, repeated calls and content refusals."""
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -338,6 +339,32 @@ class TestTurnDeadline:
         llm, executed, _ = self._turn(monkeypatch, streaming, step_seconds=10_000)
         assert len(executed) == 10
         assert all(t is not None for t in llm.tools_seen)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("wait, rounds_run", [(0, 3), (11, 1)])
+def test_turn_deadline_counts_the_wait_for_the_first_stream_chunk(
+    monkeypatch: pytest.MonkeyPatch, wait: int, rounds_run: int
+) -> None:
+    """Waiting for the model counts, but even an overrun lets the current tool round finish."""
+    clock = _Clock()
+    monkeypatch.setattr(handler_base, "_now", clock)
+    rounds = _rounds(3)
+    llm = _SeqLLM(_script(rounds[1:], streaming=True))
+    agent, executed = _agent(llm, turn_deadline_seconds=10)
+
+    def first_response() -> Iterator[LLMResponse]:
+        """Advance the clock only when the handler starts reading the stream."""
+        clock.now += wait
+        yield rounds[0]
+
+    messages = [{"role": "user", "content": "q"}]
+    events, _ = _drain(_ScriptHandler().handle_streaming(agent, first_response(), {}, messages))
+    assert len(executed) == rounds_run
+    assert "final answer" in events
+    if wait:
+        assert llm.tools_seen == [None]
+        assert llm.messages_seen[-1][-1] == {"role": "user", "content": _DEADLINE_NOTE}
 
 
 @pytest.mark.unit

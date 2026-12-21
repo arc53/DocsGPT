@@ -422,11 +422,23 @@
         "requestLimit": "Request limit",
         "requestLimiting": "Request limiting",
         "requestLimitingDescription": "Limit daily total requests that can be made to this agent",
+        "searchCalls": "Knowledge searches",
+        "searchCallsCount": "Knowledge searches per answer",
+        "searchCallsDescription": "Most searches of the agent's knowledge in one answer. Past it, the agent answers from what it found. 0 sets no limit. Off uses this instance's setting.",
+        "searchCallsRange": "Enter {{min, number}} to {{max, number}} searches.",
         "systemPromptOverride": "Allow prompt override",
         "systemPromptOverrideDescription": "Let v1 API callers replace this agent's system prompt",
         "tokenLimit": "Token limit",
         "tokenLimiting": "Token limiting",
         "tokenLimitingDescription": "Limit daily total tokens that can be used by this agent",
+        "toolRounds": "Tool rounds",
+        "toolRoundsCount": "Tool rounds per answer",
+        "toolRoundsDescription": "Most rounds of tool calls in one answer. Past it, the agent answers without tools. Off uses this instance's setting.",
+        "toolRoundsRange": "Enter {{min, number}} to {{max, number}} rounds.",
+        "turnDeadline": "Tool time limit",
+        "turnDeadlineDescription": "Limits how long the agent can call tools, including time spent waiting for the model. The current round finishes before the agent answers without tools. Set to 0 for no limit. Off uses the instance setting.",
+        "turnDeadlineRange": "Enter {{min, number}} to {{max, number}} seconds.",
+        "turnDeadlineSeconds": "Tool time limit in seconds",
         "unattended": {
           "ask": "Ask in Activity and wait",
           "askHint": "The run pauses until someone approves or denies it.",
@@ -640,6 +652,7 @@
         "enterRequestLimit": "Enter request limit",
         "enterTokenLimit": "Enter token limit",
         "historyLimitDefault": "Summarized near the context limit",
+        "instanceDefault": "Instance default",
         "selectDefaultModel": "Select default model",
         "selectModels": "Select models for this agent",
         "selectSources": "Select knowledge",
@@ -914,12 +927,18 @@
         "errors": {
           "instructionRequired": "Instructions are required.",
           "runAtInPast": "Pick a date/time in the future.",
-          "saveFailed": "Couldn't save the schedule."
+          "saveFailed": "Couldn't save the schedule.",
+          "tooFrequentHours_one": "This instance runs a schedule at most once an hour. Pick a less frequent timing.",
+          "tooFrequentHours_other": "This instance runs a schedule at most once every {{formatted}} hours. Pick a less frequent timing.",
+          "tooFrequentMinutes_one": "This instance runs a schedule at most once a minute. Pick a less frequent timing.",
+          "tooFrequentMinutes_other": "This instance runs a schedule at most once every {{formatted}} minutes. Pick a less frequent timing."
         },
         "frequency": {
           "daily": "Daily",
+          "hourly": "Hourly",
           "monthly": "Monthly",
           "once": "Once",
+          "weekdays": "Weekdays",
           "weekly": "Weekly",
           "yearly": "Yearly"
         },
@@ -2116,6 +2135,9 @@
           "name": "a name",
           "origins": "its allowed origins",
           "prompt": "a prompt",
+          "searchCalls": "a valid knowledge search limit",
+          "toolRounds": "a valid tool round limit",
+          "turnDeadline": "a valid tool time limit",
           "unattendedApprovals": "someone named to approve its tool calls"
         },
         "next": "Next: {{step}}",
@@ -2697,10 +2719,18 @@
       "resetKey": "Reset key",
       "resetKeyConfirm": "Reset the API key for \"{{name}}\"?",
       "resetKeyConsequence": "The current key stops working immediately, so anything using it must be updated. This can't be undone.",
+      "resetUrl": "Reset URL",
+      "resetWebhookConfirm": "Reset the webhook URL for \"{{name}}\"?",
+      "resetWebhookConsequence": "The current URL stops working immediately, so any service posting to it must be updated. This can't be undone.",
       "teamLocked": "{{team}} is locked, so this agent can't have a public link, API key or webhook. Only the team's Owner can unlock it.",
       "teamLockedNoTeam": "This team is locked, so this agent can't have a public link, API key or webhook. Only the team's Owner can unlock it.",
       "test": "Test",
       "title": "Access details",
+      "turnOff": "Turn off",
+      "turnOffWebhook": "Turn off webhook",
+      "turnOffWebhookConfirm": "Turn off the webhook for \"{{name}}\"?",
+      "turnOffWebhookConsequence": "The URL stops working immediately. Turning the webhook on again makes a new URL.",
+      "webhookActions": "Webhook actions",
       "webhookUrl": "Webhook URL"
     },
     "chunk": {
@@ -2776,6 +2806,8 @@
     "importSpec": {
       "actionsFound_one": "{{count}} action found",
       "actionsFound_other": "{{count}} actions found",
+      "authConflict": "Couldn't import authentication for {{action}} because two credentials use the same field \"{{parameter}}\".",
+      "authNotImported": "Couldn't import authentication for {{action}} because its API key and a path parameter or URL placeholder share the name \"{{parameter}}\".",
       "baseUrl": "Base URL",
       "cancel": "Cancel",
       "description": "Upload an OpenAPI 3.x or Swagger 2.0 specification file to automatically generate actions.",
@@ -2812,10 +2844,13 @@
         "sourceCount": "Number of retrieved documents",
         "sourceDocuments": "Document objects list",
         "sourceSummaries": "Alias for content (backward compatible)",
-        "systemDate": "Current date (YYYY-MM-DD)",
+        "systemDate": "Current date, UTC (YYYY-MM-DD)",
+        "systemLocalDate": "Local date (YYYY-MM-DD)",
+        "systemLocalTime": "Local time (HH:MM:SS)",
         "systemRequestId": "Unique request identifier",
-        "systemTime": "Current time (HH:MM:SS)",
+        "systemTime": "Current time, UTC (HH:MM:SS)",
         "systemTimestamp": "ISO 8601 timestamp",
+        "systemTimezone": "Local time zone (e.g. Europe/Berlin)",
         "systemUserId": "Current user ID"
       },
       "systemVariablesDropdownLabel": "System variables",
@@ -2834,6 +2869,8 @@
       "searchPlaceholder": "Search conversations"
     },
     "shareConv": {
+      "chunks": "Chunks to retrieve (top-k)",
+      "chunksHint": "Used unless the source sets its own.",
       "create": "Create",
       "label": "Create a public page to share",
       "note": "Source document, personal information and further conversation will remain private",
@@ -2872,7 +2909,8 @@
         "description": "Release to upload your attachments",
         "title": "Drop attachments here"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to 25 MB each",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, images, audio, EPUB, JSON or ZIP, up to {{size}} MB each (audio up to {{audioSize}} MB)",
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",
@@ -2880,9 +2918,10 @@
         "initialContentTooLarge": "Too long for the first page: a wiki page holds up to 1 MB of text. Shorten it and add the rest as pages once the wiki is created."
       },
       "file": "Upload from device",
-      "filesRejected": "Not added (over 25 MB or not a supported type): {{files}}",
+      "filesRejected": "Not added (over {{size}} MB or not a supported type): {{files}}",
       "fromService": "From a service",
       "github": {
+        "branchOrFolder": "Only whole repositories can be added. DocsGPT reads the default branch. Paste https://github.com/{{repo}} instead.",
         "connect": "Connect GitHub",
         "privateHint": "Private repository? Connect your GitHub account to sync it."
       },
@@ -3305,6 +3344,7 @@
       },
       "showAll": "Show all {{formatted}}",
       "showFewer": "Show fewer",
+      "showMore": "Show more",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Paid by the people chatting",
@@ -3670,7 +3710,8 @@
           "last15Days": "No conversations in the last 15 days",
           "last24Hours": "No conversations in the last 24 hours",
           "last30Days": "No conversations in the last 30 days",
-          "last7Days": "No conversations in the last 7 days"
+          "last7Days": "No conversations in the last 7 days",
+          "last90Days": "No conversations in the last 90 days"
         },
         "noConversationsDescription": "Insights appear a few minutes after each conversation.",
         "notEnough": "Not enough data yet ({{formatted}} so far)",
@@ -6139,8 +6180,7 @@
         "cancel": "Cancel",
         "credentialNames": {
           "apiKey": "API key",
-          "bearer": "token",
-          "password": "password"
+          "bearer": "token"
         },
         "defaultServerName": "My MCP server",
         "discoveredTools_one": "{{formatted}} action found",
@@ -6174,7 +6214,10 @@
         "reconnectServer": "Reconnect server",
         "save": "Save",
         "savedKeyHint": "A key is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedPasswordHint": "A password is saved. Leave empty to keep it (only while the server is unchanged).",
+        "savedUsernameHint": "A username is saved. Leave empty to keep it (only while the server is unchanged).",
         "serverChangedNotice": "The server changed, so the saved {{credential}} will be cleared. Enter it for the new server to save.",
+        "serverChangedNoticeBasic": "The server changed, so the saved username and password will be cleared. Enter them for the new server to save.",
         "serverName": "Server name",
         "serverUrl": "Server URL",
         "sharedByEditor": "Shared by {{owner}} · you're an editor",
@@ -6196,6 +6239,7 @@
       },
       "method": "Method",
       "name": "Name",
+      "needsValue": "Needs a value",
       "noActionsFound": "No actions found",
       "noActionsMatch": "No actions match your search",
       "noToolsFound": "No tools found",

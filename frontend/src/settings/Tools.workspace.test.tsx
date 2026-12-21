@@ -733,6 +733,6 @@ describe('MCP server form in a workspace', () => {
   it('offers a Viewer no sign-in for a new team server', async () => {
     setWorkspace('viewer');
     await render();
-    expect(authTypes()).toEqual(['none', 'api_key', 'bearer']);
+    expect(authTypes()).toEqual(['none', 'api_key', 'bearer', 'basic']);
   });
 });
