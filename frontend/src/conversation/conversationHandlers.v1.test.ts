@@ -51,4 +51,37 @@ describe('/v1 chat completions', () => {
       },
     });
   });
+
+  it('forwards the closing tool_calls refs so a stored result can be downloaded', async () => {
+    vi.spyOn(conversationService, 'chatCompletions').mockResolvedValue(
+      sse(
+        {
+          docsgpt: {
+            type: 'tool_call',
+            data: { call_id: 'c1', status: 'completed', result: 'preview' },
+          },
+        },
+        {
+          docsgpt: {
+            type: 'tool_calls',
+            tool_calls: [{ call_id: 'c1', result_ref: 'r_abc' }],
+          },
+        },
+        '[DONE]',
+      ),
+    );
+    const frames: Record<string, unknown>[] = [];
+    void handleV1ChatCompletionStreaming(
+      'fetch it',
+      new AbortController().signal,
+      'agent-key',
+      [],
+      (event) => frames.push(JSON.parse(event.data)),
+    );
+    await vi.waitFor(() => expect(frames.at(-1)).toEqual({ type: 'end' }));
+    expect(frames).toContainEqual({
+      type: 'tool_calls',
+      tool_calls: [{ call_id: 'c1', result_ref: 'r_abc' }],
+    });
+  });
 });

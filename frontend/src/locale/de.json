@@ -1779,7 +1779,10 @@
     "inlineSteps": {
       "arguments": "Argumente",
       "denied": "Vom Benutzer abgelehnt",
+      "downloadFullResult": "Vollständiges Ergebnis herunterladen",
       "failed": "fehlgeschlagen",
+      "fullResultFailed": "Das vollständige Ergebnis konnte nicht heruntergeladen werden. Es ist möglicherweise abgelaufen.",
+      "fullResultNote": "Vollständig gespeichert: zu groß für den Kontext des Modells.",
       "notRun": "nicht ausgeführt",
       "notRunExpired": "Nicht ausgeführt: Die Genehmigungsanfrage ist abgelaufen.",
       "notRunMovedOn": "Nicht ausgeführt: Das Gespräch ging weiter, bevor dies genehmigt wurde.",

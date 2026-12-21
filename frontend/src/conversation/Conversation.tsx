@@ -64,6 +64,7 @@ import {
 } from '../upload/uploadSlice';
 import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
 import ArtifactsPanel from './ArtifactsPanel';
+import { ToolResultConversationContext } from './toolResultDownload';
 import { cn } from '@/lib/utils';
 
 /** What the chat's one docked side panel shows (DESIGN.md "Side panels"). */
@@ -637,46 +638,51 @@ export default function Conversation() {
             {/* A render crash in the message list must leave the composer
               usable; the boundary resets on conversation switch. */}
             <ErrorBoundary key={conversationMountKey}>
-              <ConversationMessages
-                handleQuestion={handleQuestion}
-                handleQuestionSubmission={handleQuestionSubmission}
-                handleFeedback={handleFeedback}
-                // Not the last chat's turns under the URL of the one loading.
-                queries={isLoadingUrlChat ? [] : queries}
-                status={status}
-                showHeroOnEmpty={selectedAgent ? false : true}
-                isLoading={isLoadingUrlChat}
-                starters={selectedAgent?.starters}
-                onOpenArtifact={handleOpenArtifact}
-                onToolAction={handleToolAction}
-                onQuestionAction={handleQuestionAction}
-                isSplitView={isCompanionDocked}
-                agentId={selectedAgent?.id}
-                // Same rule as the composer's Knowledge picker: an agent's
-                // sources are its own.
-                canAddToKnowledge={!selectedAgent}
-                onKnowledgeAdded={handleKnowledgeAdded}
-                headerContent={
-                  selectedAgent ? (
-                    <div className="flex w-full items-center justify-center py-4">
-                      <SharedAgentCard
-                        agent={selectedAgent}
-                        onEdit={
-                          // Only a role that may open the edit page gets Edit.
-                          canOpenAgentEditor(selectedAgent, agents)
-                            ? () => navigate(agentEditPathFor(selectedAgent))
-                            : undefined
-                        }
-                      />
-                    </div>
-                  ) : isLoadingUrlChat && urlAgentId ? (
-                    // The agent arrives with its chat; hold its card's place.
-                    <div className="flex w-full items-center justify-center py-4">
-                      <AgentCardSkeleton />
-                    </div>
-                  ) : undefined
-                }
-              />
+              {/* Lets a tool step download a result too large for the model. */}
+              <ToolResultConversationContext.Provider
+                value={isLoadingUrlChat ? null : conversationId}
+              >
+                <ConversationMessages
+                  handleQuestion={handleQuestion}
+                  handleQuestionSubmission={handleQuestionSubmission}
+                  handleFeedback={handleFeedback}
+                  // Not the last chat's turns under the URL of the one loading.
+                  queries={isLoadingUrlChat ? [] : queries}
+                  status={status}
+                  showHeroOnEmpty={selectedAgent ? false : true}
+                  isLoading={isLoadingUrlChat}
+                  starters={selectedAgent?.starters}
+                  onOpenArtifact={handleOpenArtifact}
+                  onToolAction={handleToolAction}
+                  onQuestionAction={handleQuestionAction}
+                  isSplitView={isCompanionDocked}
+                  agentId={selectedAgent?.id}
+                  // Same rule as the composer's Knowledge picker: an agent's
+                  // sources are its own.
+                  canAddToKnowledge={!selectedAgent}
+                  onKnowledgeAdded={handleKnowledgeAdded}
+                  headerContent={
+                    selectedAgent ? (
+                      <div className="flex w-full items-center justify-center py-4">
+                        <SharedAgentCard
+                          agent={selectedAgent}
+                          onEdit={
+                            // Only a role that may open the edit page gets Edit.
+                            canOpenAgentEditor(selectedAgent, agents)
+                              ? () => navigate(agentEditPathFor(selectedAgent))
+                              : undefined
+                          }
+                        />
+                      </div>
+                    ) : isLoadingUrlChat && urlAgentId ? (
+                      // The agent arrives with its chat; hold its card's place.
+                      <div className="flex w-full items-center justify-center py-4">
+                        <AgentCardSkeleton />
+                      </div>
+                    ) : undefined
+                  }
+                />
+              </ToolResultConversationContext.Provider>
             </ErrorBoundary>
             <div
               className={cn(

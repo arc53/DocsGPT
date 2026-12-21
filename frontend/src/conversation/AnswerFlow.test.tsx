@@ -11,6 +11,7 @@ import en from '../locale/en.json';
 import { AnswerSegment } from './answerSegments';
 import AnswerFlow from './AnswerFlow';
 import { ToolCallDetail } from './StepGroup';
+import { ToolResultConversationContext } from './toolResultDownload';
 import { ToolCallsType } from './types';
 
 const testI18n = i18n.createInstance();
@@ -564,5 +565,33 @@ describe('AnswerFlow, clarifying questions', () => {
     expect(html).not.toContain('question-block');
     expect(html).not.toContain('Ask');
     expect(html).toContain('Here it is.');
+  });
+});
+
+describe('a result too large for the model', () => {
+  const store = configureStore({
+    reducer: { preference: () => ({ token: null }) },
+  });
+  const detail = (toolCall: ToolCallsType, conversationId: string | null) =>
+    renderToStaticMarkup(
+      <Provider store={store}>
+        <I18nextProvider i18n={testI18n}>
+          <ToolResultConversationContext.Provider value={conversationId}>
+            <ToolCallDetail toolCall={toolCall} />
+          </ToolResultConversationContext.Provider>
+        </I18nextProvider>
+      </Provider>,
+    );
+  const stored = search({ result_ref: 'res-20261220-0123456789ab' });
+
+  it('offers the whole result in the user own chat', () => {
+    const html = detail(stored, 'conv-1');
+    expect(html).toContain('Stored in full: too large for the model');
+    expect(html).toContain('Download full result');
+  });
+
+  it('offers nothing outside it, nor for a result that fit', () => {
+    expect(detail(stored, null)).not.toContain('Download full result');
+    expect(detail(search(), 'conv-1')).not.toContain('Download full result');
   });
 });

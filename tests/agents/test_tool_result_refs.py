@@ -807,3 +807,33 @@ def test_append_tools_for_llm_keeps_existing_names():
     assert [t["function"]["name"] for t in added] == ["lookup"]
     assert executor._name_to_tool["search"] == ("a", "search")
     assert executor._name_to_tool["lookup"] == ("b", "lookup")
+
+
+@pytest.mark.unit
+class TestConversationResultFile:
+    """The whole stored result, as the file the chat's tool step downloads."""
+
+    def test_json_result_is_pretty_json_named_after_its_tool(self, storage, small_cap):
+        offloaded = _store(ITEMS, _executor())
+        found = refs.conversation_result_file(offloaded.ref, user="alice", conversation_id="conv-1")
+        assert found is not None
+        body, mime, filename = found
+        assert mime == "application/json"
+        assert filename == f"list_items-{offloaded.ref}.json"
+        assert json.loads(body.decode("utf-8")) == ITEMS
+
+    def test_text_result_is_plain_text(self, storage, small_cap):
+        text = "line of log output\n" * 2000
+        offloaded = _store(text, _executor(), tool="read logs/now!")
+        body, mime, filename = refs.conversation_result_file(offloaded.ref, user="alice", conversation_id="conv-1")
+        assert mime == "text/plain; charset=utf-8"
+        assert filename == f"read_logs_now-{offloaded.ref}.txt"
+        assert body.decode("utf-8") == text
+
+    @pytest.mark.parametrize("user, conversation_id", [("mallory", "conv-1"), ("alice", "conv-2")])
+    def test_another_user_or_conversation_gets_nothing(self, storage, small_cap, user, conversation_id):
+        offloaded = _store(ITEMS, _executor())
+        assert refs.conversation_result_file(offloaded.ref, user=user, conversation_id=conversation_id) is None
+
+    def test_a_malformed_ref_gets_nothing(self, storage, small_cap):
+        assert refs.conversation_result_file("../../etc/passwd", user="alice", conversation_id="conv-1") is None

@@ -1800,7 +1800,10 @@
     "inlineSteps": {
       "arguments": "Arguments",
       "denied": "Denied by user",
+      "downloadFullResult": "Download full result",
       "failed": "failed",
+      "fullResultFailed": "The full result could not be downloaded. It may have expired.",
+      "fullResultNote": "Stored in full: too large for the model's context.",
       "notRun": "not run",
       "notRunExpired": "Not run: the approval request expired.",
       "notRunMovedOn": "Not run: the conversation moved on before this was approved.",

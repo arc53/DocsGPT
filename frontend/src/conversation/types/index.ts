@@ -50,6 +50,11 @@ export type ToolCallsType = {
   message?: string | null;
   questions?: unknown;
   artifact_id?: string;
+  /**
+   * Set when the result was too large for the model's context and was stored
+   * whole: the model got a preview, and the user can download all of it.
+   */
+  result_ref?: string;
   // Every artifact this call produced, with display names. A single call can
   // write several files (``run_code``), and ``artifact_id`` names only the
   // first — the rest had no way into the UI without this.

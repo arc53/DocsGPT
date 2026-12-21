@@ -800,12 +800,28 @@ class TestTranslateStreamEvent:
         assert parsed["error"]["message"] == "Something went wrong"
 
     def test_tool_calls_event_skipped(self):
-        """The aggregate tool_calls event is redundant and should be skipped."""
+        """The aggregate tool_calls event is redundant when it carries no stored-result refs."""
         chunks = translate_stream_event(
             {"type": "tool_calls", "tool_calls": [{"call_id": "c1"}]},
             "chatcmpl-1", "agent",
         )
         assert len(chunks) == 0
+
+    def test_tool_calls_event_forwards_only_the_stored_result_refs(self):
+        """A result stored whole gets its ref after its tool_call chunk went out: only the closing event has it."""
+        chunks = translate_stream_event(
+            {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {"call_id": "c1", "status": "completed", "result": "big", "result_ref": "r_abc"},
+                    {"call_id": "c2", "status": "completed", "result": "small"},
+                ],
+            },
+            "chatcmpl-1", "agent",
+        )
+        assert len(chunks) == 1
+        parsed = json.loads(chunks[0].replace("data: ", "").strip())
+        assert parsed["docsgpt"] == {"type": "tool_calls", "tool_calls": [{"call_id": "c1", "result_ref": "r_abc"}]}
 
     def test_research_events_skipped(self):
         assert translate_stream_event(

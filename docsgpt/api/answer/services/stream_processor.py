@@ -56,7 +56,7 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, history_token_limit_of
 from sqlalchemy import text as sql_text
 
-from docsgpt.storage.db.base_repository import looks_like_uuid
+from docsgpt.storage.db.base_repository import canonical_uuid, looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository, agent_row_to_dict
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
@@ -3272,7 +3272,10 @@ class StreamProcessor:
             public_link_caller=resume_public_link,
             api_write_allowlist=agent_config.get("api_write_allowlist"),
         )
-        tool_executor.conversation_id = conversation_id
+        # The conversation's row id, as a normal turn's executor has it: results a tool
+        # stores whole are kept under it, and the tool step's download looks them up by
+        # it. The request may name the chat by a legacy id or an uppercase UUID.
+        tool_executor.conversation_id = canonical_uuid(state.get("conversation_id") or conversation_id)
         # Who decided this pause's approvals: the person sending the request,
         # or the agent's key when it came from outside (a widget, API or /v1
         # client), never the owner it runs as.

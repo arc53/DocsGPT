@@ -13,7 +13,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { TFunction } from 'i18next';
-import { useId, useState } from 'react';
+import { useContext, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import ConnectorIcon from '../connectors/ConnectorIcon';
@@ -27,6 +27,10 @@ import {
   isToolCallRunning,
 } from '../utils/streamingStatusUtils';
 import { GroupEntry } from './answerLayout';
+import {
+  FullResultNote,
+  ToolResultConversationContext,
+} from './toolResultDownload';
 import { scriptCode, shownArguments, ToolCallsType } from './types';
 import { cn, focusRing } from '@/lib/utils';
 
@@ -153,6 +157,7 @@ export function ToolCallDetail({
     scriptCode(toolCall) ?? JSON.stringify(shownArguments(toolCall), null, 2);
   const failure = toolFailure(toolCall);
   const result = JSON.stringify(toolCall.result ?? {}, null, 2);
+  const resultConversation = useContext(ToolResultConversationContext);
 
   return (
     <div
@@ -204,6 +209,12 @@ export function ToolCallDetail({
               {result}
             </CodeBlock>
           )}
+        {toolCall.result_ref && resultConversation && (
+          <FullResultNote
+            conversationId={resultConversation}
+            resultRef={toolCall.result_ref}
+          />
+        )}
       </CodePanel>
     </div>
   );

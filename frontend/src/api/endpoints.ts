@@ -417,6 +417,8 @@ const endpoints = {
     ANSWER_STREAMING: '/stream',
     FEEDBACK: '/api/feedback',
     CONVERSATION: (id: string) => `/api/get_single_conversation?id=${id}`,
+    CONVERSATION_TOOL_RESULT: (conversationId: string, ref: string) =>
+      `/api/conversation_tool_result?conversation_id=${encodeURIComponent(conversationId)}&ref=${encodeURIComponent(ref)}`,
     CONVERSATIONS: '/api/get_conversations',
     SEARCH_CONVERSATIONS: (q: string, limit = 30) =>
       `/api/search_conversations?q=${encodeURIComponent(q)}&limit=${limit}`,
