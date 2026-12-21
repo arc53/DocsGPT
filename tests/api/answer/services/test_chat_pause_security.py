@@ -78,10 +78,13 @@ def _pause(
     *,
     agent_id: str | None = None,
     team_id: str | None = None,
+    legacy_mongo_id: str | None = None,
     question: bool = False,
 ) -> str:
     """Ask with the real tool parser and save through the streaming route."""
-    conversation = ConversationsRepository(db).create("alice", "Paused", agent_id=agent_id, team_id=team_id)
+    conversation = ConversationsRepository(db).create(
+        "alice", "Paused", agent_id=agent_id, team_id=team_id, legacy_mongo_id=legacy_mongo_id
+    )
     conversation_id = str(conversation["id"])
     token = {"sub": "alice", "private": "old-session-claims"}
     key = "old-agent-key" if agent_id else None
@@ -281,13 +284,36 @@ def test_lost_access_to_unnamed_saved_agent_refuses_question_and_releases_claim(
     assert ContinuationService().load_state(conversation, "alice")
 
 
-def test_workspace_membership_revoked_during_resume(db: Connection) -> None:
+@pytest.mark.parametrize("team_chat", [True, False])
+def test_legacy_conversation_id_resumes_in_original_workspace(db: Connection, team_chat: bool) -> None:
+    """A client holding the old Mongo id can still approve a tool in the chat's workspace."""
+    team_id = None
+    if team_chat:
+        team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
+        TeamMembersRepository(db).add_member(team_id, "alice")
+    owner = principal_id(team_id) if team_id else "alice"
+    tool = UserToolsRepository(db).create(owner, "example", actions=[_action()])
+    if team_id:
+        UserToolPreferencesRepository(db).set_in_chat("alice", str(tool["id"]), True)
+    legacy_id = "507f1f77bcf86cd799439011"
+    conversation = _pause(db, tool, team_id=team_id, legacy_mongo_id=legacy_id)
+
+    resumed = _resume(legacy_id)
+    assert resumed[0].tool_executor.workspace_team_id == team_id
+    assert ContinuationService().load_state(conversation, "alice") is None
+    run, _ = _execute(resumed)
+    run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+@pytest.mark.parametrize("legacy_id", [None, "507f1f77bcf86cd799439011"])
+def test_workspace_membership_revoked_during_resume(db: Connection, legacy_id: str | None) -> None:
     """The workspace check at claim time cannot authorize a later execution."""
     team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
     TeamMembersRepository(db).add_member(team_id, "alice")
     tool = UserToolsRepository(db).create(principal_id(team_id), "example", actions=[_action()])
     UserToolPreferencesRepository(db).set_in_chat("alice", str(tool["id"]), True)
-    resume = _resume(_pause(db, tool, team_id=team_id))
+    conversation = _pause(db, tool, team_id=team_id, legacy_mongo_id=legacy_id)
+    resume = _resume(legacy_id or conversation)
     run, _ = _execute(resume, after_pending=lambda: TeamMembersRepository(db).remove_member(team_id, "alice"))
     run.assert_not_called()
 

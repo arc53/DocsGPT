@@ -2267,10 +2267,16 @@ class StreamProcessor:
             return None
         with db_readonly() as conn:
             repo = ConversationsRepository(conn)
-            team_id = repo.team_id_of(str(conversation_id))
-            if team_id and (
-                not self.initial_user_id or repo.get_any(str(conversation_id), self.initial_user_id) is None
-            ):
+            # Continuations also accept a backfilled Mongo id. The workspace
+            # lookup needs its UUID even when the caller has left the team.
+            pg_id = str(conversation_id)
+            if not looks_like_uuid(pg_id):
+                legacy = repo.get_by_legacy_id(pg_id)
+                if legacy is None:
+                    return None
+                pg_id = str(legacy["id"])
+            team_id = repo.team_id_of(pg_id)
+            if team_id and (not self.initial_user_id or repo.get_any(pg_id, self.initial_user_id) is None):
                 raise ValueError("Conversation not found or unauthorized")
         return team_id
 
