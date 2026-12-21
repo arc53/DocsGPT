@@ -189,6 +189,33 @@ class TestConnectionPermissions:
 
 
 class TestMCPSave:
+    def test_completed_sign_in_with_concurrent_edit_resets_writes_only(self, pg_conn: Connection) -> None:
+        """A conflict must keep both the concurrent edit and the replacement account's approval barrier."""
+        from docsgpt.api.user.tools.mcp import _lock_mcp_for_save
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        server = "https://mcp.example.com/mcp"
+        cid = str(ConnectorSessionsRepository(pg_conn).create(
+            OWNER, f"mcp:{server}", connector_key="custom_mcp", auth_kind="mcp_oauth", server_url=server,
+            status="connected", encrypted_credentials=None,
+        )["id"])
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "oauth"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config, connection_id=cid, actions=[
+            {"name": "submit", "active": True, "access": "write", "require_approval": False},
+            {"name": "search", "active": False, "access": "read"},
+        ])
+        repo = UserToolsRepository(pg_conn)
+        tool_id = str(tool["id"])
+        previous = repo.get(tool_id, OWNER)
+        edited = {**config, "headers": {"X-Workspace": "new"}}
+        repo.update(tool_id, OWNER, {"config": edited})
+        assert _lock_mcp_for_save(repo, previous, OWNER, conn=pg_conn, actor=OWNER, signed_in=cid) is None
+        current = repo.get(tool_id, OWNER)
+        assert current["config"] == edited
+        assert current["actions"][0]["require_approval"] is True
+        assert current["actions"][1]["active"] is False
+        assert [(actor, meta["action"]) for actor, meta in _events(pg_conn)] == [(OWNER, "submit")]
+
     @pytest.mark.parametrize("by_id", [True, False])
     def test_resave_uses_the_permission_set_during_discovery(
         self, app: Flask, pg_conn: Connection, by_id: bool,

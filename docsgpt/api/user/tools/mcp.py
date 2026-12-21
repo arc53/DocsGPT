@@ -344,17 +344,31 @@ def _stored_mcp_credentials(existing_doc: dict, owner_id: str) -> tuple[dict, bo
         return {}, False
 
 
+def _mcp_save_conflict():
+    return make_response(
+        jsonify({"success": False, "error": "The MCP connection changed. Reload it and try again."}), 409,
+    )
+
+
 class _MCPToolChanged(Exception):
     """The selected tool disappeared or changed connections during discovery."""
 
 
-def _lock_mcp_for_save(repo: UserToolsRepository, previous: dict, owner_id: str) -> dict:
+def _lock_mcp_for_save(
+    repo: UserToolsRepository, previous: dict, owner_id: str, *, conn: Connection, actor: str, signed_in: str | None,
+) -> dict | None:
     """Get current permissions and pins after discovery, holding the row lock through update and audit.
 
     Args:
         repo: Repository in the save transaction.
         previous: Tool selected by ID or by the matching connection.
         owner_id: Owner of the selected tool.
+        conn: Save transaction.
+        actor: User performing the save.
+        signed_in: Connection for an already completed OAuth handshake, if any.
+
+    Returns:
+        The locked tool, or None to commit the approval reset and report a configuration conflict.
 
     Raises:
         _MCPToolChanged: The original connection can no longer be updated safely.
@@ -363,11 +377,22 @@ def _lock_mcp_for_save(repo: UserToolsRepository, previous: dict, owner_id: str)
     if (
         current is None
         or current.get("name") != "mcp_tool"
-        or current.get("config") != previous.get("config")
         or current.get("connection_id") != previous.get("connection_id")
     ):
         raise _MCPToolChanged
-    return current
+    if current.get("config") == previous.get("config"):
+        return current
+    if not signed_in or str(current.get("connection_id")) != signed_in:
+        raise _MCPToolChanged
+
+    # OAuth committed the new identity before discovery. Keep the concurrent edit, but
+    # never let the replacement account use a write grant from the previous identity.
+    from docsgpt.connectors.permissions import apply_default_permissions, tool_actions
+
+    reset = {"actions": apply_default_permissions("mcp_tool", tool_actions(current))}
+    repo.update(str(current["id"]), owner_id, reset)
+    record_permission_changes(conn, actor=actor, before=current, after=reset)
+    return None
 
 
 def _existing_mcp_context(tool_id, user, config):
@@ -954,12 +979,21 @@ class MCPServerSave(Resource):
                     "connection_id": connection_id,
                 }
                 repo = UserToolsRepository(conn)
+
+                def lock_selected(previous: dict) -> dict | None:
+                    return _lock_mcp_for_save(
+                        repo, previous, owner_id, conn=conn, actor=user,
+                        signed_in=connection_id if oauth_result else None,
+                    )
+
                 if existing_doc is not None:
                     # ``status`` is the owner's own chat switch; an editor's
                     # save doesn't flip it.
                     if is_owner:
                         fields_out["status"] = status_bool
-                    existing_doc = _lock_mcp_for_save(repo, existing_doc, owner_id)
+                    existing_doc = lock_selected(existing_doc)
+                    if existing_doc is None:
+                        return _mcp_save_conflict()
                     fields_out["actions"] = mcp_actions_for_save(existing_doc, storage_config, transformed_actions)
                     repo.update(str(existing_doc["id"]), owner_id, fields_out)
                     record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
@@ -979,6 +1013,9 @@ class MCPServerSave(Resource):
                         # The sign-in has already committed. Match and lock together so a concurrent
                         # configuration edit cannot cause a second lookup to abort the reconnect audit.
                         existing_by_name = repo.lock_mcp_by_connection(owner_id, connection_id)
+                        if team.connection_id and existing_by_name is None:
+                            # A reconnect must never recreate a tool deleted during sign-in.
+                            raise _MCPToolChanged
                     elif team_owned:
                         # A new server in a team is added, never matched by its address: the team's tool
                         # there may run on an Admin's sign-in, which a member's save must not take over.
@@ -994,7 +1031,9 @@ class MCPServerSave(Resource):
                         == storage_config.get("server_url")
                     ):
                         if team is None:
-                            existing_by_name = _lock_mcp_for_save(repo, existing_by_name, owner_id)
+                            existing_by_name = lock_selected(existing_by_name)
+                            if existing_by_name is None:
+                                return _mcp_save_conflict()
                         fields_out["actions"] = mcp_actions_for_save(
                             existing_by_name, storage_config, transformed_actions,
                         )
@@ -1037,9 +1076,7 @@ class MCPServerSave(Resource):
             response_data["connection_id"] = connection_id
             return make_response(jsonify(response_data), 200)
         except _MCPToolChanged:
-            return make_response(
-                jsonify({"success": False, "error": "The MCP connection changed. Reload it and try again."}), 409,
-            )
+            return _mcp_save_conflict()
         except AccessDenied as e:
             return denied_response(e)
         except (WorkspaceError, ConnectionDenied) as e:

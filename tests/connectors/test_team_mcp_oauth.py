@@ -329,6 +329,16 @@ class TestSaveTeamServer:
         assert resp.status_code == 400
         assert UserToolsRepository(pg_conn).list_for_user(principal) == []
 
+    def test_a_reconnect_cannot_recreate_a_deleted_tool(self, app, pg_conn, team):
+        """The connection can outlive a tool that another Admin removed during sign-in."""
+        tid, principal = team
+        row = _mcp_row(pg_conn, principal, connected_by="adam")
+        body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
+                "connection_id": row}
+        resp, _ = _save(app, pg_conn, "adam", body, tid, {("task-2", "adam"): _completed(row)})
+        assert resp.status_code == 409
+        assert UserToolsRepository(pg_conn).list_for_user(principal) == []
+
     def test_a_reconnect_updates_the_teams_tool_on_that_connection(self, app, pg_conn, team):
         tid, principal = team
         row = _mcp_row(pg_conn, principal, connected_by="adam")

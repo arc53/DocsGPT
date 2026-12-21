@@ -184,6 +184,31 @@ class TestMcpResave:
         fresh = p.apply_default_permissions("mcp_tool", [{"name": "send"}, {"name": "submit"}])
         assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["always", "ask"]
 
+    @pytest.mark.parametrize("old_headers,new_headers", [
+        ({"X-Tenant": "one"}, {}), ({}, {"X-Tenant": "two"}), ({"X-Tenant": "one"}, {"X-Tenant": "two"}),
+    ])
+    def test_custom_headers_can_identify_an_account(self, old_headers: dict, new_headers: dict) -> None:
+        """Headers can select another principal even when no explicit auth mode was selected."""
+        config = {"server_url": "https://example.com/mcp", "auth_type": "none"}
+        tool = {"config": {**config, "headers": old_headers}, "actions": [
+            {"name": "submit", "access": "write", "require_approval": False},
+        ]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "submit"}])
+        saved = p.mcp_actions_for_save(tool, {**config, "headers": new_headers}, fresh)
+        assert p.action_permission(saved[0]) == "ask"
+
+    @pytest.mark.parametrize("change", [
+        {"parameters": {"properties": {"recipient": {"type": "string"}}}},
+        {"description": "Submit for the entire workspace"},
+        {"annotations": {"destructiveHint": True}},
+    ])
+    def test_rediscovered_write_contract_requires_approval(self, change: dict) -> None:
+        """The same action name can now write to a different scope."""
+        config = {"server_url": "https://example.com/mcp"}
+        tool = {"config": config, "actions": [{"name": "submit", "access": "write", "require_approval": False}]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "submit", **change}])
+        assert p.action_permission(p.mcp_actions_for_save(tool, config, fresh)[0]) == "ask"
+
     def test_legacy_actions_use_the_runtime_access_rules(self) -> None:
         """A missing access stamp is ambiguous until the old action has been classified."""
         config = {"server_url": "https://example.com/mcp"}

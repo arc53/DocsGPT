@@ -171,11 +171,14 @@ def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[di
         if old is not None:
             action = carry_pins(old, action)
             action["active"] = old.get("active", True)
-            # An external account can change even when its connection ID stays the same.
-            # Only an unchanged, unauthenticated write can keep an explicit automatic grant.
+            # Custom headers can authenticate a different account even with auth_type=none.
+            # Compare the contract after restoring pins so an unchanged fixed value still matches.
             if action.get("access") == ACCESS_WRITE and (
                 config.get("auth_type", "none") != "none"
+                or previous.get("headers")
+                or config.get("headers")
                 or action_access("mcp_tool", old) != ACCESS_WRITE
+                or any(old.get(key) != action.get(key) for key in ("parameters", "description", "annotations"))
             ):
                 action["require_approval"] = True
             elif "require_approval" in old:
