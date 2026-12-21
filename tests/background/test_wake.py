@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import text
+from flask import Flask, request
+from sqlalchemy import Engine, text
 
-from docsgpt.background import continuation, fold, jobs, wake
+from docsgpt.activity.history import list_history
+from docsgpt.activity.now import build_now
+from docsgpt.background import continuation, fold, jobs, reconciler, wake
 from docsgpt.background.context import BackgroundContext
 from docsgpt.background.results import LOST_NOTE
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
 from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 
 
 pytestmark = pytest.mark.fresh_db
@@ -430,6 +435,85 @@ class TestContinuation:
         assert scheduled[-1] == (conversation_id, 1)
         assert turn[1] == []
         assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
+
+    @pytest.mark.parametrize("pause_type", ["awaiting_approval", "awaiting_answer"])
+    @pytest.mark.parametrize("outcome", ["answer", "expiry"])
+    def test_job_during_long_pause(
+        self, bg_db: Engine, conversation: tuple[str, str], scheduled: list, events: tuple, turn: tuple,
+        pause_type: str, outcome: str,
+    ) -> None:
+        """Reading a result at hour 24 leaves the request open and its follow-up queued exactly once."""
+        from docsgpt.api.user.background_jobs.routes import BackgroundJob
+
+        conversation_id, message_id = conversation
+        with bg_db.begin() as conn:
+            tool = "ask_user" if pause_type == "awaiting_answer" else "send_email"
+            PendingToolStateRepository(conn).save_state(
+                conversation_id, "u1", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                pending_tool_calls=[{"call_id": "c1", "tool_name": tool, "pause_type": pause_type}],
+                ttl_seconds=72 * 3600,
+            )
+            hour_24 = conn.scalar(
+                text(
+                    "UPDATE pending_tool_state SET created_at = now() - interval '24 hours', "
+                    "expires_at = now() + interval '48 hours' RETURNING now()"
+                )
+            )
+
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        with bg_db.connect() as conn:
+            [run] = list_history(conn, "u1", kind="job")["runs"]
+            assert run["id"] == job["id"]
+        with Flask(__name__).test_request_context(f"/api/background_jobs/{run['id']}"):
+            request.decoded_token = {"sub": "u1"}
+            assert BackgroundJob().get(run["id"]).get_json()["result"] == "42"
+
+        scheduled.clear()
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "paused"
+        assert scheduled == []
+        with bg_db.begin() as conn:
+            [item] = build_now(conn, "u1")["needs_you"]
+            assert item["conversation_id"] == conversation_id
+            assert item["expires_at"] == (hour_24 + timedelta(hours=48)).isoformat()
+            # Later sweeps must neither revisit the finished job nor queue more tasks for its wake.
+            conn.execute(text("UPDATE conversation_wakes SET created_at = now() - interval '10 minutes'"))
+            conn.execute(text("UPDATE background_jobs SET finished_at = now() - interval '10 minutes'"))
+            assert BackgroundJobsRepository(conn).find_undelivered(older_than_seconds=300) == []
+        assert reconciler.sweep()["redelivered"] == 0
+
+        with bg_db.begin() as conn:
+            if outcome == "answer":
+                assert PendingToolStateRepository(conn).claim_state(conversation_id, "u1", ["c1"])
+                conn.execute(text("UPDATE pending_tool_state SET resumed_at = now() - interval '11 minutes'"))
+            else:
+                conn.execute(text("UPDATE pending_tool_state SET expires_at = now()"))
+        # Neither a stale resume claim nor an unreaped expiry has settled the turn yet.
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "paused"
+        assert scheduled == []
+        assert turn[1] == []
+        assert _wakes(bg_db, conversation_id)[0]["attempts"] == 0
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+
+        with bg_db.begin() as conn:
+            pauses = PendingToolStateRepository(conn)
+            if outcome == "answer":
+                assert pauses.delete_state(conversation_id, "u1")
+            else:
+                assert len(pauses.cleanup_expired()) == 1
+        wake.schedule_pending(conversation_id)
+        assert scheduled == [(conversation_id, 0)]
+        # A racing sweep or duplicate task still produces just one message and notification.
+        assert reconciler.sweep()["redelivered"] == 1
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "delivered"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert turn[1] == [[f"job:{job['id']}:final"]]
+        assert len(events[1]) == 1
+        assert _job(bg_db, job["id"])["followup_message_id"] == _messages(bg_db, conversation_id)[-1]["id"]
+        assert fold.claim_for_turn(conversation_id, "u1") == []
+        scheduled.clear()
+        wake.schedule_pending(conversation_id)
+        assert scheduled == []
 
     def test_a_polled_result_is_not_repeated(self, bg_db, conversation, scheduled, events, turn):
         conversation_id, message_id = conversation
