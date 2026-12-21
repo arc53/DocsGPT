@@ -741,6 +741,7 @@ export function handleFetchAnswerSteaming(
  */
 export type ToolAction = {
   call_id: string;
+  expires_at?: string;
   decision?: 'approved' | 'denied';
   comment?: string;
   result?: Record<string, any>;

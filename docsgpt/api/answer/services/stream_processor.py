@@ -3151,8 +3151,12 @@ class StreamProcessor:
         self.workspace_team_id = self._resume_workspace(conversation_id)
 
         cont_service = ContinuationService()
+        deadlines = [a["expires_at"] for a in tool_actions if isinstance(a, dict) and "expires_at" in a]
+        if deadlines and any(value != deadlines[0] for value in deadlines):
+            raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
         state = claimed_state or cont_service.claim_state(
-            conversation_id, self.initial_user_id, call_ids=answered_call_ids(tool_actions)
+            conversation_id, self.initial_user_id, call_ids=answered_call_ids(tool_actions),
+            expires_at=deadlines[0] if deadlines else None,
         )
         if not state:
             # Decided already, moved past by a new turn, or expired.

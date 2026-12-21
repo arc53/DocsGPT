@@ -290,7 +290,7 @@ export const resumePreviewQuestion = createAsyncThunk<
         try {
           await handleSubmitToolActions(
             conversationId,
-            [{ call_id: callId, ...action }],
+            [{ call_id: callId, expires_at: call.expires_at, ...action }],
             state.preference.token,
             signal,
             (event) => {

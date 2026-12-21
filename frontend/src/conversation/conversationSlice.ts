@@ -1129,11 +1129,16 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     const { index } = turn;
     const toolActions = turn.waiting.map((call) => {
       const held = call.local_decision!;
-      if (held.decision === 'answered')
-        return { call_id: call.call_id, ...held.action };
+      // Providers may reuse the same call ID in another round. Echo the
+      // exact server timestamp without losing its sub-millisecond precision.
+      const target = {
+        call_id: call.call_id,
+        ...(call.expires_at ? { expires_at: call.expires_at } : {}),
+      };
+      if (held.decision === 'answered') return { ...target, ...held.action };
       const { decision, comment } = held;
       return {
-        call_id: call.call_id,
+        ...target,
         decision,
         ...(comment ? { comment } : {}),
       };

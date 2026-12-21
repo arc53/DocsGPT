@@ -82,3 +82,34 @@ def test_only_current_claim_can_accept_decisions(pg_conn):
         service.accept_decisions(current["id"], current["resumed_at"], {}, [])
         with pytest.raises(ContinuationNotPendingError):
             service.accept_decisions(current["id"], current["resumed_at"], {}, ["call-5"])
+
+
+def test_old_tab_cannot_approve_a_reused_provider_call_id(pg_conn):
+    """The same provider ID on a different pause is a different decision."""
+    turn = _paused_turn(pg_conn)
+    conv = turn["conversation_id"]
+    old = PendingToolStateRepository(pg_conn).load_state(conv, USER)
+    with _patch_db(pg_conn), patch("docsgpt.events.publisher.publish_user_event"):
+        service = ContinuationService()
+        new = service.save_state(conv, USER, [], [{**PENDING, "arguments": {"command": "different"}}], {}, [], {})
+        assert old["expires_at"] != new
+        with pytest.raises(ContinuationNotPendingError):
+            service.claim_state(conv, USER, ["call-5"], expires_at=old["expires_at"])
+        assert service.claim_state(conv, USER, ["call-5"], expires_at=new)
+
+
+def test_retiring_a_released_retryable_claim_keeps_the_partial_answer(pg_conn):
+    """A retryable failure is not the turn's final outcome if it is later retired."""
+    turn = _paused_turn(pg_conn)
+    pg_conn.execute(text("""
+        UPDATE conversation_messages SET status = 'failed',
+        message_metadata = '{"resume_retryable": true, "error":"retry"}' WHERE id = :mid
+    """), {"mid": turn["message_id"]})
+    with _patch_db(pg_conn), patch("docsgpt.events.publisher.publish_user_event"), patch(
+        "docsgpt.monitors.secret_refs.exposed_values", return_value={}
+    ):
+        ContinuationService().abandon_pending(turn["conversation_id"], USER)
+    message = _message(pg_conn, turn["message_id"])
+    assert message["status"] == "complete"
+    assert message["tool_calls"][-1]["not_run"] == "moved_on"
+    assert "resume_retryable" not in message["message_metadata"]

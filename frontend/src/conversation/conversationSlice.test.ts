@@ -2391,6 +2391,21 @@ describe('approval decisions in a turn with several waiting calls', () => {
     return store;
   };
 
+  it('binds a submitted decision to the saved round even when a later tool reuses the call ID', async () => {
+    const store = storeWithTurn();
+    const expires_at = '2099-01-01T00:00:00.654321Z';
+    store.dispatch(
+      setConversation([
+        { prompt: 'round', tool_calls: [{ ...approval('a'), expires_at }] },
+      ]),
+    );
+    vi.mocked(handleSubmitToolActions).mockImplementation(settles('a'));
+    await store.dispatch(decideToolCall({ callId: 'a', decision: 'approved' }));
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'approved', expires_at },
+    ]);
+  });
+
   it('Approve all waits for both Connect and questions, then sends each action exactly once', async () => {
     const store = mixedStore();
     vi.mocked(handleSubmitToolActions).mockImplementation(

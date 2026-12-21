@@ -20,6 +20,7 @@ TTL index.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Optional, Sequence
 
 from sqlalchemy import Connection, text
@@ -146,6 +147,7 @@ class PendingToolStateRepository:
 
     def claim_state(
         self, conversation_id: str, user_id: str, call_ids: Optional[Sequence[str]] = None,
+        *, expires_at: Optional[datetime] = None,
     ) -> Optional[dict]:
         """Atomically claim one live pending continuation and return it.
 
@@ -155,6 +157,7 @@ class PendingToolStateRepository:
             call_ids: When given, claim only a pause that waits on every one
                 of these calls, so a decision meant for an earlier pause can
                 never take (and resolve) the one waiting now.
+            expires_at: Match this round even when the provider reused call IDs.
 
         Returns:
             The claimed row, or None.
@@ -173,6 +176,9 @@ class PendingToolStateRepository:
                       )
                   )"""
             params["call_ids"] = [str(call_id) for call_id in call_ids]
+        if expires_at is not None:
+            call_filter += " AND expires_at = :expires_at"
+            params["expires_at"] = expires_at
         result = self._conn.execute(
             text(
                 f"""

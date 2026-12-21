@@ -6,6 +6,7 @@ resume later by sending tool_actions.
 """
 
 import logging
+from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import Connection
@@ -401,7 +402,9 @@ def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: st
         metadata["segments"] = segments
     fields.update(metadata=metadata, status="complete")
     repo = ConversationsRepository(conn)
-    outcome = repo.update_message_by_id(message_id, fields, only_if_non_terminal=True)
+    outcome = repo.update_message_by_id(
+        message_id, fields, only_if_non_terminal=True, reclaim_reconciler_failed=True
+    )
     if outcome is not MessageUpdateOutcome.UPDATED:
         logger.info(
             "retired pause left message %s as it was (outcome=%s)", message_id, outcome.value,
@@ -534,6 +537,7 @@ class ContinuationService:
 
     def claim_state(
         self, conversation_id: str, user: str, call_ids: Optional[List[str]] = None,
+        *, expires_at: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Atomically claim live state or classify an active duplicate.
 
@@ -542,6 +546,8 @@ class ContinuationService:
             user: The owner.
             call_ids: The calls the request answers. When given, only a pause
                 waiting on all of them is claimed.
+            expires_at: The precise deadline the app received for the displayed
+                round. Older clients may omit it.
 
         Returns:
             The claimed state, or None when no pause is waiting.
@@ -560,7 +566,13 @@ class ContinuationService:
             else:
                 return None
             repo = PendingToolStateRepository(conn)
-            claimed = repo.claim_state(pg_conv_id, user, call_ids)
+            try:
+                deadline = datetime.fromisoformat(expires_at) if expires_at is not None else None
+            except (TypeError, ValueError) as exc:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE) from exc
+            if deadline is not None and deadline.tzinfo is None:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+            claimed = repo.claim_state(pg_conv_id, user, call_ids, expires_at=deadline)
             if not claimed:
                 existing = repo.load_state_any(pg_conv_id, user)
                 if existing and existing.get("status") == "resuming":
