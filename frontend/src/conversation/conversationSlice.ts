@@ -1419,11 +1419,7 @@ async function sendToolActions(
     (event) => {
       const data = JSON.parse(event.data);
       const targetIndex = pausedIndex;
-      if (
-        signal.aborted ||
-        (getState() as RootState).conversation.conversationId !== conversationId
-      )
-        return;
+      if (signal.aborted) return;
       if (
         data.type === 'error' &&
         (data.code === NOT_PENDING_CODE || data.code === 'resume_in_progress')
@@ -1431,7 +1427,8 @@ async function sendToolActions(
         outcome = 'closed';
         return;
       }
-      // The first frame tells whether the server took the request.
+      // The first frame tells whether the server took the request, whichever
+      // chat is open by then.
       if (outcome === null) {
         outcome =
           data.type !== 'error'
@@ -1443,6 +1440,11 @@ async function sendToolActions(
         if (data.type !== 'error' && autoApprove?.length)
           void registerAutoApprove(autoApprove, state.preference.token);
       }
+      // The rest writes the turn: only into the chat that sent it.
+      if (
+        (getState() as RootState).conversation.conversationId !== conversationId
+      )
+        return;
 
       if (data.type === 'end') {
         dispatch(conversationSlice.actions.setStatus('idle'));

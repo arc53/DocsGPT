@@ -2148,6 +2148,68 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
     });
 
+    // Another chat opened from the sidebar before the server answered:
+    // loading it leaves the decision's stream running.
+    const otherChat = [{ prompt: 'another chat', response: 'its answer' }];
+    const opensAnotherChat =
+      (
+        store: ReturnType<typeof storeWithTurn>,
+        events: object[],
+      ): typeof handleSubmitToolActions =>
+      async (_conversationId, _actions, _token, _signal, onEvent) => {
+        store.dispatch(setConversation(otherChat));
+        store.dispatch(setConversationId('conv-2'));
+        for (const event of events)
+          onEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+        return undefined as never;
+      };
+
+    it('registers the command when another chat is opened before the first frame', async () => {
+      const store = storeWithDeviceTurn();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'message_id', message_id: 'm-1' },
+          { type: 'tool_call', data: { call_id: 'd1', status: 'completed' } },
+          { type: 'answer', answer: 'listed' },
+          { type: 'end' },
+        ]),
+      );
+
+      await store.dispatch(
+        decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+      );
+      await store.dispatch(
+        decideToolCall({ callId: 'd2', decision: 'denied' }),
+      );
+
+      expect(addPattern).toHaveBeenCalledTimes(1);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
+      const state = store.getState().conversation;
+      expect(state.conversationId).toBe('conv-2');
+      expect(state.queries).toEqual(otherChat);
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it('registers nothing when the pause was over and another chat is open', async () => {
+      const store = storeWithDeviceTurn();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'error', code: 'tool_call_not_pending' },
+        ]),
+      );
+
+      await store.dispatch(
+        decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+      );
+      await store.dispatch(
+        decideToolCall({ callId: 'd2', decision: 'denied' }),
+      );
+
+      expect(addPattern).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+      expect(store.getState().conversation.queries).toEqual(otherChat);
+    });
+
     it('after a dropped send, registers only the calls the record shows run', async () => {
       vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
       load.mockResolvedValue({
