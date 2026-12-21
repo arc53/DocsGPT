@@ -88,6 +88,11 @@ export default function QuestionBlock({
               {message}
             </p>
           )}
+          {call.not_run === 'expired' && (
+            <p className="text-muted-foreground text-sm">
+              {t('personRequests.errors.expired')}
+            </p>
+          )}
           {reply ? (
             <Card
               variant="subtle"

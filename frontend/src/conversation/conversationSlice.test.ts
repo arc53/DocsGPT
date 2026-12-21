@@ -32,6 +32,7 @@ import { pendingQuestionCall } from './questionCall';
 import reducer, {
   addQuery,
   applyMessageTail,
+  expireToolPause,
   fetchAnswer,
   handleAbort,
   loadConversation,
@@ -1909,6 +1910,72 @@ describe('approval decisions in a turn with several waiting calls', () => {
     } finally {
       tail.mockRestore();
     }
+  });
+
+  it('blocks overdue actions at the boundary and retires only the waiting cards', async () => {
+    const store = storeWithTurn();
+    const now = Date.now();
+    const expires_at = new Date(now).toISOString();
+    const done = { ...approval('done'), status: 'completed' as const };
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'mixed',
+          response: 'Partial',
+          error: 'refused earlier',
+          tool_calls: [
+            done,
+            { ...approval('a'), expires_at },
+            { ...question, expires_at },
+          ],
+        },
+      ]),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'a' }));
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    store.dispatch(expireToolPause(now));
+    const turn = store.getState().conversation.queries[0];
+    expect(turn.response).toBe('Partial');
+    expect(turn.error).toBeUndefined();
+    expect(turn.tool_calls?.[0]).toEqual(done);
+    expect(turn.tool_calls?.slice(1)).toMatchObject([
+      { status: 'denied', not_run: 'expired' },
+      { status: 'denied', not_run: 'expired' },
+    ]);
+    expect(store.getState().conversation.status).toBe('idle');
+  });
+
+  it('does not expire a submitted answer while the server is processing it', () => {
+    const store = storeWithTurn();
+    const now = Date.now();
+    const expires_at = new Date(now).toISOString();
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'q',
+          tool_calls: [
+            {
+              ...question,
+              expires_at,
+              local_decision: {
+                decision: 'answered',
+                action: { skipped: true },
+                sent: true,
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    store.dispatch(setStatus('loading'));
+    store.dispatch(expireToolPause(now));
+    expect(store.getState().conversation.status).toBe('loading');
+    expect(
+      store.getState().conversation.queries[0].tool_calls?.[0].not_run,
+    ).toBeUndefined();
   });
 
   it('a request that settles the cards needs no reload', async () => {

@@ -33,6 +33,7 @@ import { handleSendFeedback } from './conversationHandlers';
 import { followItemWorkspace } from './followWorkspace';
 import type { WorkspaceItemFields } from '../workspace/itemOrigin';
 import { AgentCardSkeleton } from './ChatLoadingSkeleton';
+import { useToolPauseExpiry } from './useToolPauseExpiry';
 import ConversationMessages from './ConversationMessages';
 import SourcesPanel from './SourcesPanel';
 import { FEEDBACK, Query } from './conversationModels';
@@ -42,6 +43,7 @@ import { composerSubmitTarget, resendPlan } from './turnSubmission';
 import { ToolCallsType } from './types';
 import {
   addQuery,
+  expireToolPause,
   fetchAnswer,
   loadConversation,
   resendQuery,
@@ -103,6 +105,7 @@ export default function Conversation() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
   const agents = useSelector(selectAgents);

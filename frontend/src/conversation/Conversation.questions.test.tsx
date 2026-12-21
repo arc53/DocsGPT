@@ -106,6 +106,24 @@ describe('Conversation, a turn paused on questions', () => {
     ).toBe(false);
   });
 
+  it('retires an open chat at its stored deadline, without resetting it on reopen', async () => {
+    vi.useFakeTimers();
+    try {
+      const expires_at = '2026-11-30T10:00:00Z';
+      vi.setSystemTime(Date.parse(expires_at) - 48 * 3_600_000);
+      state.conversation.queries = [
+        { ...paused, tool_calls: [{ ...paused.tool_calls[0], expires_at }] },
+      ];
+      await act(async () => root.render(<Conversation />));
+      await act(async () => vi.advanceTimersByTime(48 * 3_600_000 - 1));
+      expect(sent('conversation/expireToolPause')).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(sent('conversation/expireToolPause')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the usual prompt once nothing waits', async () => {
     state.conversation.queries = [{ prompt: 'hi', response: 'Hello.' }];
     await act(async () => root.render(<Conversation />));

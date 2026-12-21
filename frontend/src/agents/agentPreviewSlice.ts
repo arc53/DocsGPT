@@ -32,7 +32,11 @@ import {
   type QuestionAction,
   resumeQuestionCall,
 } from '../conversation/questionCall';
-import { pauseForToolActions } from '../conversation/toolPause';
+import {
+  pauseForToolActions,
+  expireToolPause as expirePause,
+  pauseExpired,
+} from '../conversation/toolPause';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
 import { readChatRequest } from '../personRequests/chatRequest';
 import store from '../store';
@@ -256,7 +260,12 @@ export const resumePreviewQuestion = createAsyncThunk<
     const { queries } = state.agentPreview;
     const { index, call } = findQuestionCall(queries, callId);
     const conversationId = queries[index]?.conversationId;
-    if (!call || !conversationId) return;
+    if (
+      !call ||
+      !conversationId ||
+      pauseExpired(queries[index].tool_calls, Date.now())
+    )
+      return;
 
     if (abortController) abortController.abort();
     abortController = new AbortController();
@@ -310,6 +319,7 @@ export const agentPreviewSlice = createSlice({
   initialState,
   reducers: {
     pauseForToolActions,
+    expireToolPause: expirePause,
     addQuery(state, action: PayloadAction<Query>) {
       state.queries.push(action.payload);
     },
@@ -484,6 +494,7 @@ export const selectPreviewStatus = (state: RootState) =>
   state.agentPreview.status;
 
 export const {
+  expireToolPause,
   addQuery,
   updateQuery,
   resendQuery,

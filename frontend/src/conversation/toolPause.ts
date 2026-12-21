@@ -1,6 +1,7 @@
 import type { PayloadAction } from '@reduxjs/toolkit';
 
 import type { ConversationState } from './conversationModels';
+import { lastShownIndex } from './shownQueries';
 import type { ToolCallsType } from './types';
 
 /**
@@ -36,3 +37,36 @@ export const canApproveAll = (call: ToolCallsType): boolean =>
   call.status === 'awaiting_approval' &&
   !call.connection_required &&
   !call.local_decision;
+
+/** A pause has one deadline for every card. No deadline is inferred for legacy streams. */
+export const pauseExpired = (
+  calls: ToolCallsType[] | undefined,
+  now: number,
+): boolean =>
+  !!calls?.some(
+    (call) => needsDecision(call) && Date.parse(call.expires_at ?? '') <= now,
+  );
+
+/** Show the same outcome as a retired pause while waiting for the server sweep. */
+export function expireToolPause(
+  state: Pick<ConversationState, 'queries' | 'status'>,
+  action: PayloadAction<number>,
+) {
+  const turn = state.queries[lastShownIndex(state.queries)];
+  if (
+    state.status === 'loading' ||
+    !pauseExpired(turn?.tool_calls, action.payload)
+  )
+    return;
+  turn.tool_calls?.forEach((call) => {
+    if (!needsDecision(call)) return;
+    call.status = 'denied';
+    call.not_run = 'expired';
+    delete call.local_decision;
+  });
+  // A previous refusal is no longer retryable. Keep the text and completed calls.
+  delete turn.error;
+  delete turn.errorCode;
+  delete turn.errorParams;
+  state.status = 'idle';
+}

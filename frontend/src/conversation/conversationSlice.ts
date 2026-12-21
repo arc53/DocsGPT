@@ -72,7 +72,13 @@ import {
   findQuestionCall,
   type QuestionAction,
 } from './questionCall';
-import { canApproveAll, needsDecision, pauseForToolActions } from './toolPause';
+import {
+  canApproveAll,
+  needsDecision,
+  pauseForToolActions,
+  expireToolPause as expirePause,
+  pauseExpired,
+} from './toolPause';
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
@@ -1094,7 +1100,8 @@ function approvalTurn(
   const index = queries.findLastIndex((query) =>
     query.tool_calls?.some((call) => call.call_id === callId),
   );
-  if (index === -1) return null;
+  if (index === -1 || pauseExpired(queries[index].tool_calls, Date.now()))
+    return null;
   return {
     index,
     waiting: (queries[index].tool_calls ?? []).filter(needsDecision),
@@ -1345,7 +1352,12 @@ export const resumeQuestion = createAsyncThunk<
 >('resumeQuestion', async ({ callId, action }, { dispatch, getState }) => {
   const { queries } = (getState() as RootState).conversation;
   const { index, call } = findQuestionCall(queries, callId);
-  if (call?.status !== 'awaiting_answer' || call.local_decision) return;
+  if (
+    call?.status !== 'awaiting_answer' ||
+    call.local_decision ||
+    pauseExpired(queries[index].tool_calls, Date.now())
+  )
+    return;
   dispatch(
     conversationSlice.actions.setToolDecision({
       callId,
@@ -1575,6 +1587,7 @@ export const conversationSlice = createSlice({
   initialState,
   reducers: {
     pauseForToolActions,
+    expireToolPause: expirePause,
     addQuery(state, action: PayloadAction<Query>) {
       state.queries.push(action.payload);
     },
@@ -2144,6 +2157,7 @@ export const selectTurnToolCalls = (
   )?.tool_calls ?? NO_CALLS;
 
 export const {
+  expireToolPause,
   addQuery,
   updateQuery,
   resendQuery,

@@ -110,6 +110,7 @@ vi.mock('../components/ArtifactPanel', () => ({
 vi.mock('./SharedAgentCard', () => ({ default: () => null }));
 vi.mock('../conversation/conversationSlice', () => ({
   addQuery: vi.fn(),
+  expireToolPause: vi.fn(),
   decideToolCall: vi.fn((args: unknown) => ({ type: 'decideToolCall', args })),
   fetchAnswer: vi.fn(),
   resendQuery: vi.fn(),

@@ -13,11 +13,13 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import ArtifactsPanel from '../conversation/ArtifactsPanel';
 import { ChatCompanionContext } from '../conversation/chatCompanion';
+import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
 import {
   addQuery,
   decideToolCall,
+  expireToolPause,
   fetchAnswer,
   resendQuery,
   resumeQuestion,
@@ -56,6 +58,7 @@ export default function SharedAgent() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const conversationId = useSelector(selectConversationId);
   const attachments = useSelector(selectAttachments);
   // A starter that must wait for pending attachments is parked here;

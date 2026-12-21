@@ -215,6 +215,13 @@ describe('QuestionBlock', () => {
     ).toBe('Q3 please');
   });
 
+  it('distinguishes expiry from a deliberate skip and keeps questions unanswered', async () => {
+    await render(saved({ status: 'denied', not_run: 'expired' }));
+    expect(container.textContent).toContain('personRequests.errors.expired');
+    expect(card('q1').textContent).toContain('questions.notAnswered');
+    expect(button('questions.sendAnswers')).toBeUndefined();
+  });
+
   it('marks skipped and retired questions', async () => {
     await render(saved({ status: 'skipped' }));
     expect(card('q1').textContent).toContain('questions.skipped');
