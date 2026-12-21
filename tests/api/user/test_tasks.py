@@ -1090,6 +1090,162 @@ class TestCleanupTracesTask:
         assert remaining == ["fresh"]
 
 
+class TestCleanupRequestLogsTask:
+    """Retention janitor for the request logs (``user_logs``, ``stack_logs``); off by default."""
+
+    @pytest.mark.unit
+    def test_skips_when_postgres_uri_missing(self, monkeypatch):
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "POSTGRES_URI", None, raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 30)
+
+        assert cleanup_request_logs.run() == {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+
+    @pytest.mark.unit
+    def test_the_default_keeps_every_row(self, monkeypatch):
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import Settings, settings
+
+        assert Settings.model_fields["REQUEST_LOGS_RETENTION_DAYS"].default == 0
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 0)
+
+        with patch("docsgpt.storage.db.engine.get_engine") as get_engine:
+            result = cleanup_request_logs.run()
+
+        assert result == {"deleted": 0, "skipped": "REQUEST_LOGS_RETENTION_DAYS is 0 (keep)"}
+        get_engine.assert_not_called()
+
+    @pytest.mark.unit
+    def test_deletes_both_logs_past_the_retention_window(self, pg_conn, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+
+        from sqlalchemy import text as _text
+
+        from docsgpt.api.user.tasks import cleanup_request_logs
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
+        from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+        now = datetime.now(timezone.utc)
+        for age, days in (("stale", 45), ("fresh", 2)):
+            UserLogsRepository(pg_conn).insert(user_id="u1", data={"age": age}, timestamp=now - timedelta(days=days))
+            StackLogsRepository(pg_conn).insert(activity_id=age, user_id="u1", timestamp=now - timedelta(days=days))
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 30)
+
+        @contextmanager
+        def _fake_begin():
+            yield pg_conn
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine):
+            result = cleanup_request_logs.run()
+
+        assert result == {"deleted": {"user_logs": 1, "stack_logs": 1}, "ttl_days": 30}
+        users = pg_conn.execute(_text("SELECT data->>'age' FROM user_logs")).scalars().all()
+        stacks = pg_conn.execute(_text("SELECT activity_id FROM stack_logs")).scalars().all()
+        assert users == ["fresh"]
+        assert stacks == ["fresh"]
+
+    @staticmethod
+    def _seed_and_engine(pg_conn, monkeypatch, *, stale: int):
+        """Seed ``stale`` old rows and one fresh row per table; return an engine counting its transactions."""
+        from datetime import datetime, timedelta, timezone
+
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
+        from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+        now = datetime.now(timezone.utc)
+        for i in range(stale):
+            UserLogsRepository(pg_conn).insert(user_id="u1", data={"age": "stale"}, timestamp=now - timedelta(days=45))
+            StackLogsRepository(pg_conn).insert(activity_id=f"stale-{i}", timestamp=now - timedelta(days=45))
+        UserLogsRepository(pg_conn).insert(user_id="u1", data={"age": "fresh"}, timestamp=now - timedelta(days=2))
+        StackLogsRepository(pg_conn).insert(activity_id="fresh", timestamp=now - timedelta(days=2))
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "REQUEST_LOGS_RETENTION_DAYS", 30)
+
+        transactions = []
+
+        @contextmanager
+        def _fake_begin():
+            transactions.append(1)
+            yield pg_conn
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        return fake_engine, transactions
+
+    @staticmethod
+    def _left(pg_conn):
+        from sqlalchemy import text as _text
+
+        return (
+            pg_conn.execute(_text("SELECT count(*) FROM user_logs")).scalar(),
+            pg_conn.execute(_text("SELECT count(*) FROM stack_logs")).scalar(),
+        )
+
+    @pytest.mark.unit
+    def test_a_backlog_larger_than_a_batch_is_deleted_one_transaction_per_batch(self, pg_conn, monkeypatch):
+        from docsgpt.api.user import tasks
+
+        fake_engine, transactions = self._seed_and_engine(pg_conn, monkeypatch, stale=5)
+        monkeypatch.setattr(tasks, "_REQUEST_LOGS_PURGE_BATCH", 2)
+
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine):
+            result = tasks.cleanup_request_logs.run()
+
+        assert result == {"deleted": {"user_logs": 5, "stack_logs": 5}, "ttl_days": 30}
+        assert self._left(pg_conn) == (1, 1)
+        # 2 + 2 + 1 per table: three batches each, every one its own transaction.
+        assert len(transactions) == 6
+
+    @pytest.mark.unit
+    def test_one_run_stops_at_the_batch_cap_and_the_next_run_continues(self, pg_conn, monkeypatch):
+        from docsgpt.api.user import tasks
+
+        fake_engine, _ = self._seed_and_engine(pg_conn, monkeypatch, stale=5)
+        monkeypatch.setattr(tasks, "_REQUEST_LOGS_PURGE_BATCH", 2)
+        monkeypatch.setattr(tasks, "_REQUEST_LOGS_PURGE_MAX_BATCHES", 2)
+
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine):
+            first = tasks.cleanup_request_logs.run()
+            second = tasks.cleanup_request_logs.run()
+
+        assert first["deleted"] == {"user_logs": 4, "stack_logs": 4}
+        assert second["deleted"] == {"user_logs": 1, "stack_logs": 1}
+        assert self._left(pg_conn) == (1, 1)
+
+    @pytest.mark.unit
+    def test_a_failing_table_keeps_its_done_batches_and_the_other_table_still_runs(self, pg_conn, monkeypatch):
+        from docsgpt.api.user import tasks
+        from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+        fake_engine, _ = self._seed_and_engine(pg_conn, monkeypatch, stale=5)
+        monkeypatch.setattr(tasks, "_REQUEST_LOGS_PURGE_BATCH", 2)
+        real_purge = UserLogsRepository.purge_older_than
+        calls = []
+
+        def _second_batch_times_out(repo, days, *, limit=None):
+            calls.append(limit)
+            if len(calls) == 2:
+                raise RuntimeError("canceling statement due to statement timeout")
+            return real_purge(repo, days, limit=limit)
+
+        monkeypatch.setattr(UserLogsRepository, "purge_older_than", _second_batch_times_out)
+
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine):
+            result = tasks.cleanup_request_logs.run()
+
+        assert result == {"deleted": {"user_logs": 2, "stack_logs": 5}, "ttl_days": 30, "failed": ["user_logs"]}
+        assert self._left(pg_conn) == (4, 1)
+
+
 class TestReapStaleWorkflowRuns:
     """The stale-run reaper never fails a run its time limit still lets run."""
 

@@ -10078,13 +10078,18 @@ def mcp_oauth(
         try:
             loop.run_until_complete(run_oauth_discovery())
             tools = mcp_tool.get_actions_metadata()
-            # A team's save finds the connection its sign-in wrote here.
-            written = {
-                "connection_id": mcp_tool.oauth_connection_id, "previous_connected_by": previous_connected_by,
-                "reconnected": reconnecting,
-                "reconnect_audited": mcp_tool.oauth_reconnect_audited,
-                **({"tool_revision": tool_revision} if reconnecting else {}),
-            } if actor_id else {}
+            # Teams write by connection ID. A new personal sign-in stays
+            # private to this task until the user saves the server.
+            written = {}
+            if actor_id:
+                written = {
+                    "connection_id": mcp_tool.oauth_connection_id, "previous_connected_by": previous_connected_by,
+                    "reconnected": reconnecting,
+                    "reconnect_audited": mcp_tool.oauth_reconnect_audited,
+                    **({"tool_revision": tool_revision} if reconnecting else {}),
+                }
+            elif config.get("oauth_separate_account"):
+                written = {"separate_account": True}
 
             publish_oauth(
                 "mcp.oauth.completed",

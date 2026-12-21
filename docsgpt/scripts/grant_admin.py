@@ -29,6 +29,7 @@ import logging
 import sys
 from typing import Callable, Optional, Sequence
 
+from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
 from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
@@ -56,6 +57,21 @@ def _list_admins() -> int:
         sources = ",".join(row.get("sources") or [])
         print(f"{row['user_id']:40}  {sources:20}  {row.get('granted_at')}")
     return 0
+
+
+def _warn_unless_oidc() -> None:
+    """Warn on stderr when the current ``AUTH_TYPE`` never reads persisted roles.
+
+    Only ``AUTH_TYPE=oidc`` reads ``user_roles``; under any other value the grant is stored but makes nobody an
+    admin. The grant still goes ahead, since writing it before a switch to OIDC is a real use.
+    """
+    if settings.AUTH_TYPE == "oidc":
+        return
+    print(
+        f"Warning: AUTH_TYPE is {settings.AUTH_TYPE or 'unset'}, and admin grants apply only under "
+        f"AUTH_TYPE=oidc. The grant is saved but makes nobody an admin until you switch to oidc.",
+        file=sys.stderr,
+    )
 
 
 def _grant(user_id: str, force: bool) -> int:
@@ -95,6 +111,7 @@ def _grant(user_id: str, force: bool) -> int:
             print(f"Granted admin to {user_id!r}.")
         else:
             print(f"{user_id!r} already has a manual admin grant; nothing to do.")
+    _warn_unless_oidc()
     return 0
 
 

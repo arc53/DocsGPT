@@ -216,9 +216,9 @@ class TestMCPSave:
         assert current["actions"][1]["active"] is False
         assert [(actor, meta["action"]) for actor, meta in _events(pg_conn)] == [(OWNER, "submit")]
 
-    @pytest.mark.parametrize("by_id", [True, False])
+    @pytest.mark.parametrize("duplicate_update", [True, False])
     def test_resave_uses_the_permission_set_during_discovery(
-        self, app: Flask, pg_conn: Connection, by_id: bool,
+        self, app: Flask, pg_conn: Connection, duplicate_update: bool,
     ) -> None:
         """A permission edit while discovery runs must survive both update paths without a spurious audit event."""
         from docsgpt.api.user.tools.mcp import MCPServerSave
@@ -234,8 +234,9 @@ class TestMCPSave:
         )
         fake.get_actions_metadata.return_value = [{"name": "submit"}]
         body = {"displayName": "Tracker", "config": config}
-        if by_id:
-            body["id"] = tool_id
+        body["id"] = tool_id
+        if duplicate_update:
+            body["on_duplicate"] = "update"
         with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
             resp = _call(app, pg_conn, MCPServerSave, OWNER, json=body)
         assert resp.status_code == 200, resp.json
@@ -243,8 +244,8 @@ class TestMCPSave:
         assert repo.get(tool_id, OWNER)["actions"][0]["require_approval"] is True
         assert not _events(pg_conn)
 
-    def test_no_id_save_matches_by_url_before_discovery(self, app: Flask, pg_conn: Connection) -> None:
-        """A different server must not hide a matching tool or turn a conflicting save into an insert."""
+    def test_duplicate_update_rechecks_selected_configuration(self, app: Flask, pg_conn: Connection) -> None:
+        """A concurrent configuration edit must survive an explicit duplicate update."""
         from docsgpt.api.user.tools.mcp import MCPServerSave
 
         config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
@@ -256,7 +257,9 @@ class TestMCPSave:
         fake.discover_tools.side_effect = lambda: repo.update(str(tool["id"]), OWNER, {"config": edited})
         fake.get_actions_metadata.return_value = [{"name": "search"}]
         with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
-            resp = _call(app, pg_conn, MCPServerSave, OWNER, json={"displayName": "Tracker", "config": config})
+            resp = _call(app, pg_conn, MCPServerSave, OWNER, json={
+                "id": str(tool["id"]), "on_duplicate": "update", "displayName": "Tracker", "config": config,
+            })
         assert resp.status_code == 409
         assert repo.get(str(tool["id"]), OWNER)["config"] == edited
         assert len([t for t in repo.list_for_user(OWNER) if t["name"] == "mcp_tool"]) == 2

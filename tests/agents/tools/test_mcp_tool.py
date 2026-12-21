@@ -318,6 +318,39 @@ class TestGenerateCacheKey:
         })
         assert "apikey:none" in tool._cache_key
 
+    @pytest.mark.parametrize("different", ["api_header", "custom_header", "connection"])
+    def test_same_server_client_is_scoped_to_its_account_and_headers(self, different: str) -> None:
+        """The cached transport must never send a sibling configuration's headers."""
+        from docsgpt.agents.tools.mcp_tool import MCPTool
+
+        def config(which: str) -> dict:
+            """Build two settings that differ only in the case under test."""
+            return {
+                "server_url": "https://mcp.example.com/mcp",
+                "auth_type": "api_key",
+                "auth_credentials": {
+                    "api_key": "same-synthetic-key",
+                    "api_key_header": f"X-Client-{which}" if different == "api_header" else "X-Client-A",
+                },
+                "headers": {"X-Project": which if different == "custom_header" else "A", "X-Scope": "sample"},
+                "connection_id": which if different == "connection" else None,
+            }
+
+        with patch("docsgpt.agents.tools.mcp_tool._MCPStreamableHTTPTransport") as transport, \
+                patch("docsgpt.agents.tools.mcp_tool.Client", side_effect=lambda *args, **kwargs: MagicMock()):
+            first = MCPTool(config("A"))
+            second = MCPTool(config("B"))
+            same = config("B")
+            same["headers"] = dict(reversed(same["headers"].items()))
+            repeated = MCPTool(same)
+        assert first._client is not second._client
+        assert repeated._client is second._client
+        assert transport.call_count == 2
+        headers = transport.call_args.kwargs["headers"]
+        assert headers[same["auth_credentials"]["api_key_header"]] == "same-synthetic-key"
+        assert headers["X-Project"] == same["headers"]["X-Project"]
+        assert all(value not in second._cache_key for value in ("same-synthetic-key", "X-Client", "X-Scope", "sample"))
+
     @pytest.mark.parametrize("auth_type, field", [("bearer", "bearer_token"), ("api_key", "api_key")])
     def test_tokens_with_a_shared_prefix_get_their_own_client(self, auth_type, field):
         """Every fine-grained GitHub token starts with ``github_pat_``; two users' tokens

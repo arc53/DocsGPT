@@ -153,6 +153,54 @@ def _claim_groups(claims: dict) -> list[str]:
     return [str(value)]
 
 
+def _groups_overage(claims: dict) -> bool:
+    """Whether the IdP left the groups claim out and pointed elsewhere for it (an Entra groups overage).
+
+    Entra drops the ``groups`` claim from an ID token for a user in more than 200 groups and names a
+    Microsoft Graph source in ``_claim_names`` / ``_claim_sources`` instead (OIDC Core 5.6.2,
+    distributed claims). DocsGPT doesn't follow that source, so the user's groups read as empty.
+
+    Args:
+        claims: The merged id_token and userinfo claims.
+
+    Returns:
+        True when the groups claim is absent and ``_claim_names`` names it.
+    """
+    if settings.OIDC_GROUPS_CLAIM in claims:
+        return False
+    claim_names = claims.get("_claim_names")
+    return isinstance(claim_names, dict) and settings.OIDC_GROUPS_CLAIM in claim_names
+
+
+def _deny_for_groups(user_id: str, groups: list[str], effective: dict, via: str | None = None) -> None:
+    """Log and audit a group-allowlist denial, naming a groups overage when that is the cause.
+
+    Args:
+        user_id: The id the denial is recorded against.
+        groups: The groups the claim held (empty in an overage).
+        effective: The merged claims the denial was decided on.
+        via: ``"refresh"`` for a denied silent renewal, None for a login.
+
+    The Graph endpoint in ``_claim_sources`` is never logged or audited.
+    """
+    stage = "refresh" if via == "refresh" else "login"
+    metadata: dict = {"reason": "not_authorized"}
+    if via:
+        metadata["via"] = via
+    metadata["groups"] = groups
+    if _groups_overage(effective):
+        logger.info(
+            "OIDC %s denied for %s: groups overage, the IdP sent no groups claim (more than 200 groups on Entra), "
+            "so it can't match the allowlist",
+            stage,
+            user_id,
+        )
+        metadata["groups_overage"] = True
+    else:
+        logger.info("OIDC %s denied for %s: groups %s not in allowlist", stage, user_id, groups)
+    _record_login_denied(user_id, metadata)
+
+
 def _effective_claims(tokens: dict, claims: dict) -> dict:
     """Merge userinfo into the id_token claims when required claims are missing."""
     effective = dict(claims)
@@ -375,8 +423,7 @@ def oidc_callback():
     allowed = _allowed_groups()
     groups = _claim_groups(effective)
     if allowed and not set(groups) & set(allowed):
-        logger.info("OIDC login denied for %s: groups %s not in allowlist", user_id, groups)
-        _record_login_denied(user_id, {"reason": "not_authorized", "groups": groups})
+        _deny_for_groups(user_id, groups, effective)
         return _frontend_redirect("oidc_error=not_authorized")
 
     refusal = _gate_and_audit_login(user_id, effective, groups)
@@ -533,11 +580,7 @@ def oidc_refresh():
         groups = _claim_groups(effective)
         if allowed and not (set(groups) & set(allowed)):
             denied_user = str(effective.get(settings.OIDC_USER_ID_CLAIM) or decoded["sub"])
-            logger.info("OIDC refresh denied for %s: groups %s not allowed", denied_user, groups)
-            _record_login_denied(
-                denied_user,
-                {"reason": "not_authorized", "via": "refresh", "groups": groups},
-            )
+            _deny_for_groups(denied_user, groups, effective, via="refresh")
             return make_response(jsonify({"error": "not_authorized"}), 401)
         user_id = effective.get(settings.OIDC_USER_ID_CLAIM)
         if user_id:
