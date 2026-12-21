@@ -1671,8 +1671,8 @@ class StreamProcessor:
             self.model_id = get_default_model_id()
             self.model_user_id = None
 
-    def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str]) -> tuple:
-        """Get API key for agent with access control."""
+    def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
+        """Get the live key after checking access, optionally recording a new use."""
         if not agent_id:
             return None, False, None
         try:
@@ -1751,7 +1751,7 @@ class StreamProcessor:
             self._authorized_agent_row = agent
             # The agent page's "last used": its owner's chats, and on a team
             # agent its members' (the team owns it).
-            if is_owner or via_team_role:
+            if record_use and (is_owner or via_team_role):
                 now = datetime.datetime.now(datetime.timezone.utc)
                 try:
                     with db_session() as conn:
@@ -2273,6 +2273,46 @@ class StreamProcessor:
             ):
                 raise ValueError("Conversation not found or unauthorized")
         return team_id
+
+    def _authorize_resume(self, conversation_id: str, config: dict) -> dict:
+        """Recheck chat ownership, workspace and the saved agent under this request's credentials.
+
+        Returns:
+            The live agent row, or an empty dict for an agentless chat.
+
+        Raises:
+            ValueError: The workspace, agent or original access path is no longer available.
+        """
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+        user = self.initial_user_id
+        workspace = self.workspace_team_id
+        context = config.get("chat_pause")
+        if context is not None and context.get("workspace_team_id") != workspace:
+            raise ValueError("Conversation not found or unauthorized")
+        with db_readonly() as conn:
+            chat = ConversationsRepository(conn).get_any(conversation_id, user)
+            if not chat or chat["user_id"] != user or str(chat.get("team_id") or "") != (workspace or ""):
+                raise ValueError("Conversation not found or unauthorized")
+            agent_id = config.get("agent_id")
+            if not agent_id:
+                return {}
+            refused = ValueError("This conversation can't be resumed with that agent")
+            if self.data.get("api_key"):
+                agent = AgentsRepository(conn).find_by_key(self.data["api_key"])
+                if not agent or str(agent["id"]) != str(agent_id) or agent["user_id"] != user:
+                    raise refused
+                refuse_if_owner_deactivated(conn, agent)
+                if team_of_principal(user) != workspace:
+                    raise refused
+                return agent
+
+        # Even a request that omitted agent_id must have access now. Never
+        # downgrade a team grant to a public link and keep the team's rights.
+        self._get_agent_key(str(agent_id), user, record_use=False)
+        if self._agent_team_id != workspace or (self.public_link_usage and not config.get("public_link_caller")):
+            raise refused
+        return self._authorized_agent_row
 
     def _configure_agent(self):
         """Configure the agent based on request data.
@@ -3237,15 +3277,34 @@ class StreamProcessor:
         # caller's identity differs from the model owner's.
         model_user_id = agent_config.get("model_user_id")
         llm_name = agent_config.get("llm_name", settings.LLM_PROVIDER)
-        api_key = agent_config.get("api_key")
-        user_api_key = agent_config.get("user_api_key")
+        from docsgpt.agents.chat_pause import ChatResume, restore_tools
+        from docsgpt.api.user.resource_access import run_reader
+
+        def authorize() -> dict:
+            return self._authorize_resume(conversation_id, agent_config)
+
+        # A saved row (including one written before chat_pause) carries the
+        # conversation id. Use the current agent key, never a serialized one.
+        try:
+            live = authorize() if state.get("conversation_id") or "chat_pause" in agent_config else {}
+        except Exception as exc:
+            cont_service.release_claim(conversation_id, self.initial_user_id)
+            if isinstance(exc, AgentPausedError):
+                raise
+            raise ValueError("Conversation not found or unauthorized") from exc
+        user_api_key = live.get("key")
         agent_id = agent_config.get("agent_id")
         prompt = agent_config.get("prompt", "")
         json_schema, json_schema_strict, json_object = self._resume_output_format(agent_config)
         retriever_config = agent_config.get("retriever_config")
 
         # Recreate dependencies
-        system_api_key = api_key or get_api_key_for_provider(llm_name)
+        system_api_key = get_api_key_for_provider(llm_name)
+        credentials = {
+            "api_key": system_api_key, "user_api_key": user_api_key, "decoded_token": self.decoded_token,
+        }
+        if retriever_config:
+            retriever_config = {**retriever_config, **credentials}
         backup_models = [m for m in agent_config.get("backup_models") or [] if isinstance(m, str)]
         llm = LLMCreator.create_llm(
             llm_name,
@@ -3264,9 +3323,6 @@ class StreamProcessor:
         # Outside if either who paused the turn or who resumes it is.
         resume_external = bool(agent_config.get("external_api_caller")) or request_external
         resume_public_link = bool(agent_config.get("public_link_caller")) or request_public_link
-        apply_resume_caller_rules(
-            tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
-        )
         tool_executor = ToolExecutor(
             user_api_key=user_api_key,
             user=self.initial_user_id,
@@ -3290,6 +3346,17 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)
+        tool_executor.chat_resume = ChatResume(state, authorize)
+        if live:
+            allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
+            tool_executor.api_write_allowlist.intersection_update(allowed)
+        resumer = original_token.get("sub") if isinstance(original_token, dict) else None
+        self._run_reader = "" if request_key else (resumer or "")
+        with run_reader(self._run_reader):
+            tools_dict = restore_tools(tool_executor, tools_dict, credentials)
+        apply_resume_caller_rules(
+            tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
+        )
         # A turn that offered questions still does after its resume when the
         # resuming client draws forms too; one that asked already can't again.
         if offered_questions(agent_config.get("questions")):
@@ -3413,10 +3480,6 @@ class StreamProcessor:
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
         agent.tools = tool_schemas
-        # Who resumes reads the rest of the turn, as in a new one: nobody for a
-        # resume the key authenticates, whoever's token came with it.
-        resumer = original_token.get("sub") if isinstance(original_token, dict) else None
-        self._run_reader = "" if request_key else (resumer or "")
         agent = self._answers_read_by_caller(agent)
         if (
             state.get("resumed_at") and agent_config.get("reserved_message_id")

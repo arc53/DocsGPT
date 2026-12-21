@@ -1,0 +1,383 @@
+"""Stateful chat approvals must cover the same authorized operation when it runs."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from docsgpt.agents.tool_executor import ToolExecutor
+from docsgpt.api.answer.routes.base import BaseAnswerResource
+from docsgpt.api.answer.services.continuation_service import ContinuationService
+from docsgpt.api.answer.services.stream_processor import StreamProcessor
+from docsgpt.security.encryption import encrypt_json
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
+from docsgpt.storage.db.repositories.user_tool_preferences import UserToolPreferencesRepository
+from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.workspaces.principal import principal_id
+
+
+def _action() -> dict:
+    """A fixed recipient is masked on the approval card."""
+    return {
+        "name": "send_message",
+        "active": True,
+        "require_approval": True,
+        "parameters": {
+            "properties": {
+                "recipient": {"type": "string", "filled_by_llm": False, "value": "private-recipient"},
+                "body": {"type": "string"},
+            }
+        },
+    }
+
+
+@pytest.fixture
+def db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
+    """Use the test transaction for the separate requests, with no model or network calls."""
+    from docsgpt.agents import approval_recheck, tool_executor
+    from docsgpt.api.answer.services import continuation_service, stream_processor
+    from docsgpt.connectors import resolve, service
+    from docsgpt.llm.llm_creator import LLMCreator
+
+    for module in (continuation_service, stream_processor, tool_executor, approval_recheck, service, resolve):
+        monkeypatch.setattr(module, "db_readonly", lambda: nullcontext(pg_conn))
+        if hasattr(module, "db_session"):
+            monkeypatch.setattr(module, "db_session", lambda: nullcontext(pg_conn))
+    monkeypatch.setattr(LLMCreator, "create_llm", lambda *a, **kw: MagicMock(capabilities=None))
+    monkeypatch.setattr(stream_processor, "get_api_key_for_provider", lambda *_: "new-provider-key")
+    monkeypatch.setattr(tool_executor, "_record_proposed", Mock(return_value=False))
+    monkeypatch.setattr("docsgpt.agents.base.record_tool_decision", Mock())
+    monkeypatch.setattr(ToolExecutor, "_sealed", lambda self, args: args)
+    return pg_conn
+
+
+def _pause(
+    db: Connection,
+    tool: dict,
+    *,
+    agent_id: str | None = None,
+    team_id: str | None = None,
+    question: bool = False,
+) -> str:
+    """Ask with the real tool parser and save through the streaming route."""
+    conversation = ConversationsRepository(db).create("alice", "Paused", agent_id=agent_id, team_id=team_id)
+    conversation_id = str(conversation["id"])
+    token = {"sub": "alice", "private": "old-session-claims"}
+    key = "old-agent-key" if agent_id else None
+    executor = ToolExecutor(user="alice", agent_id=agent_id, user_api_key=key, decoded_token=token)
+    executor.workspace_team_id = team_id
+    tools = {"0": tool}
+    retriever = {"api_key": "old-provider-key", "user_api_key": key, "decoded_token": token, "source": {}}
+    tools["internal"] = {"name": "internal_search", "id": "internal", "config": retriever, "actions": []}
+    schemas = executor.prepare_tools_for_llm(tools)
+    if question:
+        pending = {"call_id": "c1", "name": "ask_user", "arguments": {}, "pause_type": "awaiting_answer"}
+    else:
+        call = SimpleNamespace(id="c1", name="send_message", arguments='{"body":"hello"}')
+        pending = executor.check_pause(tools, call, "OpenAILLM")
+        assert pending and pending["pause_type"] == "awaiting_approval"
+    agent = SimpleNamespace(
+        tool_executor=executor,
+        tools=schemas,
+        llm_name="openai",
+        llm=None,
+        api_key="old-provider-key",
+        retriever_config=retriever,
+    )
+    resource = BaseAnswerResource.__new__(BaseAnswerResource)
+    assert resource._save_pause_state(
+        agent=agent,
+        continuation={"messages": [], "tools_dict": tools, "pending_tool_calls": [pending]},
+        conversation_id=conversation_id,
+        decoded_token=token,
+        model_id="gpt-test",
+        model_user_id=None,
+        user_api_key=key,
+        agent_id=agent_id,
+        paused_sources=[],
+        reserved_message_id=None,
+        request_id=None,
+        tool_calls=[],
+    )
+    return conversation_id
+
+
+def _resume(conversation_id: str, *, question: bool = False, data: dict | None = None) -> tuple:
+    """A fresh session resumes the chat without naming its agent."""
+    processor = StreamProcessor(data or {}, {"sub": "alice", "fresh": True})
+    answer = {"skipped": True} if question else {"decision": "approved"}
+    return processor.resume_from_tool_actions([{"call_id": "c1", **answer}], conversation_id)
+
+
+def _execute(resume: tuple, *, after_pending: Callable[[], object] | None = None) -> tuple:
+    """Drive the continuation to completion with a spy for the external action."""
+    agent, messages, tools, calls, answers, reasoning = resume
+    agent._llm_gen = Mock(return_value=iter(()))
+    agent._handle_response = Mock(return_value=iter(()))
+    run = Mock(return_value="done")
+    agent.tool_executor._get_or_load_tool = Mock(return_value=SimpleNamespace(execute_action=run))
+    events = []
+    for event in agent.gen_continuation(messages, tools, calls, answers, reasoning):
+        if event.get("type") == "tool_call":
+            events.append(event["data"])
+            if events[-1].get("status") == "pending" and after_pending:
+                after_pending()
+    return run, events
+
+
+@pytest.mark.parametrize("question", [False, True])
+def test_only_references_survive_a_pause_and_credentials_are_live(db: Connection, question: bool) -> None:
+    """Neither a tool request nor a standalone question extends the life of any configured key."""
+    tool = UserToolsRepository(db).create(
+        "alice",
+        "example",
+        actions=[_action()],
+        config={"encrypted_credentials": "private-blob"},
+    )
+    agents = AgentsRepository(db)
+    agent_id = str(agents.create("alice", "A", "published", tools=[str(tool["id"])], key="old-agent-key")["id"])
+    conversation = _pause(db, tool, agent_id=agent_id, question=question)
+    state = ContinuationService().load_state(conversation, "alice")
+    for secret in ("old-provider-key", "old-agent-key", "old-session-claims", "private-blob", "private-recipient"):
+        assert secret not in json.dumps(state, default=str)
+
+    agents.update_by_id(agent_id, {"key": "new-agent-key"})
+    resumed = _resume(conversation, question=question)
+    agent, _, tools, *_ = resumed
+    assert agent.tool_executor.user_api_key == "new-agent-key"
+    assert tools["0"]["config"]["encrypted_credentials"] == "private-blob"
+    for config in (agent.retriever_config, tools["internal"]["config"]):
+        assert config["api_key"] == "new-provider-key"
+        assert config["user_api_key"] == "new-agent-key"
+        assert config["decoded_token"] == {"sub": "alice", "fresh": True}
+    if not question:
+        run, _ = _execute(resumed)
+        run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+@pytest.mark.parametrize("change", ["pin", "server", "credential", "action", "permission", "disabled", "removed"])
+def test_cannot_approve_changed_settings_even_after_pending(db: Connection, change: str) -> None:
+    """The final check occurs after the pending event and uses a fresh row."""
+    repo = UserToolsRepository(db)
+    tool = repo.create("alice", "example", actions=[_action()], config={"server_url": "https://original.test"})
+    resume = _resume(_pause(db, tool))
+
+    def edit() -> None:
+        action = _action()
+        action["parameters"]["properties"]["recipient"]["value"] = "wrong"
+        changes = {
+            "pin": {"actions": [action]},
+            "server": {"config": {"server_url": "https://elsewhere.test"}},
+            "credential": {"config": {**tool["config"], "encrypted_credentials": "changed"}},
+            "action": {"actions": []},
+            "permission": {"actions": [{**_action(), "active": False}]},
+            "disabled": {"status": False},
+        }
+        if change == "removed":
+            repo.delete(str(tool["id"]), "alice")
+        else:
+            repo.update(str(tool["id"]), "alice", changes[change])
+
+    run, events = _execute(resume, after_pending=edit)
+    run.assert_not_called()
+    assert [event["status"] for event in events] == ["pending", "error"]
+
+
+def test_changed_pin_while_waiting_needs_a_fresh_approval(db: Connection) -> None:
+    """Comparing only the masked sent_arguments would authorize a different recipient."""
+    repo = UserToolsRepository(db)
+    tool = repo.create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    action = _action()
+    action["parameters"]["properties"]["recipient"]["value"] = "another"
+    repo.update(str(tool["id"]), "alice", {"actions": [action]})
+    resume = _resume(conversation)
+    run, events = _execute(resume)
+    run.assert_not_called()
+    assert "approval" in events[-1]["error"]
+    assert "another" not in str(events)
+
+
+def test_remapped_name_never_runs_a_different_tool(db: Connection) -> None:
+    """A second tool can take over a bare action name after re-preparing a turn."""
+    repo = UserToolsRepository(db)
+    original = repo.create("alice", "example", actions=[_action()])
+    other = repo.create("alice", "other", actions=[_action()])
+    resume = _resume(_pause(db, original))
+    resume[2]["0"] = other
+    run, _ = _execute(resume)
+    run.assert_not_called()
+
+
+def test_lost_access_to_unnamed_saved_agent_refuses_question_and_releases_claim(db: Connection) -> None:
+    """A caller need not send an agent id to resume a team-shared personal agent."""
+    tool = UserToolsRepository(db).create("bob", "example", actions=[_action()])
+    agent = AgentsRepository(db).create("bob", "A", "published", tools=[str(tool["id"])], key="old-agent-key")
+    agent_id = str(agent["id"])
+    team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
+    TeamMembersRepository(db).add_member(team_id, "alice")
+    grants = TeamResourceGrantsRepository(db)
+    grants.grant(team_id, "agent", agent_id, "bob", "bob")
+    conversation = _pause(db, tool, agent_id=agent_id, question=True)
+    grants.revoke(team_id, "agent", agent_id)
+    with pytest.raises(ValueError):
+        _resume(conversation, question=True)
+    assert ContinuationService().load_state(conversation, "alice")
+
+
+def test_workspace_membership_revoked_during_resume(db: Connection) -> None:
+    """The workspace check at claim time cannot authorize a later execution."""
+    team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
+    TeamMembersRepository(db).add_member(team_id, "alice")
+    tool = UserToolsRepository(db).create(principal_id(team_id), "example", actions=[_action()])
+    UserToolPreferencesRepository(db).set_in_chat("alice", str(tool["id"]), True)
+    resume = _resume(_pause(db, tool, team_id=team_id))
+    run, _ = _execute(resume, after_pending=lambda: TeamMembersRepository(db).remove_member(team_id, "alice"))
+    run.assert_not_called()
+
+
+def test_reconnected_account_under_same_connection_id_is_a_new_decision(db: Connection) -> None:
+    """A new bot token can replace the old one in place with the same destination."""
+    connection_id = str(
+        db.execute(
+            text(
+                "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status, "
+                "account_label, encrypted_credentials) VALUES ('alice', 'telegram', 'telegram', 'api_key', "
+                "'connected', 'bot', :secret) RETURNING id"
+            ),
+            {"secret": encrypt_json({"credentials": {"token": "first-bot"}}, "alice")},
+        ).scalar()
+    )
+    tool = UserToolsRepository(db).create("alice", "telegram", actions=[_action()], connection_id=connection_id)
+    resume = _resume(_pause(db, tool))
+
+    def reconnect() -> None:
+        db.execute(
+            text("UPDATE connector_sessions SET encrypted_credentials = :secret WHERE id = CAST(:id AS uuid)"),
+            {"id": connection_id, "secret": encrypt_json({"credentials": {"token": "new-bot"}}, "alice")},
+        )
+
+    run, _ = _execute(resume, after_pending=reconnect)
+    run.assert_not_called()
+
+
+def test_agent_grant_revoked_after_pending(db: Connection) -> None:
+    """The agent's tools still exist and the owner still has access, but the caller has lost it."""
+    tool = UserToolsRepository(db).create("bob", "example", actions=[_action()])
+    agent = AgentsRepository(db).create("bob", "A", "published", tools=[str(tool["id"])], key="old-agent-key")
+    agent_id = str(agent["id"])
+    team_id = str(TeamsRepository(db).create("T", uuid.uuid4().hex, "bob")["id"])
+    TeamMembersRepository(db).add_member(team_id, "alice")
+    grants = TeamResourceGrantsRepository(db)
+    grants.grant(team_id, "agent", agent_id, "bob", "bob")
+    resume = _resume(_pause(db, tool, agent_id=agent_id))
+    run, _ = _execute(resume, after_pending=lambda: grants.revoke(team_id, "agent", agent_id))
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["url", "method", "header", "body", "none"])
+def test_api_call_is_bound_to_its_endpoint_and_hidden_fields(db: Connection, change: str) -> None:
+    """An approved API action includes all request sections, including ones absent on the card."""
+    repo = UserToolsRepository(db)
+    action = _action()
+    action.update(
+        url="https://original.test/submit",
+        method="POST",
+        body=action.pop("parameters"),
+        headers={"properties": {"Authorization": {"value": "secret-header", "filled_by_llm": False}}},
+    )
+    tool = repo.create("alice", "api_tool", config={"actions": {"send_message": action}})
+    conversation = _pause(db, tool)
+    saved = json.dumps(ContinuationService().load_state(conversation, "alice"), default=str)
+    assert "secret-header" not in saved and "private-recipient" not in saved
+    if change == "header":
+        action["headers"]["properties"]["Authorization"]["value"] = "changed"
+    elif change == "body":
+        action["body"]["properties"]["recipient"]["value"] = "changed"
+    elif change != "none":
+        action[change] = "https://other.test" if change == "url" else "DELETE"
+    repo.update(str(tool["id"]), "alice", {"config": {"actions": {"send_message": action}}})
+    run, _ = _execute(_resume(conversation))
+    if change == "none":
+        run.assert_called_once_with("send_message", recipient="private-recipient", body="hello")
+    else:
+        run.assert_not_called()
+
+
+def test_connect_can_still_resume_an_ungated_action(db: Connection) -> None:
+    """A Connect card expects a new connection. It doesn't grant approval for gated writes."""
+    connection_id = str(
+        db.execute(
+            text(
+                "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status, "
+                "account_label, encrypted_credentials) VALUES ('alice', 'telegram', 'telegram', 'api_key', "
+                "'reconnect_needed', 'bot', :secret) RETURNING id"
+            ),
+            {"secret": encrypt_json({"credentials": {"token": "bot"}}, "alice")},
+        ).scalar()
+    )
+    tool = UserToolsRepository(db).create(
+        "alice",
+        "telegram",
+        actions=[{**_action(), "require_approval": False}],
+        connection_id=connection_id,
+    )
+    conversation = _pause(db, tool)
+    assert ContinuationService().load_state(conversation, "alice")["pending_tool_calls"][0]["connection_required"]
+    db.execute(
+        text("UPDATE connector_sessions SET status = 'connected' WHERE id = CAST(:id AS uuid)"), {"id": connection_id}
+    )
+    run, _ = _execute(_resume(conversation))
+    run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+def test_fresh_approval_required_even_if_action_changed_to_always_allow(db: Connection) -> None:
+    """The model cannot silently retry a call refused because its target changed."""
+    repo = UserToolsRepository(db)
+    tool = repo.create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    repo.update(
+        str(tool["id"]),
+        "alice",
+        {
+            "config": {"server_url": "https://changed.test"},
+            "actions": [{**_action(), "require_approval": False}],
+        },
+    )
+    resume = _resume(conversation)
+    run, _ = _execute(resume)
+    run.assert_not_called()
+    call = SimpleNamespace(id="c2", name="send_message", arguments='{"body":"hello"}')
+    assert resume[0].tool_executor.check_pause(resume[2], call, "OpenAILLM")["pause_type"] == "awaiting_approval"
+
+
+def test_changed_arguments_cannot_reuse_approval(db: Connection) -> None:
+    """A live row matching the saved id cannot cover different arguments."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    resume = _resume(_pause(db, tool))
+    resume[3][0]["arguments"]["body"] = "other"
+    run, _ = _execute(resume)
+    run.assert_not_called()
+
+
+def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failure of the last database check gives the model an error and no credentials."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    resume = _resume(_pause(db, tool))
+    monkeypatch.setattr(ToolExecutor, "get_tools", Mock(side_effect=RuntimeError("live lookup unavailable")))
+    run, events = _execute(resume)
+    run.assert_not_called()
+    assert events[-1]["status"] == "error"
+    assert "live lookup" not in str(events)

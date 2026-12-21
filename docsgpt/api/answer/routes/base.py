@@ -2566,14 +2566,17 @@ class BaseAnswerResource:
         Returns:
             The stored deadline on success, otherwise None.
         """
+        from docsgpt.agents import chat_pause
+
         tool_executor = getattr(agent, "tool_executor", None)
         try:
+            saved_tools, pause_context = chat_pause.snapshot(tool_executor, continuation)
             return ContinuationService().save_state(
                 conversation_id=str(conversation_id),
                 user=(decoded_token or {}).get("sub", "local"),
                 messages=continuation["messages"],
                 pending_tool_calls=continuation["pending_tool_calls"],
-                tools_dict=continuation["tools_dict"],
+                tools_dict=saved_tools,
                 tool_schemas=getattr(agent, "tools", []),
                 agent_config={
                     "model_id": model_id or self.default_model_id,
@@ -2581,8 +2584,7 @@ class BaseAnswerResource:
                     # back to caller's layer.
                     "model_user_id": model_user_id,
                     "llm_name": getattr(agent, "llm_name", settings.LLM_PROVIDER),
-                    "api_key": getattr(agent, "api_key", None),
-                    "user_api_key": user_api_key,
+                    "chat_pause": pause_context,
                     # An API-key caller stays one after a
                     # resume (owner-account write rules).
                     "external_api_caller": getattr(
@@ -2607,7 +2609,7 @@ class BaseAnswerResource:
                     # Kept with the schema: a resume that sends
                     # no response_format reuses both.
                     "json_schema_strict": getattr(agent, "json_schema_strict", True),
-                    "retriever_config": getattr(agent, "retriever_config", None),
+                    "retriever_config": chat_pause.without_credentials(getattr(agent, "retriever_config", None)),
                     # Guardrails must survive the pause: a
                     # resumed turn is still the same turn.
                     "guardrails": (

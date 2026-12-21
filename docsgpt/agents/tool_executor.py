@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.default_tools import (
     BUILTIN_AGENT_TOOLS,
     is_headless_excluded_tool,
@@ -1082,6 +1083,7 @@ class ToolExecutor:
         # path), and the call running now: ``monitor`` binds an approval only
         # when the call that creates it was really approved.
         self.approved_call_ids: set = set()
+        self.chat_resume: Optional[ChatResume] = None
         # Who decided a resumed turn's approvals (``tool_decisions.ToolDecider``,
         # set by the resume path); None when nobody decided anything.
         self.tool_decider: Optional[Any] = None
@@ -2040,6 +2042,8 @@ class ToolExecutor:
                 return denied(secret_plan.refusal)
             require_approval = True
 
+        if self.chat_resume and (tool_id, action_name) in self.chat_resume.fresh:
+            require_approval = True
         if require_approval:
             # Asked in Activity instead of refused (the agent's setting), except a call
             # carrying a link secret: approving it fills the owner's secret in, which only
@@ -2816,6 +2820,21 @@ class ToolExecutor:
             self.tool_calls.append(tool_call_data)
             return error_message, call_id
         yield {"type": "tool_call", "data": {**tool_call_data, "status": "pending"}}
+        if self.chat_resume:
+            refusal = self.chat_resume.recheck(
+                self, tools_dict, call, llm_class_name, tool_id, action_name, call_args,
+            )
+            if refusal:
+                self.chat_resume.refused[call_id] = refusal
+                tool_call_data.update(status="error", result=refusal, error=refusal, error_type="tool_not_allowed")
+                if proposed_ok:
+                    _mark_failed(
+                        call_id, refusal, message_id=self.message_id, scope=self.journal_scope, user_id=self.user,
+                    )
+                self.tool_calls.append(tool_call_data)
+                yield {"type": "tool_call", "data": dict(tool_call_data)}
+                return refusal, call_id
+            tool_data = tools_dict[tool_id]
         # ``background`` / ``watch`` steer a hand-off; the tool never sees them.
         from docsgpt.background import handoff
 
@@ -2971,7 +2990,10 @@ class ToolExecutor:
                 explicit = handoff.wants_background(controls)
                 worker_payload = None
                 # A call holding a secret stays in this process: the worker would get the reference, not the value.
-                if explicit and substitution is None:
+                # Approved calls keep the exact checked instance and inputs
+                # in the local background pool. A queued worker would resolve
+                # the account and tool a second time after approval.
+                if explicit and substitution is None and not (self.chat_resume and call_id in self.approved_call_ids):
                     from docsgpt.background.celery_runner import worker_payload as build_worker_payload
 
                     worker_payload = build_worker_payload(self, tool_data, action_name, tool_args)

@@ -28,6 +28,7 @@ from docsgpt.agents.tools.view_image import add_view_image_tool
 from docsgpt.agents import tool_result_refs, tool_scripts, tool_search
 from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
@@ -975,7 +976,14 @@ class BaseAgent(ABC):
                 finally:
                     # After the run, which journals the call: the decision
                     # is stamped on that row, however the run ended.
-                    record_tool_decision(self.tool_executor, pending, APPROVED)
+                    resume = getattr(self.tool_executor, "chat_resume", None)
+                    if isinstance(resume, ChatResume):
+                        approved.discard(call_id)
+                    reason = resume.refused.get(call_id) if isinstance(resume, ChatResume) else None
+                    if reason:
+                        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+                    else:
+                        record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = bound_tool_result_for_llm(
