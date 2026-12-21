@@ -143,7 +143,8 @@ def pending_call_card(call: Mapping[str, Any]) -> Dict[str, Any]:
         "status": call.get("pause_type"),
     }
     for key in (
-        "device_id", "secret_refs", "secret_ref_labels", "connection_required", "connector_key", "connector_name", "access",
+        "device_id", "secret_refs", "secret_ref_labels", "connection_required",
+        "connector_key", "connector_name", "access",
     ):
         if call.get(key):
             card[key] = call[key]

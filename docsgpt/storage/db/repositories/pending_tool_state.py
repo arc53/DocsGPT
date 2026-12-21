@@ -292,6 +292,19 @@ class PendingToolStateRepository:
         )
         return result.rowcount == 1
 
+    def take_accepted(self, state_id: str, resumed_at: str) -> Optional[dict]:
+        """Take only the exiting stream's accepted claim for immediate recovery."""
+        row = self._conn.execute(
+            text("""
+                DELETE FROM pending_tool_state
+                WHERE id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed AS timestamptz)
+                  AND status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
+                RETURNING conversation_id, user_id, agent_config, pending_tool_calls, resumed_at
+            """),
+            {"id": state_id, "resumed": resumed_at},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def release_claim(
         self,
         conversation_id: str,
@@ -361,14 +374,15 @@ class PendingToolStateRepository:
         """
         rows = self._conn.execute(
             text("""
-                SELECT conversation_id, user_id, agent_config, pending_tool_calls, status
+                SELECT conversation_id, user_id, agent_config, pending_tool_calls, status, resumed_at
                 FROM pending_tool_state p
                 WHERE (status = 'pending' AND expires_at <= clock_timestamp())
                    OR (status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
                        AND resumed_at < clock_timestamp() - make_interval(secs => :grace)
                        AND NOT EXISTS (
                            SELECT 1 FROM conversation_messages m
-                           WHERE m.id::text = p.agent_config->>'reserved_message_id'
+                           WHERE m.conversation_id = p.conversation_id
+                             AND m.id::text = p.agent_config->>'reserved_message_id'
                              AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
                                  > clock_timestamp() - make_interval(secs => :grace)
                        ))

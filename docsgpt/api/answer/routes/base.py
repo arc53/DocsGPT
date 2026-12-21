@@ -1380,6 +1380,21 @@ class BaseAnswerResource:
         if prior_tool_calls:
             artifact_describer.tool_calls(prior_tool_calls)
 
+        def _recover_decision() -> bool | None:
+            """Return None before acceptance, otherwise whether recovery committed."""
+            claim = getattr(agent, "accepted_pause", None)
+            if not _continuation or not isinstance(claim, tuple):
+                return None
+            try:
+                return ContinuationService().finish_interrupted(
+                    claim, {"response": response_full, "thought": thought, "segments": segments.items}, tool_calls
+                )
+            except Exception:
+                # Never stamp the message terminally failed while the saved
+                # checkpoint is the only copy of a person's answers.
+                logger.exception("Deferring recovery of interrupted decision for %s", reserved_message_id)
+                return False
+
         def _emit(payload: dict) -> str:
             """Format-and-journal one SSE event.
 
@@ -2146,8 +2161,9 @@ class BaseAnswerResource:
             # below: journal ``end`` only when the row actually matches,
             # else journal ``error`` so a reconnecting client sees a
             # failed terminal state instead of a blank "success".
-            finalized_complete = False
-            if should_persist and response_full:
+            recovered = _recover_decision()
+            finalized_complete = recovered is True
+            if recovered is None and should_persist and response_full:
                 try:
                     llm = None
                     if visibility == "listed":
@@ -2240,7 +2256,7 @@ class BaseAnswerResource:
             # Journal a terminal event so reconnecting clients stop tailing;
             # ``end`` only when the row is ``complete``, else ``error``.
             terminal: Optional[dict] = None
-            if reserved_message_id is not None:
+            if reserved_message_id is not None and recovered is not False:
                 try:
                     sequence_no += 1
                     if finalized_complete:
@@ -2413,8 +2429,9 @@ class BaseAnswerResource:
             # invisible, and every retry inside the window gets another 409.
             # Not on the ``StreamSuperseded`` path above — there the turn was
             # deliberately replaced and the row is legitimately gone.
+            recovered = _recover_decision()
             claim_released = False
-            if _continuation and conversation_id:
+            if recovered is None and _continuation and conversation_id:
                 try:
                     claim_released = ContinuationService().release_claim(
                         str(conversation_id),
@@ -2426,7 +2443,7 @@ class BaseAnswerResource:
                         f"resume: {release_err}",
                         exc_info=True,
                     )
-            if reserved_message_id is not None:
+            if recovered is None and reserved_message_id is not None:
                 # Releasing the claim above says "this turn is retryable"; the
                 # row must not simultaneously be stamped terminally failed in a
                 # way the retry cannot overwrite. A resume reuses the SAME

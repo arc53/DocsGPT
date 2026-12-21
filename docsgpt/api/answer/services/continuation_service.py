@@ -280,7 +280,9 @@ def _interrupted_calls(
 
     config = state["agent_config"]
     accepted = config["accepted_calls"]
-    results = ToolCallAttemptsRepository(conn).completed_results(config["reserved_message_id"], state["user_id"])
+    results = ToolCallAttemptsRepository(conn).completed_results(
+        config["reserved_message_id"], state["user_id"], state["resumed_at"]
+    )
     cards = []
     for call in pending:
         call_id = call["call_id"]
@@ -288,15 +290,15 @@ def _interrupted_calls(
         if is_awaiting_answer(call):
             answer = accepted["answers"].get(call_id)
             card.update(status="success" if answer else "skipped", result=truncate_tool_result(answer or SKIPPED_TEXT))
+        elif call_id not in accepted["approved"] and call.get("pause_type") != "requires_client_execution":
+            card.update(status="denied", result="Tool execution denied by user.")
         elif call_id in results:
-            result = results[call_id]
-            card.update(status=result_status(result), result=truncate_tool_result(result))
-        elif call_id in accepted["approved"] or call.get("pause_type") == "requires_client_execution":
+            result, is_error = results[call_id]
+            card.update(status="error" if is_error else result_status(result), result=truncate_tool_result(result))
+        else:
             card.update(
                 status="error", result="The turn was interrupted. Check whether this action ran before retrying."
             )
-        else:
-            card.update(status="denied", result="Tool execution denied by user.")
         cards.append(card)
     return cards
 
@@ -350,6 +352,10 @@ def paused_message_view(
     else:
         cards = [{**pending_call_card(call), "expires_at": state["expires_at"]} for call in pending]
     tool_calls = merge_tool_calls(earlier, cards)
+    if state.get("observed_calls"):
+        tool_calls = merge_tool_calls(tool_calls, [
+            call for call in state["observed_calls"] if call.get("status") not in _WAITING | {"pending"}
+        ])
     response, thought = partial.get("response", ""), partial.get("thought", "")
     # The journal was sealed when the paused stream ended; seal again so a
     # secret the owner showed the assistant can never reach the stored row.
@@ -585,7 +591,7 @@ class ContinuationService:
 
     def accept_decisions(
         self, state_id: str, resumed_at: str, answers: Dict[str, str], approved: List[str],
-    ) -> None:
+    ) -> tuple[str, str]:
         """Fence execution to the current claim and retain only screened answers.
 
         Raises:
@@ -594,6 +600,32 @@ class ContinuationService:
         with db_session() as conn:
             if not PendingToolStateRepository(conn).accept_decisions(state_id, resumed_at, answers, approved):
                 raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
+        return state_id, resumed_at
+
+    def finish_interrupted(
+        self, claim: tuple[str, str], progress: Dict[str, Any], tool_calls: List[Dict[str, Any]],
+    ) -> bool:
+        """Recover an accepted decision when its stream aborts or fails.
+
+        Keep the live stream's screened text and completed calls alongside
+        answers it accepted but never emitted. If the transaction fails, the
+        cleanup task can still recover the checkpoint and the journal.
+        """
+        from docsgpt.background.wake import schedule_pending
+
+        with db_session() as conn:
+            state = PendingToolStateRepository(conn).take_accepted(*claim)
+            if state is None:
+                return False
+            config = state["agent_config"]
+            config["prior_turn"] = progress
+            state["observed_calls"] = tool_calls
+            message_id = retire_paused_message(conn, state, "interrupted")
+        conversation_id = str(state["conversation_id"])
+        publish_pause_retired(str(state["user_id"]), conversation_id, message_id, "interrupted")
+        schedule_pending(conversation_id)
+        return True
 
     def delete_state(
         self, conversation_id: str, user: str, message_id: Optional[str] = None,

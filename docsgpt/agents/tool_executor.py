@@ -746,6 +746,7 @@ def _mark_executed(
     user_id: Optional[str] = None,
     agent_id: Optional[str] = None,
     app_result: Optional[Dict] = None,
+    result_error: bool = False,
 ) -> None:
     """Flip the row to ``executed``. If ``proposed_ok`` is False (the
     proposed write failed earlier), upsert a fresh row in ``executed`` so
@@ -767,6 +768,7 @@ def _mark_executed(
                     artifact_id=artifact_id,
                     user_id=user_id,
                     app_result=app_result,
+                    result_error=result_error,
                 )
                 if updated:
                     return
@@ -783,6 +785,7 @@ def _mark_executed(
                 user_id=user_id,
                 agent_id=(str(agent_id) if agent_id and looks_like_uuid(str(agent_id)) else None),
                 app_result=app_result,
+                result_error=result_error,
             )
     except Exception as exc:
         if is_budget_exhausted(exc):
@@ -3034,7 +3037,8 @@ class ToolExecutor:
             )
 
         def journal_executed(
-            artifact_id: Optional[str] = None, stored: Optional[str] = None, app_result: Optional[Dict] = None
+            call_status: str, artifact_id: Optional[str] = None, stored: Optional[str] = None,
+            app_result: Optional[Dict] = None,
         ) -> str:
             # The model may read a secret its owner chose to show it (monitor_list); stored copies get the reference.
             exposed = self.exposed_secrets()
@@ -3060,6 +3064,7 @@ class ToolExecutor:
                 user_id=self.user,
                 agent_id=self.agent_id,
                 app_result=app_result,
+                result_error=call_status == "error",
             )
             return result_full
 
@@ -3067,7 +3072,7 @@ class ToolExecutor:
             artifact_id: Optional[str] = None, stored: Optional[str] = None, call_status: Optional[str] = None
         ) -> None:
             """Journal a call a time limit cut after it ran as executed, and keep it in the turn's saved calls."""
-            result_full = journal_executed(artifact_id, stored)
+            result_full = journal_executed(call_status or status, artifact_id, stored)
             tool_call_data["resolved_arguments"] = resolved_arguments
             tool_call_data["result_full"] = result_full
             tool_call_data["result"] = truncate_tool_result(result_full)
@@ -3188,7 +3193,7 @@ class ToolExecutor:
             script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
             if script_actions:
                 tool_call_data["script_actions"] = list(script_actions)
-        result_full = journal_executed(artifact_id or None, app_result=app_result)
+        result_full = journal_executed(status, artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
         tool_call_data["result"] = truncate_tool_result(result_full)

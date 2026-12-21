@@ -804,7 +804,8 @@ class BaseAgent(ABC):
         pass
 
     # Set only for a durable, interactive chat claim. Headless runs have their own decision lifecycle.
-    accept_pause: Optional[Callable[[Dict[str, str], List[str]], None]] = None
+    accept_pause: Optional[Callable[[Dict[str, str], List[str]], Tuple[str, str]]] = None
+    accepted_pause: Optional[Tuple[str, str]] = None
 
     def gen_continuation(
         self,
@@ -908,7 +909,7 @@ class BaseAgent(ABC):
         answers = {key: self._guard_tool_result_text(value) if value else "" for key, value in answers.items()}
         if self.accept_pause is not None:
             approved_ids = [key for key, action in actions_by_id.items() if action.get("decision") == "approved"]
-            self.accept_pause(answers, approved_ids)
+            self.accepted_pause = self.accept_pause(answers, approved_ids)
 
         # Now process each pending call and append tool result messages
         for pending in pending_tool_calls:

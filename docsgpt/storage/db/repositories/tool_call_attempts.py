@@ -23,9 +23,13 @@ def _dump_jsonb(value: Any) -> str:
     return json.dumps(strip_null_bytes(value), cls=PGNativeJSONEncoder)
 
 
-def _result_payload(result: Any, artifact_id: Optional[str], app_result: Optional[dict]) -> dict:
+def _result_payload(
+    result: Any, artifact_id: Optional[str], app_result: Optional[dict], result_error: bool,
+) -> dict:
     """The ``result`` JSONB of an executed row."""
     payload: dict = {"result": result}
+    if result_error:
+        payload["is_error"] = True
     if artifact_id:
         payload["artifact_id"] = artifact_id
     if app_result is not None:
@@ -101,6 +105,7 @@ class ToolCallAttemptsRepository:
         user_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         app_result: Optional[dict] = None,
+        result_error: bool = False,
     ) -> None:
         """Insert OR upgrade a row to ``executed`` — or ``confirmed`` when
         there is no ``message_id``, as in ``mark_executed``.
@@ -116,7 +121,7 @@ class ToolCallAttemptsRepository:
         and LLMs reuse ids, so without it a colliding write could upgrade
         another request's (possibly another tenant's) row.
         """
-        result_payload = _result_payload(result, artifact_id, app_result)
+        result_payload = _result_payload(result, artifact_id, app_result, result_error)
         status = "executed" if message_id is not None else "confirmed"
         self._conn.execute(
             text(
@@ -160,6 +165,7 @@ class ToolCallAttemptsRepository:
         artifact_id: Optional[str] = None,
         user_id: Optional[str] = None,
         app_result: Optional[dict] = None,
+        result_error: bool = False,
     ) -> bool:
         """Flip ``proposed`` → ``executed``, or straight to ``confirmed``
         when there is no ``message_id`` (a ``save_conversation=False``
@@ -175,7 +181,7 @@ class ToolCallAttemptsRepository:
         PK and LLMs reuse ids, so an unguarded update could flip another
         request's already-terminal — or another tenant's — row.
         """
-        result_payload = _result_payload(result, artifact_id, app_result)
+        result_payload = _result_payload(result, artifact_id, app_result, result_error)
         status = "executed" if message_id is not None else "confirmed"
         sql = (
             "UPDATE tool_call_attempts SET "
@@ -310,7 +316,7 @@ class ToolCallAttemptsRepository:
         )
         return result.rowcount > 0
 
-    def completed_results(self, message_id: str, user_id: str) -> dict[str, Any]:
+    def completed_results(self, message_id: str, user_id: str, resumed_at: str) -> dict[str, tuple[Any, bool]]:
         """Return only this user's executed results for a crashed approval round.
 
         The executor namespaces each journal key by message. Exclude application
@@ -318,13 +324,17 @@ class ToolCallAttemptsRepository:
         """
         rows = self._conn.execute(
             text("""
-                SELECT call_id, result->'result' AS result FROM tool_call_attempts
+                SELECT call_id, result->'result' AS result, result->'is_error' AS is_error FROM tool_call_attempts
                 WHERE message_id = CAST(:mid AS uuid) AND user_id = :uid AND status IN ('executed', 'confirmed')
+                  AND attempted_at >= CAST(:resumed AS timestamptz)
             """),
-            {"mid": message_id, "uid": user_id},
+            {"mid": message_id, "uid": user_id, "resumed": resumed_at},
         )
         prefix = f"{message_id}:"
-        return {row.call_id[len(prefix):]: row.result for row in rows if row.call_id.startswith(prefix)}
+        return {
+            row.call_id[len(prefix):]: (row.result, bool(row.is_error))
+            for row in rows if row.call_id.startswith(prefix)
+        }
 
     def get_app_result(self, message_id: str, call_id: str) -> Optional[dict]:
         """The MCP App view result journaled for a call of a message, or None.

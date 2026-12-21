@@ -126,3 +126,78 @@ def test_generic_reconciliation_leaves_an_expired_turn_for_atomic_retirement(pg_
                     {"id": turn["message_id"]})
     assert not ReconciliationRepository(pg_conn).find_and_lock_stuck_messages()
     assert not ReconciliationRepository(pg_conn).find_and_lock_executed_tool_calls()
+
+
+@pytest.mark.parametrize("exception", [RuntimeError, GeneratorExit])
+def test_stream_interrupted_after_acceptance_keeps_the_answer(pg_conn, flask_app, exception):
+    """A disconnect or failure before all cards emit cannot discard an accepted answer."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from tests.api.answer.test_base_routes import _patch_db_session
+
+    question = {"call_id": "q", "name": "ask_user", "pause_type": "awaiting_answer", "arguments": {"questions": []}}
+    turn = _paused_turn(pg_conn, pending=[PENDING, question])
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    repo = PendingToolStateRepository(pg_conn)
+    claimed = repo.claim_state(conv, USER)
+    agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
+    agent._get_truncated_tool_calls.return_value = [{"call_id": "call-5", "status": "completed", "result": "ok"}]
+
+    def run(**kwargs):
+        agent.accepted_pause = ContinuationService().accept_decisions(
+            claimed["id"], claimed["resumed_at"], {"q": "Dubai"}, ["call-5"]
+        )
+        yield {"answer": "So far."}
+        raise exception()
+
+    agent.gen_continuation.side_effect = run
+    with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), patch(
+        "docsgpt.monitors.secret_refs.exposed_values", return_value={}
+    ), patch("docsgpt.events.publisher.publish_user_event"), patch("docsgpt.background.wake.schedule_pending") as wake:
+        stream = BaseAnswerResource().complete_stream(
+            question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
+            model_id="gpt-4", should_persist=True,
+            _continuation={
+                "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING, question], "tool_actions": [],
+                "reserved_message_id": mid, "request_id": "req-1", "prior_turn": {"response": "Before. "},
+            },
+        )
+        if exception is GeneratorExit:
+            with pytest.raises(GeneratorExit):
+                list(stream)
+        else:
+            list(stream)
+        assert repo.load_state_any(conv, USER) is None
+        wake.assert_called_once_with(conv)
+
+    message = _message(pg_conn, mid)
+    assert message["response"] == "Before. So far."
+    assert message["status"] == "complete"
+    assert [c["result"] for c in message["tool_calls"][-2:]] == ["ok", "Dubai"]
+
+
+def test_recovery_preserves_tool_errors_after_stringification(pg_conn):
+    """A failed tool result is recorded as executed but still renders as an error."""
+    from docsgpt.agents.tool_executor import _mark_executed
+    from docsgpt.api.answer.services.continuation_service import paused_message_view
+
+    turn = _paused_turn(pg_conn)
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    repo = PendingToolStateRepository(pg_conn)
+    claimed = repo.claim_state(conv, USER)
+    assert repo.accept_decisions(claimed["id"], claimed["resumed_at"], {}, ["call-5"])
+    # The fixture uses one transaction. Match the journal's transaction timestamp.
+    pg_conn.execute(text("UPDATE pending_tool_state SET resumed_at = now() WHERE conversation_id = :c"), {"c": conv})
+    with patch("docsgpt.agents.tool_executor.db_session", side_effect=lambda: nullcontext(pg_conn)):
+        _mark_executed(
+            "call-5", "{'error': 'unavailable'}", message_id=mid, user_id=USER, result_error=True, proposed_ok=False
+        )
+    with patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}):
+        fields = paused_message_view(pg_conn, repo.load_state_any(conv, USER), "interrupted")
+    assert fields["tool_calls"][-1]["status"] == "error"
+    assert "unavailable" in fields["tool_calls"][-1]["result"]
+    # A provider might reuse this call ID on a subsequent approval round.
+    pg_conn.execute(text("UPDATE pending_tool_state SET resumed_at = clock_timestamp() WHERE conversation_id = :c"),
+                    {"c": conv})
+    with patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}):
+        later = paused_message_view(pg_conn, repo.load_state_any(conv, USER), "interrupted")
+    assert "interrupted" in later["tool_calls"][-1]["result"]
