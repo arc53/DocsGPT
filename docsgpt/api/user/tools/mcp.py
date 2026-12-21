@@ -976,11 +976,9 @@ class MCPServerSave(Resource):
                         # into their own chats (the creator's choice is set below).
                         fields_out["status"] = status_bool
                     if team is not None:
-                        # Signing in to the team's server again updates its tool.
-                        existing_by_name = next((
-                            t for t in repo.list_for_user(owner_id)
-                            if t.get("name") == "mcp_tool" and str(t.get("connection_id") or "") == connection_id
-                        ), None)
+                        # The sign-in has already committed. Match and lock together so a concurrent
+                        # configuration edit cannot cause a second lookup to abort the reconnect audit.
+                        existing_by_name = repo.lock_mcp_by_connection(owner_id, connection_id)
                     elif team_owned:
                         # A new server in a team is added, never matched by its address: the team's tool
                         # there may run on an Admin's sign-in, which a member's save must not take over.
@@ -995,7 +993,8 @@ class MCPServerSave(Resource):
                         or (existing_by_name.get("config") or {}).get("server_url")
                         == storage_config.get("server_url")
                     ):
-                        existing_by_name = _lock_mcp_for_save(repo, existing_by_name, owner_id)
+                        if team is None:
+                            existing_by_name = _lock_mcp_for_save(repo, existing_by_name, owner_id)
                         fields_out["actions"] = mcp_actions_for_save(
                             existing_by_name, storage_config, transformed_actions,
                         )

@@ -171,8 +171,12 @@ def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[di
         if old is not None:
             action = carry_pins(old, action)
             action["active"] = old.get("active", True)
-            # Classify legacy rows too. A read becoming a write must ask, even if it used to run automatically.
-            if action.get("access") == ACCESS_WRITE and action_access("mcp_tool", old) != ACCESS_WRITE:
+            # An external account can change even when its connection ID stays the same.
+            # Only an unchanged, unauthenticated write can keep an explicit automatic grant.
+            if action.get("access") == ACCESS_WRITE and (
+                config.get("auth_type", "none") != "none"
+                or action_access("mcp_tool", old) != ACCESS_WRITE
+            ):
                 action["require_approval"] = True
             elif "require_approval" in old:
                 action["require_approval"] = bool(old["require_approval"])

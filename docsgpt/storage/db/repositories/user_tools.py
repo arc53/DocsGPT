@@ -253,6 +253,26 @@ class UserToolsRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def lock_mcp_by_connection(self, user_id: str, connection_id: str) -> Optional[dict]:
+        """Select and lock the team's MCP tool for a completed sign-in in a single query.
+
+        Args:
+            user_id: Team principal that owns the tool.
+            connection_id: Verified connection from the completed sign-in.
+
+        Returns:
+            The first matching tool in creation order, or None for a new sign-in.
+        """
+        result = self._conn.execute(
+            text(
+                "SELECT * FROM user_tools WHERE user_id = :user_id AND name = 'mcp_tool' "
+                "AND connection_id = CAST(:connection_id AS uuid) ORDER BY created_at, id LIMIT 1 FOR UPDATE"
+            ),
+            {"user_id": user_id, "connection_id": connection_id},
+        )
+        row = result.fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def find_by_user_and_name(self, user_id: str, name: str) -> Optional[dict]:
         """Used by the MCP save flow to decide between insert and update."""
         result = self._conn.execute(

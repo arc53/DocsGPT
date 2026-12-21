@@ -195,3 +195,15 @@ class TestMcpResave:
             {"name": "submit"}, {"name": "get_item", "access": "write"},
         ])
         assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["always", "ask"]
+
+    @pytest.mark.parametrize("auth", ["oauth", "api_key", "bearer", "basic"])
+    def test_account_backed_write_requires_approval_after_save(self, auth: str) -> None:
+        """A matching URL, name and auth kind cannot prove the external identity stayed the same."""
+        config = {"server_url": "https://example.com/mcp", "auth_type": auth}
+        tool = {"config": config, "actions": [
+            {"name": "submit", "active": True, "access": "write", "require_approval": False},
+            {"name": "send", "active": False, "access": "write", "require_approval": False},
+            {"name": "search", "active": True, "access": "read", "require_approval": True},
+        ]}
+        fresh = p.apply_default_permissions("mcp_tool", [{"name": "submit"}, {"name": "send"}, {"name": "search"}])
+        assert [p.action_permission(a) for a in p.mcp_actions_for_save(tool, config, fresh)] == ["ask", "off", "ask"]

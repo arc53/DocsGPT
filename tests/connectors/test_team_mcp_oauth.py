@@ -334,17 +334,21 @@ class TestSaveTeamServer:
         row = _mcp_row(pg_conn, principal, connected_by="adam")
         tool = UserToolsRepository(pg_conn).create(
             principal, "mcp_tool", config=_config(), display_name="Example", custom_name="Example",
-            actions=[], connection_id=row, created_by="ana",
+            actions=[{"name": "submit", "access": "write", "active": True, "require_approval": False}],
+            connection_id=row, created_by="ana",
         )
         body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
                 "connection_id": row}
-        statuses = {("task-2", "adam"): _completed(row, previous_connected_by="ana")}
+        statuses = {("task-2", "adam"): _completed(
+            row, tools=[{"name": "submit", "access": "write"}], previous_connected_by="ana",
+        )}
         resp, _ = _save(app, pg_conn, "adam", body, tid, statuses)
         assert resp.status_code == 200, resp.json
         assert resp.json["id"] == str(tool["id"])
         tools = [t for t in UserToolsRepository(pg_conn).list_for_user(principal) if t["name"] == "mcp_tool"]
         assert len(tools) == 1
-        assert [a["name"] for a in tools[0]["actions"]] == ["search"]
+        assert [a["name"] for a in tools[0]["actions"]] == ["submit"]
+        assert tools[0]["actions"][0]["require_approval"] is True
         [(actor, meta)] = _audit_events(pg_conn, "team.connection_reconnected")
         assert actor == "adam"
         assert meta["replaced"] is True and meta["previous_connected_by"] == "ana"
