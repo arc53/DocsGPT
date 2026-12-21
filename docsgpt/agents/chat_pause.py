@@ -21,6 +21,7 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import AgentConfig
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
+from docsgpt.storage.db.session import db_readonly
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def _action(tool: dict, name: str) -> dict | None:
     return actions[0]
 
 
-def _binding(executor: Any, tool: dict, pending: Mapping) -> str | None:
+def _binding(executor: Any, tool: dict, pending: Mapping, *, implicit_mcp: dict | None = None) -> str | None:
     """Identify one approval without saving fixed arguments, account data or credential blobs.
 
     Include the original call and the resolved parameter sections, even when
@@ -69,15 +70,32 @@ def _binding(executor: Any, tool: dict, pending: Mapping) -> str | None:
         # The chosen action includes the URL, method and body encoding. Its
         # encrypted header/query values live beside the actions in config.
         config = {k: v for k, v in config.items() if k != "actions"}
-    account, pins = None, {}
-    if (tool.get("connection_id") or tool.get("credential_mode") == "member") and not pending.get(
-        "connection_required"
-    ):
+    account, row, mode, pins = None, None, None, {}
+    connected = tool.get("connection_id") or tool.get("credential_mode") == "member"
+    if connected and not pending.get("connection_required"):
         resolved = executor._resolve_connection(tool)
         if not resolved or not resolved.available or not resolved.row:
             return None
+        row, mode = resolved.row, resolved.mode
+        pins = executor._connection_parameters(tool)
+    elif not connected and tool["name"] == "mcp_tool" and config.get("auth_type") == "oauth":
+        # Legacy MCP tools select the most recently updated account for the
+        # server. A prior pause without a binding can't prove which it was.
+        if executor is None:
+            return None
+        from docsgpt.connectors import catalog, service
+
+        owner = tool.get("user_id") or executor.user
+        with db_readonly() as conn:
+            row = service._mcp_row(conn, owner, catalog.base_url(config.get("server_url")), None)
+            if not row or row.get("status") != service.STATUS_CONNECTED:
+                return None
+            service.ensure_account_usable(conn, row)
+        if implicit_mcp is not None:
+            implicit_mcp[str(tool["id"])] = str(row["id"])
+    if row:
         account = {
-            k: resolved.row.get(k)
+            k: row.get(k)
             for k in (
                 "id",
                 "user_id",
@@ -92,8 +110,9 @@ def _binding(executor: Any, tool: dict, pending: Mapping) -> str | None:
                 "encrypted_credentials",
             )
         }
-        account["mode"] = resolved.mode
-        pins = executor._connection_parameters(tool)
+        account["mode"] = mode
+        if not row.get("encrypted_credentials"):
+            account.update(token_info=row.get("token_info"), session_data=row.get("session_data"))
     call = {k: pending.get(k) for k in ("call_id", "name", "tool_id", "tool_name", "action_name", "arguments")}
     identity = {k: tool.get(k) for k in ("id", "name", "user_id", "connection_id", "connector_key", "credential_mode")}
     # A change from Ask to Always allow alone needn't invalidate an approval.
@@ -163,6 +182,7 @@ class ChatResume:
         }
         self.fresh: set[tuple[str, str]] = set()
         self.refused: dict[str, str] = {}
+        self.implicit_mcp: dict[str, str] = {}
         if context is None:
             # Pre-upgrade pauses contain full tool rows. Without a saved
             # account identity an old connection approval cannot be verified.
@@ -181,7 +201,13 @@ class ChatResume:
         expected = self.approvals.get(call["call_id"])
         if not tool or tool.get("client_side") or not action:
             return UNAVAILABLE
-        actual = _binding(executor, tool, call)
+        try:
+            actual = _binding(executor, tool, call, implicit_mcp=self.implicit_mcp)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.warning("Could not verify the approved tool operation", exc_info=True)
+            return UNAVAILABLE
         if (
             executor._name_to_tool.get(call["name"]) != (key, action)
             or not actual
@@ -219,6 +245,7 @@ class ChatResume:
             if tool.get("client_side") or executor._name_to_tool.get(call.name) != (key, action):
                 return UNAVAILABLE
             if row_id := _row_id(tool):
+                self.implicit_mcp.pop(row_id, None)
                 executor._connections.pop(row_id, None)
                 executor._connection_params.pop(row_id, None)
                 executor._team_readers.clear()

@@ -46,12 +46,20 @@ def _action() -> dict:
 @pytest.fixture
 def db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
     """Use the test transaction for the separate requests, with no model or network calls."""
-    from docsgpt.agents import approval_recheck, tool_executor
+    from docsgpt.agents import approval_recheck, chat_pause, tool_executor
     from docsgpt.api.answer.services import continuation_service, stream_processor
     from docsgpt.connectors import resolve, service
     from docsgpt.llm.llm_creator import LLMCreator
 
-    for module in (continuation_service, stream_processor, tool_executor, approval_recheck, service, resolve):
+    for module in (
+        continuation_service,
+        stream_processor,
+        tool_executor,
+        approval_recheck,
+        chat_pause,
+        service,
+        resolve,
+    ):
         monkeypatch.setattr(module, "db_readonly", lambda: nullcontext(pg_conn))
         if hasattr(module, "db_session"):
             monkeypatch.setattr(module, "db_session", lambda: nullcontext(pg_conn))
@@ -381,3 +389,31 @@ def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: p
     run.assert_not_called()
     assert events[-1]["status"] == "error"
     assert "live lookup" not in str(events)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_implicit_mcp_account_is_bound_to_approval(db: Connection, changed: bool) -> None:
+    """Legacy OAuth tools pick the latest connection for their server, even with no connection id."""
+    statement = text(
+        "INSERT INTO connector_sessions (user_id, provider, auth_kind, status, account_label, encrypted_credentials) "
+        "VALUES ('alice', 'mcp:https://example.test', 'mcp_oauth', 'connected', :label, :blob)"
+    )
+    db.execute(statement, {"label": "first", "blob": "first-encrypted-blob"})
+    tool = UserToolsRepository(db).create(
+        "alice",
+        "mcp_tool",
+        actions=[_action()],
+        config={"server_url": "https://example.test/mcp", "auth_type": "oauth"},
+    )
+    conversation = _pause(db, tool)
+    assert "first-encrypted-blob" not in json.dumps(
+        ContinuationService().load_state(conversation, "alice"), default=str
+    )
+    resume = _resume(conversation)
+
+    def reconnect() -> None:
+        db.execute(text("UPDATE connector_sessions SET updated_at = now() - interval '1 day' WHERE user_id = 'alice'"))
+        db.execute(statement, {"label": "second", "blob": "second-encrypted-blob"})
+
+    run, _ = _execute(resume, after_pending=reconnect if changed else None)
+    assert run.call_count == (0 if changed else 1)

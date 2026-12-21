@@ -3385,6 +3385,10 @@ class ToolExecutor:
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
+                # Use the approved account even if a different account
+                # becomes the server's most recent one before OAuth runs.
+                if self.chat_resume and str(row_id) in self.chat_resume.implicit_mcp:
+                    tool_config["connection_id"] = self.chat_resume.implicit_mcp[str(row_id)]
                 # The stored schemas carry the server's ``x-mcp-header``
                 # annotations, which say which arguments each call also
                 # sends as ``Mcp-Param-*`` headers.
