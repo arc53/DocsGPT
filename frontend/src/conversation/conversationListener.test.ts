@@ -541,29 +541,36 @@ describe('conversation listener — a continuation starts in the open chat', () 
     expect(state.queries[0].prompt).toBe('new question');
   });
 
-  it('leaves a newer answer alone when an old tail finds its message gone', async () => {
-    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
-      ok: false,
-      status: 404,
-      json: async () => ({ status: 'not found' }),
-    });
-    const store = makeStore('conv-1');
-    store.dispatch(
-      setConversation([
-        { prompt: 'woken', messageId: 'msg-2', messageStatus: 'streaming' },
-        { prompt: 'new question', messageId: 'msg-3' },
-      ]),
-    );
-    await store.dispatch(
-      tailInFlightMessage({
-        messageId: 'msg-2',
-        index: 0,
-        conversationId: 'conv-1',
-      }),
-    );
-    expect(store.getState().conversation.status).toBe('loading');
-    expect(conversationService.getConversation).not.toHaveBeenCalled();
-  });
+  it.each(['loading', 'idle'] as const)(
+    'keeps a newer answer %s when an old tail finds its message gone',
+    async (status) => {
+      (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+        ok: false,
+        status: 404,
+        json: async () => ({ status: 'not found' }),
+      });
+      const store = makeStore('conv-1', status);
+      store.dispatch(
+        setConversation([
+          { prompt: 'woken', messageId: 'msg-2', messageStatus: 'streaming' },
+          { prompt: 'new question', messageId: 'msg-3' },
+        ]),
+      );
+      await store.dispatch(
+        tailInFlightMessage({
+          messageId: 'msg-2',
+          index: 0,
+          conversationId: 'conv-1',
+        }),
+      );
+      expect(conversationService.tailMessage).toHaveBeenCalledWith(
+        'msg-2',
+        'tok-1',
+      );
+      expect(store.getState().conversation.status).toBe(status);
+      expect(conversationService.getConversation).not.toHaveBeenCalled();
+    },
+  );
 
   it('leaves an answer the chat already shows alone', async () => {
     const store = makeStore('conv-1');
