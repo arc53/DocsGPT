@@ -956,6 +956,7 @@ class TestCompleteStreamWalAcceptance:
         from docsgpt.storage.db.repositories.conversations import (
             ConversationsRepository,
         )
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
 
         with flask_app.app_context():
             resource = BaseAnswerResource()
@@ -994,6 +995,8 @@ class TestCompleteStreamWalAcceptance:
             assert msgs[0]["metadata"]["error"] == GENERIC_ERROR_MESSAGE
             assert msgs[0]["metadata"]["error_code"] == "server_error"
             assert "LLM upstream failed" not in msgs[0]["metadata"]["error"]
+            journal = MessageEventsRepository(pg_conn).read_after(str(msgs[0]["id"]))
+            assert journal[-1]["event_type"] == "error"
 
     def test_workflow_node_error_persists_as_failed_not_blank_complete(
         self, pg_conn, flask_app,

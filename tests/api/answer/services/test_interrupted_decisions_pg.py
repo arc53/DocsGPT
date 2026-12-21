@@ -208,10 +208,13 @@ def test_stream_error_before_acceptance_releases_only_its_own_claim(
     from docsgpt.api.answer.routes.base import BaseAnswerResource
     from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE
     from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from docsgpt.streaming.event_replay import _check_producer_liveness, read_snapshot_lines
     from tests.api.answer.test_base_routes import _patch_db_session
+    from tests.api.answer.test_snapshot_tail_integration import _patch_journal_session
 
     turn = _paused_turn(pg_conn)
     conv, mid = turn["conversation_id"], turn["message_id"]
+    prior_sequence = MessageEventsRepository(pg_conn).latest_sequence_no(mid)
     repo = PendingToolStateRepository(pg_conn)
     claim = repo.claim_state(conv, USER)
     active_claim = claim
@@ -248,7 +251,21 @@ def test_stream_error_before_acceptance_releases_only_its_own_claim(
     if outcome == "released":
         assert repo.load_state(conv, USER)["status"] == "pending"
         assert message["message_metadata"]["resume_retryable"] is True
-        assert MessageEventsRepository(pg_conn).read_after(mid)[-1]["event_type"] == "error"
+        assert "server_error" in events[-1]
+        with _patch_journal_session(pg_conn):
+            # Without a retry the replay watchdog still closes the failed stream.
+            failure = _check_producer_liveness(mid, USER, 90)
+            assert failure["type"] == "error"
+            assert failure["code"] == "producer_failed"
+            assert failure["error"] == message["message_metadata"]["error"]
+
+            # A retry after finalization must leave a reconnect free to tail it.
+            assert repo.claim_state(conv, USER) is not None
+            lines, last_sequence, terminal = read_snapshot_lines(mid, prior_sequence, USER)
+            assert not terminal
+            assert last_sequence == prior_sequence + 1
+            assert '"type": "message_id"' in lines[0]
+            assert _check_producer_liveness(mid, USER, 90) is None
         return
     if outcome == "retried":
         assert active_claim is not None

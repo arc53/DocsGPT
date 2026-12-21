@@ -1382,7 +1382,7 @@ class BaseAnswerResource:
             artifact_describer.tool_calls(prior_tool_calls)
 
         def _unrecorded_error(payload: dict | None = None) -> str:
-            """Report the failure to this client without making it the saved turn's outcome."""
+            """Report the failure to this client without ending replay for the shared message."""
             if journal_writer is not None:
                 journal_writer.close()
             return format_sse_event(
@@ -2453,9 +2453,6 @@ class BaseAnswerResource:
                     # the current worker or the stale-claim cleanup.
                     yield _unrecorded_error()
                     return
-            # An accepted turn was recovered here or left for cleanup.
-            # Replay gets its terminal status from the saved message.
-            journal_error = recovered is None
             if recovered is None and reserved_message_id is not None:
                 # The next retry reuses this message. Mark the failure so
                 # claiming the pause can restore the message to streaming.
@@ -2466,9 +2463,8 @@ class BaseAnswerResource:
                     failure_metadata["error_params"] = public_error.params
                 if claim_released:
                     failure_metadata["resume_retryable"] = True
-                failure_outcome = None
                 try:
-                    failure_outcome = self.conversation_service.finalize_message(
+                    self.conversation_service.finalize_message(
                         reserved_message_id,
                         response_full or TERMINATED_RESPONSE_PLACEHOLDER,
                         thought=thought,
@@ -2484,10 +2480,6 @@ class BaseAnswerResource:
                         f"Failed to finalize errored message: {fin_err}",
                         exc_info=True,
                     )
-                if claim_released:
-                    # A retry may have won between release and finalization.
-                    # Its journal must not inherit the first worker's error.
-                    journal_error = failure_outcome is MessageUpdateOutcome.UPDATED
             # A failed turn is still a chat turn: log it as one (level
             # ``error``), with its trace link, instead of leaving only the
             # agent's system error row.
@@ -2506,7 +2498,10 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
-            if not journal_error:
+            if recovered is not None or claim_released:
+                # A retry can claim the pause even after the failure commits.
+                # For retries and interrupted decisions, let the replay watchdog
+                # read the current message status instead of ending replay here.
                 yield _unrecorded_error(error_event)
                 return
             yield _emit(error_event)
