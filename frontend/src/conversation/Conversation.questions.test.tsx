@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const deadline = '2099-06-01T10:11:12.123456+00:00';
 const paused = {
   prompt: 'write the QBR deck',
   tool_calls: [
@@ -11,6 +12,7 @@ const paused = {
       call_id: 'ask-1',
       arguments: {},
       status: 'awaiting_answer',
+      expires_at: deadline,
       message: 'Two things change what goes in it:',
       questions: [{ id: 'q1', text: 'Which quarter?', options: [] }],
     },
@@ -123,6 +125,7 @@ describe('Conversation, a turn paused on questions', () => {
         action_name: 'send',
         arguments: {},
         status: 'awaiting_approval',
+        expires_at: deadline,
       },
     ],
   };
@@ -190,6 +193,9 @@ describe('Conversation, a turn paused on questions', () => {
       expect(sent('fetchAnswer')).toMatchObject([
         { payload: { question: draft, indx: 0 } },
       ]);
+      expect(sent('fetchAnswer')[0].payload.skipPauseExpiresAt).toBe(
+        dismiss === 'turn change' ? undefined : deadline,
+      );
     },
   );
 
@@ -203,12 +209,52 @@ describe('Conversation, a turn paused on questions', () => {
     );
     await act(async () => button('cancel').click());
     expect(sent('fetchAnswer')).toHaveLength(0);
+    expect(sent('conversation/addQuery')).toHaveLength(0);
     await act(async () => send('A different task'));
     await act(async () =>
       button('conversation.toolApproval.sendAnyway').click(),
     );
     expect(sent('fetchAnswer')).toHaveLength(1);
+    expect(sent('fetchAnswer')[0].payload.skipPauseExpiresAt).toBe(deadline);
     expect(sent('conversation/addQuery')).toHaveLength(1);
+  });
+
+  it('binds a retry of an earlier message to the last visible pause', async () => {
+    state.conversation.queries = [
+      { prompt: 'Retry me', error: 'Earlier failure' },
+      {
+        ...approval,
+        tool_calls: [
+          {
+            ...approval.tool_calls[0],
+            call_id: 'done',
+            status: 'completed',
+            expires_at: '2099-06-01T10:11:12.123455+00:00',
+          },
+          ...approval.tool_calls,
+        ],
+      },
+      { prompt: 'summary', compressionSummary: true },
+    ];
+    await act(async () => root.render(<Conversation />));
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="conversation.retry"]')!
+        .click(),
+    );
+    expect(sent('conversation/resendQuery')).toHaveLength(0);
+    await act(async () =>
+      button('conversation.toolApproval.sendAnyway').click(),
+    );
+    expect(sent('fetchAnswer')).toMatchObject([
+      {
+        payload: {
+          question: 'Retry me',
+          indx: 0,
+          skipPauseExpiresAt: deadline,
+        },
+      },
+    ]);
   });
 
   it('starts a fresh turn after confirming a send over a refused approval', async () => {
@@ -239,7 +285,10 @@ describe('Conversation, a turn paused on questions', () => {
     await act(async () =>
       button('conversation.toolApproval.sendAnyway').click(),
     );
-    expect(sent('fetchAnswer')[0].payload.attachmentIds).toEqual(['file']);
+    expect(sent('fetchAnswer')[0].payload).toMatchObject({
+      attachmentIds: ['file'],
+      skipPauseExpiresAt: deadline,
+    });
   });
 
   it('drops a confirmation if the pending turn changes in another tab', async () => {
@@ -251,6 +300,9 @@ describe('Conversation, a turn paused on questions', () => {
     await act(async () => root.render(<Conversation />));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(sent('fetchAnswer')).toHaveLength(0);
+    await act(async () => send('Unrelated task'));
+    expect(sent('fetchAnswer')).toHaveLength(1);
+    expect(sent('fetchAnswer')[0].payload.skipPauseExpiresAt).toBeUndefined();
   });
 
   it('retires an open chat at its stored deadline, without resetting it on reopen', async () => {

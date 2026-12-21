@@ -561,6 +561,7 @@ export function handleFetchAnswerSteaming(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -576,6 +577,9 @@ export function handleFetchAnswerSteaming(
     visibility: save_conversation ? 'listed' : 'hidden',
     capabilities: CLIENT_CAPABILITIES,
   };
+
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
 
   if (modelId) {
     payload.model_id = modelId;

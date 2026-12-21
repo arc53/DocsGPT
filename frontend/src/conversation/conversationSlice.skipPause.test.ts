@@ -1,0 +1,66 @@
+import { configureStore } from '@reduxjs/toolkit';
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  window.__DOCSGPT_ENV__ = { VITE_API_STREAMING: 'true' };
+});
+
+import conversationService from '../api/services/conversationService';
+import uploadReducer from '../upload/uploadSlice';
+import reducer, {
+  addQuery,
+  fetchAnswer,
+  setConversationId,
+} from './conversationSlice';
+
+const deadline = '2099-06-01T10:11:12.123456+00:00';
+
+function makeStore() {
+  const store = configureStore({
+    reducer: {
+      conversation: reducer,
+      upload: uploadReducer,
+      preference: () => ({ token: 'tok', prompt: { id: 'default' } }),
+    },
+  });
+  store.dispatch(setConversationId('chat'));
+  return store;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('sends the exact confirmed deadline only on the intended /stream request', async () => {
+  vi.spyOn(conversationService, 'getConversations').mockImplementation(
+    async () => Response.json([]),
+  );
+  const stream = vi
+    .spyOn(conversationService, 'answerStream')
+    .mockImplementation(
+      async () =>
+        new Response('data: {"type":"end"}\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    );
+  const store = makeStore();
+  store.dispatch(addQuery({ prompt: 'Edited' }));
+  await store.dispatch(
+    fetchAnswer({
+      question: 'Edited',
+      indx: 0,
+      attachmentIds: ['file'],
+      skipPauseExpiresAt: deadline,
+    }),
+  );
+  expect(stream.mock.calls[0][0]).toMatchObject({
+    conversation_id: 'chat',
+    question: 'Edited',
+    index: 0,
+    attachments: ['file'],
+    skip_pause_expires_at: deadline,
+  });
+  store.dispatch(addQuery({ prompt: 'Next' }));
+  await store.dispatch(fetchAnswer({ question: 'Next' }));
+  expect(stream.mock.calls[1][0]).not.toHaveProperty('skip_pause_expires_at');
+});

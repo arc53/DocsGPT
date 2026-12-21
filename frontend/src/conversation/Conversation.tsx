@@ -277,10 +277,8 @@ export default function Conversation() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
-  const { confirmSkip, dialog, editConfirmation } = useConfirmSkip(
-    queries,
-    status === 'loading' || isLoadingUrlChat,
-  );
+  const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
+    useConfirmSkip(queries, status === 'loading' || isLoadingUrlChat);
   // Text by itself answers a waiting question. Files start a new turn.
   const confirmSend =
     waitingQuestion && !sendableAttachments.length ? undefined : confirmSkip;
@@ -351,9 +349,16 @@ export default function Conversation() {
       index?: number;
       attachmentIds?: string[];
     }) => {
-      dispatch(fetchAnswer({ question, indx: index, attachmentIds }));
+      dispatch(
+        fetchAnswer({
+          question,
+          indx: index,
+          attachmentIds,
+          skipPauseExpiresAt,
+        }),
+      );
     },
-    [dispatch, selectedAgent],
+    [dispatch, skipPauseExpiresAt],
   );
 
   const handleQuestion = useCallback(

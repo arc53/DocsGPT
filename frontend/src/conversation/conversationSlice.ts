@@ -474,6 +474,7 @@ type FetchAnswerArgs = {
   question: string;
   indx?: number;
   attachmentIds?: string[];
+  skipPauseExpiresAt?: string;
 };
 
 export const fetchAnswer = createAsyncThunk<Answer, FetchAnswerArgs>(
@@ -904,6 +905,7 @@ async function answerQuestion(
         modelId,
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
+        arg.skipPauseExpiresAt,
       );
     } else {
       const answer = await handleFetchAnswer(

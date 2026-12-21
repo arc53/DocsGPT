@@ -346,6 +346,7 @@ describe('SharedAgent', () => {
             action_name: 'ask_user',
             arguments: {},
             status: 'awaiting_answer',
+            expires_at: '2099-06-01T10:11:12.123456+00:00',
             questions: [{ id: 'q1', text: 'Size?', options: [] }],
           },
         ],
@@ -400,6 +401,17 @@ describe('SharedAgent', () => {
       expect(fetchAnswer).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain(
         'conversation.toolApproval.skipWarning',
+      );
+      const confirm = Array.from(document.querySelectorAll('button')).find(
+        (button) =>
+          button.textContent === 'conversation.toolApproval.sendAnyway',
+      );
+      await act(async () => confirm!.click());
+      expect(fetchAnswer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          question: 'New task',
+          skipPauseExpiresAt: waiting[0].tool_calls[0].expires_at,
+        }),
       );
     });
 

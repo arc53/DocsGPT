@@ -18,6 +18,12 @@ export type EditConfirmation = {
 export function useConfirmSkip(queries: Query[], blocked: boolean) {
   const { t } = useTranslation();
   const turn = queries[lastShownIndex(queries)];
+  const waiting = turn?.tool_calls?.filter(needsDecision);
+  // The held send captures this render's deadline before an edit can remove
+  // the paused turn. Keep the server's full precision across all its cards.
+  const skipPauseExpiresAt = waiting?.find(
+    (call) => call.expires_at !== undefined,
+  )?.expires_at;
   const [pending, setPending] = useState<{
     turn: Query;
     send: () => void;
@@ -28,7 +34,7 @@ export function useConfirmSkip(queries: Query[], blocked: boolean) {
   if (pending && !asking) setPending(null);
 
   const confirmSkip = (send: () => void) => {
-    if (turn?.tool_calls?.some(needsDecision)) setPending({ turn, send });
+    if (waiting?.length) setPending({ turn, send });
     else send();
   };
 
@@ -47,5 +53,5 @@ export function useConfirmSkip(queries: Query[], blocked: boolean) {
     confirm: confirmSkip,
     open: Boolean(asking),
   };
-  return { confirmSkip, dialog, editConfirmation };
+  return { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt };
 }

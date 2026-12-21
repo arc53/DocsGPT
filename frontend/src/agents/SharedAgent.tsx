@@ -118,11 +118,15 @@ export default function SharedAgent() {
     }
   };
 
+  const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
+    useConfirmSkip(queries, status === 'loading' || isLoading);
   const handleFetchAnswer = useCallback(
     ({ question, index }: { question: string; index?: number }) => {
-      fetchStream.current = dispatch(fetchAnswer({ question, indx: index }));
+      fetchStream.current = dispatch(
+        fetchAnswer({ question, indx: index, skipPauseExpiresAt }),
+      );
     },
-    [dispatch],
+    [dispatch, skipPauseExpiresAt],
   );
 
   const handleQuestion = useCallback(
@@ -175,10 +179,6 @@ export default function SharedAgent() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
-  const { confirmSkip, dialog, editConfirmation } = useConfirmSkip(
-    queries,
-    status === 'loading' || isLoading,
-  );
   // Text by itself answers a waiting question. Files start a new turn.
   const confirmSend =
     waitingQuestion && !toSendableAttachments(attachments).length
