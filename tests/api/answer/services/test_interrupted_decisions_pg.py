@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -13,7 +14,109 @@ from docsgpt.api.answer.services.continuation_service import ContinuationService
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.repositories.reconciliation import ReconciliationRepository
 from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
+from tests.agents.test_continuation_approval_actions import _agent
 from tests.api.answer.services.test_abandoned_pause_pg import PENDING, USER, _message, _patch_db, _paused_turn
+
+CLIENT = {
+    "call_id": "client",
+    "name": "weather",
+    "tool_name": "weather",
+    "arguments": {"city": "Dubai"},
+    "pause_type": "requires_client_execution",
+}
+
+
+def test_interruption_in_first_approval_keeps_later_client_results(pg_conn: Connection) -> None:
+    """The checkpoint alone recovers screened client output, including in-band errors and denials."""
+    from docsgpt.api.answer.services.continuation_service import retire_paused_message
+
+    pending = [
+        PENDING,
+        CLIENT,
+        {**CLIENT, "call_id": "failed"},
+        {**CLIENT, "call_id": "missing"},
+        {**CLIENT, "call_id": "denied"},
+        {**PENDING, "call_id": "approval"},
+    ]
+    actions = [
+        {"call_id": "call-5", "decision": "approved"},
+        {"call_id": "client", "result": "private"},
+        {"call_id": "failed", "result": {"error": "unavailable"}},
+        {"call_id": "denied", "decision": "denied", "result": "ignored"},
+        {"call_id": "approval", "result": "not an approval"},
+    ]
+    turn = _paused_turn(pg_conn, pending=pending)
+    repo = PendingToolStateRepository(pg_conn)
+    claimed = repo.claim_state(turn["conversation_id"], USER)
+    agent = _agent()
+    agent.accept_pause = partial(ContinuationService().accept_decisions, claimed["id"], claimed["resumed_at"])
+    agent.tool_executor.execute.side_effect = GeneratorExit
+    with _patch_db(pg_conn), patch.object(
+        agent, "_guard_tool_result_text", side_effect=lambda text: text.replace("private", "[redacted]")
+    ) as screen, pytest.raises(GeneratorExit):
+        list(agent.gen_continuation([], {}, pending, actions))
+
+    state = repo.take_accepted(*agent.accepted_pause)
+    with patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}):
+        retire_paused_message(pg_conn, state, "interrupted")
+    calls = _message(pg_conn, turn["message_id"])["tool_calls"][-len(pending):]
+    assert "interrupted" in calls[0]["result"]
+    assert [(c["status"], c["result"]) for c in calls[1:3]] == [
+        ("completed", "[redacted]"), ("error", '{"error": "unavailable"}'),
+    ]
+    assert [c["status"] for c in calls[3:]] == ["denied"] * 3
+    assert [call.args[0] for call in screen.call_args_list] == ["private", '{"error": "unavailable"}']
+    assert "private" not in str(state["agent_config"]["accepted_calls"])
+    agent.tool_executor.execute.assert_called_once()
+
+
+def test_live_resume_reuses_screened_client_result_and_only_checkpoints_the_card(pg_conn: Connection) -> None:
+    """Keep full text and images for the model, without ever writing them to the checkpoint."""
+    from docsgpt.agents.tool_executor import PERSISTED_RESULT_MAX_LEN
+    from tests.llm.test_tool_images import PNG_B64
+
+    pending = [PENDING, CLIENT]
+    turn = _paused_turn(pg_conn, pending=pending)
+    repo = PendingToolStateRepository(pg_conn)
+    claimed = repo.claim_state(turn["conversation_id"], USER)
+    agent = _agent()
+    agent.accept_pause = partial(ContinuationService().accept_decisions, claimed["id"], claimed["resumed_at"])
+    result = [
+        {"type": "text", "text": "pri\x00vate"},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG_B64}"}},
+    ]
+    actions = [{"call_id": "call-5", "decision": "approved"}, {"call_id": "client", "result": result}]
+    messages = []
+    screened = "x" * PERSISTED_RESULT_MAX_LEN + "more"
+    with _patch_db(pg_conn), patch.object(agent, "_guard_tool_result_text", return_value=screened) as screen:
+        list(agent.gen_continuation(messages, {}, pending, actions))
+
+    screen.assert_called_once_with("private")
+    agent.tool_executor.execute.assert_called_once()
+    assert messages[-1]["content"] == screened
+    assert messages[-1]["images"][0]["label"] == "weather image 1"
+    card = agent.tool_calls[-1]
+    assert card["result"] == "x" * PERSISTED_RESULT_MAX_LEN + "..."
+    state = repo.take_accepted(*agent.accepted_pause)
+    assert state["agent_config"]["accepted_calls"]["client_results"] == {
+        "client": {"status": "completed", "result": card["result"]}
+    }
+
+
+@pytest.mark.parametrize("client_results", [None, {"client": {"status": "completed"}}])
+def test_old_or_invalid_client_checkpoint_remains_uncertain(pg_conn: Connection, client_results: dict | None) -> None:
+    """An unrecorded or unreadable client outcome cannot safely be reported as completed or denied."""
+    from docsgpt.api.answer.services.continuation_service import paused_message_view
+
+    turn = _paused_turn(pg_conn, pending=[PENDING, CLIENT])
+    repo = PendingToolStateRepository(pg_conn)
+    claimed = repo.claim_state(turn["conversation_id"], USER)
+    assert repo.accept_decisions(claimed["id"], claimed["resumed_at"], {}, ["call-5"], client_results)
+    state = repo.take_accepted(claimed["id"], claimed["resumed_at"])
+    with patch("docsgpt.monitors.secret_refs.exposed_values", return_value={}):
+        client = paused_message_view(pg_conn, state, "interrupted")["tool_calls"][-1]
+    assert client["status"] == "error"
+    assert "interrupted" in client["result"]
 
 
 @pytest.mark.parametrize("executed", [True, False])

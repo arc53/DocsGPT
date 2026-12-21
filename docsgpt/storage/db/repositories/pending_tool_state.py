@@ -273,13 +273,19 @@ class PendingToolStateRepository:
         )
         return result.rowcount > 0
 
-    def accept_decisions(self, state_id: str, resumed_at: str, answers: dict, approved: list[str]) -> bool:
+    def accept_decisions(
+        self, state_id: str, resumed_at: str, answers: dict, approved: list[str],
+        client_results: dict[str, dict[str, str]] | None = None,
+    ) -> bool:
         """Commit a screened decision before dispatch, only for this exact claim.
 
         A claimed row can be given back until this point. From here on, a
         failure recovers the outcome and never reopens the calls. Only this
         terminal snapshot is updated, leaving ordered model inputs untouched.
         """
+        accepted = {"answers": answers, "approved": approved}
+        if client_results is not None:
+            accepted["client_results"] = client_results
         result = self._conn.execute(
             text("""
                 UPDATE pending_tool_state
@@ -288,7 +294,7 @@ class PendingToolStateRepository:
                   AND resumed_at = CAST(:claimed AS timestamptz)
                   AND agent_config->'accepted_calls' IS NULL
             """),
-            {"id": state_id, "claimed": resumed_at, "accepted": json.dumps({"answers": answers, "approved": approved})},
+            {"id": state_id, "claimed": resumed_at, "accepted": json.dumps(accepted)},
         )
         return result.rowcount == 1
 

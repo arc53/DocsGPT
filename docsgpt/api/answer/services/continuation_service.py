@@ -280,6 +280,7 @@ def _interrupted_calls(
 
     config = state["agent_config"]
     accepted = config["accepted_calls"]
+    client_results = accepted.get("client_results")
     results = ToolCallAttemptsRepository(conn).completed_results(
         config["reserved_message_id"], state["user_id"], state["resumed_at"]
     )
@@ -287,10 +288,24 @@ def _interrupted_calls(
     for call in pending:
         call_id = call["call_id"]
         card = pending_call_card(call)
+        client_call = call.get("pause_type") == "requires_client_execution"
+        approved = call_id in accepted["approved"]
+        client_result = client_results.get(call_id) if client_call and isinstance(client_results, dict) else None
         if is_awaiting_answer(call):
             answer = accepted["answers"].get(call_id)
             card.update(status="success" if answer else "skipped", result=truncate_tool_result(answer or SKIPPED_TEXT))
-        elif call_id not in accepted["approved"] and call.get("pause_type") != "requires_client_execution":
+        elif (
+            not approved
+            and isinstance(client_result, dict)
+            and client_result.get("status") in ("completed", "error")
+            and isinstance(client_result.get("result"), str)
+        ):
+            card.update(status=client_result["status"], result=client_result["result"])
+        elif not approved and (
+            not client_call or (isinstance(client_results, dict) and call_id not in client_results)
+        ):
+            # Omitted calls are denied. Older checkpoints did not capture client
+            # results at all, so their missing output remains uncertain.
             card.update(status="denied", result="Tool execution denied by user.")
         elif call_id in results:
             result, is_error = results[call_id]
@@ -594,14 +609,17 @@ class ContinuationService:
 
     def accept_decisions(
         self, state_id: str, resumed_at: str, answers: Dict[str, str], approved: List[str],
+        client_results: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> tuple[str, str]:
-        """Fence execution to the current claim and retain only screened answers.
+        """Fence execution to the current claim and retain screened answers and client results.
 
         Raises:
             ContinuationNotPendingError: Recovery or another tab overtook this worker.
         """
         with db_session() as conn:
-            if not PendingToolStateRepository(conn).accept_decisions(state_id, resumed_at, answers, approved):
+            if not PendingToolStateRepository(conn).accept_decisions(
+                state_id, resumed_at, answers, approved, client_results
+            ):
                 raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
 
         return state_id, resumed_at

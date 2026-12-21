@@ -621,7 +621,7 @@ class TestResumeInputGuardrails(_ResumeHarness):
         actions = [{"call_id": "c0", "decision": "approved"}, {"call_id": "c1", "answer": "ada@example.com"}]
         with pytest.raises(RuntimeError, match="lost claim"):
             list(agent.gen_continuation([], {}, pending, actions))
-        agent.accept_pause.assert_called_once_with({"c1": "[EMAIL]"}, ["c0"])
+        agent.accept_pause.assert_called_once_with({"c1": "[EMAIL]"}, ["c0"], {})
         executor.execute.assert_not_called()
 
     def test_a_clean_answer_passes(self):
