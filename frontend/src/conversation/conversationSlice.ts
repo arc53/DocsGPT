@@ -1085,9 +1085,12 @@ async function registerAutoApprove(
  * run may still fail later), `closed` if the pause was already over (the turn reloads),
  * `refused` when it was turned away before anything ran (an error frame
  * first: a 400, a 429), `lost` when the connection dropped before the server
- * answered, so it may or may not have taken it.
+ * answered, so it may or may not have taken it, `stopped` when this side
+ * closed the request (Stop, New chat) before the server answered: the same
+ * doubt, and the user asked to stop, so the turn reloads rather than retries.
  */
-export type ToolActionsOutcome = 'ran' | 'closed' | 'refused' | 'lost';
+export type ToolActionsOutcome =
+  'ran' | 'closed' | 'refused' | 'lost' | 'stopped';
 
 export const submitToolActions = createAsyncThunk<
   ToolActionsOutcome,
@@ -1221,10 +1224,12 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
         return call && needsDecision(call);
       });
     // Refusals and unanswered standalone questions can be retried. For
-    // uncertain tool decisions, check the saved outcome first (below).
+    // uncertain tool decisions, and anything stopped before an answer,
+    // check the saved outcome first (below).
     if (
       outcome === 'refused' ||
       (outcome !== 'ran' &&
+        outcome !== 'stopped' &&
         turn.waiting.every((call) => call.status === 'awaiting_answer'))
     ) {
       if (sentTurn()) clearDecisions();
@@ -1591,6 +1596,9 @@ async function sendToolActions(
       }
     }
   }
+  // Closed before any frame: the server may still hold the pause, or have
+  // taken it and saved the turn as stopped. Its record decides.
+  if (outcome === null && signal.aborted) return 'stopped';
   return outcome ?? 'ran';
 }
 

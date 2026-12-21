@@ -1717,6 +1717,98 @@ describe('resumeQuestion', () => {
     }
   });
 
+  // The request stays out until it is aborted, after the given frames.
+  const heldOpen =
+    (events: object[] = []): typeof handleSubmitToolActions =>
+    (_conversationId, _actions, _token, signal, onEvent) => {
+      for (const event of events)
+        onEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+      return new Promise((resolve) =>
+        signal.addEventListener('abort', () => resolve(undefined as never)),
+      );
+    };
+
+  it('Stop before any frame reloads the turn instead of showing the answer as taken', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(heldOpen());
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ queries: [{ ...pausedTurn, response: '' }] }),
+      } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await store.dispatch(stopAnswer());
+      await sending;
+
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load.mock.calls[0][0]).toBe('conv-1');
+      const call = store.getState().conversation.queries[0].tool_calls![0];
+      expect(call.status).toBe('awaiting_answer');
+      expect(call.result).toBeUndefined();
+      expect(call.local_decision).toBeUndefined();
+      expect(waitingCall(store)?.call_id).toBe('ask-1');
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  it('keeps the answer folded when Stop comes after the server took it', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      heldOpen([{ type: 'message_id', message_id: 'm-1' }]),
+    );
+    vi.mocked(activityService.stopMessage).mockReset().mockResolvedValue();
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({ ok: false } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await store.dispatch(stopAnswer());
+      await sending;
+
+      expect(load).not.toHaveBeenCalled();
+      const call = store.getState().conversation.queries[0].tool_calls![0];
+      expect(call).toMatchObject({ status: 'success', result: 'Q3' });
+      expect(call.local_decision).toBeUndefined();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  it('does not reload the chat it left when New chat aborts the answer before any frame', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(heldOpen());
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ queries: [pausedTurn] }),
+      } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      // The sidebar's New chat: close the stream, then clear the chat.
+      handleAbort();
+      store.dispatch(setConversation([]));
+      store.dispatch(setConversationId(null));
+      await sending;
+
+      expect(load).not.toHaveBeenCalled();
+      const state = store.getState().conversation;
+      expect(state.conversationId).toBeNull();
+      expect(state.queries).toEqual([]);
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   it('brings the cards back when the server refuses the resume', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(
       frames([{ type: 'error', error: 'Too many requests', code: 'quota' }]),
