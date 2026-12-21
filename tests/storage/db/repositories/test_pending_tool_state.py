@@ -263,10 +263,11 @@ class TestReleaseClaim:
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         repo.save_state(conv["id"], "user-1", **_sample_state())
-        assert repo.claim_state(conv["id"], "user-1") is not None
+        claim = repo.claim_state(conv["id"], "user-1")
+        assert claim is not None
         assert repo.load_state(conv["id"], "user-1") is None
 
-        assert repo.release_claim(conv["id"], "user-1") is True
+        assert repo.release_claim(conv["id"], "user-1", (claim["id"], claim["resumed_at"])) is True
 
         reclaimed = repo.load_state(conv["id"], "user-1")
         assert reclaimed is not None
@@ -281,16 +282,17 @@ class TestReleaseClaim:
         for stale in (False, True):
             conv_id = _conv(pg_conn)["id"]
             repo.save_state(conv_id, "user-1", **_sample_state())
-            assert repo.claim_state(conv_id, "user-1")
+            claim = repo.claim_state(conv_id, "user-1")
+            assert claim is not None
             pg_conn.execute(text("""
                 UPDATE pending_tool_state SET expires_at = clock_timestamp(),
-                    resumed_at = clock_timestamp() - interval '11 minutes'
+                    resumed_at = CASE WHEN :stale THEN clock_timestamp() - interval '11 minutes' ELSE resumed_at END
                 WHERE conversation_id = :id
-            """), {"id": conv_id})
+            """), {"id": conv_id, "stale": stale})
             if stale:
                 assert repo.revert_stale_resuming() == 1
             else:
-                assert repo.release_claim(conv_id, "user-1")
+                assert repo.release_claim(conv_id, "user-1", (claim["id"], claim["resumed_at"]))
             assert repo.claim_state(conv_id, "user-1") is None
             assert len(repo.lock_for_retirement()) == 1
             assert repo.delete_state(conv_id, "user-1")
@@ -300,10 +302,10 @@ class TestReleaseClaim:
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         repo.save_state(conv["id"], "user-1", **_sample_state())
-        repo.claim_state(conv["id"], "user-1")
+        claim = repo.claim_state(conv["id"], "user-1")
         before = repo.load_state_any(conv["id"], "user-1")["expires_at"]
 
-        repo.release_claim(conv["id"], "user-1")
+        assert repo.release_claim(conv["id"], "user-1", (claim["id"], claim["resumed_at"]))
 
         after = repo.load_state_any(conv["id"], "user-1")["expires_at"]
         assert after == before
@@ -313,7 +315,9 @@ class TestReleaseClaim:
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         repo.save_state(conv["id"], "user-1", **_sample_state())
-        assert repo.release_claim(conv["id"], "user-1") is False
+        claim = repo.claim_state(conv["id"], "user-1")
+        assert repo.release_claim(conv["id"], "user-1", (claim["id"], claim["resumed_at"])) is True
+        assert repo.release_claim(conv["id"], "user-1", (claim["id"], claim["resumed_at"])) is False
         assert repo.load_state(conv["id"], "user-1")["status"] == "pending"
 
     def test_noop_when_the_row_is_gone(self, pg_conn):
@@ -321,17 +325,17 @@ class TestReleaseClaim:
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         repo.save_state(conv["id"], "user-1", **_sample_state())
-        repo.claim_state(conv["id"], "user-1")
+        claim = repo.claim_state(conv["id"], "user-1")
         repo.delete_state(conv["id"], "user-1")
 
-        assert repo.release_claim(conv["id"], "user-1") is False
+        assert repo.release_claim(conv["id"], "user-1", (claim["id"], claim["resumed_at"])) is False
         assert repo.load_state_any(conv["id"], "user-1") is None
 
     def test_scoped_to_the_owning_user(self, pg_conn):
         conv = _conv(pg_conn)
         repo = _repo(pg_conn)
         repo.save_state(conv["id"], "user-1", **_sample_state())
-        repo.claim_state(conv["id"], "user-1")
+        claim = repo.claim_state(conv["id"], "user-1")
 
-        assert repo.release_claim(conv["id"], "someone-else") is False
+        assert repo.release_claim(conv["id"], "someone-else", (claim["id"], claim["resumed_at"])) is False
         assert repo.load_state_any(conv["id"], "user-1")["status"] == "resuming"

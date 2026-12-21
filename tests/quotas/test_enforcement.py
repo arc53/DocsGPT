@@ -141,11 +141,14 @@ class TestHeadless:
 
 
 class TestResumeRefusal:
+    claim = ("00000000-0000-0000-0000-000000000002", "2026-12-21T12:00:00+00:00")
+
     def _processor(self, user_id="u1"):
         from types import SimpleNamespace
 
         return SimpleNamespace(
-            agent_config={}, decoded_token={"sub": user_id}, initial_user_id=user_id, agent_id=None
+            agent_config={}, decoded_token={"sub": user_id}, initial_user_id=user_id, agent_id=None,
+            resume_claim=self.claim,
         )
 
     def test_a_refused_resume_releases_its_claim(self, db, flask_app):
@@ -158,7 +161,7 @@ class TestResumeRefusal:
             response = BaseAnswerResource().check_usage_on_resume(self._processor(), "conv-1")
 
         assert response.status_code == 429
-        service.return_value.release_claim.assert_called_once_with("conv-1", "u1")
+        service.return_value.release_claim.assert_called_once_with("conv-1", "u1", self.claim)
 
     def test_an_admitted_resume_keeps_its_claim(self, db, flask_app):
         from docsgpt.api.answer.routes.base import BaseAnswerResource

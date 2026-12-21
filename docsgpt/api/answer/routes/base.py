@@ -903,11 +903,11 @@ class BaseAnswerResource:
         error = self.check_usage(
             processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
         )
-        if error is None or not conversation_id:
+        if error is None or not conversation_id or not processor.resume_claim:
             return error
         user = processor.initial_user_id or (processor.decoded_token or {}).get("sub")
         try:
-            ContinuationService().release_claim(str(conversation_id), user)
+            ContinuationService().release_claim(str(conversation_id), user, processor.resume_claim)
         except Exception:
             logger.exception("Failed to release resume claim after a usage refusal")
         return error
@@ -1380,6 +1380,14 @@ class BaseAnswerResource:
         artifact_describer = ArtifactDescriber((decoded_token or {}).get("sub"), conversation_id)
         if prior_tool_calls:
             artifact_describer.tool_calls(prior_tool_calls)
+
+        def _unrecorded_error(payload: dict | None = None) -> str:
+            """Report a lost or uncertain claim without writing to another stream's journal."""
+            if journal_writer is not None:
+                journal_writer.close()
+            return format_sse_event(
+                payload or {"type": "error", "error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE}, sequence_no
+            )
 
         def _recover_decision() -> bool | None:
             """Return None before acceptance, otherwise whether recovery committed."""
@@ -2374,13 +2382,7 @@ class BaseAnswerResource:
                 return
             raise
         except ContinuationNotPendingError:
-            # This stream lost its claim before dispatch. Leave the winning
-            # stream's claim, journal and reserved message untouched.
-            if journal_writer is not None:
-                journal_writer.close()
-            yield format_sse_event(
-                {"type": "error", "error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE}, sequence_no
-            )
+            yield _unrecorded_error()
             return
         except StreamSuperseded as e:
             # Deliberately ahead of the generic handler below: this is not a
@@ -2421,6 +2423,12 @@ class BaseAnswerResource:
                 surface="v1" if getattr(agent, "is_v1", False) is True else "chat",
                 image_names=_native_image_names(agent),
             )
+            error_event = {
+                "type": "error",
+                "error": public_error.message,
+                "code": public_error.code,
+                **({"params": public_error.params} if public_error.params else {}),
+            }
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.
@@ -2428,28 +2436,23 @@ class BaseAnswerResource:
             trace = tracing.current_trace()
             if trace is not None:
                 trace.outcome = tracing.STATUS_ERROR
-            # This process took the resume claim, so it owns releasing it. The
-            # only other way back is ``revert_stale_resuming``'s 600 s grace,
-            # which leaves the user locked out of their own conversation for
-            # ten minutes after a resume that errored: ``load_state`` sees
-            # only ``pending`` rows, so the paused turn is still resumable but
-            # invisible, and every retry inside the window gets another 409.
-            # Not on the ``StreamSuperseded`` path above — there the turn was
-            # deliberately replaced and the row is legitimately gone.
             recovered = _recover_decision()
             claim_released = False
-            if recovered is None and _continuation and conversation_id:
+            claim = (_continuation or {}).get("resume_claim")
+            if recovered is None and claim and conversation_id:
                 try:
                     claim_released = ContinuationService().release_claim(
-                        str(conversation_id),
-                        decoded_token.get("sub", "local"),
+                        str(conversation_id), decoded_token.get("sub", "local"), claim,
                     )
-                except Exception as release_err:
-                    logger.error(
-                        f"Failed to release resume claim after a failed "
-                        f"resume: {release_err}",
-                        exc_info=True,
-                    )
+                except Exception:
+                    logger.exception("Failed to release resume claim after a failed resume")
+                    yield _unrecorded_error(error_event)
+                    return
+                if not claim_released:
+                    # A successor may own the same message. Leave recovery to
+                    # the current worker or the stale-claim cleanup.
+                    yield _unrecorded_error()
+                    return
             if recovered is None and reserved_message_id is not None:
                 # Releasing the claim above says "this turn is retryable"; the
                 # row must not simultaneously be stamped terminally failed in a
@@ -2505,14 +2508,7 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
-            yield _emit(
-                {
-                    "type": "error",
-                    "error": public_error.message,
-                    "code": public_error.code,
-                    **({"params": public_error.params} if public_error.params else {}),
-                }
-            )
+            yield _emit(error_event)
             # Drain the terminal ``error`` event we just yielded so a
             # reconnecting client sees it on snapshot.
             if journal_writer is not None:

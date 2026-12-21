@@ -791,6 +791,7 @@ class StreamProcessor:
         self.model_user_id: Optional[str] = None
         # WAL placeholder id pulled from continuation state on resume.
         self.reserved_message_id: Optional[str] = None
+        self.resume_claim: tuple[str, str] | None = None
         self.prior_tool_calls: List[Dict[str, Any]] = []
         # The paused turn's text, reasoning and their order, finalized ahead of the resumed answer.
         self.prior_turn: Dict[str, Any] = {}
@@ -3207,6 +3208,17 @@ class StreamProcessor:
         if not state:
             # Decided already, moved past by a new turn, or expired.
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+        self.resume_claim = (state["id"], state["resumed_at"]) if state.get("resumed_at") else None
+
+        def release_claim() -> None:
+            """Return this claim for retry without masking the original refusal or failure."""
+            if self.resume_claim is None:
+                return
+            try:
+                cont_service.release_claim(conversation_id, self.initial_user_id, self.resume_claim)
+            except Exception:
+                logger.warning("Failed to release a resume claim", exc_info=True)
+
         # The decisions were made when the pause was taken for them.
         decided_at = datetime.datetime.now(datetime.timezone.utc)
 
@@ -3219,10 +3231,7 @@ class StreamProcessor:
         if named_agent:
             targets.append(str(named_agent))
         if any(target.lower() != saved_agent or not target for target in targets):
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
+            release_claim()
             raise ValueError("This conversation belongs to a different agent")
 
         # A turn an outside caller (key or link) paused stays paused while the
@@ -3235,10 +3244,7 @@ class StreamProcessor:
                 with db_readonly() as conn:
                     refuse_if_owner_deactivated(conn, AgentsRepository(conn).get_by_id(saved_agent))
             except AgentPausedError:
-                try:
-                    cont_service.release_claim(conversation_id, self.initial_user_id)
-                except Exception:
-                    logger.warning("Failed to release a refused resume claim", exc_info=True)
+                release_claim()
                 raise
 
         # The actions must answer the calls this pause waits on. A stale tab
@@ -3251,10 +3257,7 @@ class StreamProcessor:
             if isinstance(call, dict)
         }
         if any(call_id not in waiting for call_id in answered_call_ids(tool_actions)):
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
+            release_claim()
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
         # Questions take an answer (or skipping them), approvals a decision,
         # client calls a result; a mixed-up action is refused before anything runs.
@@ -3264,10 +3267,7 @@ class StreamProcessor:
             state.get("pending_tool_calls"), tool_actions, result_denies_approval=self._is_v1_request()
         )
         if problem:
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
+            release_claim()
             raise InvalidToolActionsError(problem)
 
         messages = state["messages"]
@@ -3294,7 +3294,7 @@ class StreamProcessor:
         try:
             live = authorize() if state.get("conversation_id") or "chat_pause" in agent_config else {}
         except Exception as exc:
-            cont_service.release_claim(conversation_id, self.initial_user_id)
+            release_claim()
             if isinstance(exc, AgentPausedError):
                 raise
             raise ValueError("Conversation not found or unauthorized") from exc
@@ -3366,10 +3366,7 @@ class StreamProcessor:
             )
         except Exception:
             # The stream has not started yet, so its cleanup cannot return this claim.
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a resume claim after tool restoration failed", exc_info=True)
+            release_claim()
             raise
         # A turn that offered questions still does after its resume when the
         # resuming client draws forms too; one that asked already can't again.
@@ -3496,11 +3493,11 @@ class StreamProcessor:
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if (
-            state.get("resumed_at") and agent_config.get("reserved_message_id")
+            self.resume_claim and agent_config.get("reserved_message_id")
             and not agent_config.get("external_api_caller")
             and any(call.get("pause_type") in ("awaiting_answer", "awaiting_approval") for call in pending_tool_calls)
         ):
-            agent.accept_pause = functools.partial(cont_service.accept_decisions, state["id"], state["resumed_at"])
+            agent.accept_pause = functools.partial(cont_service.accept_decisions, *self.resume_claim)
         # The paused rounds' decisions, continued in the next round.
         self.decision_record.resume(agent_config.get("decisions"))
         agent.decision_record = self.decision_record

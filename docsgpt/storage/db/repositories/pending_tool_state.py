@@ -315,24 +315,20 @@ class PendingToolStateRepository:
         self,
         conversation_id: str,
         user_id: str,
+        claim: tuple[str, str],
     ) -> bool:
-        """Flip a ``resuming`` row back to ``pending`` so a retry can claim it.
+        """Return this worker's unaccepted claim to pending at its original deadline.
 
-        The inverse of :meth:`mark_resuming`, for the process that TOOK the
-        claim to call when its resume fails. Without it the only way back is
-        :meth:`revert_stale_resuming`, whose 600 s grace leaves the user
-        locked out of their own conversation for ten minutes after a resume
-        that errored — the paused turn stays resumable but invisible, because
-        :meth:`load_state` only sees ``pending`` rows.
+        Cleanup can revert a claim while the worker is still restoring tools.
+        A retry then owns the same row with a different claim timestamp.
 
-        Deliberately narrow: it matches on ``status = 'resuming'`` only, so it
-        can never resurrect a row another request has since deleted.
-
-        Keep the original deadline. A failed attempt that outlived it is
-        ready for cleanup and cannot accept another decision.
+        Args:
+            conversation_id: The conversation containing the pause.
+            user_id: The owner of the pause.
+            claim: The row ID and resumed_at returned by claim_state.
 
         Returns:
-            True when a claim was released.
+            True if this worker still owned the claim and released it.
         """
         result = self._conn.execute(
             text(
@@ -341,12 +337,15 @@ class PendingToolStateRepository:
                 SET status = 'pending', resumed_at = NULL
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
+                  AND id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed_at AS timestamptz)
                   AND status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                 """
             ),
             {
                 "conv_id": conversation_id,
                 "user_id": user_id,
+                "id": claim[0],
+                "resumed_at": claim[1],
             },
         )
         return result.rowcount > 0

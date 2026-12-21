@@ -167,6 +167,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                         "request_id": processor.request_id,
                         "reasoning_content": reasoning_content,
                         "prior_tool_calls": processor.prior_tool_calls,
+                        "resume_claim": processor.resume_claim,
                         "prior_turn": processor.prior_turn,
                     },
                 )

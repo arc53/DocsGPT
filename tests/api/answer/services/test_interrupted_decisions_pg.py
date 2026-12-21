@@ -132,7 +132,7 @@ def test_interrupted_mixed_decision_is_recovered_once(pg_conn, executed):
     service = ContinuationService()
     with _patch_db(pg_conn):
         service.accept_decisions(claimed["id"], claimed["resumed_at"], {"q": "Dubai"}, ["call-5"])
-        assert not service.release_claim(conv, USER)
+        assert not service.release_claim(conv, USER, (claimed["id"], claimed["resumed_at"]))
     if executed:
         ToolCallAttemptsRepository(pg_conn).upsert_executed(
             f"{mid}:call-5", "remote_device", "run_command", PENDING["arguments"],
@@ -177,7 +177,7 @@ def test_only_current_claim_can_accept_decisions(pg_conn):
     conv = turn["conversation_id"]
     repo = PendingToolStateRepository(pg_conn)
     old = repo.claim_state(conv, USER)
-    repo.release_claim(conv, USER)
+    repo.release_claim(conv, USER, (old["id"], old["resumed_at"]))
     current = repo.claim_state(conv, USER)
     with _patch_db(pg_conn):
         service = ContinuationService()
@@ -197,6 +197,52 @@ def test_invalid_or_naive_deadline_cannot_claim_a_pause(pg_conn: Connection, dea
     with _patch_db(pg_conn), pytest.raises(ContinuationNotPendingError):
         ContinuationService().claim_state(conv, USER, ["call-5"], expires_at=deadline)
     assert PendingToolStateRepository(pg_conn).load_state(conv, USER) is not None
+
+
+@pytest.mark.parametrize("outcome", ["released", "reclaimed", "unavailable"])
+def test_stream_error_before_acceptance_releases_only_its_own_claim(
+    pg_conn: Connection, flask_app: Flask, outcome: str,
+) -> None:
+    """A late error cannot finalize the message or journal after another worker takes over."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE
+    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from tests.api.answer.test_base_routes import _patch_db_session
+
+    turn = _paused_turn(pg_conn)
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    repo = PendingToolStateRepository(pg_conn)
+    claim = repo.claim_state(conv, USER)
+    active_claim = claim
+    if outcome == "reclaimed":
+        assert repo.revert_stale_resuming(grace_seconds=0) == 1
+        active_claim = repo.claim_state(conv, USER)
+        assert active_claim is not None
+    release = (
+        patch.object(ContinuationService, "release_claim", side_effect=RuntimeError("database unavailable"))
+        if outcome == "unavailable" else nullcontext()
+    )
+    agent = MagicMock(tool_calls=[], tool_executor=None, compression_metadata=None, compression_saved=False)
+    agent.gen_continuation.side_effect = RuntimeError("interrupted before dispatch")
+    with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), release:
+        events = list(BaseAnswerResource().complete_stream(
+            question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
+            model_id="gpt-4", should_persist=True,
+            _continuation={
+                "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING], "tool_actions": [],
+                "reserved_message_id": mid, "request_id": "req-1", "resume_claim": (claim["id"], claim["resumed_at"]),
+            },
+        ))
+    message = _message(pg_conn, mid)
+    if outcome == "released":
+        assert repo.load_state(conv, USER)["status"] == "pending"
+        assert message["message_metadata"]["resume_retryable"] is True
+        return
+    assert repo.load_state_any(conv, USER) == active_claim
+    assert message["status"] == "streaming"
+    expected_code = NOT_PENDING_CODE if outcome == "reclaimed" else "server_error"
+    assert expected_code in events[-1]
+    assert all(event["event_type"] != "error" for event in MessageEventsRepository(pg_conn).read_after(mid))
 
 
 @pytest.mark.parametrize("lost_claim", [True, False])

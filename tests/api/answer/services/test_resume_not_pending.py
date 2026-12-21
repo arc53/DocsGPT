@@ -9,10 +9,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 CONV_ID = "00000000-0000-0000-0000-000000000001"
+CLAIM = ("00000000-0000-0000-0000-000000000002", "2026-12-21T12:00:00+00:00")
 
 
 def _state(pending_ids):
     return {
+        "id": CLAIM[0],
+        "resumed_at": CLAIM[1],
         "messages": [],
         "pending_tool_calls": [{"call_id": cid, "name": "act", "arguments": {}} for cid in pending_ids],
         "tools_dict": {},
@@ -85,7 +88,7 @@ class TestResumeRefusesWhatIsNotPending:
         with pytest.raises(ContinuationNotPendingError):
             sp.resume_from_tool_actions([{"call_id": "call-5", "decision": "approved"}], CONV_ID)
 
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     def test_a_decision_for_this_pause_resumes(self, resume):
         sp, service = resume

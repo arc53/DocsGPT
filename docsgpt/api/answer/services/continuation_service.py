@@ -681,8 +681,8 @@ class ContinuationService:
             )
         return deleted
 
-    def release_claim(self, conversation_id: str, user: str) -> bool:
-        """Return a claimed row to ``pending`` after a resume failed.
+    def release_claim(self, conversation_id: str, user: str, claim: tuple[str, str]) -> bool:
+        """Release a failed resume only if its pause ID and claim timestamp still match.
 
         Returns:
             True if a claim was released.
@@ -695,7 +695,7 @@ class ContinuationService:
                 pg_conv_id = conversation_id
             else:
                 return False
-            released = PendingToolStateRepository(conn).release_claim(pg_conv_id, user)
+            released = PendingToolStateRepository(conn).release_claim(pg_conv_id, user, claim)
         if released:
             logger.info(
                 f"Released resume claim for conversation {conversation_id}"

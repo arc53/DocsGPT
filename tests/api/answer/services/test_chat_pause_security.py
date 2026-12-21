@@ -682,6 +682,29 @@ def test_failed_tool_restore_releases_pause_for_retry(
     run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
 
 
+def test_failed_tool_restore_cannot_release_a_newer_claim(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled tool lookup must leave a retry's claim intact when the old worker wakes up."""
+    from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    repo = PendingToolStateRepository(db)
+    service = ContinuationService()
+    first = service.claim_state(conversation, "alice", ["c1"])
+    assert repo.revert_stale_resuming(grace_seconds=0) == 1
+    retry = service.claim_state(conversation, "alice", ["c1"])
+    assert first["id"] == retry["id"]
+    assert first["resumed_at"] != retry["resumed_at"]
+
+    monkeypatch.setattr(ToolExecutor, "get_tools", Mock(side_effect=RuntimeError("old lookup failed")))
+    with pytest.raises(RuntimeError, match="old lookup failed"):
+        StreamProcessor({}, {"sub": "alice"}).resume_from_tool_actions(
+            [{"call_id": "c1", "decision": "approved"}], conversation, claimed_state=first,
+        )
+    assert repo.load_state_any(conversation, "alice") == retry
+    assert repo.accept_decisions(retry["id"], retry["resumed_at"], {}, ["c1"])
+
+
 def test_bad_live_read_does_not_use_hydrated_tool(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
     """Failure of the last database check gives the model an error and no credentials."""
     tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
