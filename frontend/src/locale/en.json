@@ -640,6 +640,7 @@
         "sources": "Knowledge"
       },
       "modelsPopup": {
+        "defaultRequired": "Choose a default model for this agent.",
         "noOptionsMessage": "No models available",
         "searchPlaceholder": "Search models...",
         "title": "Select Models",
@@ -2152,6 +2153,7 @@
         "missing": {
           "agentType": "an agent type",
           "contextLimit": "a valid context limit",
+          "defaultModel": "a default model",
           "description": "a description",
           "guardrails": "its guardrail checks set up",
           "jsonSchema": "a valid JSON response schema",

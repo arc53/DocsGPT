@@ -638,6 +638,7 @@
         "sources": "Conocimiento"
       },
       "modelsPopup": {
+        "defaultRequired": "Elige un modelo predeterminado para este agente.",
         "noOptionsMessage": "No hay modelos disponibles",
         "searchPlaceholder": "Buscar modelos...",
         "title": "Seleccionar Modelos",
@@ -2189,6 +2190,7 @@
         "missing": {
           "agentType": "un tipo de agente",
           "contextLimit": "un límite de contexto válido",
+          "defaultModel": "un modelo predeterminado",
           "description": "una descripción",
           "guardrails": "sus controles de barreras de protección configurados",
           "jsonSchema": "un esquema de respuesta JSON válido",

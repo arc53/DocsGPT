@@ -617,6 +617,7 @@
         "sources": "知识库"
       },
       "modelsPopup": {
+        "defaultRequired": "请为此智能体选择默认模型。",
         "noOptionsMessage": "没有可用的模型",
         "searchPlaceholder": "搜索模型...",
         "title": "选择模型",
@@ -2113,6 +2114,7 @@
         "missing": {
           "agentType": "智能体类型",
           "contextLimit": "有效的上下文上限",
+          "defaultModel": "默认模型",
           "description": "描述",
           "guardrails": "设置好的防护栏检查",
           "jsonSchema": "有效的JSON响应架构",

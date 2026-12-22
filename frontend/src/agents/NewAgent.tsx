@@ -251,6 +251,7 @@ type PublishBlocker =
   | 'description'
   | 'prompt'
   | 'agentType'
+  | 'defaultModel'
   | 'jsonSchema'
   | 'contextLimit'
   | 'toolRounds'
@@ -265,6 +266,7 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   description: 'agents.form.labels.description',
   prompt: 'agents.form.sections.prompt',
   agentType: 'agents.form.sections.agentType',
+  defaultModel: 'agents.form.labels.defaultModel',
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
   toolRounds: 'agents.form.advanced.toolRounds',
@@ -507,17 +509,20 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       missingModelIds.includes(agent.default_model_id))
       ? modelLabel(agent.default_model_id)
       : null;
+  // With no models the agent inherits the instance default. Once it has
+  // models, publishing without a primary would silently inherit it too.
+  const needsDefaultModel =
+    selectedModelIds.size > 0 && !agent.default_model_id?.trim();
   const updateSelectedModels = (ids: Set<string>, chosen?: string) => {
-    // Only a deliberate addition or the server default can fill an empty
-    // choice. A backup never becomes the primary by its position in the list.
+    // A deliberate addition can fill an empty choice. Removing the primary
+    // never promotes a backup, even if it is the instance default.
     setAgent((prev) => ({
       ...prev,
       models: [...ids],
       default_model_id:
         prev.default_model_id && ids.has(prev.default_model_id)
           ? prev.default_model_id
-          : (chosen ??
-            (ids.has(systemDefaultModelId) ? systemDefaultModelId : '')),
+          : (chosen ?? ''),
     }));
   };
   const [agentDetails, setAgentDetails] = useState<ActiveState>('INACTIVE');
@@ -659,6 +664,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['description', !agent.description],
       ['prompt', !agent.prompt_id],
       ['agentType', !agent.agent_type],
+      ['defaultModel', needsDefaultModel],
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
       [
@@ -1859,8 +1865,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
    * the drafting session and starts the preview's chat over.
    */
   const saveAgent = async (status: 'draft' | 'published') => {
-    if (savingRef.current) return;
     const publish = status === 'published';
+    if (savingRef.current || (publish ? !isPublishable : isDraftBlocked))
+      return;
     const saving = savePayload;
     // Drafted values that go with the save lose their marks; a draft that
     // lands while it is out keeps its.
@@ -3054,39 +3061,50 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                     />
                   </FormField>
                   {selectedModelIds.size > 0 && (
-                    <FormField
-                      labelSurface="background"
-                      label={t('agents.form.labels.defaultModel')}
+                    <div
+                      className="contents"
+                      data-publish-blocker="defaultModel"
                     >
-                      <Select
-                        // Controlled from the first render: '' shows the placeholder
-                        // until the instance's default model arrives.
-                        value={
-                          defaultPlaceholder ? '' : agent.default_model_id || ''
-                        }
-                        onValueChange={(value) =>
-                          setAgent({ ...agent, default_model_id: value })
+                      <FormField
+                        labelSurface="background"
+                        label={t('agents.form.labels.defaultModel')}
+                        required
+                        error={
+                          needsDefaultModel
+                            ? t('agents.form.modelsPopup.defaultRequired')
+                            : undefined
                         }
                       >
-                        <SelectTrigger className="w-full" size="field">
-                          <SelectValue
-                            placeholder={
-                              defaultPlaceholder ??
-                              t('agents.form.placeholders.selectDefaultModel')
-                            }
-                          />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {availableModels
-                            .filter((m) => selectedModelIds.has(m.id))
-                            .map((m) => (
-                              <SelectItem key={m.id} value={m.id}>
-                                {m.display_name}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                    </FormField>
+                        <Select
+                          value={
+                            defaultPlaceholder
+                              ? ''
+                              : agent.default_model_id || ''
+                          }
+                          onValueChange={(value) =>
+                            setAgent({ ...agent, default_model_id: value })
+                          }
+                        >
+                          <SelectTrigger className="w-full" size="field">
+                            <SelectValue
+                              placeholder={
+                                defaultPlaceholder ??
+                                t('agents.form.placeholders.selectDefaultModel')
+                              }
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableModels
+                              .filter((m) => selectedModelIds.has(m.id))
+                              .map((m) => (
+                                <SelectItem key={m.id} value={m.id}>
+                                  {m.display_name}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      </FormField>
+                    </div>
                   )}
                 </div>
               </Card>

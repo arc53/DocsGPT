@@ -617,6 +617,7 @@
         "sources": "ナレッジ"
       },
       "modelsPopup": {
+        "defaultRequired": "このエージェントのデフォルトモデルを選択してください。",
         "noOptionsMessage": "利用可能なモデルがありません",
         "searchPlaceholder": "モデルを検索...",
         "title": "モデルを選択",
@@ -2113,6 +2114,7 @@
         "missing": {
           "agentType": "エージェントタイプ",
           "contextLimit": "有効なコンテキスト上限",
+          "defaultModel": "デフォルトモデル",
           "description": "説明",
           "guardrails": "設定済みのガードレール",
           "jsonSchema": "有効なJSON応答スキーマ",

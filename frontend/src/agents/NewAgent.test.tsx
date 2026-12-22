@@ -1061,6 +1061,25 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  const toggleModel = (id: string) =>
+    click(container.querySelector<HTMLButtonElement>(`[data-toggle="${id}"]`)!);
+  const defaultModel = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-publish-blocker="defaultModel"] [role="combobox"]',
+    )!;
+  const chooseDefaultModel = async (name: string) => {
+    await act(async () => {
+      defaultModel().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await click(
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((option) => option.textContent === name)!,
+    );
+  };
+
   it.each(['', 'missing', 'docsgpt-local'])(
     'keeps a new agent unselected when the server default is %s and accepts a deliberate choice',
     async (defaultModelId) => {
@@ -1079,18 +1098,82 @@ describe('NewAgent form', () => {
       expect(container.textContent).not.toContain(
         'agents.form.labels.defaultModel',
       );
-      await act(async () =>
-        picker
-          .querySelector<HTMLButtonElement>('[data-toggle="alternate"]')!
-          .click(),
-      );
+      await toggleModel('alternate');
       expect(picker.textContent).toContain('Selected model');
       expect(picker.textContent).not.toContain('First model');
-      expect(container.textContent).toContain(
-        'agents.form.labels.defaultModel',
-      );
+      expect(defaultModel().textContent).toBe('Selected model');
     },
   );
+
+  it('lets a draft keep an alternative but requires a default before publishing it', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await render();
+    await typeName('Support');
+    await type(
+      container.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="agents.form.placeholders.describeAgent"]',
+      )!,
+      'Answers questions',
+    );
+    await toggleModel('alternate');
+    expect(defaultModel().textContent).toBe('Hosted DocsGPT');
+    await toggleModel('docsgpt-local');
+    const publish = () => buttonByText('agents.form.buttons.publish');
+    expect(publish().disabled).toBe(true);
+    expect(defaultModel().getAttribute('aria-invalid')).toBe('true');
+    await click(publish());
+    expect(mocks.createAgent).not.toHaveBeenCalled();
+
+    mocks.createAgent.mockImplementationOnce(() =>
+      jsonResponse({ id: 'agent-1' }),
+    );
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    const draft = (mocks.createAgent.mock.calls[0] as unknown as [FormData])[0];
+    expect(draft.get('status')).toBe('draft');
+    expect(JSON.parse(String(draft.get('models')))).toEqual(['alternate']);
+    expect(draft.has('default_model_id')).toBe(false);
+    expect(publish().disabled).toBe(true);
+
+    await chooseDefaultModel('Alternative');
+    await click(publish());
+    const published = mocks.updateAgent.mock.calls[0][1];
+    expect(published.get('status')).toBe('published');
+    expect(JSON.parse(String(published.get('models')))).toEqual(['alternate']);
+    expect(published.get('default_model_id')).toBe('alternate');
+  });
+
+  it('requires a new default when an existing primary is removed and keeps the chosen replacement', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'first', display_name: 'First' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await renderEdit({
+      models: ['first', 'alternate'],
+      default_model_id: 'docsgpt-local',
+    });
+    await toggleModel('docsgpt-local');
+    const save = buttonByText('agents.form.buttons.save');
+    expect(save.disabled).toBe(true);
+    expect(defaultModel().textContent).toBe(
+      'agents.form.placeholders.selectDefaultModel',
+    );
+    await chooseDefaultModel('Alternative');
+    await toggleModel('docsgpt-local');
+    await click(save);
+    const sent = mocks.updateAgent.mock.calls[0][1];
+    expect(JSON.parse(String(sent.get('models')))).toEqual([
+      'first',
+      'alternate',
+      'docsgpt-local',
+    ]);
+    expect(sent.get('default_model_id')).toBe('alternate');
+  });
 
   it('keeps the saved default visible when it is no longer in the catalogue', async () => {
     mocks.models = [{ id: 'm1', display_name: 'Model one', provider: 'x' }];
