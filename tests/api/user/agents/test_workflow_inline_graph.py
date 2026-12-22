@@ -100,6 +100,29 @@ def _stored_graph(conn, workflow_id):
 
 
 class TestCreate:
+    @pytest.mark.parametrize("inline", [True, False])
+    def test_creation_keeps_the_selected_run_model(self, app: Flask, pg_conn: Connection, inline: bool) -> None:
+        """A step that inherits its model must use the workflow agent's saved choice."""
+        from docsgpt.api.user.workflows.routes import _write_graph
+        from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
+
+        model = UserCustomModelsRepository(pg_conn).create(
+            OWNER, "review", "Review", "https://models.example.com/v1", "test-key"
+        )
+        body = {"name": "Flow", "agent_type": "workflow", "status": "published", "default_model_id": str(model["id"])}
+        graph = _graph()
+        if inline:
+            body["workflow_graph"] = graph
+        else:
+            wf = WorkflowsRepository(pg_conn).create(OWNER, "Flow")
+            body["workflow"] = str(wf["id"])
+            _write_graph(pg_conn, body["workflow"], 1, graph["nodes"], graph["edges"])
+
+        resp = _create(app, pg_conn, body)
+        assert _status(resp) == 201, _json(resp)
+        saved = AgentsRepository(pg_conn).get_by_id(_json(resp)["id"])
+        assert saved["default_model_id"] == str(model["id"])
+
     def test_draft_saves_a_graph_that_is_not_runnable_yet(self, app, pg_conn):
         resp = _create(app, pg_conn, {
             "name": "Flow", "agent_type": "workflow", "status": "draft", "workflow_graph": _invalid_graph(),

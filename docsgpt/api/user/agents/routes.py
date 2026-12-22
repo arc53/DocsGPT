@@ -214,6 +214,7 @@ AGENT_TYPE_SCHEMAS = {
             "key",
             "image",
             "workflow_id",
+            "default_model_id",
             "limited_token_mode",
             "token_limit",
             "limited_request_mode",
