@@ -160,6 +160,19 @@ class TestDefaultModelMatrix:
         assert set(models) == {"llama3", "docsgpt-local"}
         assert resolve_default_model_id(s, models) == "llama3"
 
+    @pytest.mark.parametrize("key", ["", "  ", "None", " none "])
+    def test_an_unset_compatible_key_is_not_a_credential(self, monkeypatch, key):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY=key)
+        assert _default(s) == (None, None)
+        assert "deepseek-v4-flash" not in load_catalog_models(s)
+
+    def test_template_does_not_turn_a_placeholder_into_an_openai_key(self, monkeypatch):
+        from pathlib import Path
+
+        template = Path(__file__).resolve().parents[2] / ".env-template"
+        settings = Settings(_env_file=template, LLM_PROVIDER="openai")
+        assert _default(settings) == (None, None)
+
     def test_unavailable_compatible_model_does_not_pick_another_vendor(self, monkeypatch):
         s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk", LLM_NAME="glm-5.3")
         assert _default(s) == (None, None)

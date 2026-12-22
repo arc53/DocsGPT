@@ -98,6 +98,22 @@ def test_explicit_chat_alternative_reaches_its_own_endpoint_despite_provider_typ
     client.return_value.chat.completions.create.assert_called_once()
 
 
+@pytest.mark.parametrize("url", ["https://[bad", "http://host:bad/v1", "https://"])
+def test_broken_primary_endpoint_cannot_block_an_explicit_alternative(client, monkeypatch, url):
+    """An unrelated primary key must not claim a malformed endpoint or prevent an independent dispatch."""
+    from docsgpt.llm.credential_scope import credential_hosts
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "primary-only")
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", url)
+    monkeypatch.setattr(settings, "LLM_NAME", "custom")
+    assert ModelRegistry.get_instance().default_model_id is None
+    llm = _chat(monkeypatch, requested=ALTERNATIVE).build_agent("Hello").llm
+    assert llm.gen(model=llm.model_id, messages=[{"role": "user", "content": "Hello"}]) == "ok"
+    client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+    assert credential_hosts()["primary-only"] == set()
+
+
 def test_inherited_agent_default_keeps_the_owners_backup_scope(client, monkeypatch):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
     llm = _chat(monkeypatch, saved="").build_agent("Hello").llm
@@ -238,7 +254,9 @@ def test_retrieval_test_resolves_models_in_the_selected_workspace(corpus, pg_con
         base_url=DESTINATION, upstream_model_id=ALTERNATIVE, api_key="workspace-key",
         source="team" if choice == "team" else "user",
     )
-    monkeypatch.setattr(ModelRegistry, "_user_models_for", lambda self, user: {model_id: model} if user == owner else {})
+    monkeypatch.setattr(
+        ModelRegistry, "_user_models_for", lambda self, user: {model_id: model} if user == owner else {}
+    )
     monkeypatch.setattr("docsgpt.security.safe_url.validate_user_base_url", lambda url: None)
     monkeypatch.setattr("docsgpt.security.safe_url.pinned_httpx_client", lambda url: Mock())
     with _patch_db(pg_conn), Flask(__name__).test_request_context(

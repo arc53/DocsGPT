@@ -1347,12 +1347,16 @@ def _check_provider(env: Mapping[str, str]) -> Check:
     """Whether a model provider is set up well enough to answer a question."""
     from docsgpt.llm.credential_scope import valid_model_endpoint
 
+    def has_key(name: str) -> bool:
+        """Match optional credential settings without importing the service's full settings here."""
+        return (env.get(name) or "").strip().lower() not in ("", "none")
+
     provider = env.get("LLM_PROVIDER", "docsgpt")
     url = env.get("OPENAI_BASE_URL")
     if url and provider in ("openai", "openai_compatible", "docsgpt"):
         if not valid_model_endpoint(url):
             return Check("provider", "fail", "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint.")
-        if env.get("LLM_NAME") or (provider == "openai" and (env.get("API_KEY") or env.get("OPENAI_API_KEY"))):
+        if env.get("LLM_NAME") or (provider == "openai" and (has_key("API_KEY") or has_key("OPENAI_API_KEY"))):
             # The model check reports a missing name. A local server may legitimately take no key.
             return Check("provider", "ok", f"{provider} at {_endpoint(url)}")
         return Check("provider", "fail", "Set LLM_NAME to a model served at OPENAI_BASE_URL.")
@@ -1362,7 +1366,7 @@ def _check_provider(env: Mapping[str, str]) -> Check:
         # Otherwise its models carry their own keys, named by each model YAML's api_key_env; a YAML naming none
         # describes a keyless server, whose models load without a key.
         keys, keyless = _catalog_keys(env)
-        if not keyless and not any(env.get(key) for key in keys):
+        if not keyless and not any(has_key(key) for key in keys):
             example = f" such as {keys[0]}" if keys else ""
             return Check("provider", "fail", f"openai_compatible is configured but no model YAML's key{example} is set")
         return Check("provider", "ok", provider)
@@ -1378,7 +1382,7 @@ def _check_provider(env: Mapping[str, str]) -> Check:
         plugin = None
     if plugin is not None and plugin.api_key_setting:
         keys.append(plugin.api_key_setting)
-    if not any(env.get(key) for key in keys):
+    if not any(has_key(key) for key in keys):
         return Check("provider", "fail", f"{provider} is configured but no API_KEY is set")
     return Check("provider", "ok", provider)
 

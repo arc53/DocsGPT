@@ -224,6 +224,10 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
         if not key or not isinstance(key, str):
             return
         bucket = hosts.setdefault(key, set())
+        # Keep malformed destinations unclaimed without preventing a separate
+        # provider's valid key and endpoint from being checked.
+        if not valid_model_endpoint(url):
+            return
         origin = endpoint_origin(url)
         if origin:
             bucket.add(origin)

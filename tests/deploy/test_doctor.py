@@ -244,6 +244,14 @@ class TestChecks:
         assert check.level == "fail"
         assert "API_KEY" in check.detail
 
+    @pytest.mark.parametrize("key", ["  ", "None", " none "])
+    @pytest.mark.parametrize(
+        ("provider", "name"), [("anthropic", "API_KEY"), ("openai_compatible", "DEEPSEEK_API_KEY")]
+    )
+    def test_unset_key_is_not_a_working_provider(self, key, provider, name):
+        env = {"LLM_PROVIDER": provider, name: key}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
     def test_unrelated_provider_key_does_not_pass_the_check(self):
         check = commands._check_provider({"LLM_PROVIDER": "anthropic", "OPENAI_API_KEY": "sk"})
         assert check.level == "fail"

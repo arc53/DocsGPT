@@ -23,6 +23,7 @@ from docsgpt.core.model_settings import (
     ModelCapabilities,
     ModelProvider,
 )
+from docsgpt.core.settings._shared import normalize_secret
 from docsgpt.llm.credential_scope import valid_model_endpoint
 from docsgpt.llm.openai import OpenAILLM
 from docsgpt.llm.providers.base import Provider
@@ -92,7 +93,7 @@ class OpenAICompatibleProvider(Provider):
             return []
         api_key: Optional[str] = None
         if catalog.api_key_env:
-            api_key = (os.environ.get(catalog.api_key_env) or "").strip() or None
+            api_key = normalize_secret(os.environ.get(catalog.api_key_env))
         if catalog.api_key_env and not api_key:
             logger.info(
                 "openai_compatible catalog %s skipped: env var %s is not set",
