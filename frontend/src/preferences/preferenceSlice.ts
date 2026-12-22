@@ -164,7 +164,8 @@ const MODEL_SELECTION_REQUIRED_KEY = 'DocsGPTModelSelectionRequired';
 
 // A missing choice on a clean profile follows the server default. A choice
 // that disappeared must stay empty, even after the stale model is forgotten.
-type StoredModelChoice = { id: string } | 'reselect' | null;
+type StoredModelChoice =
+  { id: string; source?: Model['source'] } | 'reselect' | null;
 
 function storedModelChoice(): StoredModelChoice {
   try {
@@ -174,11 +175,16 @@ function storedModelChoice(): StoredModelChoice {
       localStorage.getItem(SELECTED_MODEL_KEY) ?? 'null',
     );
     return typeof saved?.id === 'string' && saved.id.trim()
-      ? { id: saved.id }
+      ? { id: saved.id, source: saved.source }
       : null;
   } catch {
     return null;
   }
+}
+
+function requireModelSelection() {
+  localStorage.setItem(MODEL_SELECTION_REQUIRED_KEY, 'true');
+  localStorage.removeItem(SELECTED_MODEL_KEY);
 }
 
 export const prefSlice = createSlice({
@@ -348,8 +354,15 @@ export const prefSlice = createSlice({
           (defaultModelId === undefined
             ? state.selectedModel?.id
             : defaultModelId);
+        // Storage can constrain the match, but only the current catalogue
+        // can supply a model and its capabilities.
         state.selectedModel =
-          action.payload.find((model) => model.id === id) ?? null;
+          action.payload.find(
+            (model) =>
+              model.id === id &&
+              (!choice?.source ||
+                (model.source ?? 'builtin') === choice.source),
+          ) ?? null;
       },
     },
     setRoles: (state, action: PayloadAction<string[]>) => {
@@ -397,10 +410,8 @@ export const prefSlice = createSlice({
     // from the new one. Built-in models and the session are the same in
     // every workspace.
     builder.addCase(switchWorkspace, (state) => {
-      // Custom models are a person's own or one team's: the model list
-      // loads again for the new workspace, and a custom pick from the old
-      // one goes, or sends from an open chat would name a model the
-      // server refuses here. Without a pick, sends use the default model.
+      // Only a confirmed built-in can stay selected while the new
+      // workspace's model list loads.
       state.availableModels = [];
       if (state.selectedModel && state.selectedModel.source !== 'builtin')
         state.selectedModel = null;
@@ -496,15 +507,25 @@ prefListenerMiddleware.startListening({
   },
 });
 
-// The composer's picks were the old workspace's: a reload in the new one
-// must not bring them back. The model pick is kept only if it survived.
+// The composer's documents and folders belong to the previous workspace.
+// A null model in Redux can also mean the first catalogue hasn't loaded.
 prefListenerMiddleware.startListening({
   actionCreator: switchWorkspace,
-  effect: (_action, listenerApi) => {
+  effect: () => {
     setLocalRecentDocs(null);
     setStoredRecentFolders([]);
-    if (!(listenerApi.getState() as RootState).preference.selectedModel)
-      localStorage.removeItem(SELECTED_MODEL_KEY);
+    const choice = storedModelChoice();
+    if (!choice || choice === 'reselect') return;
+    if (choice.source && choice.source !== 'builtin') {
+      requireModelSelection();
+    } else if (!choice.source) {
+      // Older entries only stored an id. Require a built-in match in
+      // the destination catalogue, even after another reload.
+      localStorage.setItem(
+        SELECTED_MODEL_KEY,
+        JSON.stringify({ id: choice.id, source: 'builtin' }),
+      );
+    }
   },
 });
 
@@ -567,8 +588,9 @@ prefListenerMiddleware.startListening({
     const { selectedModel } = (listenerApi.getState() as RootState).preference;
     if (choice && selectedModel) {
       localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(selectedModel));
+    } else if (choice) {
+      requireModelSelection();
     } else {
-      if (choice) localStorage.setItem(MODEL_SELECTION_REQUIRED_KEY, 'true');
       localStorage.removeItem(SELECTED_MODEL_KEY);
     }
   },
