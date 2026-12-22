@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import Engine
 
 from docsgpt.api.answer.services.stream_processor import StreamProcessor
 from docsgpt.core.model_registry import ModelRegistry
@@ -192,6 +195,78 @@ def test_explicit_schedule_model_uses_its_own_endpoint_and_keeps_the_owners_back
     assert result["answer"] == "ok"
     client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
     client.return_value.chat.completions.create.assert_called_once()
+
+
+@pytest.mark.fresh_db
+@pytest.mark.parametrize(
+    ("queued", "removed"), [(False, False), (True, False), (False, True)], ids=["direct", "queued", "removed"]
+)
+def test_personal_chat_task_keeps_the_turn_model_at_fire_time(
+    client: Mock, monkeypatch: pytest.MonkeyPatch, pg_engine: Engine, queued: bool, removed: bool,
+) -> None:
+    """Exercise the chat tool and the scheduled worker with a hosted default and private history."""
+    from docsgpt.api.user.scheduler_worker import execute_scheduled_run_body
+    from docsgpt.background import celery_runner, jobs
+    from docsgpt.background.context import bind_turn
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+    from docsgpt.storage.db.repositories.schedule_runs import ScheduleRunsRepository
+    from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+    monkeypatch.setattr("docsgpt.storage.db.engine._engine", pg_engine)
+    monkeypatch.setattr("docsgpt.notifications.notify.notify_user", Mock())
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "docsgpt")
+    monkeypatch.setattr(settings, "DEFAULT_CHAT_TOOLS", ["scheduler"])
+    assert ModelRegistry.get_instance().default_model_id == "docsgpt-local"
+    with pg_engine.begin() as conn:
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("caller", "chat")["id"])
+        turn = repo.append_message(cid, {"prompt": "private history", "response": "ok", "model_id": ALTERNATIVE})
+        mid = str(turn["id"])
+
+    chat = _chat(monkeypatch, requested=ALTERNATIVE)
+    chat.conversation_id = cid
+    executor = chat.build_agent("Hello").tool_executor
+    executor.message_id = mid
+    tools = executor.get_tools()
+    executor.prepare_tools_for_llm(tools)
+    arguments = {"instruction": "follow up", "delay": "1h", "model_id": "docsgpt-local"}
+    if queued:
+        bind_turn(executor, conversation_id=cid, message_id=mid, decoded_token=chat.decoded_token)
+        monkeypatch.setattr(celery_runner, "enqueue", Mock(return_value=True))
+        monkeypatch.setattr(jobs, "_deliver", Mock())
+        arguments["background"] = True
+    call = SimpleNamespace(name="schedule_task", id="call", arguments=json.dumps(arguments), thought_signature=None)
+    list(executor.execute(tools, call, "OpenAILLM"))
+    if queued:
+        job_id, payload = celery_runner.enqueue.call_args.args
+        assert celery_runner.run_job(job_id, payload)["state"] == "finished"
+
+    with pg_engine.begin() as conn:
+        [task] = SchedulesRepository(conn).list_for_conversation("caller", cid)
+        # A later turn chose a different model. The task still belongs to the earlier turn.
+        ConversationsRepository(conn).append_message(
+            cid, {"prompt": "later", "response": "ok", "model_id": "docsgpt-local"}
+        )
+        run = ScheduleRunsRepository(conn).record_pending(task["id"], "caller", None, datetime.now(timezone.utc))
+    client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+    client.reset_mock()
+    if removed:
+        monkeypatch.delenv("DEEPSEEK_API_KEY")
+        ModelRegistry.reset()
+    reply = SimpleNamespace(delta=SimpleNamespace(content="done"), finish_reason="stop")
+    create = client.return_value.chat.completions.create
+    create.return_value = [SimpleNamespace(choices=[reply])]
+    result = execute_scheduled_run_body(run["id"], None)
+    if removed:
+        client.assert_not_called()
+        assert result["status"] == "failed"
+    else:
+        client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+        create.assert_called_once()
+        assert create.call_args.kwargs["model"] == ALTERNATIVE
+        assert {"role": "user", "content": "private history"} in create.call_args.kwargs["messages"]
+        assert result["status"] == "success"
+    assert task["model_id"] == ALTERNATIVE
 
 
 @pytest.fixture

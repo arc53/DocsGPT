@@ -407,6 +407,8 @@ class BaseAgent(ABC):
                 decoded_token=decoded_token,
                 agent_id=agent_id,
             )
+        # A task set from this turn needs its registry id, including for a custom model.
+        self.tool_executor.model_id = self.model_id
 
         self.attachments = attachments or []
         self.json_schema = None
