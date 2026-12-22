@@ -95,29 +95,54 @@ def can_write(row: dict, confirmation: dict | None = None, *, configured: str | 
     )
 
 
-def mark_published(repo: SourcesRepository, row: dict, store: str) -> None:
-    """Record the publishing worker's backend in the transaction describing its live index."""
+def finish_rechunk(repo: SourcesRepository, row: dict) -> None:
+    """Clear the pending upload change only if this run applied the settings still on the source.
+
+    A boolean mark alone cannot distinguish two saves. Compare the chunking
+    settings and the store confirmation under the same lock as a settings
+    save. Retrieval and other live edits do not call for another reingest.
+    """
+    source_id, owner = str(row["id"]), row["user_id"]
+    current = repo.get_for_update(source_id, owner)
+    if current is None or mismatch(current):
+        return
+    applied = SourceConfig.parse(row.get("config")).chunking
+    if SourceConfig.parse(current.get("config")).chunking != applied:
+        return
+    state = SourceOperationalState.parse(current.get("metadata"))
+    if state.store_rebuild == SourceOperationalState.parse(row.get("metadata")).store_rebuild:
+        repo.remove_metadata_key(source_id, owner, "rechunk_pending")
+
+
+def mark_published(repo: SourcesRepository, row: dict, store: str, *, confirmation: dict | None = None) -> None:
+    """Record the worker's backend. Only the matching confirmation retires a pending rebuild.
+
+    Raises:
+        ValueError: The current publication or confirmation superseded this run.
+    """
     state = SourceOperationalState.parse(row.get("metadata"))
-    if state.vector_store == store and not state.store_rebuild:
+    if state.vector_store == store and confirmation is None:
         return
     source_id, owner = str(row["id"]), row["user_id"]
-    if not state.store_rebuild and not isinstance(row.get("metadata"), str):
-        repo.set_metadata_key(source_id, owner, "vector_store", store)
-        return
-
-    # Legacy JSON text cannot take jsonb_set. Preserve every other writer's
-    # current keys, including any OCR charges recorded during the rebuild.
+    # An ordinary reingest may have started from an unmarked snapshot.
+    # Recheck before replacing any marker and preserve concurrent OCR charges.
     current = repo.get_for_update(source_id, owner)
     if current is None:
         return
+    if not can_write(current, confirmation, configured=store):
+        raise ValueError("The vector store or its rebuild confirmation changed before publication")
+    if confirmation is None and not isinstance(current.get("metadata"), str):
+        repo.set_metadata_key(source_id, owner, "vector_store", store)
+        return
+
+    # Legacy JSON text cannot take jsonb_set.
     metadata = SourceOperationalState.parse(current.get("metadata")).as_dict()
-    metadata.pop("store_rebuild", None)
     metadata["vector_store"] = store
     updates = {"metadata": metadata}
-    if mismatch(current, configured=store):
+    if confirmation is not None:
         # Only the confirmed publication retires the previous store's
         # manifest and marks. An interrupted attempt leaves them intact.
-        for key in ("manual_chunks", "rechunk_pending", "reingest_pending"):
+        for key in ("store_rebuild", "manual_chunks", "rechunk_pending", "reingest_pending"):
             metadata.pop(key, None)
         updates["remote_files"] = None
     repo.update(source_id, owner, updates)

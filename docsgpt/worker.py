@@ -13,9 +13,10 @@ import string
 import tempfile
 import threading
 import traceback
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import dataclasses
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import uuid
@@ -23,6 +24,7 @@ from collections import Counter
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from sqlalchemy import Connection
 
 from docsgpt import tracing
 from docsgpt.activity.flags import mark_ingest_running
@@ -1567,11 +1569,9 @@ def ingest_worker(
                 docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
             )
             if staged:
-                promote_staged_index(
-                    source_id_for_events, staged, embedded, documents=documents, legacy=legacy_chunk_count(docs),
+                _publish_staged_index(
+                    source_id_for_events, staged, embedded, file_data, documents, legacy_chunk_count(docs),
                 )
-                if not _publish_swapped_index(source_id_for_events, file_data):
-                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
             else:
                 _replace_source_documents(source_id_for_events, documents, legacy_chunk_count(docs))
             if rebuild_source is None:
@@ -1583,7 +1583,7 @@ def ingest_worker(
                 if not store_rebuild:
                     # A missing file-based index rebuilt on the same backend.
                     with db_session() as conn:
-                        SourcesRepository(conn).remove_metadata_key(source_id_for_events, user, "rechunk_pending")
+                        source_store.finish_rechunk(SourcesRepository(conn), rebuild_source)
                 end_catalog_write(source_id_for_events)
                 return {
                     "status": "completed", "user": user, "source_id": source_id_for_events, "tokens": tokens,
@@ -2311,7 +2311,7 @@ def reingest_source_worker(
                             },
                         )
                         if rechunk and not inner_warnings:
-                            repo.remove_metadata_key(source_id, user, "rechunk_pending")
+                            source_store.finish_rechunk(repo, source)
                         if not inner_warnings:
                             repo.remove_metadata_key(source_id, user, _REINGEST_PENDING)
                         if not inner_warnings and scanned_all:
@@ -3621,17 +3621,18 @@ def remote_worker(
         # rebuild, written once an index built whole is stored otherwise.
         documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
         legacy = legacy_chunk_count([*docs, *carried.docs])
-        if staged:
-            promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
+        verify = None
         if empty_linear and operation_mode == "sync":
-            _verify_linear_deletion(source_id_for_events, carried.manual or [])
+            verify = partial(_verify_linear_deletion, source_id_for_events, carried.manual or [])
         if staged:
-            if not _publish_swapped_index(source_id_for_events, file_data):
-                if store_rebuild:
-                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
+            if not _publish_staged_index(
+                source_id_for_events, staged, embedded, file_data, documents, legacy, verify=verify,
+            ):
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
         else:
+            if verify is not None:
+                verify()
             _replace_source_documents(source_id_for_events, documents, legacy)
         # The rebuilt index is live: the mark says which chunks added by hand it holds.
         _write_manual_mark(source_id_for_events, carried)
@@ -8181,6 +8182,8 @@ def _save_source_sync_state(
     fingerprint: Any = _UNSET,
     fields: Optional[Dict[str, Any]] = None,
     published: bool = False,
+    confirmation: dict | None = None,
+    connection: Connection | None = None,
 ) -> bool:
     """Write what a sync left on a source row: its manifest, failed files, fingerprint and other fields.
 
@@ -8194,15 +8197,19 @@ def _save_source_sync_state(
         fingerprint: ``remote_data.sync_fingerprint``; ``None`` removes it.
         fields: Other columns to write (``directory_structure``, ``tokens``, ``date``).
         published: A swap or an incremental write has just made the worker's index live.
+        confirmation: The store change this publication is allowed to consume.
+        connection: The transaction holding the source row across a confirmed swap.
 
     Returns:
         Whether the row was there to write.
     """
-    with db_session() as conn:
+    with db_session() if connection is None else nullcontext(connection) as conn:
         repo = SourcesRepository(conn)
         row = repo.get_for_update(str(source_id))
         if row is None:
             return False
+        if published and not source_store.can_write(row, confirmation):
+            raise RuntimeError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
         updates: Dict[str, Any] = dict(fields or {})
         remote = _json_object(row.get("remote_data"))
         before = dict(remote)
@@ -8236,11 +8243,53 @@ def _save_source_sync_state(
         if updates:
             repo.update(str(row["id"]), row.get("user_id"), updates)
         if published:
-            source_store.mark_published(repo, row, settings.VECTOR_STORE)
+            source_store.mark_published(repo, row, settings.VECTOR_STORE, confirmation=confirmation)
         return True
 
 
-def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
+def _publish_staged_index(
+    source_id: str, staged: str, expected: int, file_data: dict, documents: List[DocumentRecord], legacy: int,
+    *, verify: Callable[[], None] | None = None,
+) -> bool:
+    """Promote a completed index and record the publication for uploads, remotes and connectors.
+
+    A confirmed store change can be superseded after the upload callback.
+    Serialize just the swap and publication with settings saves on this row.
+    The store's own catalog transaction would need the same row, so for a
+    switch the catalog follows publication, as it does for a file upload.
+    A failed swap leaves both the previous marker and its catalog intact.
+    When provided, ``verify`` checks the live contents after the swap and
+    before recording the new totals.
+
+    Returns:
+        Whether the model and totals were recorded. A store change must record them or fail.
+    """
+    if not file_data.get("store_rebuild"):
+        promote_staged_index(source_id, staged, expected, documents=documents, legacy=legacy)
+        if verify is not None:
+            verify()
+        return _publish_swapped_index(source_id, file_data)
+
+    confirmation = json.loads(file_data["store_rebuild"])
+    with db_session() as conn:
+        row = SourcesRepository(conn).get_for_update(source_id)
+        allowed = row is not None and source_store.can_write(row, confirmation)
+        if allowed:
+            promote_staged_index(source_id, staged, expected)
+            if verify is not None:
+                verify()
+            if not _publish_swapped_index(source_id, file_data, connection=conn):
+                raise RuntimeError(_UNRECORDED_STORE_REBUILD)
+    if not allowed:
+        discard_staged_index(source_id)
+        raise RuntimeError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+    _replace_source_documents(source_id, documents, legacy)
+    return True
+
+
+def _publish_swapped_index(
+    source_id: str, file_data: Dict[str, Any], *, connection: Connection | None = None,
+) -> bool:
     """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
 
     A staged sync's upload leaves them out (``staged``): written before the
@@ -8254,6 +8303,7 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
     Args:
         source_id: The source.
         file_data: The form its upload sent.
+        connection: The transaction holding the row for a confirmed switch.
 
     Returns:
         Whether the row was written.
@@ -8270,8 +8320,10 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
         # A confirmed rebuild kept the old selection's fingerprint through
         # the swap. Retire it atomically with the old store's marker, even
         # if the subsequent write of the new manifest fails.
+        confirmation = json.loads(file_data["store_rebuild"]) if file_data.get("store_rebuild") else None
         return _save_source_sync_state(
-            source_id, fields=fields, published=True, fingerprint=None if file_data.get("store_rebuild") else _UNSET,
+            source_id, fields=fields, published=True, fingerprint=None if confirmation else _UNSET,
+            confirmation=confirmation, connection=connection,
         )
     except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
         logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
@@ -10419,14 +10471,10 @@ def _ingest_connector(
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
             recorded = True
             if staged:
-                # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
-                promote_staged_index(
-                    source_id_for_events, staged, embedded, documents=document_records,
-                    legacy=legacy_chunk_count([*docs, *hand_added]),
+                recorded = _publish_staged_index(
+                    source_id_for_events, staged, embedded, file_data, document_records,
+                    legacy_chunk_count([*docs, *hand_added]),
                 )
-                recorded = _publish_swapped_index(source_id_for_events, file_data)
-                if store_rebuild and not recorded:
-                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
             else:
                 # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
                 _replace_source_documents(

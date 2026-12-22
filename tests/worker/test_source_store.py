@@ -106,6 +106,107 @@ def test_pending_or_unchanged_sync_state_does_not_publish(pg_conn, patch_worker_
     assert repo.get(source_id, OWNER)["metadata"] == {"other": 42, "vector_store": "qdrant"}
 
 
+@pytest.mark.parametrize("worker_fields", [{"vector_store": "pgvector"}, {}])
+def test_a_retried_upload_preserves_later_chunk_settings_and_confirmation(
+    pg_conn, callback, monkeypatch, worker_fields,
+):
+    """An original upload can be delivered again even by a worker predating the store field."""
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    repo = SourcesRepository(pg_conn)
+    metadata = {
+        "vector_store": "pgvector", "rechunk_pending": True,
+        "store_rebuild": {"indexed": "pgvector", "configured": "faiss", "token": "newer"},
+    }
+    row = repo.create(
+        "Docs", user_id=OWNER, type="local", file_path="files", metadata=metadata,
+        config={"chunking": {"max_tokens": 830}},
+    )
+    source_id = str(row["id"])
+    response = callback(
+        source_id, file_path="files", config=json.dumps({"chunking": {"max_tokens": 810}}), **worker_fields,
+    )
+    assert response.json == {"status": "ok"}
+    current = repo.get(source_id, OWNER)
+    assert current["config"] == row["config"]
+    assert current["metadata"] == metadata
+
+
+def test_a_stale_swap_cannot_record_the_new_store_or_retire_the_current_offer(
+    pg_conn, patch_worker_db, monkeypatch,
+):
+    """Reject a stale confirmation even if the index metadata write itself is retried."""
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    repo = SourcesRepository(pg_conn)
+    row = repo.create(
+        "Docs", user_id=OWNER, tokens=10, remote_data={"sync_fingerprint": "previous"},
+        metadata={
+            "vector_store": "faiss", "rechunk_pending": True, "manual_chunks": True,
+            "store_rebuild": {"indexed": "faiss", "configured": "pgvector", "token": "newer"},
+        },
+    )
+    source_id = str(row["id"])
+    assert not worker._publish_swapped_index(source_id, {
+        "tokens": 42, "directory_structure": "{}", "store_rebuild": json.dumps({"token": "old", "remove_manual": True}),
+    })
+    current = repo.get(source_id, OWNER)
+    assert current["tokens"] == 10 and current["metadata"] == row["metadata"]
+    assert current["remote_data"] == row["remote_data"]
+
+
+def test_an_ordinary_publication_cannot_claim_a_different_store_from_an_old_snapshot(pg_conn, monkeypatch):
+    """The snapshot an ordinary reingest read can predate a publication in another deployment."""
+    from docsgpt.storage.db import source_store
+
+    monkeypatch.setattr(source_store, "_baseline", "faiss")
+    repo = SourcesRepository(pg_conn)
+    row = repo.create("Docs", user_id=OWNER)
+    source_id = str(row["id"])
+    newer = {
+        "vector_store": "pgvector", "rechunk_pending": True,
+        "store_rebuild": {"indexed": "pgvector", "configured": "faiss", "token": "newer"},
+    }
+    repo.update(source_id, OWNER, {"metadata": newer})
+
+    with pytest.raises(ValueError, match="confirmation"):
+        source_store.mark_published(repo, row, "faiss")
+    assert repo.get(source_id, OWNER)["metadata"] == newer
+
+
+@pytest.mark.fresh_db
+def test_the_confirmed_swap_serializes_settings_saves_on_just_its_source(pg_engine, monkeypatch):
+    """An independent settings transaction cannot slip between confirmation and promotion."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    monkeypatch.setattr(worker, "db_session", pg_engine.begin)
+    with pg_engine.begin() as conn:
+        repo = SourcesRepository(conn)
+        row = repo.create("Docs", user_id=OWNER, metadata={
+            "vector_store": "faiss", "rechunk_pending": True,
+            "store_rebuild": {"indexed": "faiss", "configured": "pgvector", "token": "confirmed"},
+        })
+        source_id = str(row["id"])
+        other = str(repo.create("Other", user_id=OWNER)["id"])
+    lock = text("SELECT 1 FROM sources WHERE id = CAST(:id AS uuid) FOR UPDATE NOWAIT")
+
+    def promote(source: str, staged: str, expected: int) -> int:
+        with pg_engine.begin() as editing:
+            assert editing.scalar(lock, {"id": other}) == 1
+            with pytest.raises(OperationalError) as busy:
+                editing.scalar(lock, {"id": source})
+            assert busy.value.orig.sqlstate == "55P03"
+        return expected
+
+    monkeypatch.setattr(worker, "promote_staged_index", promote)
+    form = {"tokens": 42, "directory_structure": "{}", "store_rebuild": json.dumps({"token": "confirmed"})}
+    assert worker._publish_staged_index(source_id, f"{source_id}:staging", 1, form, [], 0)
+    with pg_engine.begin() as editing:
+        assert editing.scalar(lock, {"id": source_id}) == 1
+        current = SourcesRepository(editing).get(source_id, OWNER)
+        assert current["metadata"]["vector_store"] == "pgvector" and current["tokens"] == 42
+
+
 def test_callback_names_the_worker_store_and_rejects_unsaved_indexes(monkeypatch):
     monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
     post = MagicMock()

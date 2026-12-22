@@ -9,7 +9,9 @@ from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
-from tests.worker.test_incremental_sync import MemoryStore, harness, remote, staged  # noqa: F401 - pytest fixtures
+from tests.worker.test_incremental_sync import (  # noqa: F401 - pytest fixtures
+    MemoryStore, SharedTable, harness, remote, staged, staged_remote,
+)
 
 _UPLOAD = worker.upload_index
 
@@ -136,6 +138,100 @@ def uploaded(changed, pg_conn, publish_to_api, tmp_path, monkeypatch):
         "config": {"chunking": {"max_tokens": 810}},
     })
     return source_id, storage
+
+
+def _save_chunking(pg_conn, source_id: str, max_tokens: int, owner: str = OWNER) -> dict:
+    """Save a chunking change through the settings endpoint while a worker is running."""
+    from flask import Flask, request
+
+    from docsgpt.api.user.sources.routes import SourceConfigResource
+    from tests.api.user.sources.test_routes import _patch_db
+
+    with _patch_db(pg_conn), Flask(__name__).test_request_context(
+        f"/api/sources/{source_id}/config", method="PATCH", json={"chunking": {"max_tokens": max_tokens}},
+    ):
+        request.decoded_token = {"sub": owner}
+        response = SourceConfigResource().patch(source_id)
+    assert response.status_code == 200 and response.json["requires_reingest"], response.json
+    return response.json
+
+
+def test_a_new_chunking_save_after_upload_invalidates_the_swap_and_its_retry(
+    uploaded, task_self, pg_conn, monkeypatch,
+):
+    """Only the latest confirmed build can replace the live index and consume the settings change."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    task_self.request.id = "first-publication"
+    worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    before = SourceDocumentsRepository(pg_conn).list_for_source(source_id)
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    first = _save_chunking(pg_conn, source_id, 820)["store_rebuild"]
+    table = SharedTable()
+    monkeypatch.setattr(VectorCreator, "create_vectorstore", lambda store, source_id, **kw: table.view(source_id))
+
+    def embed(docs, folder, source, task, index_id=None, **kwargs):
+        view = table.view(index_id)
+        view.delete_index()
+        return len(view.add_texts([doc.page_content for doc in docs], [doc.metadata for doc in docs]))
+
+    monkeypatch.setattr(worker, "embed_and_store_documents", embed)
+    saved = {}
+
+    def accept_then_edit(path, data):
+        result = _UPLOAD(path, data)
+        assert result == {"status": "ok"} and data["staged"] == "1"
+        saved.update(_save_chunking(pg_conn, source_id, 830))
+        return result
+
+    with monkeypatch.context() as racing:
+        racing.setattr(worker, "upload_index", accept_then_edit)
+        with pytest.raises(RuntimeError, match="Vector store changed"):
+            worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild={"token": first})
+
+    row = repo.get(source_id, OWNER)
+    assert row["config"]["chunking"]["max_tokens"] == 830
+    assert row["metadata"]["rechunk_pending"] is True
+    assert row["metadata"]["store_rebuild"]["token"] == saved["store_rebuild"] != first
+    assert row["metadata"]["vector_store"] == "faiss"
+    assert not table.texts(source_id)
+    assert SourceDocumentsRepository(pg_conn).list_for_source(source_id) == before
+    task_self.request.retries = 1
+    result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild={"token": first})
+    assert result["reason"] == "vector_store_mismatch"
+    assert repo.get(source_id, OWNER)["metadata"] == row["metadata"]
+    result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild={"token": saved["store_rebuild"]})
+    assert result["chunks_added"] == 3 == len(table.texts(source_id))
+    metadata = repo.get(source_id, OWNER)["metadata"]
+    assert metadata["vector_store"] == "pgvector"
+    assert "store_rebuild" not in metadata and "rechunk_pending" not in metadata
+
+
+@pytest.mark.parametrize("missing_index", [True, False])
+def test_a_same_store_reingest_only_clears_the_chunking_change_it_applied(
+    uploaded, task_self, pg_conn, monkeypatch, missing_index,
+):
+    """A save during the run must re-chunk every unchanged file on the next run."""
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    task_self.request.id = "initial"
+    if not missing_index:
+        worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    repo.update(source_id, OWNER, {"metadata": {"vector_store": "faiss", "rechunk_pending": True}})
+    with monkeypatch.context() as racing:
+        racing.setattr(worker, "_save_ocr_skipped", lambda *a, **kw: _save_chunking(pg_conn, source_id, 820))
+        result = worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert result["status"] == "completed"
+    row = repo.get(source_id, OWNER)
+    assert row["config"]["chunking"]["max_tokens"] == 820
+    assert row["metadata"]["rechunk_pending"] is True
+    task_self.request.retries = 1
+    result = worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert result["modified_files"] == ["Celery.txt", "Database.txt", "Paris.txt"]
+    assert "rechunk_pending" not in repo.get(source_id, OWNER)["metadata"]
+    assert worker.reingest_source_worker(task_self, source_id, OWNER)["status"] == "no_changes"
 
 
 def test_confirmed_upload_builds_all_files_in_empty_faiss_and_switching_back_pauses(
@@ -268,6 +364,37 @@ def _rebuild_drive(world, task):
         task, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
         operation_mode="sync", doc_id=world.source_id, sync_frequency="daily", store_rebuild=TOKEN,
     )
+
+
+@pytest.mark.parametrize("fixture", ["staged", "staged_remote"])
+def test_a_superseded_sync_cannot_promote_or_retire_the_previous_manifest(
+    request, fixture, publish_to_api, task_self, tmp_path, monkeypatch,
+):
+    """Both connector and remote callbacks leave publication to the worker."""
+    world = request.getfixturevalue(fixture)
+    world.sync()
+    source_id = _change_store(world, monkeypatch, destination="pgvector")
+    previous = world.row()
+    saved = {}
+
+    def accept_then_edit(path, data):
+        answer = _UPLOAD(path, data)
+        assert answer == {"status": "ok"} and data["staged"] == "1"
+        saved.update(_save_chunking(world.pg, source_id, 830, owner="dave"))
+        return answer
+
+    monkeypatch.setattr(worker, "upload_index", accept_then_edit)
+    monkeypatch.setattr(worker, "promote_staged_index", _unexpected)
+    with pytest.raises(RuntimeError, match="Vector store changed"):
+        if fixture == "staged":
+            _rebuild_drive(world, task_self)
+        else:
+            _rebuild_remote(world, task_self, tmp_path)
+    row = world.row()
+    assert row["metadata"]["store_rebuild"]["token"] == saved["store_rebuild"]
+    assert row["metadata"]["vector_store"] == "qdrant"
+    assert row["remote_files"] == previous["remote_files"] and row["remote_data"] == previous["remote_data"]
+    assert world.table.texts(world.staging) == []
 
 
 @pytest.mark.usefixtures("patch_worker_db")

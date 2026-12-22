@@ -158,11 +158,8 @@ def upload_index_files():
             update_fields[total] = request.form[total]
     if file_name_map is not None:
         update_fields["file_name_map"] = file_name_map
-    # Only persist ``config`` when supplied so a re-ingest that omits it
-    # doesn't clobber an existing source's config back to ``{}``. Config is
-    # treated as immutable for the ingest dedup window (see upload.py).
-    if config is not None:
-        update_fields["config"] = config
+    # Only a new source takes the upload's config. A retry can arrive after
+    # a settings save and must not restore the chunking it was queued with.
 
     is_sync = request.form.get("operation") == "sync"
     confirmation = None
@@ -240,7 +237,7 @@ def upload_index_files():
             # The row's own owner: a sync's source may have moved to another workspace since it was queued.
             repo.update(str(existing["id"]), existing.get("user_id") or user, update_fields)
             if worker_store and not request.form.get("staged"):
-                source_store.mark_published(repo, existing, worker_store)
+                source_store.mark_published(repo, existing, worker_store, confirmation=confirmation)
         else:
             created = repo.create(
                 job_name,
