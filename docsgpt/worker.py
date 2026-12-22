@@ -35,6 +35,7 @@ from docsgpt.events.publisher import publish_user_event
 from docsgpt.guardrails import injection_scoring
 from docsgpt.parser.chunking_creator import ChunkerCreator
 from docsgpt.parser import incremental, sync_health, sync_schedule
+from docsgpt.parser.attachment_ocr import attachment_ocr_key, can_reuse_ocr
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
 from docsgpt.parser.connectors.listing_filter import skip_counts
@@ -46,6 +47,9 @@ from docsgpt.parser.embedding_pipeline import (
 from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError, OcrRefusedError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
+from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.parser.file.tesseract import summarize_warnings
+from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.ingest_limits import (
     TokenBudget,
     budget_order,
@@ -5978,7 +5982,9 @@ def _upsert_attachment_row(
             )
 
 
-def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: Any) -> Optional[Dict[str, Any]]:
+def _find_reusable_parse(
+    user: str, content_hash: Optional[str], attachment_id: Any, ocr_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """The user's earlier parsed upload of the same bytes, if any.
 
     A /v1 client re-sends every file on every turn and a user re-attaches the
@@ -5990,6 +5996,7 @@ def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: 
         content_hash: sha256 hex of the upload's bytes.
         attachment_id: This upload's handle, skipped so a retry never reuses
             its own earlier attempt.
+        ocr_key: The effective OCR parser key for the new upload.
 
     Returns:
         The earlier row (with its content), or None.
@@ -6010,10 +6017,8 @@ def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: 
         # upload gets the whole text and later reuses copy it.
         logging.info(f"Attachment parse {row.get('id')} kept no full text; parsing again")
         return None
-    if row is not None and (row.get("metadata") or {}).get("ocr_refused"):
-        # Parsed without the OCR it needs (the allowance was used up then):
-        # parse again, so it is read whole once OCR may run.
-        logging.info(f"Attachment parse {row.get('id')} was read without OCR; parsing again")
+    if row is not None and not can_reuse_ocr(row, ocr_key):
+        logging.info("Attachment %s needs a fresh OCR parse", row.get("id"))
         return None
     return row
 
@@ -6254,6 +6259,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
         )
         _parser = file_extractor.get(os.path.splitext(filename)[1].lower())
         parser_name = type(_parser).__name__ if _parser is not None else "SimpleDirectoryReader"
+        ocr_key = attachment_ocr_key(filename, _parser)
 
         fingerprint: Dict[str, Any] = {}
         reused: Dict[str, Any] = {}
@@ -6265,7 +6271,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             image_size = _check_attachment_image(local_path, filename)
             if image_size:
                 fingerprint["image"] = image_size
-            earlier = _find_reusable_parse(user, fingerprint.get("content_hash"), attachment_id)
+            earlier = _find_reusable_parse(user, fingerprint.get("content_hash"), attachment_id, ocr_key)
             if earlier is not None:
                 reused.update(earlier)
                 return Document(text=earlier.get("content") or "", extra_info={})
@@ -6300,7 +6306,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 agent_id=_attachment_agent(file_info),
             ):
                 attachment_document = storage.process_file(relative_path, _parse_local_file)
-        except (NoTextLayerError, OcrRefusedError) as exc:
+        except (NoTextLayerError, OcrRefusedError, OcrLanguageError) as exc:
             # A PDF with no text layer is still a usable attachment: models
             # that read PDFs natively, or as page images, are sent the stored
             # file rather than its text. Keep it with nothing to inline; the
@@ -6317,6 +6323,9 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             no_text_reason = str(exc)[:1024]
             if isinstance(exc, OcrRefusedError):
                 metadata = {**metadata, "ocr_refused": exc.reason}
+            elif isinstance(exc, OcrLanguageError):
+                metadata = {**metadata, "ocr_language_warning": exc.warning}
+                no_text_reason = str(OcrLanguageError(exc.warning, os.path.basename(filename)))[:1024]
         content = attachment_document.text
         # A fast-path parser may have delegated to its fallback for this file,
         # so record the engine that actually ran rather than the one selected.
@@ -6378,6 +6387,8 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                     "truncated": truncated,
                     "original_tokens": original_tokens,
                     "stored_tokens": token_count,
+                    **({"ocr_key": ocr_key} if ocr_key else {}),
+                    **({"partial": True} if incomplete_ocr(metadata) else {}),
                     **full_text,
                     **({"reason": no_text_reason} if no_text_reason else {}),
                 },
@@ -6435,6 +6446,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 # Why OCR was not run for its scanned pages (``budget``,
                 # ``no_payer``), so the chip can say it; absent when it ran.
                 **({"ocr_refused": metadata["ocr_refused"]} if metadata.get("ocr_refused") else {}),
+                **({"ocr_language_warning": warning} if (warning := metadata.get("ocr_language_warning")) else {}),
             },
             scope={"kind": "attachment", "id": str(attachment_id)},
         )
@@ -6568,15 +6580,23 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
     member_paths: List[str] = []
     failed_members: List[Dict[str, str]] = []
     member_tokens = 0
+    member_warnings = {}
+    partial = False
     for member in planned:
         path = member["metadata"]["archive_path"]
         member_paths.append(path)
         outcome = outcomes.get(member["attachment_id"]) or {}
         if outcome.get("status") == "ok":
             member_tokens += int(outcome.get("token_count") or 0)
+            if outcome.get("ocr_partial"):
+                partial = True
+            if warning := outcome.get("ocr_language_warning"):
+                member_warnings[path] = warning
         else:
             failed_members.append({"archive_path": path, "reason": str(outcome.get("reason") or "")})
     filename = row.get("filename") or ""
+    ocr_key = attachment_ocr_key(filename)
+    language_warning = summarize_warnings(member_warnings)
     index_text = _archive_index_text(
         filename,
         member_paths,
@@ -6597,12 +6617,15 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
     metadata = {
         **(row.get("metadata") or {}),
         "archive": summary,
+        **({"ocr_language_warning": language_warning} if language_warning else {}),
         "extraction": {
             "status": "ok",
             "parser": "archive",
             "truncated": False,
             "original_tokens": index_tokens,
             "stored_tokens": index_tokens,
+            **({"ocr_key": ocr_key} if ocr_key else {}),
+            **({"partial": True} if partial else {}),
         },
     }
     repo.update(str(row["id"]), row["user_id"], {"content": index_text, "token_count": index_tokens, "metadata": metadata})
@@ -6612,6 +6635,7 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
         "token_count": member_tokens,
         "mime_type": "application/zip",
         "extraction_status": "ok",
+        **({"ocr_language_warning": language_warning} if language_warning else {}),
         "archive": {"members": len(planned), "skipped": skipped_count, "failed": len(failed_members)},
     }
 
@@ -6958,6 +6982,11 @@ def archive_member_worker(self, member_info: Dict[str, Any], user: str) -> Dict[
         outcome = {"status": "failed", "reason": _member_failure_reason(exc, member_info.get("filename"))}
     else:
         outcome = {"status": "ok", "token_count": int(result.get("token_count") or 0)}
+        metadata = result.get("metadata") or {}
+        if incomplete_ocr(metadata):
+            outcome["ocr_partial"] = True
+        if warning := metadata.get("ocr_language_warning"):
+            outcome["ocr_language_warning"] = warning
     _record_archive_member_outcome(user, member_info, outcome)
     return {"attachment_id": str(member_info["attachment_id"]), **outcome}
 

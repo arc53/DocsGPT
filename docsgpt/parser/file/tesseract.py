@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 # --list-langs includes corrupt files. Reading a tiny white PGM makes
 # Tesseract initialise the model, without sending any document to the probe.
@@ -26,6 +26,31 @@ def requested_languages(languages: Sequence[str] | None = None) -> tuple[str, ..
     values = [settings.OCR_LANGS] if languages is None else languages
     codes = (part.strip() for value in values if value for part in value.split("+"))
     return tuple(dict.fromkeys(code for code in codes if code))
+
+
+def public_warning(value: Any) -> LanguageWarning:
+    """Allow only language codes from a stored warning into public responses and prompts."""
+    warning: LanguageWarning = {}
+    if isinstance(value, dict):
+        for key in ("unavailable", "unverified"):
+            raw = value.get(key)
+            if isinstance(raw, list):
+                codes = [code for code in raw if isinstance(code, str) and _CODE.fullmatch(code)]
+                if codes:
+                    warning[key] = list(dict.fromkeys(codes))
+    return warning
+
+
+def summarize_warnings(by_file: Mapping[str, LanguageWarning]) -> LanguageWarning:
+    """Name the affected files and packs once in an upload's completion event."""
+    result: LanguageWarning = {}
+    for name, raw in by_file.items():
+        warning = public_warning(raw)
+        if warning:
+            result.setdefault("files", []).append(name)
+            for key, codes in warning.items():
+                result[key] = list(dict.fromkeys([*result.get(key, []), *codes]))
+    return result
 
 
 def warning_text(warning: LanguageWarning) -> str:
