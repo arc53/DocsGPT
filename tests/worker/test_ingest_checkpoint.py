@@ -502,15 +502,18 @@ class _Destination(BaseVectorStore):
 
     def __init__(self) -> None:
         self.rows: list[str] = []
+        self.paths: list[str | None] = []
         self.written: list[str] = []
         self.drop_last = False
 
     def delete_index(self) -> None:
         self.rows.clear()
+        self.paths.clear()
 
     def add_texts(self, texts: list[str], metadatas: list[dict]) -> list[str]:
         accepted = texts[:-1] if self.drop_last else texts
         self.rows.extend(accepted)
+        self.paths.extend(meta.get("path") for meta in metadatas[:len(accepted)])
         self.written.extend(accepted)
         return list(accepted)
 
@@ -578,6 +581,34 @@ class TestDestinationCheckpoints:
         assert destination.written == (self.texts[2:] if switch == "nothing" else self.texts)
         if destination is not first:
             assert first.rows == self.texts[:2]
+
+    @pytest.mark.parametrize("renamed", [True, False])
+    def test_resuming_identical_text_requires_the_same_document_identities(
+        self, pg_conn, tmp_path, destinations, renamed,
+    ):
+        """A renamed S3 key changes the index even when the text and chunk count are identical."""
+        source_id = str(uuid.uuid4())
+
+        def files(middle: str, fetched_at: str) -> list[_LCDoc]:
+            return [
+                _LCDoc(content, {"doc_key": f"s3://reports/{path}", "path": path, "fetched_at": fetched_at})
+                for content, path in zip(self.texts, ["a", middle, "d"])
+            ]
+
+        task = MagicMock()
+        task.update_state.side_effect = [None, KeyboardInterrupt]
+        with pytest.raises(KeyboardInterrupt):
+            ep.embed_and_store_documents(files("b", "first"), str(tmp_path), source_id, task, attempt_id="job")
+        destination = destinations["qdrant", "first", source_id]
+        assert destination.paths == ["a", "b"]
+        destination.written.clear()
+
+        middle = "c" if renamed else "b"
+        ep.embed_and_store_documents(files(middle, "later"), str(tmp_path), source_id, MagicMock(), attempt_id="job")
+        ep.assert_index_complete(source_id)
+        assert destination.rows == self.texts
+        assert destination.paths == ["a", middle, "d"]
+        assert destination.written == (self.texts if renamed else self.texts[2:])
 
     @pytest.mark.parametrize("staged", [False, True])
     def test_a_pre_upgrade_digest_cannot_justify_resuming_even_with_the_right_count(

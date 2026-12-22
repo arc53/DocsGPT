@@ -44,23 +44,31 @@ _DESTINATION_FIELDS = {
 
 
 def chunk_fingerprint(docs: Iterable[Any], *, index_id: Optional[str] = None) -> str:
-    """Bind a checkpoint to its ordered texts, embedding model and destination.
+    """Bind a checkpoint to the ordered chunks, their documents, model and destination.
+
+    The same text can move to another file between attempts. Use the sync's
+    stable metadata so a rename resets the checkpoint but a new fetch time
+    does not.
 
     Args:
         docs: The chunks about to be embedded, in order.
         index_id: The live or staging id used for writes.
 
     Returns:
-        A digest distinct from the legacy text-only and staged fingerprints.
+        A digest distinct from previous checkpoints that did not bind file identities.
     """
+    from docsgpt.parser.incremental import stable_metadata
+
     backend = settings.VECTOR_STORE
     location = [getattr(settings, name) for name in _DESTINATION_FIELDS.get(backend, ())]
-    identity = ["ingest-v2", backend, location, index_id, settings.EMBEDDINGS_NAME]
+    identity = ["ingest-v3", backend, location, index_id, settings.EMBEDDINGS_NAME]
     digest = hashlib.sha256(json.dumps(identity, default=str).encode())
     for doc in docs:
         text = _chunk_text(doc).encode("utf-8", "surrogatepass")
-        digest.update(len(text).to_bytes(8, "big"))
-        digest.update(text)
+        metadata = stable_metadata(getattr(doc, "metadata", None))
+        for part in (text, json.dumps(metadata, sort_keys=True, default=str).encode()):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
     return digest.hexdigest()
 
 
