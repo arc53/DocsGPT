@@ -264,6 +264,7 @@ vi.mock('../../api/services/userService', () => ({
     getWorkflow: (...a: unknown[]) => api.getWorkflow(...a),
   },
 }));
+const modelList = vi.hoisted(() => ({ defaultId: 'm1' as string | null }));
 const MODEL = {
   id: 'm1',
   value: 'm1',
@@ -277,7 +278,8 @@ const MODEL = {
 };
 vi.mock('../../api/services/modelService', () => ({
   default: {
-    getModels: () => ok({ models: [MODEL], default_model_id: 'm1' }),
+    getModels: () =>
+      ok({ models: [MODEL], default_model_id: modelList.defaultId }),
     transformModels: (models: unknown[]) => models,
   },
 }));
@@ -292,6 +294,7 @@ describe('WorkflowBuilder canvas', () => {
 
   beforeEach(() => {
     api.limits = { visits: 50, fileNodes: 50 };
+    modelList.defaultId = 'm1';
     api.workflow = workflowWith({
       model_id: 'm1',
       llm_name: 'openai',
@@ -474,6 +477,45 @@ describe('WorkflowBuilder canvas', () => {
   describe('a node without a model', () => {
     beforeEach(() => {
       api.workflow = workflowWith({ prompt_template: 'Hi' });
+    });
+
+    it.each([null, 'removed', 'docsgpt-local'])(
+      'does not fill an existing or new step from the first option with server default %s',
+      async (defaultId) => {
+        modelList.defaultId = defaultId;
+        await render();
+        await select('agent');
+        const config = () =>
+          (panel.props!.node as { data: { config: Record<string, unknown> } })
+            .data.config;
+        expect(config().model_id).toBeFalsy();
+        expect(config().llm_name).toBeFalsy();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+            .click(),
+        );
+        const added = container.querySelector<HTMLButtonElement>(
+          '[data-node^="agent_"]',
+        )!;
+        await act(async () => added.click());
+        expect(config().model_id).toBeFalsy();
+        expect(config().llm_name).toBeFalsy();
+      },
+    );
+
+    it('preserves a saved step model even when the list no longer offers it', async () => {
+      api.workflow = workflowWith({
+        model_id: 'docsgpt-local',
+        llm_name: 'docsgpt',
+        prompt_template: 'Hi',
+      });
+      await render();
+      await select('agent');
+      const node = panel.props!.node as {
+        data: { config: Record<string, unknown> };
+      };
+      expect(node.data.config.model_id).toBe('docsgpt-local');
     });
 
     it('gets the default model on select without marking the workflow changed', async () => {

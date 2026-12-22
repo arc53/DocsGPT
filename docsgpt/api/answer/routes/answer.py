@@ -5,6 +5,7 @@ from flask import make_response, request
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.api import api
 
 from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
@@ -248,9 +249,9 @@ class AnswerResource(Resource, BaseAnswerResource):
         except UsageRefused as refused:
             # A limit used up, found before setup reached a model.
             return refused.response
-        except ContextOverflowError as e:
-            # A turn too big for the window, found before any provider call.
-            logger.info("/api/answer - turn does not fit the context window: %s", bounded_error_text(e))
+        except (ContextOverflowError, ModelNotAvailableError) as e:
+            # Setup failed before a provider call. Return a curated reason and remedy.
+            logger.info("/api/answer - cannot start the turn: %s", bounded_error_text(e))
             public = user_facing_error(e)
             body = {"error": public.message, "code": public.code}
             if public.params:

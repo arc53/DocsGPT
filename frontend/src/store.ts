@@ -47,8 +47,6 @@ import {
 } from './workspace/workspaceListener';
 import workspaceReducer from './workspace/workspaceSlice';
 
-const selectedModel = localStorage.getItem('DocsGPTSelectedModel');
-
 const preloadedState: { preference: Preference } = {
   preference: {
     token: localStorage.getItem('authToken') ?? null,
@@ -68,7 +66,8 @@ const preloadedState: { preference: Preference } = {
     agents: null,
     sharedAgents: null,
     selectedAgent: null,
-    selectedModel: selectedModel ? JSON.parse(selectedModel) : null,
+    // Restore a saved id only after this workspace's catalogue confirms it.
+    selectedModel: null,
     availableModels: [],
     roles: [],
     rolesResolved: false,

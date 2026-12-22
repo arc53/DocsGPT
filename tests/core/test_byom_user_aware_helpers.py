@@ -12,7 +12,6 @@ P1 #3 — covered indirectly: the route already accepts a user_id; this
 
 from __future__ import annotations
 
-import time
 from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
@@ -34,14 +33,8 @@ from docsgpt.storage.db.repositories.user_custom_models import (
 
 
 def _seed_user_layer(reg, user_id, layer_dict):
-    """Plant a BYOM layer directly into the registry's per-user cache.
-
-    Mirrors the internal ``(layer, version_at_load, loaded_at)`` tuple
-    shape (see ``ModelRegistry._user_models``). Tests poking the cache
-    use this rather than assigning a bare dict so the production-side
-    TTL/version logic keeps working.
-    """
-    reg._user_models[user_id] = (layer_dict, None, time.monotonic())
+    """Supply the model layer that dispatch re-reads, including deliberately malformed records."""
+    reg._user_models_for = lambda owner: layer_dict if owner == user_id else {}
 
 
 def _make_settings(**overrides):
@@ -531,7 +524,8 @@ class TestSecurityDispatchSSRFGuard:
                 id=uuid,
                 provider=ModelProvider.OPENAI_COMPATIBLE,
                 display_name="builtin",
-                base_url=None,
+                base_url="https://operator.example/v1",
+                keyless=True,
                 upstream_model_id="gpt-4",
                 source="builtin",
             )

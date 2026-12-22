@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 #: Endpoint the OpenAI client talks to when neither the model nor
 #: ``OPENAI_BASE_URL`` names one.
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DOCSGPT_BASE_URL = "https://oai.arc53.com"
 #: Endpoint the Anthropic client is given when the model names none. Passed
 #: explicitly, so the SDK's own ``ANTHROPIC_BASE_URL`` variable never applies.
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -65,6 +66,32 @@ _INTERNAL_SUFFIXES = (".local", ".svc", ".internal", ".localhost")
 
 class CredentialScopeError(ValueError):
     """An API key was about to be sent to an endpoint it does not belong to."""
+
+
+def valid_model_endpoint(url: Optional[str]) -> bool:
+    """Whether a model endpoint has a complete HTTP(S) address, including a valid optional port.
+
+    This is a configuration check. User-supplied endpoints also go through DNS validation and pinning at dispatch.
+    """
+    if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme in ("https", "http")
+            and bool(parts.hostname)
+            and parts.port != 0
+            and not parts.netloc.endswith(":")
+        )
+    except ValueError:
+        return False
+
+
+def hosted_docsgpt_endpoint(url: Optional[str]) -> bool:
+    """Recognize the hosted service even under an OpenAI-compatible catalog or custom model alias."""
+    if not valid_model_endpoint(url):
+        return False
+    return urlsplit(url).hostname.rstrip(".") == urlsplit(DOCSGPT_BASE_URL).hostname
 
 
 def endpoint_origin(url: Optional[str]) -> str:
@@ -197,6 +224,10 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
         if not key or not isinstance(key, str):
             return
         bucket = hosts.setdefault(key, set())
+        # Keep malformed destinations unclaimed without preventing a separate
+        # provider's valid key and endpoint from being checked.
+        if not valid_model_endpoint(url):
+            return
         origin = endpoint_origin(url)
         if origin:
             bucket.add(origin)

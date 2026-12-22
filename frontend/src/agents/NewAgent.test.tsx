@@ -1061,6 +1061,52 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  it.each(['', 'missing', 'docsgpt-local'])(
+    'keeps a new agent unselected when the server default is %s and accepts a deliberate choice',
+    async (defaultModelId) => {
+      mocks.models = [
+        { id: 'first', display_name: 'First model', provider: 'x' },
+        { id: 'alternate', display_name: 'Selected model', provider: 'y' },
+      ];
+      mocks.defaultModelId = defaultModelId;
+      await render();
+      const picker = container.querySelector(
+        '[data-title="agents.form.modelsPopup.title"]',
+      )!;
+      expect(picker.textContent).toContain(
+        'agents.form.placeholders.selectModels',
+      );
+      expect(container.textContent).not.toContain(
+        'agents.form.labels.defaultModel',
+      );
+      await act(async () =>
+        picker
+          .querySelector<HTMLButtonElement>('[data-toggle="alternate"]')!
+          .click(),
+      );
+      expect(picker.textContent).toContain('Selected model');
+      expect(picker.textContent).not.toContain('First model');
+      expect(container.textContent).toContain(
+        'agents.form.labels.defaultModel',
+      );
+    },
+  );
+
+  it('keeps the saved default visible when it is no longer in the catalogue', async () => {
+    mocks.models = [{ id: 'm1', display_name: 'Model one', provider: 'x' }];
+    mocks.defaultModelId = 'm1';
+    await renderEdit({
+      models: ['m1', 'docsgpt-local'],
+      default_model_id: 'docsgpt-local',
+    });
+    expect(container.textContent).toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(container.textContent).toContain(
+      'conversation.models.hostedDocsGPT',
+    );
+  });
+
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
     const error = vi
       .spyOn(console, 'error')

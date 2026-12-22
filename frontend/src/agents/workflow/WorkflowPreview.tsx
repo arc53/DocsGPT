@@ -39,7 +39,11 @@ import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
 import { curatedErrorText } from '../../conversation/curatedError';
 import AgentStarters from '../../hero/AgentStarters';
-import { selectToken } from '../../preferences/preferenceSlice';
+import { HeroModelSelect } from '../../Hero';
+import {
+  selectSelectedModel,
+  selectToken,
+} from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
 import {
   selectAttachments,
@@ -74,6 +78,8 @@ interface WorkflowData {
 
 interface WorkflowPreviewProps {
   workflowData: WorkflowData;
+  /** An unsaved graph has no agent default. Offer a choice if the deployment has none either. */
+  chooseModel?: boolean;
   // Saved workflow id (when the draft has been persisted); enables run-artifact
   // listing by persisting a ``workflow_runs`` row for the preview run.
   workflowId?: string | null;
@@ -595,10 +601,14 @@ export default function WorkflowPreview({
   workflowData,
   workflowId,
   starters,
+  chooseModel = false,
 }: WorkflowPreviewProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
 
+  const selectedModel = useSelector(selectSelectedModel);
+  const previewModelId = chooseModel ? selectedModel?.id : undefined;
+  const needsModel = chooseModel && !previewModelId;
   const queries = useSelector(selectWorkflowPreviewQueries) as WorkflowQuery[];
   const status = useSelector(selectWorkflowPreviewStatus);
   const executionSteps = useSelector(selectWorkflowExecutionSteps);
@@ -655,13 +665,14 @@ export default function WorkflowPreview({
         fetchWorkflowPreviewAnswer({
           question,
           workflowData,
+          modelId: previewModelId,
           indx: index,
           workflowId,
         }),
       );
       fetchStream.current = promise;
     },
-    [dispatch, workflowData, workflowId],
+    [dispatch, workflowData, workflowId, previewModelId],
   );
 
   const handleQuestion = useCallback(
@@ -692,6 +703,10 @@ export default function WorkflowPreview({
       // Doc-driven nodes read ``input_documents`` rather than the query, so an
       // attachment-only run is allowed to proceed with an empty question.
       if (trimmedQuestion === '' && !hasCompletedAttachment) return;
+      if (needsModel) {
+        if (index === undefined) setQueuedQuestion(trimmedQuestion);
+        return;
+      }
 
       if (isRetry) {
         dispatch(clearQueryRun({ index: index ?? queries.length - 1 }));
@@ -716,6 +731,7 @@ export default function WorkflowPreview({
     [
       dispatch,
       handleFetchAnswer,
+      needsModel,
       hasCompletedAttachment,
       workflowId,
       queries,
@@ -931,6 +947,7 @@ export default function WorkflowPreview({
                                         query.errorCode,
                                         query.errorParams,
                                       )}
+                                      errorCode={query.errorCode}
                                       type="ERROR"
                                     />
                                   )}
@@ -953,7 +970,9 @@ export default function WorkflowPreview({
                 <AlertDescription>{t(sendBlockedMessage)}</AlertDescription>
               </Alert>
             )}
+            {chooseModel && <HeroModelSelect />}
             <MessageInput
+              sendBlocked={needsModel}
               onSubmit={(text) => handleQuestionSubmission(text)}
               queuedQuestion={queuedQuestion}
               onQueuedQuestionConsumed={() => setQueuedQuestion(null)}

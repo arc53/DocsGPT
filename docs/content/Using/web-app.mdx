@@ -19,6 +19,18 @@ The sidebar holds:
 - **Chats**: your conversations, newest first. Each has a menu with **Rename**, **Share** (see [Sharing conversations](/Using/sharing)) and **Delete**, and can show one [status mark](/Using/activity#status-marks-on-sidebar-chats): working, waiting for you (an approval, clarifying questions or a [request](/Using/activity#requests)), failed, unread or watching.
 - **Settings**, grouped into **Personal** (**General**, **Access Tokens**), **Workspace** (**Knowledge**, **Connectors**, **Tools**, **Prompts**, **Custom Models**, **Teams**) and **Monitoring** (**Analytics**, **Insights** while the operator has insights on, **Logs**). Admins also get **Admin**.
 
+## Choose a chat model
+
+In **New Chat**, check the model above the suggestions before sending. A new browser uses the
+instance default when available. The browser remembers your selection and checks it against the
+current workspace's available models. If a saved choice is missing, choose another model. An open
+chat also offers the picker when the server rejects its model. If the list is empty, ask an
+administrator to [check the provider settings](/Deploying/Troubleshooting).
+
+**DocsGPT (hosted)** sends your message, history and any included documents to DocsGPT's hosted service.
+A chat with an agent uses [the agent's model](/Agents/basics). To change an unavailable model there,
+ask the owner to update the agent. A paused chat needs its original model to continue.
+
 ## Search your conversations
 
 Press **Ctrl+K** (**Cmd+K** on macOS), or use the search button in the sidebar, to open **Search conversations**. It matches conversation names and the text of your questions and the answers, and shows a snippet of the match. Pick a result to open that conversation.

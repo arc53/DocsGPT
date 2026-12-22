@@ -3427,6 +3427,8 @@ class WorkflowEngine:
                 chat_history=[],
                 prompt="",
                 chunks=int(node_config.chunks) if node_config.chunks else 6,
+                model_id=node_config.model_id or self.agent.model_id,
+                model_user_id=self._node_model_user_id(node_config),
                 decoded_token=self.agent.decoded_token,
             )
             docs = retriever.search(query)

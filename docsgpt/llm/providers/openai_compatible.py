@@ -23,6 +23,8 @@ from docsgpt.core.model_settings import (
     ModelCapabilities,
     ModelProvider,
 )
+from docsgpt.core.settings._shared import normalize_secret
+from docsgpt.llm.credential_scope import valid_model_endpoint
 from docsgpt.llm.openai import OpenAILLM
 from docsgpt.llm.providers.base import Provider
 
@@ -57,7 +59,11 @@ class OpenAICompatibleProvider(Provider):
         for catalog in catalogs:
             out.extend(self._materialize_yaml_catalog(catalog))
 
-        if settings.OPENAI_BASE_URL and settings.LLM_NAME:
+        if (
+            settings.LLM_PROVIDER in ("openai", "openai_compatible", "docsgpt")
+            and valid_model_endpoint(settings.OPENAI_BASE_URL)
+            and settings.LLM_NAME
+        ):
             out.extend(self._materialize_legacy_local_endpoint(settings))
 
         return out
@@ -80,19 +86,14 @@ class OpenAICompatibleProvider(Provider):
             catalog: One parsed ``openai_compatible`` YAML file.
 
         Returns:
-            The catalog's models, each carrying its endpoint and key.
-
-        Raises:
-            ValueError: The YAML has no ``base_url``, or a blank one.
+            The catalog's models with their endpoint and key, or none for a missing endpoint.
         """
-        if not (catalog.base_url or "").strip():
-            raise ValueError(
-                f"{catalog.source_path}: openai_compatible YAML must set "
-                "'base_url'."
-            )
+        if not valid_model_endpoint(catalog.base_url):
+            logger.error("Skipping %s: openai_compatible needs a complete HTTP(S) base_url.", catalog.source_path)
+            return []
         api_key: Optional[str] = None
         if catalog.api_key_env:
-            api_key = os.environ.get(catalog.api_key_env)
+            api_key = normalize_secret(os.environ.get(catalog.api_key_env))
         if catalog.api_key_env and not api_key:
             logger.info(
                 "openai_compatible catalog %s skipped: env var %s is not set",
@@ -131,6 +132,7 @@ class OpenAICompatibleProvider(Provider):
                         supported_attachment_types=attachments,
                     ),
                     api_key=api_key,
+                    keyless=not api_key,
                     display_provider="openai",
                 )
             )
@@ -157,4 +159,5 @@ class OpenAICompatibleProvider(Provider):
             upstream_model_id=model.upstream_model_id,
             source=model.source,
             api_key=api_key,
+            keyless=not api_key,
         )

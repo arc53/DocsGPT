@@ -622,7 +622,9 @@
       "modelsPopup": {
         "noOptionsMessage": "Keine Modelle verfügbar",
         "searchPlaceholder": "Modelle suchen...",
-        "title": "Modelle auswählen"
+        "title": "Modelle auswählen",
+        "unavailable": "Ein gespeichertes Modell ist nicht verfügbar. Wähle ein anderes Modell oder entferne das nicht verfügbare Modell.",
+        "unavailableLabel": "Nicht verfügbares Modell"
       },
       "placeholders": {
         "agentName": "Agentenname",
@@ -1254,6 +1256,7 @@
         "modeSimple": "Einfach",
         "modelNoStructuredOutput": "Das ausgewählte Modell unterstützt keine strukturierte Ausgabe.",
         "modelPlaceholder": "Modell auswählen",
+        "modelUnavailable": "Das gespeicherte Modell ist nicht verfügbar. Wähle für diesen Schritt ein anderes Modell.",
         "newWorkflow": "Neuer Workflow",
         "nodeActions": "Knotenaktionen",
         "nodeId": "Knoten-ID",
@@ -1779,6 +1782,7 @@
       "contextLengthKnowledge": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
+      "modelUnavailable": "Es ist kein nutzbares Modell ausgewählt. Wähle ein verfügbares Modell oder bitte einen Administrator, die Einstellungen für den Agenten und das Standardmodell zu prüfen.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
       "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",
       "requestOpen": "Dieser Chat wartet auf die Antwort einer Person. Frühere Nachrichten kannst du bearbeiten, sobald die Anfrage beantwortet oder abgebrochen ist.",
@@ -1825,6 +1829,13 @@
         "loading": "App wird geladen…",
         "ready": "Interaktiv"
       }
+    },
+    "models": {
+      "choose": "Wähle ein Modell, um eine Nachricht zu senden.",
+      "hostedAlias": "{{name}} (gehostetes DocsGPT)",
+      "hostedDocsGPT": "DocsGPT (gehostet)",
+      "loadFailed": "Die Modelle konnten nicht geladen werden. Lade die Seite neu und versuche es noch einmal.",
+      "none": "Keine Modelle verfügbar. Bitte einen Administrator, ein Modell einzurichten."
     },
     "openFile": "Datei öffnen",
     "opensInNewTab": "Öffnet sich in einem neuen Tab",
@@ -4375,6 +4386,7 @@
         "baseUrlScheme": "Basis-URL muss mit http:// oder https:// beginnen",
         "contextWindowRange": "Kontextfenster muss zwischen 1.000 und 10.000.000 liegen",
         "displayNameRequired": "Anzeigename ist erforderlich",
+        "hostedDisabled": "Gehostetes DocsGPT ist deaktiviert. Wähle einen anderen Endpunkt oder wende dich an deinen Administrator.",
         "modelIdRequired": "Modell-ID ist erforderlich",
         "saveFailed": "Eigenes Modell konnte nicht gespeichert werden",
         "testFailed": "Verbindungstest fehlgeschlagen"
@@ -4429,8 +4441,8 @@
         },
         "delete": {
           "fellBack": "Prüfe das Modell in: {{names}}",
-          "mayBeUsed": "Agenten des Teams, die es verwenden, laufen stattdessen mit dem Standardmodell, und Workflow-Schritte, die darauf eingestellt sind, halten an, bis jemand ein anderes Modell auswählt. Dies kann nicht rückgängig gemacht werden.",
-          "usedBy": "Verwendet von {{names}}. Agenten laufen stattdessen mit dem Standardmodell; Workflow-Schritte, die darauf eingestellt sind, halten an, bis jemand ein anderes Modell auswählt. Dies kann nicht rückgängig gemacht werden."
+          "mayBeUsed": "Agenten mit diesem Standardmodell und Workflow-Schritte mit diesem Modell können erst wieder laufen, wenn du ein anderes Modell auswählst. Das Löschen lässt sich nicht rückgängig machen.",
+          "usedBy": "Verwendet von {{names}}. Agenten mit diesem Standardmodell und Workflow-Schritte mit diesem Modell können erst wieder laufen, wenn du ein anderes Modell auswählst. Das Löschen lässt sich nicht rückgängig machen."
         },
         "emptyAdmin": "Für das Team ist noch kein Modell hinzugefügt. Füge eins hinzu, dann kann es jeder im Team nutzen.",
         "emptyMember": "Für das Team ist noch kein Modell hinzugefügt. Ein Team-Admin kann eins hinzufügen.",
@@ -5390,7 +5402,8 @@
         "empty": "Keine Chunks für diese Anfrage abgerufen.",
         "emptyWithThreshold": "Keine Chunks haben die Ähnlichkeitsschwelle ({{threshold}}) erreicht. Senke sie, um knappe Treffer zu sehen.",
         "errors": {
-          "failed": "Retrieval-Test fehlgeschlagen. Bitte versuche es erneut."
+          "failed": "Retrieval-Test fehlgeschlagen. Bitte versuche es erneut.",
+          "modelUnavailable": "Wähle ein verfügbares Modell für die LLM-Vorfilterung, schalte die Vorfilterung aus oder bitte einen Administrator, ein Standardmodell festzulegen."
         },
         "filter": {
           "afterSearch": "Bei diesem Vektorspeicher läuft der Filter nach der Suche, daher kommen eventuell weniger Chunks zurück.",

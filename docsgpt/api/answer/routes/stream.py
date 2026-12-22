@@ -6,6 +6,7 @@ from flask import jsonify, make_response, request, Response
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.api import api
 
 from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
@@ -334,10 +335,9 @@ class StreamResource(Resource, BaseAnswerResource):
         except UsageRefused as refused:
             # A limit used up, found before setup reached a model.
             return refused.response
-        except ContextOverflowError as e:
-            # Caught ahead of ``ValueError`` (its base class): a turn too big
-            # for the window is not a malformed body.
-            logger.info("/stream - turn does not fit the context window: %s", bounded_error_text(e))
+        except (ContextOverflowError, ModelNotAvailableError) as e:
+            # Setup failed before a provider call. Return a curated reason and remedy.
+            logger.info("/stream - cannot start the turn: %s", bounded_error_text(e))
             return Response(
                 self.curated_error_stream_generate(e),
                 status=400,

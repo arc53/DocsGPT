@@ -620,7 +620,9 @@
       "modelsPopup": {
         "noOptionsMessage": "没有可用的模型",
         "searchPlaceholder": "搜索模型...",
-        "title": "选择模型"
+        "title": "选择模型",
+        "unavailable": "已保存的模型不可用。请选择其他模型或移除不可用的模型。",
+        "unavailableLabel": "不可用的模型"
       },
       "placeholders": {
         "agentName": "智能体名称",
@@ -1247,6 +1249,7 @@
         "modeSimple": "简单",
         "modelNoStructuredOutput": "所选模型不支持结构化输出。",
         "modelPlaceholder": "选择模型",
+        "modelUnavailable": "已保存的模型不可用。请为此步骤选择其他模型。",
         "newWorkflow": "新建工作流",
         "nodeActions": "节点操作",
         "nodeId": "节点 ID",
@@ -1766,6 +1769,7 @@
       "contextLengthKnowledge": "此消息及其附件太大，超出了模型的上下文窗口。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "contextLengthSized": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件。",
       "contextLengthSizedKnowledge": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
+      "modelUnavailable": "尚未选择可用的模型。请选择可用的模型，或联系管理员检查智能体和默认模型的设置。",
       "noAnswer": "模型一直在推理却没有开始回答，因此已停止。请重试，或选择其他模型。",
       "requestCheckFailed": "无法检查此聊天是否在等待某人的回答，因此未做任何更改。请重试。",
       "requestOpen": "此聊天正在等待某人的回答。请求被回答或取消后，才能编辑之前的消息。",
@@ -1812,6 +1816,13 @@
         "loading": "正在加载应用…",
         "ready": "可交互"
       }
+    },
+    "models": {
+      "choose": "请选择模型以发送消息。",
+      "hostedAlias": "{{name}}（DocsGPT 托管版）",
+      "hostedDocsGPT": "DocsGPT（托管版）",
+      "loadFailed": "无法加载模型。请刷新页面重试。",
+      "none": "没有可用的模型。请联系管理员配置模型。"
     },
     "openFile": "打开文件",
     "opensInNewTab": "在新标签页中打开",
@@ -4327,6 +4338,7 @@
         "baseUrlScheme": "Base URL 必须以 http:// 或 https:// 开头",
         "contextWindowRange": "上下文窗口必须在 1,000 至 10,000,000 之间",
         "displayNameRequired": "显示名称必填",
+        "hostedDisabled": "DocsGPT 托管版已停用。请选择其他端点或联系管理员。",
         "modelIdRequired": "模型 ID 必填",
         "saveFailed": "保存自定义模型失败",
         "testFailed": "连接测试失败"
@@ -4381,8 +4393,8 @@
         },
         "delete": {
           "fellBack": "请检查以下项目的模型：{{names}}",
-          "mayBeUsed": "使用它的团队智能体将改用默认模型，设置为该模型的工作流步骤会停止，直到有人选择其他模型。此操作无法撤销。",
-          "usedBy": "{{names}} 正在使用。智能体将改用默认模型；设置为该模型的工作流步骤会停止，直到有人选择其他模型。此操作无法撤销。"
+          "mayBeUsed": "将此模型设为默认模型的智能体和使用此模型的工作流步骤将停止运行，直到你选择其他模型。删除后无法恢复。",
+          "usedBy": "{{names}} 正在使用此模型。将此模型设为默认模型的智能体和使用此模型的工作流步骤将停止运行，直到你选择其他模型。删除后无法恢复。"
         },
         "emptyAdmin": "还没有为团队添加任何模型。添加一个后，团队里的每个人都能使用。",
         "emptyMember": "还没有为团队添加任何模型。团队管理员可以添加一个。",
@@ -5340,7 +5352,8 @@
         "empty": "此查询未检索到任何文本块。",
         "emptyWithThreshold": "没有文本块的得分达到相似度阈值（{{threshold}}）。降低阈值可查看接近的结果。",
         "errors": {
-          "failed": "检索测试失败，请重试。"
+          "failed": "检索测试失败，请重试。",
+          "modelUnavailable": "请为 LLM 筛选选择可用的模型，关闭筛选，或联系管理员设置默认模型。"
         },
         "filter": {
           "afterSearch": "在此向量存储上，筛选在搜索之后进行，因此返回的文本块可能会更少。",

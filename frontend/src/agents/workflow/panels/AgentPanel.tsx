@@ -374,6 +374,9 @@ export default function AgentPanel({
   };
 
   const modelGroups = groupModels(availableModels);
+  const modelUnavailable =
+    !!config.model_id &&
+    !availableModels.some((model) => model.id === config.model_id);
   const builtinModels = modelGroups.builtin;
   // Custom models are the person's own: none for a workflow that lives in
   // another workspace than the list.
@@ -830,9 +833,14 @@ export default function AgentPanel({
           <FormField
             label={t('agents.form.sections.model')}
             labelSurface="background"
+            error={
+              modelUnavailable
+                ? t('agents.workflow.builder.modelUnavailable')
+                : undefined
+            }
           >
             <Select
-              value={config.model_id || ''}
+              value={modelUnavailable ? '' : config.model_id || ''}
               onValueChange={(value) =>
                 updateConfig({
                   model_id: value,
@@ -843,7 +851,13 @@ export default function AgentPanel({
             >
               <SelectTrigger size="field" className="w-full">
                 <SelectValue
-                  placeholder={t('agents.workflow.builder.modelPlaceholder')}
+                  placeholder={
+                    modelUnavailable
+                      ? config.model_id === 'docsgpt-local'
+                        ? t('conversation.models.hostedDocsGPT')
+                        : t('agents.form.modelsPopup.unavailableLabel')
+                      : t('agents.workflow.builder.modelPlaceholder')
+                  }
                 />
               </SelectTrigger>
               <SelectContent>

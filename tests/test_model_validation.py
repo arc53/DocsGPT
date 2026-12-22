@@ -96,21 +96,21 @@ def test_get_base_url_for_model():
 
 
 @pytest.mark.unit
-def test_model_validation_error_message():
-    """Test that validation provides helpful error messages"""
+def test_model_validation_error_message() -> None:
+    """Identify the invalid ID for operators and give users a remedy without exposing the catalog."""
     from docsgpt.api.answer.services.stream_processor import StreamProcessor
+    from docsgpt.error import user_facing_error
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
 
-    # Create processor with invalid model_id
-    data = {"model_id": "invalid-model-xyz"}
-    processor = StreamProcessor(data, None)
-
-    # Should raise ValueError with helpful message
-    with pytest.raises(ValueError) as exc_info:
+    processor = StreamProcessor({"model_id": "invalid-model-xyz"}, None)
+    with pytest.raises(ModelNotAvailableError) as exc_info:
         processor._validate_and_set_model()
 
-    error_msg = str(exc_info.value)
-    assert "Invalid model_id 'invalid-model-xyz'" in error_msg
-    assert "Available models:" in error_msg
+    assert exc_info.value.model_id == "invalid-model-xyz"
+    public = user_facing_error(exc_info.value)
+    assert public.code == "model_unavailable"
+    assert "Choose an available model" in public.message
+    assert "invalid-model-xyz" not in public.message
 
 
 @pytest.mark.unit

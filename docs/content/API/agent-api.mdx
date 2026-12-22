@@ -19,6 +19,13 @@ DocsGPT Agents can be accessed programmatically through API endpoints. This page
 
 When you use an agent `api_key`, DocsGPT loads that agent's configuration automatically (prompt, tools, sources, default model). You usually only need to send `question` and `api_key`.
 
+`GET /api/models` lists enabled models for the current workspace. Its `default_model_id` can be
+`null` even when the list has entries. A model with `hosted_docsgpt: true` sends requests to
+[hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt). If the selected model is unavailable, or
+there is no selection and no default, setup returns HTTP `400` with code `model_unavailable`
+(an `error` event on `/stream`). Select an enabled model, update the agent or ask the operator to
+restore the default.
+
 <Callout type="info">
 Looking to connect an existing OpenAI-compatible client (opencode, aider, the OpenAI SDKs, etc.) to a DocsGPT Agent? Use the [OpenAI-Compatible Chat Completions API](/API/openai-compatible) — it speaks the standard chat completions protocol so no adapter code is required.
 </Callout>
@@ -70,7 +77,7 @@ Common request body fields:
 | `api_key` | `string` | Usually | `/api/answer`, `/stream` | Recommended for agent API use. Loads agent config from key. |
 | `conversation_id` | `string` | No | `/api/answer`, `/stream` | Continue an existing conversation. |
 | `history` | `string` (JSON-encoded array) | No | `/api/answer`, `/stream` | Used for new conversations. Format: `[{\"prompt\":\"...\",\"response\":\"...\"}]`. |
-| `model_id` | `string` | No | `/api/answer`, `/stream` | Override model for this request. |
+| `model_id` | `string` | No | `/api/answer`, `/stream` | An enabled ID from `GET /api/models` for a chat without an agent. A bound agent uses its own model settings. |
 | `save_conversation` | `boolean` | No | `/api/answer`, `/stream` | Deprecated, no effect. Conversations are always persisted; use `visibility` to control sidebar listing. |
 | `visibility` | `string` | No | `/api/answer`, `/stream` | `"listed"` shows the conversation in the owner's sidebar. Any other value (or omitting it) persists it hidden. Default `hidden`. |
 | `passthrough` | `object` | No | `/api/answer`, `/stream` | Values for the prompt's `{{ passthrough.* }}` variables, such as the end user's id. Strings, numbers, booleans and `null` are kept with the conversation and on each turn's [Logs](/Using/analytics-and-logs) row. |

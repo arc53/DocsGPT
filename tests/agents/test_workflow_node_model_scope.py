@@ -37,6 +37,7 @@ CALLER = "caller-1"
 
 _LLM_SETTINGS = (
     "LLM_PROVIDER",
+    "ENABLE_HOSTED_DOCSGPT",
     "LLM_NAME",
     "API_KEY",
     "OPENAI_API_KEY",
@@ -303,3 +304,51 @@ def test_the_structured_output_check_reads_the_owners_model(user_models, built_a
     with pytest.raises(ValueError, match="does not support structured output"):
         list(engine._execute_agent_node(_node(owners.id, json_schema=schema)))
     assert built_agents == []
+
+
+def test_a_saved_hosted_provider_cannot_override_the_nodes_current_model(user_models, built_agents, monkeypatch):
+    from unittest.mock import Mock
+
+    client = Mock()
+    monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "opeani")
+    owners = _custom_model("owner-key")
+    user_models[OWNER] = {owners.id: owners}
+    node = _node(owners.id)
+    node.config["llm_name"] = "docsgpt"
+    list(_engine()._execute_agent_node(node))
+
+    client.assert_called_once_with(api_key="owner-key", base_url="https://api.example.com/v1")
+    assert built_agents[0].llm_name == "openai_compatible"
+
+
+@pytest.mark.parametrize("model_id", ["docsgpt-local", "deleted-id"])
+def test_stale_workflow_model_and_provider_cannot_construct_a_hosted_client(
+    user_models, built_agents, monkeypatch, model_id,
+):
+    from unittest.mock import Mock
+
+    client = Mock()
+    monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+    node = _node(model_id)
+    node.config["llm_name"] = "docsgpt"
+    with pytest.raises(ModelNotAvailableError):
+        list(_engine()._execute_agent_node(node))
+    client.assert_not_called()
+    assert not built_agents
+
+
+def test_workflow_prefetch_uses_the_nodes_model_and_scope(user_models, monkeypatch):
+    from unittest.mock import Mock
+
+    from docsgpt.agents.workflows.schemas import AgentNodeConfig
+    from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+    owners = _custom_model("sk-owners-own")
+    user_models[OWNER] = {owners.id: owners}
+    create = Mock(return_value=Mock(search=Mock(return_value=[])))
+    monkeypatch.setattr(RetrieverCreator, "create_retriever", create)
+    config = AgentNodeConfig(**_node(owners.id).config)
+    _engine()._retrieve_node_sources(config, source_ids=lambda: ["source"])
+    assert create.call_args.kwargs["model_id"] == owners.id
+    assert create.call_args.kwargs["model_user_id"] == OWNER

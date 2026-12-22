@@ -165,6 +165,18 @@ const initialState: Preference = {
   vectorStore: null,
 };
 
+/** Older versions stored a whole model. Only the id can survive a catalogue reload. */
+function storedModelId(): string | null {
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem('DocsGPTSelectedModel') ?? 'null',
+    );
+    return typeof saved?.id === 'string' && saved.id.trim() ? saved.id : null;
+  } catch {
+    return null;
+  }
+}
+
 export const prefSlice = createSlice({
   name: 'preference',
   initialState,
@@ -305,8 +317,33 @@ export const prefSlice = createSlice({
     setSelectedModel: (state, action: PayloadAction<Model | null>) => {
       state.selectedModel = action.payload;
     },
-    setAvailableModels: (state, action: PayloadAction<Model[]>) => {
-      state.availableModels = action.payload;
+    setAvailableModels: {
+      prepare(models: Model[], defaultModelId?: string | null) {
+        return {
+          payload: models,
+          meta: { savedId: storedModelId(), defaultModelId },
+        };
+      },
+      reducer(
+        state,
+        action: PayloadAction<
+          Model[],
+          string,
+          { savedId: string | null; defaultModelId?: string | null }
+        >,
+      ) {
+        const { savedId, defaultModelId } = action.meta;
+        // Never pick a different destination for a stale id. A clean profile follows
+        // the server's default, and a list-only refresh can keep the current choice.
+        const id =
+          savedId ??
+          (defaultModelId === undefined
+            ? state.selectedModel?.id
+            : defaultModelId);
+        state.availableModels = action.payload;
+        state.selectedModel =
+          action.payload.find((model) => model.id === id) ?? null;
+      },
     },
     setRoles: (state, action: PayloadAction<string[]>) => {
       state.roles = action.payload;
@@ -516,18 +553,19 @@ prefListenerMiddleware.startListening({
   },
 });
 
-// Reconcile selectedModel when availableModels changes so a deleted
-// BYOM doesn't leave a stale id in localStorage.
+// Refresh an explicit choice's metadata or remove a stale preference, even
+// when the response is empty. An inherited default stays out of storage.
 prefListenerMiddleware.startListening({
-  matcher: isAnyOf(setAvailableModels),
-  effect: (_action, listenerApi) => {
-    const state = listenerApi.getState() as RootState;
-    const { selectedModel, availableModels } = state.preference;
-    if (!availableModels.length) return;
-    if (!selectedModel) return;
-    const stillValid = availableModels.some((m) => m.id === selectedModel.id);
-    if (!stillValid) {
-      listenerApi.dispatch(setSelectedModel(availableModels[0]));
+  actionCreator: setAvailableModels,
+  effect: (action, listenerApi) => {
+    const { selectedModel } = (listenerApi.getState() as RootState).preference;
+    if (action.meta.savedId && selectedModel) {
+      localStorage.setItem(
+        'DocsGPTSelectedModel',
+        JSON.stringify(selectedModel),
+      );
+    } else {
+      localStorage.removeItem('DocsGPTSelectedModel');
     }
   },
 });

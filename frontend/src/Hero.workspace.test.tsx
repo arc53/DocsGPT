@@ -7,7 +7,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-type Deferred = { resolve: (models: unknown[]) => void };
+type Deferred = {
+  resolve: (models: unknown[], defaultId?: string | null) => void;
+};
 const calls = vi.hoisted(() => [] as Deferred[]);
 vi.mock('./api/services/modelService', () => ({
   default: {
@@ -15,10 +17,10 @@ vi.mock('./api/services/modelService', () => ({
       () =>
         new Promise((resolve) => {
           calls.push({
-            resolve: (models) =>
+            resolve: (models, defaultId = 'gpt') =>
               resolve({
                 ok: true,
-                json: async () => ({ models, default_model_id: 'gpt' }),
+                json: async () => ({ models, default_model_id: defaultId }),
               }),
           });
         }),
@@ -28,7 +30,11 @@ vi.mock('./api/services/modelService', () => ({
 }));
 
 import { HeroModelSelect } from './Hero';
-import preferenceReducer from './preferences/preferenceSlice';
+import type { Model } from './models/types';
+import preferenceReducer, {
+  prefListenerMiddleware,
+  setSelectedModel,
+} from './preferences/preferenceSlice';
 import { setRequestWorkspace } from './workspace/requestWorkspace';
 import workspaceReducer, { switchWorkspace } from './workspace/workspaceSlice';
 
@@ -43,6 +49,7 @@ describe('HeroModelSelect across a switch', () => {
 
   beforeEach(() => {
     calls.length = 0;
+    localStorage.clear();
     setRequestWorkspace('personal', 0);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -53,6 +60,72 @@ describe('HeroModelSelect across a switch', () => {
     act(() => root.unmount());
     container.remove();
     setRequestWorkspace('personal', 0);
+  });
+
+  it.each([null, 'removed', 'docsgpt-local'])(
+    'asks for a choice when the server default is %s even with a listed alternative',
+    async (defaultId) => {
+      const store = configureStore({
+        reducer: { preference: preferenceReducer, workspace: workspaceReducer },
+        middleware: (getDefault) =>
+          getDefault().prepend(prefListenerMiddleware.middleware),
+      });
+      await act(async () => {
+        root.render(
+          <Provider store={store}>
+            <HeroModelSelect />
+          </Provider>,
+        );
+      });
+      await act(async () => calls[0].resolve([builtin, byom], defaultId));
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+      expect(container.textContent).toContain('conversation.models.choose');
+      await act(async () => {
+        store.dispatch(setSelectedModel(byom as Model));
+      });
+      expect(store.getState().preference.selectedModel?.id).toBe('mine');
+      expect(container.textContent).not.toContain('conversation.models.choose');
+    },
+  );
+
+  it('refuses a stale saved hosted model and keeps the alternative available', async () => {
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ id: 'docsgpt-local' }),
+    );
+    const store = configureStore({
+      reducer: { preference: preferenceReducer, workspace: workspaceReducer },
+      middleware: (getDefault) =>
+        getDefault().prepend(prefListenerMiddleware.middleware),
+    });
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <HeroModelSelect />
+        </Provider>,
+      );
+    });
+    await act(async () => calls[0].resolve([builtin], null));
+    expect(store.getState().preference.selectedModel).toBeNull();
+    expect(store.getState().preference.availableModels).toEqual([builtin]);
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it('shows the administrator remedy on an empty catalogue without reloading in a loop', async () => {
+    const store = configureStore({
+      reducer: { preference: preferenceReducer, workspace: workspaceReducer },
+    });
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <HeroModelSelect />
+        </Provider>,
+      );
+    });
+    await act(async () => calls[0].resolve([], null));
+    expect(container.textContent).toContain('conversation.models.none');
+    expect(calls).toHaveLength(1);
   });
 
   it("asks again on a switch and drops the old workspace's late answer", async () => {

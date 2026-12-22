@@ -185,6 +185,18 @@ class TestAnswerResourcePost:
         # about retryability.
         assert body["error"] != "An error occurred processing your request"
 
+    def test_missing_chat_model_offers_a_remedy(self, answer_client, mock_stream_processor):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        mock_stream_processor.build_agent.side_effect = ModelNotAvailableError("private-model-id")
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello"})
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert payload["code"] == "model_unavailable"
+        assert "Choose" in payload["error"] and "administrator" in payload["error"]
+        assert "private-model-id" not in payload["error"]
+
     @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
     def test_resume_refusal_returns_the_problem(
         self, answer_client: FlaskClient, mock_stream_processor: MagicMock, caplog: pytest.LogCaptureFixture, code: str,

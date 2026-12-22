@@ -100,6 +100,8 @@ export function curatedErrorText(
         ? t('conversation.errors.contextLengthKnowledge')
         : t('conversation.errors.contextLength');
     }
+    case 'model_unavailable':
+      return t('conversation.errors.modelUnavailable');
     case 'server_error':
       return t('conversation.errors.serverError');
     case 'client_disconnect':

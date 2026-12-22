@@ -244,6 +244,28 @@ class TestChecks:
         assert check.level == "fail"
         assert "API_KEY" in check.detail
 
+    @pytest.mark.parametrize("key", ["  ", "None", " none "])
+    @pytest.mark.parametrize(
+        ("provider", "name"), [("anthropic", "API_KEY"), ("openai_compatible", "DEEPSEEK_API_KEY")]
+    )
+    def test_unset_key_is_not_a_working_provider(self, key, provider, name):
+        env = {"LLM_PROVIDER": provider, name: key}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
+    def test_unrelated_provider_key_does_not_pass_the_check(self):
+        check = commands._check_provider({"LLM_PROVIDER": "anthropic", "OPENAI_API_KEY": "sk"})
+        assert check.level == "fail"
+
+    def test_unknown_provider_with_generic_key_does_not_pass(self):
+        check = commands._check_provider({"LLM_PROVIDER": "opeani", "API_KEY": "sk"})
+        assert check.level == "fail"
+
+    def test_a_keyless_local_server_needs_a_name_and_endpoint(self):
+        env = {"LLM_PROVIDER": "openai", "OPENAI_BASE_URL": "http://localhost:11434/v1", "LLM_NAME": "local"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+        env["OPENAI_BASE_URL"] = "https://"
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
     def test_a_provider_with_a_key_and_a_base_url(self):
         check = commands._check_provider(
             {"LLM_PROVIDER": "openai", "API_KEY": "x", "OPENAI_BASE_URL": "http://localhost:8090/v1"}
@@ -276,15 +298,26 @@ class TestChecks:
         assert check.level == "ok"
         assert "gpt-5.5" in check.detail and "openai" in check.detail
 
-    def test_a_provider_that_falls_back_to_the_hosted_api_fails(self):
-        check = commands._check_model({"LLM_PROVIDER": "anthropic"})
+    def test_a_provider_without_a_default_fails_even_with_a_populated_catalog(self):
+        check = commands._check_model({"LLM_PROVIDER": "anthropic", "OPENAI_API_KEY": "sk"})
         assert check.level == "fail"
-        assert "hosted DocsGPT API" in check.detail
+        assert "no default model" in check.detail
         assert "ANTHROPIC_API_KEY" in check.detail
 
-    def test_an_ignored_llm_name_is_a_warning(self):
+    def test_ambiguous_compatible_endpoints_need_a_name(self):
+        check = commands._check_model(
+            {"LLM_PROVIDER": "openai_compatible", "DEEPSEEK_API_KEY": "a", "ZAI_API_KEY": "b"}
+        )
+        assert check.level == "fail" and "LLM_NAME" in check.detail
+
+    def test_a_shell_only_compatible_key_does_not_make_the_service_usable(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "shell-only")
+        check = commands._check_model({"LLM_PROVIDER": "openai_compatible", "LLM_NAME": "deepseek-v4-flash"})
+        assert check.level == "fail"
+
+    def test_unavailable_llm_name_fails(self):
         check = commands._check_model({"LLM_PROVIDER": "openai", "API_KEY": "sk", "LLM_NAME": "gpt-4o"})
-        assert check.level == "warn"
+        assert check.level == "fail"
         assert "gpt-4o" in check.detail
 
     def test_a_hosted_ocr_endpoint_without_a_rate_is_a_warning(self):

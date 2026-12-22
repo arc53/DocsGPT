@@ -36,7 +36,6 @@ from docsgpt.api.answer.services.stream_processor import (
 from docsgpt.api.user.resource_access import run_reader
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted
-from docsgpt.core.settings import settings
 from docsgpt.decisions import record as decision_record
 from docsgpt.llm.deadlines import interruptible
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of
@@ -392,8 +391,8 @@ def _run_agent_headless(
         get_api_key_for_provider,
         get_default_model_id,
         get_provider_from_model_id,
-        validate_model_id,
     )
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.utils import calculate_doc_token_budget
 
     # Read twice (the executor and a pause's run context), so a one-pass iterable is listed once.
@@ -453,24 +452,13 @@ def _run_agent_headless(
     )
     prompt = raw_prompt
 
-    candidate_model = model_id_override or agent_config.get("default_model_id") or ""
-    model_user_id: Optional[str] = None
-    if candidate_model and validate_model_id(candidate_model, user_id=owner):
-        model_id = candidate_model
-        model_user_id = owner
-    else:
-        model_id = get_default_model_id()
-        if candidate_model:
-            logger.warning(
-                "Agent %s references unknown model_id %r; falling back to %r",
-                agent_id, candidate_model, model_id,
-            )
-    provider = (
-        get_provider_from_model_id(model_id, user_id=owner)
-        if model_id
-        else settings.LLM_PROVIDER
-    )
-    system_api_key = get_api_key_for_provider(provider or settings.LLM_PROVIDER)
+    # A saved selection stays binding across schedules and continuations. Only a run
+    # with no selection can inherit the deployment default, including for prefetch.
+    model_id = model_id_override or agent_config.get("default_model_id") or get_default_model_id()
+    provider = get_provider_from_model_id(model_id, user_id=owner) if model_id else None
+    if not provider:
+        raise ModelNotAvailableError(model_id, "Select an enabled model for this run or configure a default.")
+    system_api_key = get_api_key_for_provider(provider)
     doc_token_limit = calculate_doc_token_budget(
         model_id=model_id,
         user_id=owner,
@@ -498,6 +486,7 @@ def _run_agent_headless(
             chunks=chunks,
             doc_token_limit=doc_token_limit,
             model_id=model_id,
+            model_user_id=owner,
             user_api_key=user_api_key,
             agent_id=agent_id,
             decoded_token=decoded_token,
@@ -575,8 +564,10 @@ def _run_agent_headless(
 
     agent_kwargs: Dict[str, Any] = {
         "endpoint": endpoint,
-        "llm_name": provider or settings.LLM_PROVIDER,
+        "llm_name": provider,
         "model_id": model_id,
+        "model_user_id": owner,
+        "backup_models": [m for m in agent_config.get("models") or [] if m != model_id],
         "api_key": system_api_key,
         "agent_id": agent_id,
         "user_api_key": user_api_key,
@@ -619,11 +610,11 @@ def _run_agent_headless(
             chunks=chunks,
             doc_token_limit=doc_token_limit,
             model_id=model_id,
-            model_user_id=model_user_id,
+            model_user_id=owner,
             source_owner_id=owner,
             user_api_key=user_api_key,
             agent_id=agent_id,
-            llm_name=provider or settings.LLM_PROVIDER,
+            llm_name=provider,
             api_key=system_api_key,
             decoded_token=decoded_token,
         )

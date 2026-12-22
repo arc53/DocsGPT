@@ -641,7 +641,9 @@
       "modelsPopup": {
         "noOptionsMessage": "No hay modelos disponibles",
         "searchPlaceholder": "Buscar modelos...",
-        "title": "Seleccionar Modelos"
+        "title": "Seleccionar Modelos",
+        "unavailable": "Un modelo guardado no está disponible. Elige otro modelo o elimina el que no está disponible.",
+        "unavailableLabel": "Modelo no disponible"
       },
       "placeholders": {
         "agentName": "Nombre del agente",
@@ -1293,6 +1295,7 @@
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "El modelo seleccionado no admite salida estructurada.",
         "modelPlaceholder": "Selecciona un modelo",
+        "modelUnavailable": "El modelo guardado no está disponible. Elige otro modelo para este paso.",
         "newWorkflow": "Nuevo flujo de trabajo",
         "nodeActions": "Acciones del nodo",
         "nodeId": "ID del nodo",
@@ -1830,6 +1833,7 @@
       "contextLengthKnowledge": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "contextLengthSized": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños.",
       "contextLengthSizedKnowledge": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
+      "modelUnavailable": "No hay ningún modelo utilizable seleccionado. Elige un modelo disponible o pide a un administrador que revise la configuración del agente y del modelo predeterminado.",
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
       "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
       "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
@@ -1876,6 +1880,13 @@
         "loading": "Cargando la app…",
         "ready": "Interactiva"
       }
+    },
+    "models": {
+      "choose": "Elige un modelo para enviar un mensaje.",
+      "hostedAlias": "{{name}} (DocsGPT alojado)",
+      "hostedDocsGPT": "DocsGPT (alojado)",
+      "loadFailed": "No se pudieron cargar los modelos. Recarga la página para volver a intentarlo.",
+      "none": "No hay modelos disponibles. Pide a un administrador que configure uno."
     },
     "openFile": "Abrir archivo",
     "opensInNewTab": "Se abre en una pestaña nueva",
@@ -4535,6 +4546,7 @@
         "baseUrlScheme": "La URL base debe empezar por http:// o https://",
         "contextWindowRange": "La ventana de contexto debe estar entre 1.000 y 10.000.000",
         "displayNameRequired": "El nombre para mostrar es obligatorio",
+        "hostedDisabled": "DocsGPT alojado está desactivado. Elige otro punto de conexión o contacta con tu administrador.",
         "modelIdRequired": "El ID del modelo es obligatorio",
         "saveFailed": "No se pudo guardar el modelo personalizado",
         "testFailed": "La prueba de conexión falló"
@@ -4590,8 +4602,8 @@
         },
         "delete": {
           "fellBack": "Revisa el modelo en: {{names}}",
-          "mayBeUsed": "Los agentes del equipo que lo usan funcionarán con el modelo predeterminado, y los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer.",
-          "usedBy": "Lo usan {{names}}. Los agentes funcionarán con el modelo predeterminado; los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer."
+          "mayBeUsed": "Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer.",
+          "usedBy": "Lo usan {{names}}. Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer."
         },
         "emptyAdmin": "Aún no hay modelos añadidos para el equipo. Añade uno y todo el equipo podrá usarlo.",
         "emptyMember": "Aún no hay modelos añadidos para el equipo. Un administrador del equipo puede añadir uno.",
@@ -5601,7 +5613,8 @@
         "empty": "No se recuperaron fragmentos para esta consulta.",
         "emptyWithThreshold": "Ningún fragmento alcanzó el umbral de similitud ({{threshold}}). Bájalo para ver los que estuvieron cerca.",
         "errors": {
-          "failed": "La prueba de recuperación falló. Inténtalo de nuevo."
+          "failed": "La prueba de recuperación falló. Inténtalo de nuevo.",
+          "modelUnavailable": "Elige un modelo disponible para la preselección con LLM, desactiva la preselección o pide a un administrador que configure un modelo predeterminado."
         },
         "filter": {
           "afterSearch": "En este almacén vectorial el filtro se aplica después de la búsqueda, así que pueden volver menos fragmentos.",
