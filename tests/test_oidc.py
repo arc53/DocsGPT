@@ -2421,6 +2421,86 @@ PRINCIPAL = "__team__3f1f2bd6-8a87-4f7e-9c2b-2f76c1a4f0d3"
 
 
 @pytest.mark.unit
+class TestRejectedUserinfo:
+    """A rejected UserInfo call may cost an admin update, never an allowlist check."""
+
+    #: allowed, admins, user id claim, sign-in result, renewal status, renewal error
+    RULES = [
+        pytest.param("users", None, "sub", "oidc_error=auth_failed", 401, "refresh_failed", id="allowlist"),
+        pytest.param("users", "admins", "sub", "oidc_error=auth_failed", 401, "refresh_failed", id="both"),
+        pytest.param(None, "admins", "sub", "oidc_code=", 200, None, id="admin-mapping"),
+        pytest.param(" , ", "admins", "sub", "oidc_code=", 200, None, id="blank-allowlist"),
+        pytest.param(None, None, "sub", "oidc_code=", 200, None, id="no-rules"),
+        # UserInfo is also the source of a missing user id. The account cannot be guessed.
+        pytest.param(None, None, "email", "oidc_error=missing_claim", 401, "reauth_required", id="no-rules-no-id"),
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _seams(self, db_mocks):
+        self.db = db_mocks
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            roles.return_value.reconcile_oidc_admin.return_value = None
+            self.roles = roles.return_value
+            yield
+
+    def _sign_in(self, client, fake_redis, claims, userinfo_status=200):
+        """Return the callback's redirect fragment."""
+        state, nonce = _seed_state(client, fake_redis)
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={}, userinfo_status=userinfo_status)
+            http.post.return_value = _signed_token_response({**claims, "nonce": nonce}, refresh_token="rt-1")
+            response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
+        return response.headers["Location"].split("#")[1]
+
+    def _renew(self, client, fake_redis, claims, userinfo_status):
+        """Renew a session whose sign-in verified explicit groups."""
+        fragment = self._sign_in(client, fake_redis, id_token_claims(groups=["users", "admins"]))
+        code = fragment.removeprefix("oidc_code=")
+        token = client.post("/api/auth/oidc/token", json={"code": code}).get_json()["token"]
+        self.roles.reset_mock()
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={}, userinfo_status=userinfo_status)
+            http.post.return_value = _signed_token_response(claims, refresh_token="rt-2")
+            return client.post("/api/auth/oidc/refresh", headers={"Authorization": f"Bearer {token}"})
+
+    @staticmethod
+    def _claims_without_groups(user_id_claim):
+        claims = id_token_claims()
+        if user_id_claim != "sub":
+            del claims[user_id_claim]
+        return claims
+
+    @pytest.mark.parametrize("status", [401, 403, 404])
+    @pytest.mark.parametrize("allowed, admins, user_id_claim, sign_in, renewal, error", RULES)
+    def test_only_an_allowlist_needs_the_rejected_answer(
+        self, client, fake_redis, monkeypatch, status, allowed, admins, user_id_claim, sign_in, renewal, error
+    ):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", allowed)
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", admins)
+        monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", user_id_claim)
+        claims = self._claims_without_groups(user_id_claim)
+
+        assert self._sign_in(client, fake_redis, claims, status).startswith(sign_in)
+        self.roles.reconcile_oidc_admin.assert_not_called()
+
+        response = self._renew(client, fake_redis, claims, status)
+        assert response.status_code == renewal
+        assert response.get_json().get("error") == error
+        self.roles.reconcile_oidc_admin.assert_not_called()
+        # A refused renewal is not a stored decision that was reused, nor a verified group loss.
+        if error:
+            assert not any(call.args[1] == "oidc_refresh" for call in self.db.events.insert.call_args_list)
+            assert not any(key.startswith("oidc:deny:") for key in fake_redis.store)
+
+    def test_userinfo_outage_stays_retryable_with_only_an_admin_mapping(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        assert self._sign_in(client, fake_redis, id_token_claims(), 503) == "oidc_error=auth_unavailable"
+        response = self._renew(client, fake_redis, id_token_claims(), 503)
+        assert response.status_code == 503
+        assert response.get_json() == {"error": "refresh_unavailable"}
+
+
+@pytest.mark.unit
 class TestTeamPrincipalIsNotALogin:
     """A claim that names a team principal (or a row that is not a person) never signs in."""
 
@@ -2531,14 +2611,18 @@ class TestSessionAccess:
     def _auth(token):
         return {"Authorization": f"Bearer {token}"}
 
-    def _login(self, client: FlaskClient, groups: list[str] | None = None, *, sid: str = "first") -> str:
+    def _login(
+        self, client: FlaskClient, groups: list[str] | None = None, *, sid: str = "first", userinfo_status: int = 200
+    ) -> str:
         """Sign in with explicit groups or with the field absent from both identity sources."""
         state, nonce = _seed_state(client, self.redis)
         claims = id_token_claims(nonce=nonce, sid=sid)
         if groups is not None:
             claims["groups"] = groups
         with patch("docsgpt.api.oidc.provider.requests") as http:
-            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={"sub": claims["sub"]})
+            http.get.side_effect = make_fake_get(
+                [PUBLIC_JWK], userinfo={"sub": claims["sub"]}, userinfo_status=userinfo_status
+            )
             http.post.return_value = _signed_token_response(claims, refresh_token="rt")
             response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
         location = response.headers["Location"]
@@ -2547,9 +2631,12 @@ class TestSessionAccess:
         code = location.split("#oidc_code=")[1]
         return client.post("/api/auth/oidc/token", json={"code": code}).get_json()["token"]
 
-    def _refresh(self, client, token, groups=None, *, via_userinfo=False):
+    def _refresh(self, client, token, groups=None, *, via_userinfo=False, userinfo_status=200):
         body = {"access_token": "at", "refresh_token": "rt-2"}
         userinfo = None
+        if userinfo_status != 200:
+            userinfo = {}
+            body["id_token"] = sign_id_token(id_token_claims(sid="second"))
         if groups is not None:
             claims = id_token_claims(sid="second")
             if via_userinfo:
@@ -2558,9 +2645,23 @@ class TestSessionAccess:
                 claims["groups"] = groups
             body["id_token"] = sign_id_token(claims)
         with patch("docsgpt.api.oidc.provider.requests") as http:
-            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo=userinfo)
+            http.get.side_effect = make_fake_get(
+                [PUBLIC_JWK], userinfo=userinfo, userinfo_status=userinfo_status
+            )
             http.post.return_value = Mock(status_code=200, json=Mock(return_value=body))
             return client.post("/api/auth/oidc/refresh", headers=self._auth(token))
+
+    @pytest.mark.parametrize("held", [True, False])
+    def test_rejected_userinfo_neither_grants_nor_removes_admin(self, client, monkeypatch, held):
+        """An unknown membership leaves the group grant as the last explicit list set it."""
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", None)
+        self._login(client, ["admins"] if held else ["users"])
+        token = self._login(client, userinfo_status=401)
+        renewed = self._refresh(client, token, userinfo_status=401)
+        assert renewed.status_code == 200
+        roles = client.get("/api/user/me", headers=self._auth(renewed.get_json()["token"])).get_json()["roles"]
+        assert roles == (["admin", "user"] if held else ["user"])
+        assert not any(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1"))
 
     @pytest.mark.parametrize("via", ["login", "refresh", "userinfo"])
     @pytest.mark.parametrize("groups", [[], ["other"]])

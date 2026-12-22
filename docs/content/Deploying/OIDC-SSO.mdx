@@ -28,7 +28,7 @@ Sessions last `OIDC_SESSION_LIFETIME_SECONDS` (8 hours by default). The browser 
 ### IdP compatibility notes
 
 - **Token-endpoint authentication** follows the IdP's discovery document (`token_endpoint_auth_methods_supported`): `client_secret_post` when the IdP advertises it, otherwise HTTP Basic (the RFC default). Okta's default web-app configuration works without extra toggles.
-- **UserInfo fallback** fills in a missing `OIDC_USER_ID_CLAIM` or, when either group rule applies, a missing `OIDC_GROUPS_CLAIM`. DocsGPT uses the provider's UserInfo endpoint when available. Its `sub` must match the ID token's `sub`. Values already in the ID token take precedence, including an empty group list.
+- **UserInfo fallback** fills in a missing `OIDC_USER_ID_CLAIM` or, when either group rule applies, a missing `OIDC_GROUPS_CLAIM`. DocsGPT uses the provider's UserInfo endpoint when available. Its `sub` must match the ID token's `sub`. Values already in the ID token take precedence, including an empty group list. If the endpoint rejects the request (such as `401` or `403`), a deployment with `OIDC_ALLOWED_GROUPS` refuses the sign-in or renewal. Without an allowlist, DocsGPT continues with the ID token alone and leaves any admin grant unchanged.
 
 ## Settings reference
 
@@ -340,7 +340,7 @@ When sign-in fails, the browser lands back on the frontend with an `#oidc_error=
 | Code | Cause |
 | --- | --- |
 | `invalid_state` | The login attempt expired (the state is held for 10 minutes) or was replayed. Retrying the sign-in usually fixes it. |
-| `auth_failed` | Token exchange or ID-token validation failed. Check the issuer, signature, clock skew and whether UserInfo returned the same `sub`. |
+| `auth_failed` | Token exchange or ID-token validation failed. Check the issuer, signature, clock skew and whether UserInfo returned the same `sub`. With `OIDC_ALLOWED_GROUPS` set, also check that UserInfo accepts the access token. |
 | `auth_unavailable` | Sign-in couldn't finish. Check provider availability, Redis and PostgreSQL, then use the sign-in button to retry. |
 | `missing_claim` | Neither the ID token nor userinfo contains `OIDC_USER_ID_CLAIM`. Make sure the matching scope is requested (`OIDC_SCOPES`) and the IdP actually emits the claim, or switch the setting back to `sub`. |
 | `not_authorized` | No matching membership was supplied for `OIDC_ALLOWED_GROUPS`. Check the [group claim](#restricting-sign-in-by-group) and audit log for overage. |

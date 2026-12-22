@@ -28,7 +28,7 @@ from redis.exceptions import RedisError, WatchError
 from sqlalchemy import Connection
 
 from docsgpt.api.oidc import denylist, provider
-from docsgpt.api.oidc.groups import GroupDecision, decide_groups, rules_enabled
+from docsgpt.api.oidc.groups import GroupDecision, allowlist_enabled, decide_groups, rules_enabled
 from docsgpt.auth import handle_auth
 from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
@@ -306,7 +306,20 @@ def _deny_for_groups(redis: Redis, user_id: str, decision: GroupDecision, via: s
 
 
 def _effective_claims(tokens: dict, claims: dict) -> dict:
-    """Merge userinfo into the id_token claims when required claims are missing."""
+    """Merge userinfo into the id_token claims when required claims are missing.
+
+    Args:
+        tokens: The provider's token response.
+        claims: The verified ID token claims.
+
+    Returns:
+        The ID token claims, with any other UserInfo claims added.
+
+    Raises:
+        _IdentityChanged: UserInfo describes a different subject.
+        provider.OIDCTransientError: UserInfo is temporarily unavailable.
+        provider.OIDCError: UserInfo rejected the call and an allowlist is set.
+    """
     effective = dict(claims)
     need_user_id = not effective.get(settings.OIDC_USER_ID_CLAIM)
     # Fetch userinfo to backfill groups when EITHER a login allowlist or an admin
@@ -315,7 +328,18 @@ def _effective_claims(tokens: dict, claims: dict) -> dict:
     need_groups = rules_enabled() and settings.OIDC_GROUPS_CLAIM not in effective
     if not (need_user_id or need_groups) or not tokens.get("access_token"):
         return effective
-    userinfo = provider.fetch_userinfo(tokens["access_token"])
+    try:
+        userinfo = provider.fetch_userinfo(tokens["access_token"])
+    except provider.OIDCTransientError:
+        raise
+    except provider.OIDCError:
+        # A rejected call must not read as "groups missing" under an allowlist:
+        # that could renew access on the session's earlier decision. Without
+        # one, unknown groups only leave the admin grant as it is.
+        if allowlist_enabled():
+            raise
+        logger.warning("OIDC UserInfo rejected the request; continuing with the ID token claims", exc_info=True)
+        return effective
     if userinfo is None:
         return effective
     if userinfo.get("sub") != claims.get("sub"):

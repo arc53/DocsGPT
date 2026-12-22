@@ -15,9 +15,14 @@ def _configured_groups(value: str | None) -> set[str]:
     return {group.strip() for group in (value or "").split(",") if group.strip()}
 
 
+def allowlist_enabled() -> bool:
+    """Whether sign-in and renewal require membership in an allowed group."""
+    return bool(_configured_groups(settings.OIDC_ALLOWED_GROUPS))
+
+
 def rules_enabled() -> bool:
     """Whether either group rule requires checking UserInfo for missing groups."""
-    return bool(_configured_groups(settings.OIDC_ALLOWED_GROUPS) or _configured_groups(settings.OIDC_ADMIN_GROUPS))
+    return allowlist_enabled() or bool(_configured_groups(settings.OIDC_ADMIN_GROUPS))
 
 
 def _policy_key(allowed: set[str], admins: set[str]) -> str:
