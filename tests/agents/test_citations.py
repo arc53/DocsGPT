@@ -6,6 +6,7 @@ The search tools used to restart at ``[1]`` on every call, which made a
 ``[2]`` written after a tool call open the wrong source.
 """
 
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -292,6 +293,21 @@ class TestNumberingWithLinksHidden:
         registry = [saved.copy()]
         assert register_citation(registry, _retrieved(False, {"source": PAGE["source"], "title": "Install"})) == 1
         assert registry == [saved]
+
+    def test_the_key_of_a_hidden_address_cannot_be_recomputed_by_a_reader(self, monkeypatch) -> None:
+        """The key reaches clients while links are off, so a guessed address must not confirm itself."""
+        from docsgpt.connectors.attribution import client_sources
+
+        address = "https://private.example.com/install"
+        page = {"source": address, "title": "Install"}
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "one-deployment")
+        (sent,) = client_sources([_retrieved(False, page)])
+        guess = json.dumps((sent["source_id"], address, "Install", address)).encode()
+        assert sent["legacy_doc_key"] != hashlib.sha256(guess).hexdigest()
+        # Every process of the deployment makes the same key; another deployment makes its own.
+        assert client_sources([_retrieved(False, page)])[0]["legacy_doc_key"] == sent["legacy_doc_key"]
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "another-deployment")
+        assert client_sources([_retrieved(False, page)])[0]["legacy_doc_key"] != sent["legacy_doc_key"]
 
     def test_a_legacy_page_keeps_its_number(self):
         # Crawled before pages had a path or a document id: its title stands in for its address.

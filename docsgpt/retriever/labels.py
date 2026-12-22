@@ -11,7 +11,6 @@ source shows links.
 from __future__ import annotations
 
 import email.utils
-import hashlib
 import json
 import math
 import os
@@ -20,6 +19,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from docsgpt.security.encryption import keyed_digest
 from docsgpt.storage.db.document_identity import normalize_relative_path
 
 #: The title of a chunk whose document has neither a title nor a file name.
@@ -83,6 +83,10 @@ def web_link(value: Any) -> Optional[str]:
 def legacy_document_key(metadata: Dict[str, Any], source_id: str) -> Optional[str]:
     """Identify a legacy document before its address can be hidden by attribution.
 
+    The key goes out with the citation even while the source hides its links,
+    so it is made under the deployment's own key: a plain hash would let a
+    reader confirm a guessed address.
+
     Args:
         metadata: Original chunk metadata or an older citation that kept its address.
         source_id: The normalized id of the source searched.
@@ -96,7 +100,7 @@ def legacy_document_key(metadata: Dict[str, Any], source_id: str) -> Optional[st
     if not address and not web_link(title):
         return None
     identity = (source_id, source, title, address)
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return keyed_digest("docsgpt-legacy-document-v1", json.dumps(identity).encode())
 
 
 def labels_from_metadata(
