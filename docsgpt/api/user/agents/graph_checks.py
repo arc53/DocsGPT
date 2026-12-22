@@ -18,6 +18,7 @@ from typing import Optional
 from flask import jsonify, make_response
 from sqlalchemy import text
 
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.api.user.resource_access import (
     agent_refs,
     borrowed_refs,
@@ -47,9 +48,8 @@ from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, pri
 from docsgpt.workspaces.roles import role_at_least, team_role_for
 
 
-def graph_validation_failed(errors: list):
+def graph_validation_failed(errors: list, message: str = "Workflow validation failed"):
     """400 for a workflow graph that can't be saved, in both error shapes the clients read."""
-    message = "Workflow validation failed"
     return make_response(jsonify({"success": False, "message": message, "error": message, "errors": errors}), 400)
 
 
@@ -103,7 +103,7 @@ def runs_outside_builder(conn, agent: dict) -> bool:
     return SchedulesRepository(conn).any_live_for_agent(str(agent["id"]))
 
 
-def workflow_runs_elsewhere(conn, workflow_id, agent_id: str) -> bool:
+def workflow_runs_elsewhere(conn, workflow_id, agent_id: Optional[str] = None) -> bool:
     """Whether another agent linked to the workflow runs outside its builder.
 
     Since 1.1.0 a workflow belongs to one agent, but older rows can link two
@@ -113,7 +113,7 @@ def workflow_runs_elsewhere(conn, workflow_id, agent_id: str) -> bool:
     Args:
         conn: Open database connection.
         workflow_id: The workflow the save writes, or None.
-        agent_id: The agent being saved, left out.
+        agent_id: The agent being saved, left out; None counts every agent on the workflow.
 
     Returns:
         bool: True when any other agent on the workflow runs outside its builder.
@@ -123,9 +123,9 @@ def workflow_runs_elsewhere(conn, workflow_id, agent_id: str) -> bool:
     rows = conn.execute(
         text(
             "SELECT id, status, key, incoming_webhook_token, shared FROM agents "
-            "WHERE workflow_id = CAST(:workflow_id AS uuid) AND id <> CAST(:agent_id AS uuid)"
+            "WHERE workflow_id = CAST(:workflow_id AS uuid) AND id IS DISTINCT FROM CAST(:agent_id AS uuid)"
         ),
-        {"workflow_id": str(workflow_id), "agent_id": str(agent_id)},
+        {"workflow_id": str(workflow_id), "agent_id": str(agent_id) if agent_id else None},
     ).mappings().all()
     return any(runs_outside_builder(conn, dict(row)) for row in rows)
 
@@ -153,7 +153,9 @@ def refuse_unfinished_graph(conn, agent: dict) -> Optional[object]:
     """The 400 that refuses a new run path for a workflow agent with an unfinished graph.
 
     For a webhook URL, a schedule or a public link: each runs the agent's
-    current graph without its builder.
+    current graph without its builder. A path over the visit limit is refused
+    here even on an agent that already runs (its saves may keep that path),
+    and the message says to shorten it: clients show only the message.
 
     Args:
         conn: Open database connection.
@@ -163,7 +165,13 @@ def refuse_unfinished_graph(conn, agent: dict) -> Optional[object]:
         The error response, or None when the agent may get one.
     """
     errors = unfinished_graph_errors(conn, agent)
-    return graph_validation_failed(errors) if errors else None
+    if not errors:
+        return None
+    workflow = WorkflowReads(conn).workflow(agent)
+    path = overlong_path(*stored_graph(conn, workflow)) if workflow and len(errors) == 1 else None
+    if path and errors == [path.message()]:
+        return graph_validation_failed(errors, path.message())
+    return graph_validation_failed(errors)
 
 
 class WorkflowReads:

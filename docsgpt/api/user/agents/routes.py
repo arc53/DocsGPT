@@ -81,9 +81,10 @@ from docsgpt.api.user.workflows.routes import (
     custom_model_refusal,
     graph_model_ids,
     parse_workflow_graph,
+    path_warnings,
     plan_graph_save,
     refused_custom_models,
-    stored_nodes as stored_workflow_nodes,
+    stored_graph,
     workflow_graph_errors,
     write_graph_save,
 )
@@ -2096,39 +2097,50 @@ class UpdateAgent(Resource):
                 # becomes a workflow agent, or switches workflow) validates that
                 # graph, which a draft save may have left unfinished. A draft
                 # that its key, a webhook or a schedule runs counts as running
-                # (``_runs_outside_builder``).
+                # (``_runs_outside_builder``). A graph that already runs may
+                # keep a path over the visit limit, stored before saves checked
+                # it, as long as the save leaves that path as it is.
+                saved_warnings: list = []
                 if final_agent_type == "workflow":
                     graph_errors: list = []
                     was_live = _runs_outside_builder(conn, existing_agent)
                     runs_live = final_status == "published" or was_live
+                    existing_workflow_id = existing_agent.get("workflow_id")
+                    final_workflow_id = update_fields.get("workflow_id", existing_workflow_id)
+                    # Publishing checks the stored graph too: a draft that
+                    # already ran may hold one from before such drafts
+                    # were checked in full.
+                    starts_running = runs_live and (
+                        not was_live
+                        or (final_status == "published" and existing_agent.get("status") != "published")
+                        or existing_agent.get("agent_type") != "workflow"
+                        or str(final_workflow_id or "") != str(existing_workflow_id or "")
+                    )
                     if inline_graph is not None:
                         # The graph lands in the agent's workflow, which an
                         # older agent may share and run (``_workflow_taken``).
                         live_graph = runs_live or _workflow_runs_elsewhere(
-                            conn, existing_agent.get("workflow_id"), pg_agent_id,
+                            conn, existing_workflow_id, pg_agent_id,
                         )
+                        if live_graph:
+                            # Every graph save takes this lock: an overlong path may only stay as it
+                            # is, not come back over a save that shortened it.
+                            lock_owner_items(conn, owner_id)
                         existing_workflow = (
-                            WorkflowsRepository(conn).get(str(existing_agent["workflow_id"]), owner_id)
-                            if existing_agent.get("workflow_id") else None
+                            WorkflowsRepository(conn).get(str(existing_workflow_id), owner_id)
+                            if existing_workflow_id else None
+                        )
+                        stored_nodes, stored_edges = (
+                            stored_graph(conn, existing_workflow) if existing_workflow else ([], [])
                         )
                         graph_errors = workflow_graph_errors(
                             inline_graph, draft=not live_graph, user_id=owner_id, editor_id=user,
-                            stored_nodes=stored_workflow_nodes(conn, existing_workflow),
+                            stored_nodes=stored_nodes, stored_edges=None if starts_running else stored_edges,
                         )
-                    elif runs_live:
-                        existing_workflow_id = existing_agent.get("workflow_id")
-                        final_workflow_id = update_fields.get("workflow_id", existing_workflow_id)
-                        # Publishing checks the stored graph too: a draft that
-                        # already ran may hold one from before such drafts
-                        # were checked in full.
-                        starts_running = (
-                            not was_live
-                            or (final_status == "published" and existing_agent.get("status") != "published")
-                            or existing_agent.get("agent_type") != "workflow"
-                            or str(final_workflow_id or "") != str(existing_workflow_id or "")
-                        )
-                        if starts_running:
-                            graph_errors = _stored_graph_errors(conn, final_workflow_id, owner_id)
+                        if live_graph and not graph_errors:
+                            saved_warnings = path_warnings(inline_graph)
+                    elif starts_running:
+                        graph_errors = _stored_graph_errors(conn, final_workflow_id, owner_id)
                     if graph_errors:
                         return _graph_validation_failed(graph_errors)
 
@@ -2442,6 +2454,8 @@ class UpdateAgent(Resource):
                 "workflow_id", existing_agent.get("workflow_id"),
             )
             response_data["workflow_id"] = str(final_workflow_id) if final_workflow_id else None
+            if saved_warnings:
+                response_data["warnings"] = saved_warnings
         # A freshly minted key is an access detail: returned only to a caller
         # who may manage it (the key is still stored either way).
         if newly_generated_key and ra.can("manage_access_details"):

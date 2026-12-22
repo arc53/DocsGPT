@@ -1,10 +1,12 @@
 """A portable file includes the whole graph. A run follows one path, as does each Loop item."""
 
+import copy
 from types import SimpleNamespace
+from typing import Callable
 
 import pytest
 
-from docsgpt.agents.workflows.limits import OverlongPath, overlong_path
+from docsgpt.agents.workflows.limits import OverlongPath, overlong_path, same_path_inputs
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.workflows.routes import workflow_graph_errors
 from tests.agents.test_workflow_preview_flag import _agent
@@ -262,3 +264,54 @@ def test_loop_items_get_their_own_path_count(count: int) -> None:
         assert len(errors) == 1 and "Orders" in errors[0] and "51" in errors[0] and "50 node visits" in errors[0]
         assert "50 node visits" in events[-1]["error"]
         assert engine.execution_log[1]["status"] == "failed"
+
+
+def _loop_graph() -> dict:
+    """A small graph with a decision and a node inside a Loop."""
+    nodes = [
+        {"id": "start", "type": "start"},
+        {"id": "if", "type": "condition", "data": {"cases": [{"name": "a", "expression": "true"}]}},
+        {"id": "loop", "type": "loop", "data": {"items": "rows", "max_items": 5}},
+        {"id": "body", "type": "agent", "title": "Read", "data": {"parent_id": "loop", "prompt_template": "Hi"}},
+        {"id": "end", "type": "end"},
+    ]
+    return {"nodes": nodes, "edges": _edges("start", "if", "loop", "end")}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda g: g["nodes"][3].update(title="Renamed", description="d", position={"x": 1, "y": 2}),
+        lambda g: g["nodes"][3]["data"].update(prompt_template="Other"),
+        lambda g: g["nodes"][1]["data"].update(cases=[]),
+        lambda g: g["nodes"][2]["data"].update(max_items=500, concurrency=9),
+        lambda g: g["edges"][1].update(sourceHandle="else"),
+        lambda g: (g["nodes"].reverse(), g["edges"].reverse()),
+        lambda g: g["edges"][0].update(source_id=g["edges"][0].pop("source")),
+    ],
+    ids=["title and position", "prompt", "condition", "loop caps", "handle", "order", "stored edge keys"],
+)
+def test_what_the_path_check_does_not_read_is_no_change(change: Callable[[dict], object]) -> None:
+    stored, edited = _loop_graph(), copy.deepcopy(_loop_graph())
+    change(edited)
+    assert same_path_inputs(stored["nodes"], stored["edges"], **edited)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda g: g["nodes"][1].update(type="state"),
+        lambda g: g["nodes"][3]["data"].pop("parent_id"),
+        lambda g: g["nodes"][3].update(id="other"),
+        lambda g: g["edges"][0].update(source="loop"),
+        lambda g: g["edges"][0].update(target="end"),
+        lambda g: g["edges"][0].update(id="z"),
+        lambda g: g["nodes"].append({"id": "note", "type": "note"}),
+        lambda g: g["edges"].pop(),
+    ],
+    ids=["type", "parent", "node id", "source", "target", "edge id", "added node", "removed edge"],
+)
+def test_what_the_path_check_reads_is_a_change(change: Callable[[dict], object]) -> None:
+    stored, edited = _loop_graph(), copy.deepcopy(_loop_graph())
+    change(edited)
+    assert not same_path_inputs(stored["nodes"], stored["edges"], **edited)

@@ -229,3 +229,36 @@ def overlong_path(nodes: list[dict], edges: list[dict], *, embedded: bool = Fals
         if visits > WORKFLOW_MAX_VISITS:
             return OverlongPath(visits, by_id[loop].get("title") or loop)
     return None
+
+
+def _path_inputs(nodes: list[dict], edges: list[dict]) -> tuple[dict, dict]:
+    """What ``overlong_path`` reads of a graph: each node's type and Loop, and each edge's ends, by id."""
+    return (
+        {node["id"]: (node.get("type"), parent_id_of(node.get("data"))) for node in nodes},
+        {
+            edge["id"]: (edge.get("source") or edge.get("source_id"), edge.get("target") or edge.get("target_id"))
+            for edge in edges
+        },
+    )
+
+
+def same_path_inputs(
+    stored_nodes: list[dict], stored_edges: list[dict], nodes: list[dict], edges: list[dict]
+) -> bool:
+    """Whether an edit leaves everything the path check reads as it was stored.
+
+    Edge ids count, because stored edges are followed in id order. Titles,
+    positions, prompts, conditions and Loop caps don't. The visit counts of two
+    graphs can't be compared instead: ``overlong_path`` stops at the first
+    violation, and its count is a lower bound when the path has a cycle.
+
+    Args:
+        stored_nodes: The stored graph's nodes in builder shape.
+        stored_edges: The stored graph's edges.
+        nodes: The submitted nodes, each with a unique id.
+        edges: The submitted edges, each with a unique id.
+
+    Returns:
+        True when both graphs have the same paths.
+    """
+    return _path_inputs(stored_nodes, stored_edges) == _path_inputs(nodes, edges)
