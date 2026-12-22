@@ -1635,11 +1635,11 @@ class NativeOcrPdfParser(BaseParser):
             language_warning = engine.language_warning if isinstance(engine, TesseractEngine) else {}
             if (missing and refused is not None) or language_warning:
                 # A refusal or broken installation can stop the iterator
-                # before later text pages. Keep even a scan's thin layer
-                # when OCR could not add anything to it.
+                # before later text pages. A partial language selection may
+                # also have read the scan but missed its digital caption.
                 self._keep(key, kept if refused else {})
                 for index in range(page_count):
-                    if counts[index] and not pages_text[index] and not kept.get(index):
+                    if counts[index] and not pages_text[index] and (language_warning or not kept.get(index)):
                         page = pdf[index]
                         try:
                             textpage = page.get_textpage()
@@ -1650,7 +1650,12 @@ class NativeOcrPdfParser(BaseParser):
                         finally:
                             page.close()
                 for index in scanned:
-                    pages_text[index] = kept.get(index) or pages_text[index]
+                    recognised = kept.get(index) or ""
+                    layer = pages_text[index]
+                    if recognised and layer and layer not in recognised:
+                        pages_text[index] = f"{layer}\n\n{recognised}"
+                    else:
+                        pages_text[index] = recognised or layer
                 if refused:
                     refused_pages = len(missing)
                 else:

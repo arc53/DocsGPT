@@ -84,6 +84,18 @@ def _image(path: Path) -> Path:
     return path
 
 
+def _captioned_scan(path: Path, caption: str) -> Path:
+    """Create a page with a digital caption above a scanned region."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
+
+    canvas = Canvas(str(path), pagesize=(300, 300))
+    canvas.drawString(10, 250, caption)
+    canvas.drawImage(ImageReader(Image.new("L", (60, 60), 150)), 0, 0, 200, 200)
+    canvas.save()
+    return path
+
+
 def test_real_tesseract_lists_a_corrupt_pack_but_only_uses_it_after_repair(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -162,6 +174,21 @@ def test_no_packs_preserves_text_and_page_locations_without_using_english(binary
     assert meta["layout"]["pages"][0][2] == 2
     assert meta["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
     assert not binary.pages
+
+
+@pytest.mark.parametrize("recognised", ["scanned text", "Order 713\nscanned text", ""])
+def test_partial_native_read_preserves_a_thin_text_layer_once(
+    recognised: str, binary: Tesseract, tmp_path: Path,
+) -> None:
+    """A partial page's OCR may or may not include its digital caption."""
+    path = _captioned_scan(tmp_path / "hybrid.pdf", "Order 713")
+    binary.text = recognised
+    parser = op.NativeOcrPdfParser()
+    text = parser.parse_file(path)
+    assert text.count("Order 713") == 1
+    if recognised:
+        assert "scanned text" in text
+    assert parser.get_file_metadata(path)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
 
 
 @pytest.mark.parametrize("image", [False, True])
@@ -307,15 +334,9 @@ def test_docling_detects_bitmap_regions_even_beside_long_text_and_rebuilds_after
     tmp_path: Path,
 ) -> None:
     """A hybrid page can have both selectable text and an OCR region."""
-    from reportlab.lib.utils import ImageReader
-    from reportlab.pdfgen.canvas import Canvas
     from docsgpt.parser.file.docling_parser import DoclingPDFParser
 
-    pdf = tmp_path / "hybrid.pdf"
-    canvas = Canvas(str(pdf), pagesize=(300, 300))
-    canvas.drawString(10, 250, "A long caption, with more than thirty-two characters.")
-    canvas.drawImage(ImageReader(Image.new("L", (60, 60), 150)), 0, 0, 200, 200)
-    canvas.save()
+    pdf = _captioned_scan(tmp_path / "hybrid.pdf", "A long caption, with more than thirty-two characters.")
     parser = DoclingPDFParser()
     parser.init_parser()
     assert not binary.probes
