@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import sys
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Union
 
 import pytest
@@ -256,6 +258,44 @@ class TestWhatIsStored:
         assert _rows(cache_db) == 0
         _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), partial)
         assert partial.calls == 2
+
+    @pytest.mark.parametrize(("second_scan_fails", "conversions"), [(False, 2), (True, 4)])
+    def test_a_blank_page_does_not_make_a_mixed_pdf_ocr_again(
+        self, tmp_path, cache_db, monkeypatch, second_scan_fails, conversions,
+    ):
+        """anydoc over docling: only a page that failed leaves the file partial, uncached and due for another read."""
+        from docsgpt import worker
+        from docsgpt.parser.file.anydoc_parser import AnydocParser
+        from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+        converted = []
+
+        def convert(source, page_range=None):
+            converted.append(page_range)
+            if second_scan_fails and page_range == (3, 3):
+                raise RuntimeError("boom")
+            return SimpleNamespace(document=SimpleNamespace(texts=[], export_to_markdown=lambda: "<!-- image -->"))
+
+        fallback = DoclingPDFParser(ocr_engine="auto")
+        fallback._converter = SimpleNamespace(convert=convert)
+        monkeypatch.setattr(fallback, "_init_parser", lambda: {})
+        monkeypatch.setitem(sys.modules, "anydoc", SimpleNamespace(
+            to_markdown=lambda path: "the text page", ResourceLimitError=OSError, ConvertError=ValueError,
+        ))
+        monkeypatch.setattr(settings, "PDF_TRUST_CHECK", False)
+        monkeypatch.setattr("docsgpt.parser.file.ocr_parser.scanned_page_indices", lambda path: [1, 2])
+        parser = AnydocParser(fallback_parser=fallback)
+
+        for name in ("one", "two"):
+            folder = _folder(tmp_path, name, {"a.pdf": b"x"})
+            reader, docs = _read(folder, parser)
+            assert docs[0].text.strip() == "the text page"
+            assert bool(reader.parse_records["a.pdf"].get("partial")) is second_scan_fails
+            # The sync downloads these files again next time (``failed_files``).
+            assert bool(worker._incomplete_files(docs, str(folder))) is second_scan_fails
+
+        assert len(converted) == conversions
+        assert _rows(cache_db) == (0 if second_scan_fails else 1)
 
     def test_a_missing_language_never_masks_a_repaired_extraction(self, tmp_path, cache_db):
         partial = CountingParser(metadata={"ocr_pages": 2, "ocr_language_warning": {"unavailable": ["deu"]}})

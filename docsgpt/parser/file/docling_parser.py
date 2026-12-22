@@ -920,7 +920,13 @@ class DoclingPDFParser(DoclingParser):
             skip_failed: Keep other pages when one fails, as AnyDoc already has the text layer.
 
         Returns:
-            Page index to text. AnyDoc copies ``last_ocr_usage`` into the file's parse record.
+            Page index to text, ``""`` for a page that was read and has none (blank, or only a picture).
+            With ``skip_failed`` a page is left out only when it failed or its OCR could not run. AnyDoc
+            copies ``last_ocr_usage`` into the file's parse record.
+
+        Raises:
+            DocumentParseError: A page failed and ``skip_failed`` is off.
+            OcrLanguageError: No page gave any text and a requested language pack is missing.
         """
         path = Path(file)
         self.last_ocr_usage = {}
@@ -939,6 +945,9 @@ class DoclingPDFParser(DoclingParser):
                 text = self._export_content(result.document).strip()
                 if _text_char_count(text):
                     texts[index] = text
+                elif not (self._packs and self._packs.warning and not self._packs.usable):
+                    # Without a usable pack this was a text-only read: the page may hold a scan nobody read.
+                    texts[index] = ""
             except Exception as exc:
                 if skip_failed:
                     logger.warning("Could not OCR page %d of %s", index + 1, path.name, exc_info=True)
@@ -946,7 +955,7 @@ class DoclingPDFParser(DoclingParser):
                 raise DocumentParseError(
                     f"Failed to OCR page {index + 1} of {path.name} with docling: {exc}"
                 ) from exc
-        if not texts and not skip_failed and self._packs and self._packs.warning:
+        if not any(texts.values()) and not skip_failed and self._packs and self._packs.warning:
             raise OcrLanguageError(self._packs.warning, path.name)
         return texts
 

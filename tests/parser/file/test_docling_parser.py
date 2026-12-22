@@ -1714,3 +1714,41 @@ class TestDoclingOcrPages:
         pdf.write_bytes(b"%PDF-1.4")
         with pytest.raises(DocumentParseError, match="page 1 of doc.pdf"):
             parser.ocr_pages(pdf, [0])
+
+    @staticmethod
+    def _parser(pages, **kwargs):
+        """A parser whose converter exports ``pages`` by 1-based page number; an exception fails that page."""
+        from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+        def convert(source, page_range=None):
+            page = pages[page_range[0]]
+            if isinstance(page, Exception):
+                raise page
+            result = MagicMock()
+            result.document.export_to_markdown.return_value = page
+            result.document.texts = []
+            return result
+
+        parser = DoclingPDFParser(ocr_enabled=True, ocr_engine="auto", **kwargs)
+        parser._converter = MagicMock()
+        parser._converter.convert.side_effect = convert
+        return parser
+
+    def test_a_blank_page_is_empty_and_only_a_failed_one_is_left_out(self, tmp_path):
+        parser = self._parser({1: " \n", 2: "<!-- image -->", 3: RuntimeError("boom"), 4: "page four"})
+
+        texts = parser.ocr_pages(tmp_path / "doc.pdf", [0, 1, 2, 3], skip_failed=True)
+
+        assert texts == {0: "", 1: "", 3: "page four"}
+
+    def test_anydoc_counts_the_failed_page_and_not_the_blank_one(self, tmp_path, monkeypatch):
+        from docsgpt.parser.file.anydoc_parser import AnydocParser
+
+        monkeypatch.setattr("docsgpt.parser.file.ocr_parser.scanned_page_indices", lambda path: [1, 2])
+        fallback = self._parser({2: "<!-- image -->", 3: RuntimeError("boom")})
+        monkeypatch.setattr(fallback, "_init_parser", lambda: {})
+        parser = AnydocParser(fallback_parser=fallback)
+        pdf = tmp_path / "mixed.pdf"
+
+        assert parser._ocr_scanned_pages(pdf, "text page") == "text page"
+        assert parser.get_file_metadata(pdf)["ocr_pages_failed"] == 1

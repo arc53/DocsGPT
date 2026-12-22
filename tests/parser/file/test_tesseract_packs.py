@@ -429,6 +429,46 @@ def test_docling_selected_pages_carry_the_language_warning_through_anydoc(
     assert not fallback.last_ocr_usage
 
 
+def test_docling_selected_pages_that_read_blank_still_report_the_missing_pack(
+    binary: Tesseract, docling: Docling, tmp_path: Path
+) -> None:
+    """Blank pages are no text: a strict read with a missing pack must name the pack, a lenient one keeps the pages."""
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    pdf = _pdf(tmp_path / "scan.pdf", [None, None])
+    parser = DoclingPDFParser()
+    docling.results = ["<!-- image -->", ""]
+    with pytest.raises(op.OcrLanguageError, match="chi_sim"):
+        parser.ocr_pages(pdf, [0, 1])
+    docling.results = ["<!-- image -->", ""]
+    assert parser.ocr_pages(pdf, [0, 1], skip_failed=True) == {0: "", 1: ""}
+    assert parser.last_ocr_usage["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+    binary.broken.clear()
+    docling.results = ["<!-- image -->", ""]
+    assert parser.ocr_pages(pdf, [0, 1]) == {0: "", 1: ""}
+
+
+def test_docling_page_read_without_ocr_is_not_a_blank_page(
+    binary: Tesseract, docling: Docling, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tesseract lost during the conversion leaves a text-only read, which cannot say that a scan is blank."""
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    pdf = _pdf(tmp_path / "scan.pdf", [None, None])
+    parser = DoclingPDFParser(ocr_languages=["eng"])
+    convert = docling.convert
+
+    def lose_tesseract(path: str, page_range: Any = None) -> Any:
+        if docling.converters[-1][0]:
+            raise RuntimeError("Tesseract is not available")
+        return convert(path, page_range)
+
+    monkeypatch.setattr(docling, "convert", lose_tesseract)
+    docling.results = ["<!-- image -->", "a digital caption"]
+    assert parser.ocr_pages(pdf, [0, 1], skip_failed=True) == {1: "a digital caption"}
+    assert parser.last_ocr_usage["ocr_language_warning"] == {"unverified": ["eng"]}
+
+
 def test_attachment_fast_path_cannot_hide_a_scan_after_two_text_pages(binary: Tesseract, tmp_path: Path) -> None:
     """The median page has text, but chat still needs the third page's OCR."""
     from docsgpt.parser.file.pdfium_parser import PdfiumTextParser
