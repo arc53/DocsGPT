@@ -384,7 +384,11 @@ Each issue becomes one document: its identifier and title, state, assignee, prio
 
 Linear's MCP server issues its own sign-in tokens, which work only with that server, so DocsGPT reads Linear through the same MCP tools the agents use. Nobody registers a Linear OAuth app. Tokens are renewed automatically. If renewing fails, the connection is marked **Reconnect needed** and its sources pause until you sign in again.
 
-Each sync reads the source again in full, up to 500 issues and 100 documents, most recently updated first, and up to 100 comments per issue (`LINEAR_MAX_ISSUES`, `LINEAR_MAX_DOCUMENTS` and `LINEAR_MAX_COMMENTS` change these). For a large workspace, pick teams or projects rather than everything, and sync daily or weekly.
+By default each source indexes the 500 most recently updated issues across all selected teams and projects,
+the 100 most recently updated readable documents across selected projects and up to 100 comments per issue.
+Newer items can displace older ones. If DocsGPT can't verify which items belong in the index, the sync
+fails and the previous index stays searchable. See [Linear sync limits](/Sources/Connectors/linear#limits)
+for the settings and what to do if a listing is too large.
 
 <Callout type="info">
 Background sync runs on the Celery worker and beat. Keep both running, as in the bundled Compose and Kubernetes files.

@@ -277,6 +277,16 @@ Manual grants survive. If the provider keeps omitting groups, a removal can go u
 renewals. Configure it to return an explicit list or deactivate the account through **Admin → Users**
 or [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning).
 
+#### Linear syncs keep the newest items across all selections
+
+On the next sync, a Linear source at its limit may replace older issues or project documents with newer
+ones from another selected team or project. The order of the selections no longer decides which items
+fit. The defaults remain 500 issues and 100 project documents per source, with up to 100 comments per
+issue. No configuration change is required.
+
+If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
+index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes

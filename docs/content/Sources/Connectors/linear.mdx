@@ -25,4 +25,35 @@ After signing in, turn on **Sync into Knowledge** and choose what to sync, or le
 - **Include comments** (on by default) adds each issue's comments to it.
 - **Include project documents** syncs the Linear documents of the picked projects.
 
-Each issue becomes one document with its identifier, title, state, assignee, priority, labels, description and comments, filed under its team's key (`ENG/ENG-123.md`). Archived issues are left out. Each sync reads up to 500 issues and 100 documents, most recently updated first, and up to 100 comments per issue, so for a large workspace pick teams or projects rather than everything. An admin can change these caps with `LINEAR_MAX_ISSUES`, `LINEAR_MAX_DOCUMENTS` and `LINEAR_MAX_COMMENTS` (at least 1 each). Whatever `LINEAR_MAX_ISSUES` says, one team's or one project's listing stops at about 5,000 issues (50 pages of 100), and the worker logs a warning when it does; to sync more, pick several smaller teams or projects.
+Each issue becomes one document with its identifier, title, state, assignee, priority, labels, description and
+comments, filed under its team's key (`ENG/ENG-123.md`). Archived issues are left out.
+
+## How a sync chooses what to index
+
+Each source has separate limits for issues and project documents. DocsGPT ranks issues across all selected
+teams and projects and ranks documents across all selected projects. Changing the order of your selections
+has no effect. An item counts once by its Linear UUID, or by its identifier when the UUID is missing.
+
+The most recently updated items come first. DocsGPT compares update times in UTC and places missing or
+invalid times last. When times match, even across pages, DocsGPT sorts by ID in ascending order.
+DocsGPT fetches issue details and comments only for the selected issues. If a project document can't be
+read in full, the next readable document takes its place.
+
+When a source is full, a newly updated item can displace an older one on the next sync. A confirmed
+deletion also removes the item from Knowledge, even if it was the last one. If DocsGPT has to skip a
+document or can read only part of an issue or its comments, it reports a partial sync. Sync again to
+retry missing content. If nothing is readable, the sync fails and keeps the previous index.
+
+## Limits
+
+An admin can change these settings. Each must be at least 1.
+
+- **Issues** — up to 500 per source (`LINEAR_MAX_ISSUES`).
+- **Project documents** — up to 100 per source (`LINEAR_MAX_DOCUMENTS`).
+- **Comments** — up to 100 per issue when included (`LINEAR_MAX_COMMENTS`).
+
+DocsGPT requests up to 50 pages of 100 items per listing for each team or project. Ordered listings can
+stop once the newest items are known. Otherwise DocsGPT checks every page within that limit. If the page
+limit or a broken cursor prevents DocsGPT from determining which issues or project documents belong in
+the index, the sync fails and the previous index stays searchable. It may be out of date. Retry the sync
+or choose smaller teams or projects. Raising the item limits leaves the page limit unchanged.
