@@ -556,6 +556,8 @@ def _run_agent_headless(
     if message_id:
         tool_executor.message_id = str(message_id)
     if background is not None:
+        # A silent continuation can discard its message before a job finishes.
+        background.model_id = model_id
         tool_executor.background = background
 
     # Render the prompt (Jinja namespaces / legacy {summaries}) so retrieved

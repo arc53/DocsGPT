@@ -175,6 +175,63 @@ def test_background_judge_does_not_substitute_a_default_for_a_saved_model(client
     client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
 
 
+@pytest.mark.fresh_db
+@pytest.mark.parametrize(
+    ("source", "model_id"),
+    [("job", ALTERNATIVE), ("wake", ALTERNATIVE), ("job", "removed"), ("wake", "removed"), ("lost", None)],
+)
+def test_background_policy_checks_use_the_origin_or_continuation_model(
+    client: Mock, monkeypatch: pytest.MonkeyPatch, pg_engine: Engine, source: str, model_id: str | None,
+) -> None:
+    """A finished job belongs to its starting turn. A new wake belongs to the next continuation."""
+    from docsgpt.background import guard, jobs
+    from docsgpt.background.context import BackgroundContext
+    from docsgpt.guardrails.config import GuardrailsConfig
+    from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    monkeypatch.setattr("docsgpt.storage.db.engine._engine", pg_engine)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "docsgpt")
+    assert ModelRegistry.get_instance().default_model_id == "docsgpt-local"
+    control = {
+        "check": "policy", "stage": "tool_result", "action": "block", "settings": {"policy": "Check the content."}
+    }
+    floor = GuardrailsConfig(enabled=True, mode="scan_all", fail_open=False, controls=[control])
+    monkeypatch.setattr("docsgpt.guardrails.floor._floor", floor)
+    reply = SimpleNamespace(message=SimpleNamespace(content='{"violation":false}'))
+    create = client.return_value.chat.completions.create
+    create.return_value = SimpleNamespace(choices=[reply])
+    with pg_engine.begin() as conn:
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("caller", "chat")["id"])
+        origin = repo.append_message(cid, {"model_id": model_id, "prompt": "first", "response": "ok"})
+        if source != "wake":
+            repo.append_message(cid, {"model_id": "docsgpt-local", "prompt": "later", "response": "ok"})
+        else:
+            repo.append_message(cid, {"prompt": "no model", "response": "ok"})
+
+    if source != "wake":
+        context = BackgroundContext(
+            user_id="caller", conversation_id=cid, origin_message_id=origin["id"] if source == "job" else None
+        )
+        job, _ = jobs.create_job(context, tool_name="read_webpage", action_name="read", journal_key="c1", arguments={})
+        done = jobs.finalize(job["id"], status="completed", result={"text": "private result"}, deliver=False)
+        guarded = done["result"]["text"]
+    else:
+        payload = guard.guard_payload(
+            user_id="caller", conversation_id=cid, source="monitor", payload={"text": "private result"}
+        )
+        guarded = payload.get("withheld") or payload["text"]
+    if model_id != ALTERNATIVE:
+        client.assert_not_called()
+        assert guarded == TOOL_RESULT_BLOCKED_NOTE
+    else:
+        client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+        create.assert_called_once()
+        assert "private result" in create.call_args.kwargs["messages"][-1]["content"]
+        assert guarded == "private result"
+
+
 def test_explicit_schedule_model_uses_its_own_endpoint_and_keeps_the_owners_backups(client, monkeypatch):
     from docsgpt.agents import headless_runner
     from docsgpt.agents.classic_agent import ClassicAgent
