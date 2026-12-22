@@ -67,11 +67,14 @@ const mapped = (
   key: string,
   value: string,
 ): Record<string, string> => {
-  const next = { ...map };
+  const next = { ...map, [key]: value };
   if (value === UNATTACHED) delete next[key];
-  else next[key] = value;
   return next;
 };
+
+// Names and keys in an uploaded file are arbitrary, including "constructor" and "__proto__".
+const mappedValue = (map: Record<string, string>, key: string) =>
+  Object.hasOwn(map, key) ? map[key] : '';
 
 // Names come from the file and the account: React escapes them already, so
 // i18next must not turn `&` or quotes into entities.
@@ -220,10 +223,13 @@ export default function ImportAgentModal({
     review && (review.slug_collision || review.removals.length > 0)
       ? review
       : null;
+  const suppliedKeys = new Set(
+    Object.keys(modelKeys).filter((key) => modelKeys[key].trim()),
+  );
   const missingDecision = plan?.model_choices?.some(
     ({ step_id, create_model }) =>
       !Object.hasOwn(workflowModels, step_id) &&
-      !(create_model && modelKeys[create_model]?.trim()),
+      !(create_model && suppliedKeys.has(create_model)),
   );
   const blocked = Boolean(missingDecision || (changes && !session.confirmed));
   // Bumped on every pick and reset: a file read or a review that answers
@@ -387,7 +393,7 @@ export default function ImportAgentModal({
     const ref = folderRefs.get(s) ?? null;
     // Two folders of one name read apart by their path.
     const name = s.path?.length ? s.path.join(' › ') : s.name;
-    return s.status === 'matched' && !(ref && folderMap[ref]) ? (
+    return s.status === 'matched' && !(ref && mappedValue(folderMap, ref)) ? (
       <p
         key={`folder:${ref ?? index}`}
         className="flex items-center gap-2 text-sm"
@@ -397,19 +403,21 @@ export default function ImportAgentModal({
       </p>
     ) : (
       <div key={`folder:${ref ?? index}`} className="flex flex-col gap-1">
-        <p className="flex items-center gap-2 text-sm">
-          <StatusGlyph
-            level="warning"
-            label={t('modals.importAgent.missing')}
-          />
-          {t('modals.importAgent.folderMissing', { name, ...noEscape })}
-        </p>
+        {s.status === 'missing' && (
+          <p className="flex items-center gap-2 text-sm">
+            <StatusGlyph
+              level="warning"
+              label={t('modals.importAgent.missing')}
+            />
+            {t('modals.importAgent.folderMissing', { name, ...noEscape })}
+          </p>
+        )}
         {ref && folderOptions.length > 0 && (
           <FormField
             label={t('modals.importAgent.folderFor', { name, ...noEscape })}
           >
             <Select
-              value={folderMap[ref] || ''}
+              value={mappedValue(folderMap, ref)}
               onValueChange={(value) =>
                 setResolution('folders', (prev) => mapped(prev, ref, value))
               }
@@ -493,12 +501,22 @@ export default function ImportAgentModal({
         }
       }
     });
-    plan.models.forEach((model) => {
-      const key = model.key || model.display_name;
-      if (model.status === 'create' && key && modelKeys[key]?.trim()) {
-        resolution.models[key] = { api_key: modelKeys[key] };
-      }
-    });
+    resolution.models = Object.fromEntries(
+      plan.models.flatMap((model) => {
+        const key = model.key || model.display_name;
+        if (model.status !== 'create' || !key || !suppliedKeys.has(key))
+          return [];
+        // A user may enter a key, then decide to replace the model or inherit
+        // on every affected step. Do not send a credential no step needs.
+        const steps = plan.model_choices?.filter((c) => c.create_model === key);
+        if (
+          steps?.length &&
+          steps.every(({ step_id }) => Object.hasOwn(workflowModels, step_id))
+        )
+          return [];
+        return [[key, { api_key: modelKeys[key] }]];
+      }),
+    );
 
     try {
       const response = await userService.importAgent(
@@ -718,7 +736,8 @@ export default function ImportAgentModal({
                 {plan.sources.map((s, index) =>
                   isFolderEntry(s) ? (
                     renderFolderEntry(s, index)
-                  ) : s.status === 'matched' && !sourceMap[s.key || s.name] ? (
+                  ) : s.status === 'matched' &&
+                    !mappedValue(sourceMap, s.key || s.name) ? (
                     <p
                       key={s.key || s.name}
                       className="flex items-center gap-2 text-sm"
@@ -734,16 +753,18 @@ export default function ImportAgentModal({
                     </p>
                   ) : (
                     <div key={s.key || s.name} className="flex flex-col gap-1">
-                      <p className="flex items-center gap-2 text-sm">
-                        <StatusGlyph
-                          level="warning"
-                          label={t('modals.importAgent.missing')}
-                        />
-                        {t('modals.importAgent.sourceMissing', {
-                          name: s.name,
-                          ...noEscape,
-                        })}
-                      </p>
+                      {s.status === 'missing' && (
+                        <p className="flex items-center gap-2 text-sm">
+                          <StatusGlyph
+                            level="warning"
+                            label={t('modals.importAgent.missing')}
+                          />
+                          {t('modals.importAgent.sourceMissing', {
+                            name: s.name,
+                            ...noEscape,
+                          })}
+                        </p>
+                      )}
                       <FormField
                         label={t('modals.importAgent.sourceFor', {
                           name: s.name,
@@ -751,7 +772,7 @@ export default function ImportAgentModal({
                         })}
                       >
                         <Select
-                          value={sourceMap[s.key || s.name] || ''}
+                          value={mappedValue(sourceMap, s.key || s.name)}
                           onValueChange={(value) =>
                             setResolution('sources', (prev) =>
                               mapped(prev, s.key || s.name, value),
@@ -842,7 +863,10 @@ export default function ImportAgentModal({
                               'modals.importAgent.secretPlaceholder',
                               { field, ...noEscape },
                             )}
-                            value={toolSecrets[tool.key]?.[field] || ''}
+                            value={mappedValue(
+                              toolSecrets[tool.key] ?? {},
+                              field,
+                            )}
                             onChange={(e) =>
                               setToolSecret(tool.key, field, e.target.value)
                             }
@@ -889,7 +913,10 @@ export default function ImportAgentModal({
                       <Input
                         type="password"
                         placeholder={t('modals.importAgent.apiKeyPlaceholder')}
-                        value={modelKeys[m.key || m.display_name || ''] || ''}
+                        value={mappedValue(
+                          modelKeys,
+                          m.key || m.display_name || '',
+                        )}
                         onChange={(e) =>
                           setResolution('modelKeys', (prev) => ({
                             ...prev,
@@ -907,12 +934,12 @@ export default function ImportAgentModal({
                 choices={plan.model_choices ?? []}
                 options={plan.replacement_models ?? []}
                 decisions={workflowModels}
-                keys={modelKeys}
+                suppliedKeys={suppliedKeys}
                 onChoose={(step, decision) =>
                   setResolution('workflowModels', (prev) => {
+                    if (decision) return { ...prev, [step]: decision };
                     const next = { ...prev };
-                    if (decision) next[step] = decision;
-                    else delete next[step];
+                    delete next[step];
                     return next;
                   })
                 }

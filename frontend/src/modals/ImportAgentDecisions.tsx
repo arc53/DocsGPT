@@ -103,13 +103,13 @@ export function StepModelDecisions({
   choices,
   options,
   decisions,
-  keys,
+  suppliedKeys,
   onChoose,
 }: {
   choices: ModelChoice[];
   options: ReplacementModel[];
   decisions: Record<string, ModelDecision>;
-  keys: Record<string, string>;
+  suppliedKeys: Set<string>;
   onChoose: (step: string, decision?: ModelDecision) => void;
 }) {
   const { t } = useTranslation();
@@ -122,11 +122,14 @@ export function StepModelDecisions({
       </Alert>
       {choices.map(
         ({ step_id: step, step_title: name, create_model: create }) => {
-          const picked = decisions[step];
+          const picked = Object.hasOwn(decisions, step)
+            ? decisions[step]
+            : undefined;
           const value =
             picked?.decision === 'replace'
               ? `model:${picked.model_id}`
-              : (picked?.decision ?? (create && keys[create] ? 'file' : ''));
+              : (picked?.decision ??
+                (create && suppliedKeys.has(create) ? 'file' : ''));
           return (
             <FormField
               key={step}
@@ -154,7 +157,7 @@ export function StepModelDecisions({
                   />
                 </SelectTrigger>
                 <SelectContent>
-                  {create && keys[create] && (
+                  {create && suppliedKeys.has(create) && (
                     <SelectItem value="file">
                       {t('modals.importAgent.useFileModel')}
                     </SelectItem>

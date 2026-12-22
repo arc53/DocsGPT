@@ -636,6 +636,9 @@ describe('ImportAgentModal', () => {
       { sources: { 'source-0': 'd-1' }, folders: {} },
     );
     expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceMissing:Rates',
+    );
     await clickButton('modals.importAgent.import');
     const { resolution } = service.importAgent.mock.calls[0][0];
     expect(resolution.sources).toEqual({ 'source-0': 'd-1' });
@@ -691,6 +694,74 @@ describe('ImportAgentModal', () => {
     expect(
       document.querySelector('[role="checkbox"]')?.getAttribute('aria-checked'),
     ).toBe('false');
+  });
+
+  it('can resolve a missing model with its own key, including file keys named like object properties', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { key: 'constructor', display_name: 'Imported', status: 'create' },
+      ],
+      model_choices: [
+        {
+          step_id: '__proto__',
+          step_title: 'Answer',
+          create_model: 'constructor',
+        },
+      ],
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-test');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution).toMatchObject({
+      models: { constructor: { api_key: 'sk-test' } },
+      workflow_models: {},
+    });
+  });
+
+  it('does not send a spare key after switching a step to inheritance', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [{ display_name: 'Portable', status: 'create' }],
+      model_choices: [
+        {
+          step_id: '__proto__',
+          step_title: 'Answer',
+          create_model: 'Portable',
+        },
+      ],
+    });
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-unneeded');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'modals.importAgent.inheritModel',
+    );
+    await clickButton('modals.importAgent.import');
+    const { resolution } = service.importAgent.mock.calls[0][0];
+    expect(resolution.models).toEqual({});
+    expect(Object.entries(resolution.workflow_models)).toEqual([
+      ['__proto__', { decision: 'inherit' }],
+    ]);
+    expect(JSON.stringify(resolution)).not.toContain('sk-unneeded');
   });
 
   const reviewMissing = async () => {
