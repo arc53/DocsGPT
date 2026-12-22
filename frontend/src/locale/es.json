@@ -1526,6 +1526,7 @@
         "conditionNeedsElse": "La condición «{{name}}» debe tener una rama Si no",
         "conditionTwoOutgoing": "La condición «{{name}}» debe tener al menos 2 conexiones salientes",
         "conditionUnknownBranch": "La condición «{{name}}» tiene una conexión desde la rama desconocida «{{handle}}»",
+        "duplicateIds": "Los identificadores de los nodos deben ser únicos. Los de las conexiones también.",
         "edgeSource": "Una conexión hace referencia a un nodo de origen inexistente",
         "edgeTarget": "Una conexión hace referencia a un nodo de destino inexistente",
         "endIncoming": "El nodo final «{{name}}» debe tener una conexión entrante",

@@ -1481,6 +1481,7 @@
         "conditionNeedsElse": "Bedingung „{{name}}“ braucht einen Sonst-Zweig",
         "conditionTwoOutgoing": "Bedingung „{{name}}“ braucht mindestens 2 ausgehende Verbindungen",
         "conditionUnknownBranch": "Bedingung „{{name}}“ hat eine Verbindung von der unbekannten Verzweigung „{{handle}}“",
+        "duplicateIds": "Knoten-IDs müssen eindeutig sein. Das gilt auch für Verbindungs-IDs.",
         "edgeSource": "Eine Verbindung verweist auf einen nicht vorhandenen Quellknoten",
         "edgeTarget": "Eine Verbindung verweist auf einen nicht vorhandenen Zielknoten",
         "endIncoming": "Endknoten „{{name}}“ braucht eine eingehende Verbindung",

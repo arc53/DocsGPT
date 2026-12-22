@@ -1471,6 +1471,7 @@
         "conditionNeedsElse": "條件「{{name}}」必須有 Else 分支",
         "conditionTwoOutgoing": "條件「{{name}}」必須至少有 2 個傳出連線",
         "conditionUnknownBranch": "條件「{{name}}」有來自未知分支「{{handle}}」的連線",
+        "duplicateIds": "節點 ID 不能重複，連線 ID 也不能重複。",
         "edgeSource": "連線參照了不存在的來源節點",
         "edgeTarget": "連線參照了不存在的目標節點",
         "endIncoming": "結束節點「{{name}}」必須有傳入連線",

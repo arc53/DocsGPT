@@ -1526,6 +1526,7 @@
         "conditionNeedsElse": "La condition « {{name}} » doit avoir une branche Sinon",
         "conditionTwoOutgoing": "La condition « {{name}} » doit avoir au moins 2 connexions sortantes",
         "conditionUnknownBranch": "La condition « {{name}} » a une connexion depuis une branche inconnue : « {{handle}} »",
+        "duplicateIds": "Les identifiants des nœuds doivent être uniques, tout comme ceux des connexions.",
         "edgeSource": "Une connexion fait référence à un nœud source inexistant",
         "edgeTarget": "Une connexion fait référence à un nœud cible inexistant",
         "endIncoming": "Le nœud de fin « {{name}} » doit avoir une connexion entrante",

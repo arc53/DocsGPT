@@ -2223,6 +2223,13 @@ function WorkflowBuilderInner() {
 
   const validateWorkflow = useCallback(
     (action: 'preview' | 'publish') => {
+      // Resolve each ID to exactly one node or connection before checking paths.
+      if (
+        new Set(nodes.map((n) => n.id)).size !== nodes.length ||
+        new Set(edges.map((e) => e.id)).size !== edges.length
+      ) {
+        return [t('agents.workflow.validation.duplicateIds')];
+      }
       const path = overlongPath(nodes, edges, limits.visits, action);
       const errors = validateGraph();
       if (path) errors.unshift(pathLimitMessage(t, path, limits.visits));

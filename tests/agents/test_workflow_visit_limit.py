@@ -69,6 +69,18 @@ def test_oversized_embedded_preview_stops_before_running_any_node() -> None:
     assert agent._engine is None
 
 
+@pytest.mark.parametrize("count", [3, 51])
+def test_embedded_preview_rejects_a_duplicate_id_before_execution(count: int) -> None:
+    graph = _chain(count)
+    # A last-wins lookup would see End here. The engine would run the original state node.
+    graph["nodes"].append({"id": "n1", "type": "end"})
+    assert _publish_errors(graph) == ["Duplicate node id: n1"]
+    agent = _agent(workflow=graph, show_prompt_detail=True)
+    events = list(agent._gen_inner("q", log_context=None))
+    assert agent._engine is None
+    assert len(events) == 1 and events[0]["type"] == "error"
+
+
 @pytest.mark.parametrize("branch_type", ["condition", "ask_person"])
 def test_paths_that_share_an_end_are_checked_separately(branch_type: str) -> None:
     graph = _chain(50)

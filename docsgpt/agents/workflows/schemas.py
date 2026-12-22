@@ -450,6 +450,17 @@ class WorkflowGraph(BaseModel):
     nodes: List[WorkflowNode] = Field(default_factory=list)
     edges: List[WorkflowEdge] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "WorkflowGraph":
+        """Keep embedded graphs as unambiguous as saved graphs before preflight or execution."""
+        for kind, items in (("node", self.nodes), ("edge", self.edges)):
+            seen: set[str] = set()
+            for item in items:
+                if item.id in seen:
+                    raise ValueError(f"Duplicate {kind} id: {item.id}")
+                seen.add(item.id)
+        return self
+
     def get_node_by_id(self, node_id: str) -> Optional[WorkflowNode]:
         for node in self.nodes:
             if node.id == node_id:

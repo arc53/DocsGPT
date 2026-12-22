@@ -1502,6 +1502,7 @@
         "conditionNeedsElse": "Condition \"{{name}}\" must have an Else branch",
         "conditionTwoOutgoing": "Condition \"{{name}}\" must have at least 2 outgoing connections",
         "conditionUnknownBranch": "Condition \"{{name}}\" has a connection from unknown branch \"{{handle}}\"",
+        "duplicateIds": "Node IDs must be unique. Connection IDs must also be unique.",
         "edgeSource": "Edge references non-existent source node",
         "edgeTarget": "Edge references non-existent target node",
         "endIncoming": "End node \"{{name}}\" must have an incoming connection",

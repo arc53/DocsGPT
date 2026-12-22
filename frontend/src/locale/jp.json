@@ -1471,6 +1471,7 @@
         "conditionNeedsElse": "条件「{{name}}」には Else 分岐が必要です",
         "conditionTwoOutgoing": "条件「{{name}}」には出力接続が 2 つ以上必要です",
         "conditionUnknownBranch": "条件「{{name}}」に不明な分岐「{{handle}}」からの接続があります",
+        "duplicateIds": "ノードの ID は重複できません。接続の ID も重複できません。",
         "edgeSource": "接続が存在しない接続元ノードを参照しています",
         "edgeTarget": "接続が存在しない接続先ノードを参照しています",
         "endIncoming": "終了ノード「{{name}}」には入力接続が必要です",

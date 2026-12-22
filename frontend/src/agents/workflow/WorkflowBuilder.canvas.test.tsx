@@ -1001,6 +1001,24 @@ describe('WorkflowBuilder canvas', () => {
       );
     });
 
+    it('refuses duplicate connection IDs before Preview or Publish even on a short path', async () => {
+      api.agentStatus = 'draft';
+      const graph = workflowWith({ model_id: 'm1', prompt_template: 'Hi' });
+      graph.edges[1].id = graph.edges[0].id;
+      api.workflow = graph;
+      await render();
+      for (const action of [
+        'agents.form.sections.preview',
+        'agents.form.buttons.publish',
+      ]) {
+        await act(async () => button(action)!.click());
+        expect(container.textContent).toContain(
+          'agents.workflow.validation.duplicateIds',
+        );
+      }
+      expect(api.updateAgent).not.toHaveBeenCalled();
+    });
+
     it('checks visits before Preview and Publish while allowing a draft save', async () => {
       api.agentStatus = 'draft';
       api.limits = { visits: 2, fileNodes: 200 };
