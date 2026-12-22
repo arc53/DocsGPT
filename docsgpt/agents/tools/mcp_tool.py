@@ -124,7 +124,7 @@ class _MCPRequestStatus:
 _mcp_request_status: ContextVar[_MCPRequestStatus | None] = ContextVar("_mcp_request_status", default=None)
 
 
-async def _capture_mcp_http_status(response: httpx2.Response) -> None:
+async def _capture_mcp_http_status(response: httpx2.Response, *, detect_legacy: bool = False) -> None:
     """Record the HTTP status for the RPC that sent this POST."""
     status = _mcp_request_status.get()
     if status is None or response.request.method != "POST":
@@ -140,7 +140,7 @@ async def _capture_mcp_http_status(response: httpx2.Response) -> None:
 
     # An auth retry can produce a later response for this same RPC.
     status.status_code = response.status_code
-    if payload.get("method") not in ("server/discover", "initialize"):
+    if not detect_legacy or payload.get("method") not in ("server/discover", "initialize"):
         return
     if (
         response.status_code in (401, 403, 429)
@@ -153,7 +153,12 @@ async def _capture_mcp_http_status(response: httpx2.Response) -> None:
 
     # Inspect the actual response before the SDK synthesizes a JSON-RPC
     # error from the status. Some servers mislabel JSON as text/plain.
-    body = await response.aread()
+    body = bytearray()
+    async with aclosing(_HandshakeStream.probe(response).aiter_bytes()) as chunks:
+        async for chunk in chunks:
+            if len(body) + len(chunk) > _HandshakeStream.MAX_BYTES:
+                raise ValueError("MCP handshake error too large")
+            body.extend(chunk)
     try:
         message = json.loads(body)
         if isinstance(message, dict):
@@ -236,21 +241,36 @@ class _MCPStreamableHTTPTransport(StreamableHttpTransport):
             yield session
 
 
-class _LegacyEventStream(httpx2.AsyncByteStream):
-    """Let the SDK read the same stream after checking its first event."""
+class _HandshakeStream(httpx2.AsyncByteStream):
+    """Replay the inspected handshake bytes for the SDK without another request."""
+
+    # Match httpx2's default limit for one SSE event. Bound comments and
+    # non-JSON HTTP error bodies too: an untrusted server can stream forever.
+    MAX_BYTES = 1024 * 1024
 
     def __init__(self, stream: httpx2.AsyncByteStream) -> None:
         self.stream = stream
         self.chunks = aiter(stream)
         self.prefix: list[bytes] = []
 
+    @classmethod
+    def probe(cls, response: httpx2.Response) -> httpx2.Response:
+        """Read an error or the first event, leaving the original stream intact."""
+        if response.is_stream_consumed:
+            return response
+        stream = cls(response.stream)
+        response.stream = stream
+        return httpx2.Response(
+            response.status_code, request=response.request, headers=response.headers, content=stream.peek()
+        )
+
     async def peek(self) -> AsyncIterator[bytes]:
-        """Bound the buffered prefix, including comments, to httpx2's default event size."""
+        """Buffer only the raw prefix consumed while checking the handshake."""
         size = 0
         async for chunk in self.chunks:
             size += len(chunk)
-            if size > 1024 * 1024:
-                raise ValueError("MCP SSE endpoint event too large")
+            if size > self.MAX_BYTES:
+                raise ValueError("MCP handshake response too large")
             self.prefix.append(chunk)
             yield chunk
 
@@ -271,11 +291,7 @@ async def _check_sse_endpoint(response: httpx2.Response) -> None:
         return
     if "text/event-stream" not in response.request.headers.get("accept", ""):
         return  # OAuth metadata request
-    probe = response
-    if not response.is_stream_consumed:
-        stream = _LegacyEventStream(response.stream)
-        response.stream = stream
-        probe = httpx2.Response(200, request=response.request, headers=response.headers, content=stream.peek())
+    probe = _HandshakeStream.probe(response)
     async with aclosing(aiter(httpx2.EventSource(probe))) as events:
         event = await anext(events, None)
     if event is None or event.event != "endpoint" or not event.data.strip():
@@ -742,6 +758,11 @@ class MCPTool(Tool):
     def _http_client_factory(self, *, check_endpoint: bool = False) -> Callable:
         """The MCP SDK's HTTP client, plus the hook that sends each call's ``Mcp-Param-*`` headers."""
         header_maps = self._param_headers
+        response_hook = (
+            _check_sse_endpoint
+            if check_endpoint
+            else partial(_capture_mcp_http_status, detect_legacy=self.transport_type == "auto")
+        )
 
         def factory(
             headers: Optional[Dict[str, str]] = None,
@@ -751,7 +772,6 @@ class MCPTool(Tool):
         ):
             client = _mcp_http_client(headers=headers, timeout=timeout, auth=auth)
             client.event_hooks.setdefault("request", []).append(_param_header_hook(header_maps))
-            response_hook = _check_sse_endpoint if check_endpoint else _capture_mcp_http_status
             client.event_hooks.setdefault("response", []).append(response_hook)
             return client
 

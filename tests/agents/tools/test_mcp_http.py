@@ -258,7 +258,7 @@ def test_auto_attempts_legacy_only_after_http_initialize(server: Server, status:
     """The same guarded endpoint, credentials and custom headers apply to both attempts."""
     server.legacy_only(status)
     config = {
-        "server_url": EVENTS,
+        "server_url": f"{EVENTS}?workspace=alpha",
         "auth_type": "bearer",
         "auth_credentials": {"bearer_token": "access"},
         "headers": {"X-Workspace": "alpha"},
@@ -278,6 +278,8 @@ def test_auto_attempts_legacy_only_after_http_initialize(server: Server, status:
         assert request.url.host != "mcp.example.com"  # The guard dialled the pinned IP.
         assert request.headers["authorization"] == "Bearer access"
         assert request.headers["x-workspace"] == "alpha"
+    assert {request.url.query for request in server.requests[:3]} == {b"workspace=alpha"}
+    assert {request.url.query for request in server.requests[3:]} == {b"sessionId=123"}
     assert "text/event-stream" in server.requests[0].headers["accept"]
     assert "application/json" in server.requests[0].headers["accept"]
     assert "transport_type" not in config
@@ -552,3 +554,86 @@ def test_refresh_can_negotiate_sse_without_changing_a_pending_approval(
     executor._connections.clear()
     resolved.return_value = resolve.ResolvedConnection({**connection, "id": "other"}, True, "custom_mcp", "Issues")
     assert resume.refusal(executor, restored, pending) == CHANGED
+
+
+def test_legacy_attempt_rechecks_dns_before_opening(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that rebinds to loopback after initialize must never receive the legacy GET."""
+    import socket
+
+    server.legacy_only()
+
+    def rebind(payload: dict) -> httpx2.Response:
+        private = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 443))]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: private)
+        return httpx2.Response(405)
+
+    server.initialize.side_effect = rebind
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()
+    assert server.methods == ["/events server/discover", "/events initialize"]
+
+
+def test_auto_reuses_the_oauth_provider_for_only_its_own_account(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account's auth object survives fallback. Signing out forgets its successful hint."""
+    provider = Mock(side_effect=lambda **options: mcp_tool.BearerAuth(options["connection_id"]))
+    monkeypatch.setattr(mcp_tool, "NonInteractiveOAuth", provider)
+    monkeypatch.setattr(mcp_tool, "get_redis_instance", lambda: None)
+    config = {"server_url": EVENTS, "auth_type": "oauth", "query_mode": True, "timeout": 1}
+    server.legacy_only()
+    assert MCPTool({**config, "connection_id": "alpha"}).discover_tools()[0]["name"] == ACTION
+    assert provider.call_count == 1
+    assert {r.headers.get("authorization") for r in server.requests} == {"Bearer alpha"}
+    assert server.methods[-1] == "/messages tools/list"
+
+    server.initialize.side_effect = _initialize
+    server.requests.clear()
+    assert MCPTool({**config, "connection_id": "beta"}).discover_tools()[0]["name"] == ACTION
+    assert {r.headers.get("authorization") for r in server.requests} == {"Bearer beta"}
+    assert server.methods[-1] == "/events tools/list"
+    mcp_tool.forget_cached_clients("alpha")
+    server.requests.clear()
+    assert MCPTool({**config, "connection_id": "alpha"}).discover_tools()[0]["name"] == ACTION
+    assert server.methods[0] == "/events server/discover"
+    assert provider.call_count == 3
+
+
+def test_an_inspected_chunked_error_reaches_the_sdk_intact(server: Server) -> None:
+    """The SDK still receives the exact protocol error, including a split JSON token."""
+
+    class ErrorStream(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'{"jsonrpc":"2.0","id":null,"err'
+            yield b'or":{"code":-32602,"message":"Unsupported argument"}}'
+
+    server.legacy_only()
+    server.initialize.side_effect = lambda payload: httpx2.Response(
+        400, stream=ErrorStream(), headers={"content-type": "application/json"}
+    )
+    with pytest.raises(Exception, match="Unsupported argument"):
+        MCPTool({"server_url": EVENTS, "timeout": 2}).discover_tools()
+    assert server.methods == ["/events server/discover", "/events initialize"]
+
+
+@pytest.mark.parametrize("choice", ["auto", "http"])
+def test_unbounded_handshake_error_is_not_downgrade_evidence(server: Server, choice: str) -> None:
+    """A streaming rejection must not exhaust memory while checking for a protocol error."""
+    reads = 0
+
+    class LargeError(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal reads
+            for _ in range(64):
+                reads += 1
+                yield b" " * 65536
+
+    server.legacy_only()
+    server.initialize.side_effect = lambda payload: httpx2.Response(400, stream=LargeError())
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "transport_type": choice, "timeout": 2}).discover_tools()
+    if choice == "auto":
+        assert 0 < reads < 64
+    else:
+        assert reads == 0
+    assert "/events GET" not in server.methods
