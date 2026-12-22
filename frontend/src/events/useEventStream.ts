@@ -58,14 +58,23 @@ export function useEventStream(): void {
       // connection with the new token. Without the dispatch a
       // ``session_jwt`` user is stuck until a hard reload.
       onAuthFailure: () => {
-        console.error(
-          '[useEventStream] giving up after repeated 401s on /api/events',
-        );
+        // A late 401 belongs only to the token used for this connection.
+        if (selectToken(store.getState()) !== token) return;
         try {
+          const stored = localStorage.getItem('authToken');
+          if (stored && stored !== token) {
+            // Another tab may have switched users before its storage event
+            // reached us. Start with the new account's data from scratch.
+            window.location.reload();
+            return;
+          }
           localStorage.removeItem('authToken');
         } catch {
           // localStorage unavailable (private mode, etc.) — nothing to do.
         }
+        console.error(
+          '[useEventStream] giving up after repeated 401s on /api/events',
+        );
         dispatch(setToken(null));
       },
       // The non-401 error budget is spent: the client keeps retrying, once

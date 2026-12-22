@@ -1,0 +1,75 @@
+import { configureStore } from '@reduxjs/toolkit';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { Provider } from 'react-redux';
+
+import { prefSlice } from '../preferences/preferenceSlice';
+import { connectEventStream } from './eventStreamClient';
+import { useEventStream } from './useEventStream';
+
+vi.mock('./eventStreamClient', () => ({
+  connectEventStream: vi.fn(() => ({ close: vi.fn() })),
+}));
+vi.mock('./dispatchEvent', () => ({ dispatchSSEEvent: vi.fn() }));
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let root: Root;
+
+function mount() {
+  const store = configureStore({ reducer: { preference: prefSlice.reducer } });
+  localStorage.setItem('authToken', 'original');
+  store.dispatch(prefSlice.actions.setToken('original'));
+  function Stream() {
+    useEventStream();
+    return null;
+  }
+  root = createRoot(document.createElement('div'));
+  act(() => {
+    root.render(
+      <Provider store={store}>
+        <Stream />
+      </Provider>,
+    );
+  });
+  const { onAuthFailure } = vi.mocked(connectEventStream).mock.calls[0][0];
+  return { store, fail: () => act(() => onAuthFailure?.()) };
+}
+
+afterEach(() => {
+  act(() => root.unmount());
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+describe('event stream authentication failure', () => {
+  it('clears the rejected token so sign-in can recover', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { store, fail } = mount();
+    fail();
+    expect(localStorage.getItem('authToken')).toBeNull();
+    expect(store.getState().preference.token).toBeNull();
+  });
+
+  it('ignores a late 401 from a stream replaced in this tab', () => {
+    const { store, fail } = mount();
+    localStorage.setItem('authToken', 'renewed');
+    act(() => {
+      store.dispatch(prefSlice.actions.setToken('renewed'));
+    });
+    fail();
+    expect(localStorage.getItem('authToken')).toBe('renewed');
+    expect(store.getState().preference.token).toBe('renewed');
+  });
+
+  it('preserves the session from another tab before its storage event arrives', () => {
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    const { fail } = mount();
+    localStorage.setItem('authToken', 'another-account');
+    fail();
+    expect(localStorage.getItem('authToken')).toBe('another-account');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
