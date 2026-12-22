@@ -116,10 +116,14 @@ def test_repair_refreshes_the_catalog_when_the_text_is_identical(
     assert not bucket.reads
 
 
+@pytest.mark.parametrize("record_only", [False, True])
 def test_new_or_changed_pack_warning_updates_an_unchanged_document(
-    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, monkeypatch: pytest.MonkeyPatch,
+    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, monkeypatch: pytest.MonkeyPatch, record_only: bool,
 ) -> None:
     """Reparsing the same bytes can change just the set of unavailable languages."""
+    if record_only:
+        # The loader drops metadata that differs across pages, but retains the file's parse.
+        monkeypatch.setattr("docsgpt.parser.remote.s3_loader.carried_parser_metadata", lambda docs, name: {})
     packs.clear()
     bucket.objects[SCAN] = b"scan"
     remote_world.ingest("s3", S3_DATA)

@@ -435,18 +435,22 @@ def test_partial_upload_parse_record_stops_recovery_before_writing(
     assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
 
 
+@pytest.mark.parametrize("all_unreadable", [False, True])
 def test_recovery_names_the_original_upload_when_ocr_is_incomplete(
     uploaded: tuple, task_self: Any, pg_conn: Any, published: list, monkeypatch: pytest.MonkeyPatch,
+    all_unreadable: bool,
 ) -> None:
     """The reingest worker owns the failed event for a recovery of stored files."""
     source_id, _ = uploaded
     repo = SourcesRepository(pg_conn)
     tree = repo.get(source_id, OWNER)["directory_structure"]
     tree["Paris.txt"]["original_path"] = "Reports/Paris.txt"
-    repo.update(source_id, OWNER, {"directory_structure": tree})
+    repo.update(source_id, OWNER, {"directory_structure": tree, "file_name_map": {"Paris.txt": "Paris.txt"}})
 
     def read(reader: SimpleDirectoryReader, file: Path, **kwargs: Any) -> tuple[str, dict]:
         """Keep the digital text of a document that needs another pack."""
+        if all_unreadable:
+            raise OcrLanguageError({"unavailable": ["deu"]}, file.name)
         warning = {"ocr_language_warning": {"unavailable": ["deu"]}} if file.name == "Paris.txt" else {}
         return file.read_text(), warning
 
@@ -456,8 +460,13 @@ def test_recovery_names_the_original_upload_when_ocr_is_incomplete(
         worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
     kind, event = published[-1]
     assert kind == "source.ingest.failed" and event["reason"] == "ocr_language_packs"
-    assert event["ocr_language_warning"] == {"unavailable": ["deu"], "files": ["Reports/Paris.txt"]}
-    assert "Reports/Paris.txt" in event["error"] and "No text" not in event["error"]
+    warning = event["ocr_language_warning"]
+    assert warning["unavailable"] == ["deu"]
+    expected = {"Reports/Paris.txt", "Database.txt", "Celery.txt"} if all_unreadable else {"Reports/Paris.txt"}
+    assert set(warning["files"]) == expected
+    assert "Reports/Paris.txt" in event["error"]
+    if not all_unreadable:
+        assert "No text" not in event["error"]
 
 
 def _change_store(world, monkeypatch, destination="mongodb"):

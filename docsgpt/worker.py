@@ -559,9 +559,17 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
 def _reader_language_warnings(reader: Any, paths: Optional[Dict[str, str]] = None) -> Dict[str, LanguageWarning]:
     """Return per-file pack issues, restoring the original upload paths when available."""
     warnings = getattr(reader, "ocr_language_warnings", None)
-    if not isinstance(warnings, dict):
-        return {}
-    return {(paths or {}).get(name, name): value for name, value in warnings.items()}
+    by_file = dict(warnings) if isinstance(warnings, dict) else {}
+    # A loader may keep a file's parse even when it drops page-specific metadata.
+    records = getattr(reader, "parse_records", None)
+    if isinstance(records, dict):
+        for name, record in records.items():
+            ocr = record.get("ocr") if isinstance(record, dict) else None
+            if isinstance(ocr, dict) and ocr.get("language_warning"):
+                by_file.setdefault(name, ocr["language_warning"])
+    if paths:
+        return {paths.get(name, name): value for name, value in by_file.items()}
+    return by_file
 
 
 def _connector_language_warning(failed: Dict[str, incremental.FailedFile]) -> LanguageWarning:
@@ -1436,11 +1444,13 @@ def ingest_worker(
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
             old_entries = None
+            previous_paths = None
             if rebuild_source is not None:
                 old_entries = _structure_files(_json_object(rebuild_source.get("directory_structure")))
                 current = _structure_files(reader.scan_directory())
                 if not read_all or not current or old_entries.keys() - current.keys():
                     raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+                previous_paths = _previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
             # Remote OCR is billed, as it is sent, to whoever added the files.
             with _ocr_billed(user, actor_id, str(source_uuid), config=config) as ocr_tally:
@@ -1450,14 +1460,17 @@ def ingest_worker(
                             self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
                         )
                     )
+                except OcrLanguageError:
+                    # If no text survived, the reader raised before the check below.
+                    if previous_paths is not None:
+                        _require_complete_ocr(reader, (), previous_paths)
+                    raise
                 finally:
                     if rebuild_source is not None:
                         _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
-            previous_paths = None
-            if old_entries is not None:
-                previous_paths = _previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
+            if previous_paths is not None:
                 _require_complete_ocr(reader, raw_docs, previous_paths)
             # A file that failed to parse is stored without its hash, so a
             # reingest counts it as edited and tries it again; the others it
@@ -1695,13 +1708,7 @@ def _require_complete_ocr(reader: Any, docs: Iterable[Any], paths: dict[str, str
     """
     records = getattr(reader, "parse_records", None)
     by_file = _reader_language_warnings(reader)
-    partial = _refused_any(reader)
-    for name, record in records.items() if isinstance(records, dict) else ():
-        if _partial_record(record):
-            partial = True
-            ocr = record.get("ocr")
-            if isinstance(ocr, dict) and ocr.get("language_warning"):
-                by_file[name] = ocr["language_warning"]
+    partial = _refused_any(reader) or (isinstance(records, dict) and any(map(_partial_record, records.values())))
     for doc in docs:
         if not _partial_parse(doc):
             continue
@@ -1906,7 +1913,6 @@ def reingest_source_worker(
             return _not_run("wiki", _REINGEST_WIKI)
         if not source_store.can_write(source, store_rebuild):
             return _not_run("vector_store_mismatch", _SYNC_SKIP_MESSAGES["vector_store_mismatch"])
-        file_name_map = _normalize_file_name_map(source.get("file_name_map"))
         state = SourceOperationalState.parse(source.get("metadata"))
         if store_rebuild or (
             state.rechunk_pending and VectorCreator.store_class(settings.VECTOR_STORE).index_files_missing(
@@ -1943,6 +1949,8 @@ def reingest_source_worker(
 
         storage = StorageCreator.get_storage()
         source_file_path = source.get("file_path", "")
+        # Full recovery above restores original paths itself, including their folders.
+        file_name_map = _normalize_file_name_map(source.get("file_name_map"))
         # The generation of the stored files as a sync last left them, read
         # before the files are: a clean run marks the index current for it,
         # and a change made meanwhile (a new generation) keeps it stale.
