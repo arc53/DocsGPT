@@ -244,6 +244,17 @@ when they're the only thing the turn needs. Pauses through a personal agent's AP
 keep the 30-minute limit. Workflow steps and unattended runs keep their **Wait up to** settings.
 Unattended runs still default to **Deny the action**.
 
+#### MCP Auto tries Streamable HTTP first
+
+MCP servers set to **Auto** now negotiate the transport when connecting. The server address no longer
+selects SSE. Existing explicit choices stay in effect. If a legacy server stops connecting, open
+**Advanced settings** on its server form, select **SSE (legacy)** under **Transport**, then click
+**Test** and **Save**. See [Choosing a transport](/Tools/mcp-tools#choosing-a-transport).
+
+A tool error such as “session expired” can arrive after a write. DocsGPT now retries only a request
+the server refused before execution. Check the service for the change before repeating an action
+whose outcome is unclear. This change needs no database migration.
+
 #### A search whose query can't be embedded fails
 
 When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
