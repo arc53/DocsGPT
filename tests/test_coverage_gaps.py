@@ -1588,23 +1588,16 @@ class TestPromptRoutes:
 # ---------------------------------------------------------------------------
 @pytest.mark.unit
 class TestBulkParserFallback:
-    def test_get_default_file_extractor_fallback(self):
-        """Covers fallback path when docling is not installed (lines 85-91)."""
-        # Patch the docling imports to trigger ImportError fallback
-        with patch.dict(
-            "sys.modules",
-            {"docsgpt.parser.file.docling_parser": None},
-        ):
-            import importlib
-            import docsgpt.parser.file.bulk as bulk_mod
+    def test_get_default_file_extractor_fallback(self) -> None:
+        """A missing Docling installation falls back to the standard PDF reader with OCR off."""
+        from docsgpt.parser.file.bulk import get_default_file_extractor
+        from docsgpt.parser.file.docs_parser import PDFParser
 
-            importlib.reload(bulk_mod)
-            # After reload, get_default_file_extractor should use fallback parsers
-            result = bulk_mod.get_default_file_extractor()
-            # Fallback should have .pdf mapped to PDFParser (not Docling)
-            assert ".pdf" in result
-            # Reload back to normal
-            importlib.reload(bulk_mod)
+        # Reloading the module replaces reader classes held by other loaders.
+        with patch("docsgpt.parser.file.bulk.module_available", return_value=False):
+            result = get_default_file_extractor(engine="docling", ocr_enabled=False)
+
+        assert isinstance(result[".pdf"], PDFParser)
 
 
 # ---------------------------------------------------------------------------
