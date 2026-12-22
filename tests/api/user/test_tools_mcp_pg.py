@@ -91,6 +91,20 @@ class TestSanitizeMcpTransport:
         with pytest.raises(ValueError):
             _sanitize_mcp_transport({"transport_type": "websocket"})
 
+    def test_non_string_transport_is_refused(self):
+        from docsgpt.api.user.tools.mcp import _sanitize_mcp_transport
+
+        with pytest.raises(ValueError):
+            _sanitize_mcp_transport({"transport_type": ["sse"]})
+
+    def test_partial_tool_edit_keeps_the_saved_transport(self):
+        from docsgpt.api.user.tools.routes import _prepare_tool_config
+
+        config = {"server_url": "https://example.com/events", "auth_type": "none"}
+        tool = {"user_id": "alice", "name": "mcp_tool", "config": {**config, "transport_type": "sse"}}
+        assert _prepare_tool_config(tool, dict(config), {})["transport_type"] == "sse"
+        assert _prepare_tool_config(tool, {**config, "transport_type": "auto"}, {})["transport_type"] == "auto"
+
 
 class TestExtractAuthCredentials:
     def test_api_key_auth(self):
@@ -324,6 +338,46 @@ class TestTestMCPServerConfig:
 
 
 class TestMCPServerSave:
+    @pytest.mark.parametrize("stored,submitted", [("sse", None), ("http", None), ("sse", "auto"), ("http", "sse")])
+    def test_test_and_save_use_the_chosen_transport_and_account(self, app, pg_conn, stored, submitted):
+        """An older client can omit the choice, while an explicit Auto is a real edit."""
+        from flask import request
+
+        from docsgpt.api.user.tools.mcp import MCPServerSave, TestMCPServerConfig
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+        from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+        user = "u-mcp-transport"
+        config = {"server_url": "https://example.com/events", "auth_type": "none"}
+        connection = ConnectorSessionsRepository(pg_conn).create(
+            user, "custom_mcp", connector_key="custom_mcp", auth_kind="none", server_url="https://example.com",
+        )
+        account = str(connection["id"])
+        repo = UserToolsRepository(pg_conn)
+        tool = repo.create(
+            user, "mcp_tool", config={**config, "transport_type": stored}, connection_id=account, display_name="My MCP",
+        )
+        if submitted:
+            config["transport_type"] = submitted
+        config["connection_id"] = "not-an-authorized-account"
+        body = {"id": str(tool["id"]), "displayName": "My MCP", "config": config}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.tools.mcp.MCPTool") as built:
+            built.return_value.test_connection.return_value = {"success": True, "tools": [], "tools_count": 0}
+            built.return_value.get_actions_metadata.return_value = []
+            for path, resource in [("test", TestMCPServerConfig), ("save", MCPServerSave)]:
+                with app.test_request_context(f"/api/mcp_server/{path}", method="POST", json=body):
+                    request.decoded_token = {"sub": user}
+                    result = resource().post()
+                assert result.status_code == 200, result.json
+                assert result.json["success"]
+                discovery = built.call_args.kwargs["config"]
+                assert discovery["transport_type"] == (submitted or stored)
+                assert discovery["connection_id"] == account
+        saved = repo.get_any(str(tool["id"]), user)
+        assert saved["config"]["transport_type"] == (submitted or stored)
+        assert "connection_id" not in saved["config"]
+        assert str(saved["connection_id"]) == account
+
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.tools.mcp import MCPServerSave
 

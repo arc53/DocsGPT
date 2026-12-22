@@ -484,3 +484,71 @@ def test_teardown_error_cannot_reopen_a_completed_operation(server: Server, monk
         MCPTool({"server_url": EVENTS, "timeout": 1}).execute_action(ACTION)
     assert "/events GET" not in server.methods
     assert len(server.calls) == 1
+
+
+def test_refresh_can_negotiate_sse_without_changing_a_pending_approval(
+    server: Server, pg_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refresh a real saved tool across a protocol change, then check the outstanding approval."""
+    from contextlib import nullcontext
+    from copy import deepcopy
+
+    from docsgpt.agents.chat_pause import restore_tools
+    from docsgpt.connectors import mcp, resolve
+    from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+    from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+    monkeypatch.setattr(mcp, "db_session", lambda: nullcontext(pg_conn))
+    monkeypatch.setattr(mcp, "db_readonly", lambda: nullcontext(pg_conn))
+    monkeypatch.setattr(mcp.tool_descriptions, "score_actions", lambda actions: None)
+    connection = ConnectorSessionsRepository(pg_conn).create(
+        "alice", "custom_mcp", connector_key="custom_mcp", auth_kind="none", server_url="https://mcp.example.com"
+    )
+    account = str(connection["id"])
+    repo = UserToolsRepository(pg_conn)
+    config = {"server_url": EVENTS, "transport_type": "auto", "auth_type": "none", "timeout": 1}
+    row = repo.create("alice", "mcp_tool", connection_id=account, config=config, display_name="Issues")
+    tool_id = str(row["id"])
+    mcp.refresh_mcp_tools("alice", connection)
+    assert server.methods[-1] == "/events tools/list"
+    executor = ToolExecutor(user="alice")
+    executor._exposed_secrets = {}
+    executor._name_to_tool = {ACTION: ("0", ACTION)}
+    executor.get_tools = lambda: {"0": repo.get_any(tool_id, "alice")}
+    resolved = Mock(return_value=resolve.ResolvedConnection(connection, True, "custom_mcp", "Issues"))
+    monkeypatch.setattr(resolve, "resolve_connection", resolved)
+    tools = executor.get_tools()
+    call = SimpleNamespace(id="c1", name=ACTION, arguments="{}")
+    pending = executor.check_pause(tools, call, "OpenAILLM")
+    assert pending and pending["pause_type"] == "awaiting_approval"
+    state = {"tools_dict": tools, "pending_tool_calls": [pending]}
+    saved, context = snapshot(executor, state)
+
+    server.legacy_only()
+    mcp.refresh_mcp_tools("alice", connection)
+    assert server.methods[-1] == "/messages tools/list"
+    assert repo.get_any(tool_id, "alice")["config"] == config
+    restored = restore_tools(executor, saved, {})
+    resume = ChatResume({**state, "tools_dict": saved, "agent_config": {"chat_pause": context}}, dict)
+    assert resume.refusal(executor, restored, pending) is None
+    executor.chat_resume = resume
+    executor.approved_call_ids.add(call.id)
+    monkeypatch.setattr("docsgpt.agents.tool_executor._record_proposed", Mock(return_value=False))
+    monkeypatch.setattr("docsgpt.agents.tool_executor._mark_executed", Mock())
+    monkeypatch.setattr("docsgpt.agents.tool_executor.ToolManager.load_tools", lambda self: None)
+    server.requests.clear()
+    list(executor.execute(restored, call, "OpenAILLM"))
+    assert server.methods[0] == "/events GET"
+    assert [item["name"] for item in server.calls] == [ACTION]
+
+    resume = ChatResume({**state, "tools_dict": saved, "agent_config": {"chat_pause": context}}, dict)
+    for field, value in [("server_url", URL), ("transport_type", "http")]:
+        changed = deepcopy(restored)
+        changed["0"]["config"][field] = value
+        assert resume.refusal(executor, changed, pending) == CHANGED
+    changed = deepcopy(restored)
+    changed["0"]["actions"][0]["parameters"] = {"type": "object", "required": ["title"]}
+    assert resume.refusal(executor, changed, pending) == CHANGED
+    executor._connections.clear()
+    resolved.return_value = resolve.ResolvedConnection({**connection, "id": "other"}, True, "custom_mcp", "Issues")
+    assert resume.refusal(executor, restored, pending) == CHANGED

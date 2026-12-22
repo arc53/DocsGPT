@@ -65,7 +65,7 @@ _ALLOWED_TRANSPORTS = {"auto", "sse", "http"}
 _SIGN_IN_KEYS = ("oauth_connected_by", "oauth_previous_connected_by", "oauth_separate_account")
 
 
-def _sanitize_mcp_transport(config):
+def _sanitize_mcp_transport(config: dict, *, default: str | None = "auto") -> str | None:
     """Normalise and validate the transport_type field.
 
     Strips ``command`` / ``args`` keys that are only valid for local STDIO
@@ -73,20 +73,30 @@ def _sanitize_mcp_transport(config):
     (it picks whose MCP tokens the tool uses), who signed in for a team,
     which only a team's sign-in sets, and the note that a
     connection was removed, which only removing one writes (a save stores
-    a fresh config, so it drops that note too). Returns the cleaned
-    transport type string.
+    a fresh config, so it drops that note too). Pass ``default=None`` to
+    defer an omitted choice until the saved server has been authorized.
     """
-    transport_type = (config.get("transport_type") or "auto").lower()
-    if transport_type not in _ALLOWED_TRANSPORTS:
-        raise ValueError(f"Unsupported transport_type: {transport_type}")
+    transport_type = config.pop("transport_type", None)
+    if transport_type is None or transport_type == "":
+        transport_type = default
+    if transport_type is not None:
+        if not isinstance(transport_type, str) or transport_type.lower() not in _ALLOWED_TRANSPORTS:
+            raise ValueError("Unsupported transport_type")
+        transport_type = config["transport_type"] = transport_type.lower()
     config.pop("command", None)
     config.pop("args", None)
     config.pop("connection_id", None)
     for key in _SIGN_IN_KEYS:
         config.pop(key, None)
     config.pop(REMOVED_CONNECTION_KEY, None)
-    config["transport_type"] = transport_type
     return transport_type
+
+
+def _use_saved_transport(config: dict, tool: dict | None = None) -> None:
+    """Keep a saved choice for older clients. An explicit Auto always wins."""
+    saved = ((tool or {}).get("config") or {}).get("transport_type")
+    choice = saved.lower() if isinstance(saved, str) else "auto"
+    config.setdefault("transport_type", choice if choice in _ALLOWED_TRANSPORTS else "auto")
 
 
 def _extract_auth_credentials(config):
@@ -442,13 +452,15 @@ def _previous_connection(
 
 
 def _use_tool_sign_in(config: dict, tool: dict, owner_id: str) -> None:
-    """Use a saved server's own sign-in for discovery when the address still matches.
+    """Scope discovery and its transport cache to the saved server's verified account.
 
     Args:
         config: Temporary discovery config. Never persist the connection ID here.
         tool: The server being edited.
-        owner_id: The personal owner allowed to sign in.
+        owner_id: The owner of the saved tool.
     """
+    if not tool.get("connection_id"):
+        return
     with db_readonly() as conn:
         connection_id = _previous_connection(conn, tool, config, owner_id)
     if connection_id:
@@ -565,6 +577,7 @@ def _existing_mcp_context(tool_id, user, config):
     """
     auth_credentials = _extract_auth_credentials(config)
     if not tool_id:
+        _use_saved_transport(config)
         with db_readonly() as conn:
             workspace = create_workspace(conn)
         if workspace.is_team and (config.get("auth_type") or "none") == "oauth":
@@ -580,6 +593,7 @@ def _existing_mcp_context(tool_id, user, config):
         )
     existing_config = existing_doc.get("config") or {}
     check_oauth_mcp_owner_only(ra, existing_config, config)
+    _use_saved_transport(config, existing_doc)
     moved = _mcp_origin_changed(config, existing_config)
     auth_type = config.get("auth_type", "none")
     new_secret_keys = set(auth_credentials) - {"api_key_header"}
@@ -676,13 +690,18 @@ def _team_sign_in(data: dict, user: str, config: dict):
             return None
         connection_id = data.get("connection_id")
         if not connection_id:
+            _use_saved_transport(config)
             return TeamSignIn(owner_id, None)
         access = authorize_connection(conn, str(connection_id), user, "manage")
-    if not access.is_team or access.owner_id != owner_id:
-        raise ConnectionDenied(404, CONNECTION_NOT_FOUND, "Connection not found")
-    if access.row.get("provider") != service.mcp_provider(catalog.base_url(config.get("server_url"))):
-        message = "This connection signs in to another server"
-        return make_response(jsonify({"success": False, "error": message, "message": message}), 400)
+        if not access.is_team or access.owner_id != owner_id:
+            raise ConnectionDenied(404, CONNECTION_NOT_FOUND, "Connection not found")
+        if access.row.get("provider") != service.mcp_provider(catalog.base_url(config.get("server_url"))):
+            message = "This connection signs in to another server"
+            return make_response(jsonify({"success": False, "error": message, "message": message}), 400)
+        if "transport_type" not in config:
+            tools = ConnectorSessionsRepository(conn).list_tools(str(connection_id))
+            saved = next((t for t in tools if t.get("name") == "mcp_tool" and t.get("user_id") == owner_id), None)
+            _use_saved_transport(config, saved)
     return TeamSignIn(owner_id, access)
 
 
@@ -820,7 +839,7 @@ class TestMCPServerConfig(Resource):
         try:
             config = data["config"]
             try:
-                _sanitize_mcp_transport(config)
+                _sanitize_mcp_transport(config, default=None)
             except ValueError:
                 return make_response(
                     jsonify({"success": False, "error": "Unsupported transport_type"}),
@@ -849,6 +868,8 @@ class TestMCPServerConfig(Resource):
             separate = _needs_new_account(data, existing_doc)
             test_config = config.copy()
             test_config["auth_credentials"] = _extract_auth_credentials(config) if separate else auth_credentials
+            if existing_doc is not None and not separate:
+                _use_tool_sign_in(test_config, existing_doc, owner_id)
             if config.get("auth_type") == "oauth":
                 if separate:
                     # Do not test, refresh or overwrite an earlier sign-in at this address.
@@ -857,9 +878,7 @@ class TestMCPServerConfig(Resource):
                     task_id = mcp_oauth_task.delay(test_config, user).id
                     MCPOAuthManager(get_redis_instance()).register_task(task_id, user)
                     return make_response(jsonify({"success": False, "requires_oauth": True, "task_id": task_id}), 200)
-                if existing_doc is not None:
-                    _use_tool_sign_in(test_config, existing_doc, owner_id)
-                else:
+                if existing_doc is None:
                     from docsgpt.connectors import catalog, service
 
                     with db_readonly() as conn:
@@ -995,7 +1014,7 @@ class MCPServerSave(Resource):
         try:
             config = data["config"]
             try:
-                _sanitize_mcp_transport(config)
+                _sanitize_mcp_transport(config, default=None)
             except ValueError:
                 return make_response(
                     jsonify({"success": False, "error": "Unsupported transport_type"}),
@@ -1093,6 +1112,8 @@ class MCPServerSave(Resource):
                     )
                 actions_metadata = result.get("tools", [])
             elif auth_type == "none" or merged_credentials:
+                if existing_doc is not None and not separate:
+                    _use_tool_sign_in(mcp_config, existing_doc, owner_id)
                 mcp_tool = MCPTool(config=mcp_config, user_id=owner_id)
                 mcp_tool.discover_tools()
                 actions_metadata = mcp_tool.get_actions_metadata()

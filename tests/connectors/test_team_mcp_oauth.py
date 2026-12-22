@@ -205,6 +205,23 @@ class TestStartTeamSignIn:
         assert config["connection_id"] == existing
         assert (owner, actor) == (principal, "adam")
 
+    def test_a_reconnect_keeps_the_teams_transport_when_omitted(self, app, pg_conn, team):
+        tid, principal = team
+        existing = _mcp_row(pg_conn, principal, connected_by="ana")
+        UserToolsRepository(pg_conn).create(
+            principal, "mcp_tool", config=_config(transport_type="sse"), connection_id=existing, created_by="ana",
+        )
+        config = _config()
+        config.pop("transport_type")
+        body = {"config": config, "owner": "team", "connection_id": existing}
+        response, task, _, _ = _test_route(app, pg_conn, "adam", body, tid)
+        assert response.status_code == 200, response.json
+        assert task.delay.call_args.args[0]["transport_type"] == "sse"
+        config["transport_type"] = "auto"
+        response, task, _, _ = _test_route(app, pg_conn, "adam", body, tid)
+        assert response.status_code == 200, response.json
+        assert task.delay.call_args.args[0]["transport_type"] == "auto"
+
     def test_a_reconnect_by_an_editor_is_refused(self, app, pg_conn, team):
         tid, principal = team
         existing = _mcp_row(pg_conn, principal, connected_by="ana")
@@ -682,12 +699,14 @@ class TestSaveTeamServer:
         )
         body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
                 "connection_id": row}
+        body["config"].pop("transport_type")
         statuses = {("task-2", "adam"): _completed(row, previous_connected_by="ana")}
         resp, _ = _save(app, pg_conn, "adam", body, tid, statuses)
         assert resp.status_code == 200, resp.json
         assert resp.json["id"] == str(tool["id"])
         tools = [t for t in UserToolsRepository(pg_conn).list_for_user(principal) if t["name"] == "mcp_tool"]
         assert len(tools) == 1
+        assert tools[0]["config"]["transport_type"] == "http"
         assert [a["name"] for a in tools[0]["actions"]] == ["search"]
         [(actor, meta)] = _audit_events(pg_conn, "team.connection_reconnected")
         assert actor == "adam"

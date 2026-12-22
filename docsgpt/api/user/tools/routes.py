@@ -822,6 +822,8 @@ def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: 
     new_config = carry_removed_connection(new_config, existing_config)
     if tool_doc.get("name") == "api_tool":
         return _seal_api_tool_secrets(new_config, existing_config, owner_id)
+    if tool_doc.get("name") == "mcp_tool" and "transport_type" in existing_config:
+        new_config = {"transport_type": existing_config["transport_type"], **new_config}
     moved = tool_doc.get("name") == "mcp_tool" and _mcp_origin_changed(new_config, existing_config)
     if moved:
         existing_config = {k: v for k, v in existing_config.items() if k != "encrypted_credentials"}
