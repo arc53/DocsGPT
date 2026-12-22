@@ -289,6 +289,28 @@ class TestDiagnostics:
         assert len(problems) == 1 and problems[0].level == logging.ERROR
         assert "OPENAI_BASE_URL" in problems[0].message
 
+    def test_compatible_ids_are_listed_with_the_endpoint_each_goes_to(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="openai_compatible", LLM_NAME="deepseek-chat",
+            DEEPSEEK_API_KEY="dk-secret", ZAI_API_KEY="zk-secret",
+        )
+        (problem,) = _problems(s)
+        assert "deepseek-v4-flash, deepseek-v4-pro at https://api.deepseek.com/v1" in problem.message
+        assert "glm-5.3 at https://api.z.ai/api/paas/v4" in problem.message
+        # Alibaba's key is not set, so its models can't be chosen.
+        assert "qwen3.8-max" not in problem.message
+        assert "dk-secret" not in problem.message and "zk-secret" not in problem.message
+
+    def test_compatible_ids_leave_out_disabled_models_and_secrets_in_the_address(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", LLM_NAME="nope", DEEPSEEK_API_KEY="dk")
+        models = load_catalog_models(s)
+        models["deepseek-v4-pro"].enabled = False
+        models["deepseek-v4-flash"].base_url = "https://user:pw-secret@llm.example.com:8443/v1?key=q-secret#f-secret"
+        (problem,) = diagnose_model_setup(s, models, resolve_default_model_id(s, models))
+        assert "deepseek-v4-flash at https://llm.example.com:8443/v1." in problem.message
+        assert "deepseek-v4-pro" not in problem.message
+        assert "secret" not in problem.message
+
     def test_saved_hosted_choice_needs_opt_in_too(self, monkeypatch):
         s = _settings(monkeypatch, LLM_PROVIDER="openai", LLM_NAME="docsgpt-local")
         assert _default(s) == (None, None)

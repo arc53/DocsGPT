@@ -35,6 +35,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
 from docsgpt.core.model_yaml import (
@@ -760,6 +761,25 @@ class ModelSetupProblem:
     message: str
 
 
+def _endpoint_choices(models: List[AvailableModel]) -> str:
+    """List enabled model ids by the endpoint each is sent to, so an operator can tell the vendors apart.
+
+    Args:
+        models: One provider's models, each with its own endpoint.
+
+    Returns:
+        Up to eight ids for each endpoint, or an empty string without an enabled model. The addresses
+        leave out what can carry a key: the user info, the query and the fragment.
+    """
+    by_endpoint: Dict[str, List[str]] = defaultdict(list)
+    for model in models:
+        if model.enabled and model.base_url:
+            parts = urlsplit(model.base_url)
+            endpoint = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+            by_endpoint[endpoint].append(model.id)
+    return "; ".join(f"{', '.join(ids[:8])} at {endpoint}" for endpoint, ids in by_endpoint.items())
+
+
 def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableModel]) -> str:
     """Explain why the default is unavailable without printing endpoint credentials."""
     from docsgpt.llm.credential_scope import PLAINTEXT_ENDPOINT_ERROR, hosted_docsgpt_endpoint
@@ -789,10 +809,11 @@ def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableMode
         return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
     available = [m.id for m in provider_models if m.enabled]
     if provider_name == "openai_compatible":
+        choices = _endpoint_choices(provider_models)
         return (
             "Set LLM_NAME to an enabled model id for the intended endpoint. Check that its catalog's "
             "api_key_env is set (for example DEEPSEEK_API_KEY), or set OPENAI_BASE_URL and LLM_NAME "
-            "for your own server."
+            f"for your own server.{f' Available ids include: {choices}.' if choices else ''}"
         )
     if not available and plugin.api_key_setting:
         return f"Check API_KEY or {plugin.api_key_setting} and enable a model for {provider_name}."
