@@ -1,12 +1,15 @@
 """A store change is checked on delivery before any shortcut, provider call or vector write."""
 
 import datetime
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from docsgpt import worker
 from docsgpt.core.settings import settings
+from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.worker.test_incremental_sync import (  # noqa: F401 - pytest fixtures
@@ -406,6 +409,31 @@ def test_missing_original_refuses_recovery_before_billing_or_writing(uploaded, t
     assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
 
 
+@pytest.mark.parametrize("record_location", ["doc", "reader"])
+def test_partial_upload_parse_record_stops_recovery_before_writing(
+    uploaded: tuple, task_self: Any, pg_conn: Any, monkeypatch: pytest.MonkeyPatch, record_location: str,
+) -> None:
+    """Some readable text must not mask a partial file, even with no OCR diagnostics left."""
+    source_id, storage = uploaded
+    load = SimpleDirectoryReader.load_data
+
+    def partial(reader: SimpleDirectoryReader, **kwargs: Any) -> list:
+        """Simulate a reader that kept only the file-level partial flag."""
+        docs = load(reader, **kwargs)
+        if record_location == "doc":
+            docs[0].parse = {"partial": True}
+        else:
+            reader.parse_records[docs[0].extra_info["source"]] = {"partial": True}
+        return docs
+
+    monkeypatch.setattr(SimpleDirectoryReader, "load_data", partial)
+    monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    assert SourcesRepository(pg_conn).get(source_id, OWNER)["metadata"]["vector_store"] == "qdrant"
+    assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
+
+
 def _change_store(world, monkeypatch, destination="mongodb"):
     """Leave a valid manifest from one backend in front of an empty destination."""
     row = world.row()
@@ -465,6 +493,32 @@ def test_a_superseded_sync_cannot_promote_or_retire_the_previous_manifest(
 
 @pytest.mark.usefixtures("patch_worker_db")
 class TestRemoteRecovery:
+    @pytest.mark.parametrize("metadata, record", [
+        ({"ocr_refused": "budget", "ocr_pages_refused": 1}, None),
+        ({"ocr_pages_refused": 1}, None),
+        ({}, {"ocr": {"pages_refused": 1}}),
+        ({}, {"partial": True}),
+    ])
+    def test_mixed_pdf_cannot_replace_a_complete_remote_index(
+        self, remote: Any, task_self: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        metadata: dict, record: dict | None,
+    ) -> None:
+        """Refused pages can leave usable text without a loader-level refusal."""
+        remote.sync()
+        _change_store(remote, monkeypatch)
+        before = remote.row()
+        remote.loader.pages["scan.pdf"] = "readable text layer"
+        remote.loader.extra["scan.pdf"] = metadata
+        docs = remote.loader.load_data(None)
+        docs[-1].parse = record
+        monkeypatch.setattr(remote.loader, "load_data", lambda inputs: docs)
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        monkeypatch.setattr(worker, "promote_staged_index", _unexpected)
+        with pytest.raises(RuntimeError, match="incomplete"):
+            _rebuild_remote(remote, task_self, tmp_path)
+        assert remote.row()["metadata"]["vector_store"] == "qdrant"
+        assert remote.row()["remote_files"] == before["remote_files"]
+
     def test_an_unchanged_remote_is_rebuilt_without_fetch_validators(
         self, remote, publish_to_api, task_self, tmp_path, monkeypatch,  # noqa: F811
     ):
@@ -534,6 +588,20 @@ class TestRemoteRecovery:
 
 
 class TestConnectorRecovery:
+    def test_mixed_file_with_only_a_refused_page_count_blocks_recovery(
+        self, harness: Any, task_self: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """Read the refusal before chunking drops file metadata."""
+        harness.sync()
+        _change_store(harness, monkeypatch)
+        before = harness.row()["remote_files"]
+        monkeypatch.setattr(harness.parser, "get_file_metadata", lambda file: {"ocr_pages_refused": 1})
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        with pytest.raises(RuntimeError, match="incomplete"):
+            _rebuild_drive(harness, task_self)
+        assert harness.row()["metadata"]["vector_store"] == "qdrant"
+        assert harness.row()["remote_files"] == before
+
     def test_an_unchanged_selection_downloads_all_files(
         self, harness, publish_to_api, task_self, monkeypatch,  # noqa: F811
     ):

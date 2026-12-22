@@ -1455,6 +1455,8 @@ def ingest_worker(
                         _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
+            if rebuild_source is not None:
+                _require_complete_ocr(reader, raw_docs)
             # A file that failed to parse is stored without its hash, so a
             # reingest counts it as edited and tries it again; the others it
             # leaves unparsed.
@@ -1653,6 +1655,32 @@ _INCOMPLETE_STORE_REBUILD = (
 _UNRECORDED_STORE_REBUILD = "Could not record the rebuilt index. Check source settings before trying again."
 _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuild it"
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
+
+
+def _partial_record(record: Any) -> bool:
+    """Recognize incomplete parse records, including ones without the top-level flag."""
+    if not isinstance(record, dict):
+        return False
+    ocr = record.get("ocr")
+    return bool(record.get("partial")) or (
+        isinstance(ocr, dict)
+        and any(ocr.get(key) for key in ("pages_failed", "pages_refused", "refused", "language_warning"))
+    )
+
+
+def _partial_parse(doc: Any) -> bool:
+    """Check both forms of a document's OCR diagnostics, before and after chunking."""
+    return incomplete_ocr(getattr(doc, "extra_info", None) or {}) or _partial_record(getattr(doc, "parse", None))
+
+
+def _require_complete_ocr(reader: Any, docs: Iterable[Any]) -> None:
+    """Reject a recovery read with omitted files or partial text before chunking discards diagnostics."""
+    records = getattr(reader, "parse_records", None)
+    if (
+        _refused_any(reader) or any(_partial_parse(doc) for doc in docs)
+        or (isinstance(records, dict) and any(_partial_record(record) for record in records.values()))
+    ):
+        raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
 
 
 def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:
@@ -3311,13 +3339,15 @@ def remote_worker(
         # Even a refused store change must explain which indexed S3 copies could not be rebuilt.
         skipped = s3_sync.skipped_revisions(remote_loader) if loader == "s3" else {}
         report = getattr(remote_loader, "report", None)
-        if store_rebuild and (
-            not raw_docs or _failed_any(remote_loader) or _refused_any(remote_loader)
-            or getattr(remote_loader, "listing_complete", None) is False
-            or getattr(remote_loader, "limit_reached", None) is True
-            or (isinstance(report, dict) and report.get("limit_reached"))
-        ):
-            raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+        if store_rebuild:
+            _require_complete_ocr(remote_loader, raw_docs or ())
+            if (
+                not raw_docs or _failed_any(remote_loader)
+                or getattr(remote_loader, "listing_complete", None) is False
+                or getattr(remote_loader, "limit_reached", None) is True
+                or (isinstance(report, dict) and report.get("limit_reached"))
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
         if raw_docs is None:
             return _remote_unchanged(
                 self, user, actor_id, name_job, loader, source_id_for_events,
@@ -3521,7 +3551,7 @@ def remote_worker(
             if store_rebuild:
                 # The previous store is not available to carry retained
                 # versions. Never substitute chunks from a stale destination.
-                if keep or partly_read or not chunk_totals(docs)["chunk_count"]:
+                if keep or not chunk_totals(docs)["chunk_count"]:
                     raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             else:
                 carried = _carry_into_rebuild(
@@ -4200,12 +4230,8 @@ def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
 
     out = set()
     for doc in raw_docs:
-        meta = getattr(doc, "extra_info", None) or {}
-        ocr = _parse_ocr(doc)
-        if (
-            meta.get("ocr_pages_failed") or ocr.get("pages_failed")
-            or meta.get("ocr_language_warning") or ocr.get("language_warning")
-        ):
+        if _partial_parse(doc):
+            meta = getattr(doc, "extra_info", None) or {}
             path = legacy_path_key(meta) or getattr(doc, "doc_id", None)
             if path:
                 out.add(str(path))
@@ -10167,6 +10193,8 @@ def _ingest_connector(
                             # Spent whether or not the rebuild goes on to finish; a
                             # new source's row exists only after its upload.
                             _save_source_ocr(source_id_for_events, user, ocr_tally)
+            if store_rebuild:
+                _require_complete_ocr(reader, raw_docs)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
