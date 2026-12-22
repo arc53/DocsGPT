@@ -36,7 +36,7 @@ import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import useRetrievalAvailability from './components/useRetrievalAvailability';
 import ConvertToWikiModal from './ConvertToWikiModal';
 import EnableGraphRAGModal from './EnableGraphRAGModal';
-import SourceConfigModal from './SourceConfigModal';
+import SourceConfigModal, { type ReingestOptions } from './SourceConfigModal';
 import SourceDetailsPanel from './SourceDetailsPanel';
 import {
   canSyncSource,
@@ -184,7 +184,7 @@ export function useSourceActions({
   /** Re-ingests a source; `removeManual` also deletes its chunks added by hand (D23). */
   const reingest = async (
     doc: Doc,
-    { removeManual = false }: { removeManual?: boolean } = {},
+    { removeManual = false, storeRebuild }: ReingestOptions = {},
   ) => {
     if (!doc.id) return;
     const sourceId = doc.id;
@@ -215,6 +215,7 @@ export function useSourceActions({
         {
           source_id: sourceId,
           ...(removeManual ? { remove_manual: true } : {}),
+          ...(storeRebuild ? { store_rebuild: storeRebuild } : {}),
         },
         token,
       );
@@ -308,7 +309,11 @@ export function useSourceActions({
       });
     }
 
-    if (canEdit && doc.ingestStatus === 'failed') {
+    if (
+      canEdit &&
+      !doc.vector_store_mismatch &&
+      doc.ingestStatus === 'failed'
+    ) {
       options.push({
         icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.reingest'),
@@ -563,5 +568,5 @@ export function useSourceActions({
     </>
   );
 
-  return { menuOptions, openTestRetrieval, syncNow, modals };
+  return { menuOptions, openTestRetrieval, settingsOpener, syncNow, modals };
 }

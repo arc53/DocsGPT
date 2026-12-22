@@ -4133,6 +4133,7 @@
         "syncRefusedInvalid": "Cette source est introuvable.",
         "syncRefusedNotSyncable": "Cette source ne peut pas être synchronisée.",
         "syncRefusedReconnect": "Le propriétaire doit reconnecter le compte de cette source avant qu’elle puisse être synchronisée.",
+        "syncRefusedVectorStore": "Le stockage vectoriel a changé. Ouvrez les paramètres de la source pour consulter les instructions de reconstruction.",
         "syncRefusedWiki": "Cette source est désormais un wiki : elle se modifie sur place et ne se synchronise plus.",
         "syncStarting": "Lancement de la synchronisation…",
         "toolOff": "Désactivé",
@@ -5498,6 +5499,14 @@
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
         "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste.",
         "partlyIndexed": "Indexation partielle"
+      },
+      "storeChange": {
+        "confirm": "Paramètres enregistrés. Reconstruire maintenant tout l’index dans {{configured}} ?",
+        "guide": "Instructions de reconstruction manuelle",
+        "instructions": "Dans les paramètres de la source, modifiez un paramètre de découpage, enregistrez et confirmez « Réindexer ». Une réindexation ordinaire peut ignorer les fichiers inchangés.",
+        "omitManual": "J’accepte de reconstruire l’index sans les fragments ajoutés à la main.",
+        "paused": "Synchronisation suspendue. Cette source a été indexée dans {{indexed}}. DocsGPT utilise maintenant {{configured}}.",
+        "risks": "L’OCR et la création d’embeddings peuvent entraîner des frais. Sauvegardez d’abord vos modifications manuelles et le contenu S3 conservé. Ils risquent de n’être disponibles que dans {{indexed}}."
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",

@@ -4133,6 +4133,7 @@
         "syncRefusedInvalid": "No se encontró esta fuente.",
         "syncRefusedNotSyncable": "Esta fuente no se puede sincronizar.",
         "syncRefusedReconnect": "El propietario debe volver a conectar la cuenta de esta fuente antes de poder sincronizarla.",
+        "syncRefusedVectorStore": "Ha cambiado el almacén vectorial. Abre la configuración de la fuente para ver las instrucciones de reconstrucción.",
         "syncRefusedWiki": "Esta fuente ahora es una wiki: se edita directamente y ya no se sincroniza.",
         "syncStarting": "Iniciando la sincronización…",
         "toolOff": "Desactivada",
@@ -5498,6 +5499,14 @@
         "partial": "Parcial: {{indexed}} de {{total}} archivos indexados, límite {{limit}} tokens.",
         "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto.",
         "partlyIndexed": "Indexación parcial"
+      },
+      "storeChange": {
+        "confirm": "Configuración guardada. ¿Quieres reconstruir todo el índice en {{configured}} ahora?",
+        "guide": "Instrucciones para reconstruir el índice manualmente",
+        "instructions": "En la configuración de la fuente, cambia un ajuste de fragmentación, guarda y confirma «Reindexar». Al reindexar de la forma habitual, se pueden omitir los archivos sin cambios.",
+        "omitManual": "Acepto reconstruir el índice sin los fragmentos añadidos a mano.",
+        "paused": "Sincronización en pausa. Esta fuente se indexó en {{indexed}}. DocsGPT ahora usa {{configured}}.",
+        "risks": "El OCR y la generación de embeddings pueden tener un coste. Haz primero una copia de las ediciones manuales y del contenido conservado de S3. Puede que solo estén disponibles en {{indexed}}."
       },
       "subtitle": "Contenido que DocsGPT puede buscar y citar: archivos subidos, sitios web, wikis y contenido sincronizado desde tus conexiones.",
       "syncConfirmation": "¿Sincronizar \"{{sourceName}}\"?",

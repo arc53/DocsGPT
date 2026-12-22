@@ -326,6 +326,80 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
   });
 
+  it.each([
+    { hasManual: true, later: false },
+    { hasManual: false, later: false },
+    { hasManual: false, later: true },
+  ])(
+    'a change of vector store waits for confirmation (manual chunks $hasManual, Later $later)',
+    async ({ hasManual, later }) => {
+      const change = { indexed: 'qdrant', configured: 'faiss' };
+      const source = doc({ type: 'local', vector_store_mismatch: change });
+      updateSourceConfig.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          requires_reingest: true,
+          vector_store_mismatch: change,
+          store_rebuild: 'from-this-save',
+          has_manual_chunks: hasManual,
+          manual_chunks: hasManual ? undefined : { total: 0, unattached: 0 },
+        }),
+      });
+      await render(source);
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.instructions',
+      );
+      const guide = () =>
+        document.body.querySelector<HTMLAnchorElement>(
+          'a[href="https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores"]',
+        );
+      expect(guide()?.textContent).toBe('settings.sources.storeChange.guide');
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+          .click(),
+      );
+      await act(async () =>
+        button('settings.sources.configModal.save')!.click(),
+      );
+      expect(onReingest).not.toHaveBeenCalled();
+      expect(guide()).not.toBeNull();
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.risks',
+      );
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.confirm',
+      );
+      if (later) {
+        await act(async () =>
+          button('settings.sources.configModal.reingestLater')!.click(),
+        );
+        expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+        expect(onReingest).not.toHaveBeenCalled();
+        return;
+      }
+      const submit = button('settings.sources.reingest')!;
+      expect(submit.disabled).toBe(hasManual);
+      if (hasManual) {
+        expect(document.body.textContent).toContain(
+          'settings.sources.storeChange.omitManual',
+        );
+        await act(async () =>
+          document.body
+            .querySelector<HTMLButtonElement>('#reingest-remove-manual')!
+            .click(),
+        );
+      }
+      expect(submit.disabled).toBe(false);
+      await act(async () => submit.click());
+      expect(onReingest).toHaveBeenCalledWith(source, {
+        removeManual: hasManual,
+        storeRebuild: 'from-this-save',
+      });
+    },
+  );
+
   it('the re-ingest can also remove the chunks added by hand', async () => {
     updateSourceConfig.mockResolvedValue({
       ok: true,

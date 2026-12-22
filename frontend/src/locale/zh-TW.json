@@ -3949,6 +3949,7 @@
         "syncRefusedInvalid": "找不到此來源。",
         "syncRefusedNotSyncable": "此來源無法同步。",
         "syncRefusedReconnect": "擁有者需要重新連接此來源的帳戶，才能進行同步。",
+        "syncRefusedVectorStore": "向量儲存區已變更。請開啟來源設定以查看重建說明。",
         "syncRefusedWiki": "此來源現在是 Wiki：直接在此編輯，不再同步。",
         "syncStarting": "正在開始同步…",
         "toolOff": "關閉",
@@ -5241,6 +5242,14 @@
         "partial": "部分索引：已索引 {{total}} 個檔案中的 {{indexed}} 個，上限 {{limit}} 個令牌。",
         "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。",
         "partlyIndexed": "部分已索引"
+      },
+      "storeChange": {
+        "confirm": "設定已儲存。要立即在 {{configured}} 中重建整個索引嗎？",
+        "guide": "手動重建說明",
+        "instructions": "在來源設定中變更一項分塊設定，儲存並確認「重新索引」。一般的重新索引可能會略過未變更的檔案。",
+        "omitManual": "我同意在重建索引時不包含手動新增的分塊。",
+        "paused": "同步已暫停。此來源的索引建在 {{indexed}} 中，DocsGPT 現在使用 {{configured}}。",
+        "risks": "OCR 和產生嵌入向量可能會產生費用。請先備份手動編輯的內容和保留的 S3 內容，這些資料可能只存在於 {{indexed}} 中。"
       },
       "subtitle": "DocsGPT 可以搜尋和引用的內容：上傳的檔案、網站、Wiki，以及從連線同步的內容。",
       "syncConfirmation": "要同步「{{sourceName}}」嗎？",

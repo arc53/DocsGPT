@@ -3986,6 +3986,7 @@
         "syncRefusedInvalid": "Diese Quelle wurde nicht gefunden.",
         "syncRefusedNotSyncable": "Diese Quelle lässt sich nicht synchronisieren.",
         "syncRefusedReconnect": "Der Eigentümer muss das Konto dieser Quelle erneut verbinden, bevor sie synchronisiert werden kann.",
+        "syncRefusedVectorStore": "Der Vektorspeicher hat sich geändert. Öffne die Einstellungen der Quelle für die Anleitung zum Neuaufbau.",
         "syncRefusedWiki": "Diese Quelle ist jetzt ein Wiki: Sie wird direkt bearbeitet und nicht mehr synchronisiert.",
         "syncStarting": "Synchronisierung wird gestartet…",
         "toolOff": "Aus",
@@ -5287,6 +5288,14 @@
         "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
         "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren.",
         "partlyIndexed": "Teilweise indexiert"
+      },
+      "storeChange": {
+        "confirm": "Einstellungen gespeichert. Den gesamten Index jetzt in {{configured}} neu aufbauen?",
+        "guide": "Anleitung zum manuellen Neuaufbau",
+        "instructions": "Ändere in den Einstellungen der Quelle eine Chunking-Einstellung, speichere sie und bestätige „Erneut indexieren“. Beim normalen erneuten Indexieren können unveränderte Dateien übersprungen werden.",
+        "omitManual": "Ich stimme dem Neuaufbau ohne manuell hinzugefügte Chunks zu.",
+        "paused": "Synchronisierung pausiert. Diese Quelle wurde in {{indexed}} indexiert. DocsGPT verwendet jetzt {{configured}}.",
+        "risks": "Für OCR und Embeddings können Kosten anfallen. Sichere zuerst manuelle Änderungen und aufbewahrte S3-Inhalte. Sie sind möglicherweise nur in {{indexed}} verfügbar."
       },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",

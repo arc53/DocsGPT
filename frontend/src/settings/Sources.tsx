@@ -152,6 +152,7 @@ import { clearGraphBuild, selectGraphBuilds } from './graphBuildSlice';
 import { ocrUsageLine } from './ocrUsage';
 import S3SkippedNotice from './S3SkippedNotice';
 import { sourceStatusLine, sourceWarning } from './sourceStatus';
+import SourceStoreWarning from './SourceStoreWarning';
 import {
   connectionLabel,
   sourceCardLine,
@@ -191,6 +192,7 @@ function asListedDoc(doc: Doc & { is_nested?: boolean }): Doc {
   return {
     ...rest,
     isNested: doc.isNested ?? legacyNested,
+    vector_store_mismatch: doc.vector_store_mismatch,
     website: doc.website ?? null,
     files: doc.files ?? null,
   };
@@ -562,7 +564,13 @@ export default function Sources({
       const fresh = doc?.id
         ? paginatedDocuments?.find((d) => d.id === doc.id)
         : undefined;
-      return doc && fresh ? { ...doc, ...fresh } : doc;
+      return doc && fresh
+        ? {
+            ...doc,
+            ...fresh,
+            vector_store_mismatch: fresh.vector_store_mismatch,
+          }
+        : doc;
     });
   }, [paginatedDocuments]);
   // The last sync started from a menu or Source settings; the open website
@@ -994,7 +1002,10 @@ export default function Sources({
   }, [waitingKey, startedSyncs]);
 
   // Chunk, file, wiki and graph writes follow the source's `edit` action.
-  const viewCanEdit = documentToView ? can(documentToView, 'edit') : false;
+  const viewCanEdit =
+    !!documentToView &&
+    !documentToView.vector_store_mismatch &&
+    can(documentToView, 'edit');
   // A flat source's chunk names its document: its Details open here.
   const documentDetails = useDocumentDetails(documentToView?.id ?? '');
 
@@ -1261,9 +1272,10 @@ export default function Sources({
   ) => {
     const { signIn, paused, canReconnect } = connectionAttention(connection);
     const ingest = ingestState(doc);
-    const syncPaused =
-      syncPausedText(t, doc, pauseOptions) ||
-      (paused ? connectionPauseText(t, connection, pauseOptions) : '');
+    const syncPaused = doc.vector_store_mismatch
+      ? t('settings.sources.storeChange.paused', doc.vector_store_mismatch)
+      : syncPausedText(t, doc, pauseOptions) ||
+        (paused ? connectionPauseText(t, connection, pauseOptions) : '');
     const status = sourceStatusLine(t, doc);
     const warning = status && sourceWarning(t, status);
     const reconnectLabel = signIn
@@ -1541,19 +1553,27 @@ export default function Sources({
               </AlertDescription>
             </Alert>
           )}
-          {viewState?.syncPaused && (
-            <Alert
-              variant={
-                syncPauseLevel(documentToView) === 'danger'
-                  ? 'destructive'
-                  : 'warning'
-              }
+          {documentToView.vector_store_mismatch ? (
+            <SourceStoreWarning
               className="mb-4"
-            >
-              <AlertDescription>
-                <p>{viewState.syncPaused}</p>
-              </AlertDescription>
-            </Alert>
+              change={documentToView.vector_store_mismatch}
+              onSettings={actions.settingsOpener(documentToView)}
+            />
+          ) : (
+            viewState?.syncPaused && (
+              <Alert
+                variant={
+                  syncPauseLevel(documentToView) === 'danger'
+                    ? 'destructive'
+                    : 'warning'
+                }
+                className="mb-4"
+              >
+                <AlertDescription>
+                  <p>{viewState.syncPaused}</p>
+                </AlertDescription>
+              </Alert>
+            )
           )}
           {viewState?.signIn &&
             viewConnection &&

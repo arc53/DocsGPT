@@ -43,7 +43,7 @@ const {
       ) => void;
       onReingest: (
         source: { id?: string },
-        options?: { removeManual?: boolean },
+        options?: { removeManual?: boolean; storeRebuild?: string },
       ) => void;
       syncing?: boolean;
       document?: { id?: string } | null;
@@ -1105,6 +1105,44 @@ describe('Sources access', () => {
   );
 
   const viewMenu = () => openMenu('source-view-menu');
+
+  it('opens settings from a store warning, blocks ordinary sync and sends only the confirmed save', async () => {
+    const change = { indexed: 'pgvector', configured: 'faiss' };
+    const source = doc({
+      type: 'connector:file',
+      isNested: true,
+      vector_store_mismatch: change,
+    });
+    await openView(source);
+    expect(translate).toHaveBeenCalledWith(
+      'settings.sources.storeChange.paused',
+      expect.objectContaining(change),
+    );
+    expect(canEditOf('connector-tree')).toBe('false');
+    expect(viewProps['connector-tree'].canSync).toBe(false);
+    const warning = container.querySelector('[data-store-change]')!;
+    expect(warning.textContent).toContain(
+      'settings.sources.storeChange.instructions',
+    );
+    expect(warning.querySelector('a')?.getAttribute('href')).toContain(
+      '#rebuild-a-source-after-changing-stores',
+    );
+    await act(async () => warning.querySelector('button')!.click());
+    expect(configModal.props?.modalState).toBe('ACTIVE');
+    expect(service.reingestSource).not.toHaveBeenCalled();
+    service.reingestSource.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    await act(async () =>
+      configModal.props!.onReingest(source, { storeRebuild: 'from-this-save' }),
+    );
+    expect(service.reingestSource).toHaveBeenCalledWith(
+      { source_id: 'src-1', store_rebuild: 'from-this-save' },
+      null,
+    );
+  });
 
   it('the opened source has the card menu, less View and Test retrieval, last', async () => {
     await openView(

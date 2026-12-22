@@ -4007,6 +4007,7 @@
         "syncRefusedInvalid": "This source couldn’t be found.",
         "syncRefusedNotSyncable": "This source can’t be synced.",
         "syncRefusedReconnect": "The owner needs to reconnect this source’s account before it can sync.",
+        "syncRefusedVectorStore": "The vector store changed. Open the source settings to review the rebuild instructions.",
         "syncRefusedWiki": "This source is a wiki now: it’s edited in place and no longer syncs.",
         "syncStarting": "Starting the sync…",
         "toolOff": "Off",
@@ -5308,6 +5309,14 @@
         "partial": "Partial: {{indexed}} of {{total}} files indexed, limit {{limit}} tokens.",
         "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest.",
         "partlyIndexed": "Partly indexed"
+      },
+      "storeChange": {
+        "confirm": "Settings saved. Rebuild the entire index in {{configured}} now?",
+        "guide": "Manual rebuild instructions",
+        "instructions": "In source settings, change a chunking setting, save and confirm Reingest. Ordinary Reingest can skip unchanged files.",
+        "omitManual": "I agree to rebuild without chunks added by hand.",
+        "paused": "Sync paused. This source was indexed in {{indexed}}. DocsGPT now uses {{configured}}.",
+        "risks": "OCR and embedding may incur charges. Back up manual edits and retained S3 content first. They may be available only in {{indexed}}."
       },
       "subtitle": "Content DocsGPT can search and cite: uploads, websites, wikis and content synced from your connections.",
       "syncConfirmation": "Sync \"{{sourceName}}\"?",

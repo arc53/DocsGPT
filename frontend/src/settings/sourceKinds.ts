@@ -35,6 +35,7 @@ const lostConnection = (doc: Doc): boolean =>
  * caller's whose connection is gone.
  */
 export const canSyncSource = (doc: Doc): boolean =>
+  !doc.vector_store_mismatch &&
   !isWikiSource(doc) &&
   !lostConnection(doc) &&
   (!!doc.connectionId ||
