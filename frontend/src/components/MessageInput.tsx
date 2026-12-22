@@ -4,6 +4,10 @@ import { InlineMessage } from '@/components/ui/inline-message';
 import { envVar } from '@/env';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
+import {
+  readOcrLanguageWarning,
+  type OcrLanguageWarning,
+} from '@/utils/ocrLanguageWarning';
 import { CloudUpload } from 'lucide-react';
 import {
   useCallback,
@@ -687,6 +691,7 @@ export default function MessageInput({
         mimeType?: string;
         extractionStatus?: string;
         ocrRefused?: string;
+        ocrLanguageWarning?: OcrLanguageWarning;
       }) => {
         handled = true;
         dispatch(
@@ -703,6 +708,7 @@ export default function MessageInput({
                 ? { extractionStatus: details.extractionStatus }
                 : {}),
               ...(details.ocrRefused ? { ocrRefused: details.ocrRefused } : {}),
+              ocrLanguageWarning: details.ocrLanguageWarning,
             },
           }),
         );
@@ -735,6 +741,9 @@ export default function MessageInput({
                 typeof payload.ocr_refused === 'string'
                   ? payload.ocr_refused
                   : undefined,
+              ocrLanguageWarning: readOcrLanguageWarning(
+                payload.ocr_language_warning,
+              ),
             });
             return true;
           }

@@ -1,4 +1,5 @@
 import type { SourceOcr } from '../settings/ocrUsage';
+import type { OcrLanguageWarning } from '../utils/ocrLanguageWarning';
 import type {
   SourceIngestLimit,
   SourceOcrSkipped,
@@ -155,6 +156,7 @@ export type Doc = {
   ocr_skipped?: SourceOcrSkipped | null;
   // Objects skipped by the S3 download policy and the copies still searchable.
   s3_skipped?: SourceS3Skipped | null;
+  ocr_language_warning?: OcrLanguageWarning | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

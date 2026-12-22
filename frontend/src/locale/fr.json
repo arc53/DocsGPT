@@ -3264,6 +3264,18 @@
     "waitingMore_one": "+{{formatted}} autre dans Activité",
     "waitingMore_other": "+{{formatted}} autres dans Activité"
   },
+  "ocrLanguageWarning": {
+    "failed": "Aucun texte n’a pu être extrait de {{files}}.",
+    "incomplete": "La reconnaissance de texte est incomplète pour {{files}}.",
+    "label": "OCR incomplet",
+    "originalKept": "Aucun texte n’a pu être extrait de {{files}}. Le fichier original reste joint.",
+    "repair": "Demandez à un administrateur d’installer ou de réparer Tesseract et ces modules linguistiques sur le serveur de traitement. Pour les images Docker, définissez TESSERACT_LANGS lors de la compilation.",
+    "retryAttachment": "Joignez ensuite à nouveau le fichier.",
+    "retrySource": "Réimportez ou synchronisez ensuite la source.",
+    "retryUpload": "Réessayez ensuite l’envoi.",
+    "unavailable": "Tesseract n’a pas pu charger {{languages}}.",
+    "unverified": "Impossible de vérifier Tesseract pour {{languages}}."
+  },
   "pageNotFound": {
     "goHome": "Aller à l’accueil",
     "message": "La page que vous recherchez n’existe pas.",

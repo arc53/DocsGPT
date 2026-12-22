@@ -145,6 +145,22 @@ describe('UploadToast', () => {
     expect(message?.className).toContain('text-destructive');
   });
 
+  it('marks partial OCR as a warning while keeping the upload complete', async () => {
+    store.dispatch(
+      addUploadTask(
+        task({
+          status: 'completed',
+          ocrLanguageWarning: { files: ['a.pdf'], unavailable: ['chi_sim'] },
+        }),
+      ),
+    );
+    await render();
+    expect(container.querySelector('[data-status="warning"]')).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="toast-message"]')?.textContent,
+    ).toContain('ocrLanguageWarning.retrySource');
+  });
+
   it('says how many items a finished ingest could not download', async () => {
     store.dispatch(
       addUploadTask(task({ status: 'completed', itemsNotDownloaded: 3 })),

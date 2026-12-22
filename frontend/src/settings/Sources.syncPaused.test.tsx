@@ -504,6 +504,31 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
     expect(notice()).toBeNull();
   });
 
+  it('keeps language and file details visible even beside a token limit', async () => {
+    const ocr_language_warning = {
+      unavailable: ['chi_sim'],
+      files: ['dir/mixed.pdf', 'image.png'],
+    };
+    await mount({ ...teamDoc(null), ocr_language_warning });
+    expect(status()?.getAttribute('data-source-status')).toBe('ocrLanguages');
+    expect(await hint('[data-source-status]')).toContain('chi_sim');
+    await mount({
+      ...teamDoc(null),
+      ocr_language_warning,
+      ingest_limit: PARTIAL,
+    });
+    await openSource();
+    const alert = container.querySelector(
+      '[data-source-status="ocrLanguages"]',
+    );
+    expect(alert?.textContent).toContain('dir/mixed.pdf');
+    expect(alert?.textContent).toContain('image.png');
+    expect(alert?.textContent).toContain('ocrLanguageWarning.retrySource');
+    expect(
+      container.querySelector('[data-source-status="partial"]'),
+    ).toBeTruthy();
+  });
+
   it('counts the files whose OCR was skipped', async () => {
     await mount({ ...teamDoc(null), ocr_skipped: SKIPPED });
     expect(status()?.getAttribute('data-source-status')).toBe('ocrSkipped');

@@ -153,6 +153,7 @@ import { ocrUsageLine } from './ocrUsage';
 import S3SkippedNotice from './S3SkippedNotice';
 import { sourceStatusLine, sourceWarning } from './sourceStatus';
 import SourceStoreWarning from './SourceStoreWarning';
+import { ocrLanguageMessage } from '../utils/ocrLanguageWarning';
 import {
   connectionLabel,
   sourceCardLine,
@@ -1608,10 +1609,23 @@ export default function Sources({
               data-source-status={viewState.status.kind}
             >
               <AlertDescription>
-                <p>
+                <p className="wrap-anywhere">
                   {viewState.status.text}
                   {viewState.status.hint ? ` ${viewState.status.hint}` : ''}
                 </p>
+                {documentToView.ocr_language_warning &&
+                  viewState.status.kind !== 'ocrLanguages' && (
+                    <p
+                      className="wrap-anywhere"
+                      data-source-status="ocrLanguages"
+                    >
+                      {ocrLanguageMessage(
+                        t,
+                        documentToView.ocr_language_warning,
+                        'source',
+                      )}
+                    </p>
+                  )}
               </AlertDescription>
             </Alert>
           )}

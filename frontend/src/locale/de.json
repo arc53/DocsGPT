@@ -3152,6 +3152,18 @@
     "waitingMore_one": "+{{formatted}} weitere in Aktivität",
     "waitingMore_other": "+{{formatted}} weitere in Aktivität"
   },
+  "ocrLanguageWarning": {
+    "failed": "Aus {{files}} konnte kein Text extrahiert werden.",
+    "incomplete": "Die Texterkennung für {{files}} ist unvollständig.",
+    "label": "Texterkennung unvollständig",
+    "originalKept": "Aus {{files}} konnte kein Text extrahiert werden. Das Original bleibt angehängt.",
+    "repair": "Bitten Sie einen Administrator, Tesseract und diese Sprachpakete auf dem Worker zu installieren oder zu reparieren. Legen Sie für Docker-Builds TESSERACT_LANGS fest.",
+    "retryAttachment": "Hängen Sie die Datei danach erneut an.",
+    "retrySource": "Lesen Sie die Quelle danach erneut ein oder synchronisieren Sie sie.",
+    "retryUpload": "Versuchen Sie danach erneut, die Datei hochzuladen.",
+    "unavailable": "Tesseract konnte {{languages}} nicht laden.",
+    "unverified": "Tesseract konnte für {{languages}} nicht überprüft werden."
+  },
   "pageNotFound": {
     "goHome": "Zur Startseite",
     "message": "Die gesuchte Seite existiert nicht.",

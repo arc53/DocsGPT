@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import type { OcrLanguageWarning } from '../../utils/ocrLanguageWarning';
 
 import type { FetchFailure } from './types';
 
@@ -22,7 +23,12 @@ export interface DocumentParse {
   cached?: boolean;
   pages?: number;
   partial?: boolean;
-  ocr?: { pages?: number; pages_failed?: number; pages_refused?: number };
+  ocr?: {
+    pages?: number;
+    pages_failed?: number;
+    pages_refused?: number;
+    language_warning?: OcrLanguageWarning;
+  };
   transcript?: { language?: string; duration_s?: number };
   warnings?: ParseWarning[];
 }

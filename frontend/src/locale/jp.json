@@ -3117,6 +3117,18 @@
     "waitingMore_one": "アクティビティに他{{formatted}}件",
     "waitingMore_other": "アクティビティに他{{formatted}}件"
   },
+  "ocrLanguageWarning": {
+    "failed": "{{files}} からテキストを抽出できませんでした。",
+    "incomplete": "{{files}} の OCR 結果が不完全です。",
+    "label": "OCR 結果が不完全",
+    "originalKept": "{{files}} からテキストを抽出できませんでした。元のファイルは添付されたままです。",
+    "repair": "管理者に依頼して、ワーカー上の Tesseract と対象の言語パックをインストールまたは修復してください。Docker でビルドする場合は TESSERACT_LANGS を設定してください。",
+    "retryAttachment": "その後、ファイルをもう一度添付してください。",
+    "retrySource": "その後、ソースを再取り込みするか同期してください。",
+    "retryUpload": "その後、もう一度アップロードしてください。",
+    "unavailable": "Tesseract が {{languages}} を読み込めませんでした。",
+    "unverified": "{{languages}} での Tesseract の動作を確認できませんでした。"
+  },
   "pageNotFound": {
     "goHome": "ホームに戻る",
     "message": "お探しのページは存在しません。",

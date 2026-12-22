@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { cn } from '@/lib/utils';
+import { ocrLanguageMessage } from '@/utils/ocrLanguageWarning';
 
 import DuplicateSourceActions from '../upload/DuplicateSourceActions';
 import {
@@ -190,7 +191,7 @@ function UploadRow({
 
         {task.status === 'completed' && (
           <ToastStatus
-            status={warning ? 'warning' : 'success'}
+            status={warning || task.ocrLanguageWarning ? 'warning' : 'success'}
             label={t('modals.uploadDoc.progress.completed')}
           />
         )}
@@ -203,6 +204,16 @@ function UploadRow({
         )}
       </ToastItem>
 
+      {task.status === 'completed' && task.ocrLanguageWarning && (
+        <ToastMessage className="wrap-anywhere">
+          {ocrLanguageMessage(
+            t,
+            task.ocrLanguageWarning,
+            'source',
+            task.fileName,
+          )}
+        </ToastMessage>
+      )}
       {warning && <ToastMessage>{warning}</ToastMessage>}
 
       {task.status === 'failed' && task.errorMessage && (

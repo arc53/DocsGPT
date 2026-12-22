@@ -9,6 +9,11 @@ import {
 } from '../notifications/dismissedPersistence';
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import { RootState } from '../store';
+import {
+  ocrLanguageMessage,
+  readOcrLanguageWarning,
+  type OcrLanguageWarning,
+} from '../utils/ocrLanguageWarning';
 import type { DuplicateSource } from './duplicateSource';
 import { ingestLimitMessage } from './ingestLimits';
 
@@ -63,6 +68,7 @@ export interface Attachment {
    * text it has without OCR.
    */
   ocrRefused?: string;
+  ocrLanguageWarning?: OcrLanguageWarning;
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
   /**
@@ -116,6 +122,7 @@ export interface UploadTask {
   itemsNotDownloaded?: number;
   /** Connector-specific warnings for a completed upload, translated at render time. */
   warningKeys?: string[];
+  ocrLanguageWarning?: OcrLanguageWarning;
 }
 
 /** ``attachment.*`` events held for a row that has not learned its id yet. */
@@ -227,6 +234,15 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
  *   Otherwise show the worker's error or a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
+  const warning = readOcrLanguageWarning(payload.ocr_language_warning);
+  if (warning) {
+    return ocrLanguageMessage(
+      i18n.t,
+      warning,
+      'failed',
+      String(payload.filename ?? ''),
+    );
+  }
   const capped = ingestLimitMessage(i18n.t, payload);
   if (capped) return capped;
   const reasonKey =
@@ -325,6 +341,9 @@ function applyAttachmentEvent(
       if (typeof payload.ocr_refused === 'string' && payload.ocr_refused) {
         attachment.ocrRefused = payload.ocr_refused;
       }
+      attachment.ocrLanguageWarning = readOcrLanguageWarning(
+        payload.ocr_language_warning,
+      );
       break;
     }
     case 'attachment.failed': {
@@ -545,6 +564,7 @@ export const uploadSlice = createSlice({
               // Its unreadable files too; undefined clears an older count.
               row.itemsNotDownloaded = dup.itemsNotDownloaded;
               row.warningKeys = dup.warningKeys;
+              row.ocrLanguageWarning = dup.ocrLanguageWarning;
               if (!sourceWasDismissed) row.dismissed = false;
             }
             state.tasks.splice(dupIndex, 1);
@@ -675,6 +695,9 @@ export const uploadSlice = createSlice({
           task.errorMessage = undefined;
           task.itemsNotDownloaded = itemsNotDownloaded(payload) || undefined;
           task.warningKeys = ingestWarningKeys(payload);
+          task.ocrLanguageWarning = readOcrLanguageWarning(
+            payload.ocr_language_warning,
+          );
           // Only un-dismiss on the initial terminal transition; duplicate
           // envelopes (StrictMode remount, reconnect overlap) must not
           // re-pop a user-dismissed toast.

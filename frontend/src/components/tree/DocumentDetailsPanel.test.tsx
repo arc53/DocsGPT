@@ -128,6 +128,26 @@ describe('DocumentDetailsPanel', () => {
     expect(panel().textContent).toContain('PDF');
   });
 
+  it('replaces a generic partial-read message with language repair instructions', async () => {
+    reply.body = {
+      success: true,
+      document: {
+        filename: 'msa.pdf',
+        path: 'Contracts/msa.pdf',
+        parse: {
+          partial: true,
+          ocr: { language_warning: { unavailable: ['chi_sim'] } },
+        },
+      },
+    };
+    await render({ node: undefined, chunks: null });
+    const message = panel().querySelector('[role="alert"]')?.textContent;
+    expect(message).toContain('Contracts/msa.pdf');
+    expect(message).toContain('chi_sim');
+    expect(message).toContain('ocrLanguageWarning.retrySource');
+    expect(message).not.toContain(`${KEY}.partial`);
+  });
+
   it('shows every section of a synced document, its warnings by code', async () => {
     reply.body = {
       success: true,

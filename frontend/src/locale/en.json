@@ -3173,6 +3173,18 @@
     "waitingMore_one": "+{{formatted}} more in Activity",
     "waitingMore_other": "+{{formatted}} more in Activity"
   },
+  "ocrLanguageWarning": {
+    "failed": "No text could be extracted from {{files}}.",
+    "incomplete": "OCR is incomplete for {{files}}.",
+    "label": "OCR incomplete",
+    "originalKept": "No text could be extracted from {{files}}. The original is still attached.",
+    "repair": "Ask an administrator to install or repair Tesseract and these language packs on the worker. For Docker builds, set TESSERACT_LANGS.",
+    "retryAttachment": "Then attach the file again.",
+    "retrySource": "Then reingest or sync the source.",
+    "retryUpload": "Then try the upload again.",
+    "unavailable": "Tesseract could not load {{languages}}.",
+    "unverified": "Tesseract could not be verified for {{languages}}."
+  },
   "pageNotFound": {
     "goHome": "Go home",
     "message": "The page you're looking for doesn't exist.",

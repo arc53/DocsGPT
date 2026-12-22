@@ -332,6 +332,34 @@ describe('source.ingest.completed', () => {
     expect(state.tasks[0].dismissed).toBe(false);
   });
 
+  it('keeps file-specific OCR warnings on success and clears them on repair', () => {
+    const warning = { unavailable: ['chi_sim'], files: ['reports/混合.pdf'] };
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { ocr_language_warning: warning }),
+    );
+    expect(state.tasks[0].ocrLanguageWarning).toEqual(warning);
+    state = reducer(state, ingest('source.ingest.completed', {}));
+    expect(state.tasks[0].ocrLanguageWarning).toBeUndefined();
+  });
+
+  it('names the file and repair when no OCR text is available', () => {
+    const state = reducer(
+      stateWithTask(makeTask()),
+      ingest('source.ingest.failed', {
+        reason: 'ocr_language_packs',
+        error: 'private backend error',
+        ocr_language_warning: { unverified: ['deu'], files: ['Q&A.pdf'] },
+      }),
+    );
+    const message = state.tasks[0].errorMessage;
+    expect(message).toContain('Q&A.pdf');
+    expect(message).toContain('deu');
+    expect(message).toContain('TESSERACT_LANGS');
+    expect(message).not.toContain('private');
+  });
+
   it('keeps how many items a partial download lost', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(
@@ -542,6 +570,26 @@ describe('attachment race recovery', () => {
     expect(state.attachments[0].status).toBe('completed');
     expect(state.attachments[0].mimeType).toBe('application/pdf');
     expect(state.attachments[0].extractionStatus).toBe('no_text');
+  });
+
+  it('keeps language codes from a partial read and ignores invalid values', () => {
+    const state = reducer(
+      reducer(undefined, addAttachment(makeAttachment())),
+      sseEventReceived(
+        attEvent('attachment.completed', {
+          token_count: 12,
+          ocr_language_warning: {
+            unavailable: ['chi_sim', 5, ''],
+            unverified: ['deu'],
+            stderr: 'private',
+          },
+        }),
+      ),
+    );
+    expect(state.attachments[0].ocrLanguageWarning).toEqual({
+      unavailable: ['chi_sim'],
+      unverified: ['deu'],
+    });
   });
 
   it('drops attachment.completed silently when no row matches attachmentId', () => {
