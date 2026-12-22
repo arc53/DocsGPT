@@ -473,6 +473,53 @@ def test_both_protocols_spend_one_opening_budget(server: Server, monkeypatch: py
     assert "/messages tools/list" not in server.methods
 
 
+@pytest.mark.parametrize("user_wait,request_time", [(0, 0.6), (5, 0.6), (5, 0.2)])
+def test_only_time_waiting_for_sign_in_is_excluded_from_the_opening_budget(
+    server: Server, monkeypatch: pytest.MonkeyPatch, user_wait: int, request_time: float
+) -> None:
+    """An interactive task cannot spend its five-minute callback allowance on a slow server."""
+    server.legacy_only()
+    offset = 0.0
+
+    def read_code(key: str) -> bytes | None:
+        nonlocal offset
+        if key == "mcp_oauth:code:state":
+            offset += user_wait
+            return b"code"
+        return None
+
+    async def sign_in(provider: mcp_tool.DocsGPTOAuth, request: httpx2.Request) -> AsyncIterator[httpx2.Request]:
+        if not server.requests:
+            loop = asyncio.get_running_loop()
+            clock = loop.time
+            monkeypatch.setattr(loop, "time", lambda: clock() + offset)
+            if user_wait:
+                provider.extracted_state = "state"
+                await provider.callback_handler()
+        yield request
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal offset
+        response = server(request)
+        if server.methods[-1] in ("/events initialize", "/events GET"):
+            offset += request_time
+        return response
+
+    redis = Mock()
+    redis.get.side_effect = read_code
+    monkeypatch.setattr(mcp_tool, "get_redis_instance", lambda: redis)
+    monkeypatch.setattr(mcp_tool.DocsGPTOAuth, "async_auth_flow", sign_in)
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(handle))
+    tool = MCPTool({"server_url": EVENTS, "auth_type": "oauth", "oauth_task_id": "task", "timeout": 1})
+    if request_time * 2 > tool.timeout:
+        with pytest.raises(Exception, match="Timed out"):
+            tool.discover_tools()
+        assert "/messages tools/list" not in server.methods
+    else:
+        assert tool.discover_tools()[0]["name"] == ACTION
+    assert server.methods.count("/events GET") == 1
+
+
 def test_teardown_error_cannot_reopen_a_completed_operation(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
     """Even an error shaped like a handshake rejection belongs only to its original stage."""
     original = mcp_tool.Client.__aexit__

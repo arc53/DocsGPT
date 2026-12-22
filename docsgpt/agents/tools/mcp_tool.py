@@ -834,12 +834,13 @@ class MCPTool(Tool):
         if not cached or cached["client"] is not client:
             cached = None
         selected = cached.get("legacy_client", client) if cached else client
-        budget = self.timeout
-        if self.oauth_task_id and not self.query_mode:
-            # The sign-in worker also waits for the human to grant access.
-            budget += _OAUTH_CALLBACK_TIMEOUT
+        # Only an interactive task owns its provider. Its callback can pause
+        # this deadline while the user signs in, never during network I/O.
+        sign_in = self._oauth_provider if self.oauth_task_id and not self.query_mode else None
         async with AsyncExitStack() as stack:
-            async with asyncio.timeout(budget):
+            async with asyncio.timeout(self.timeout) as budget:
+                if sign_in is not None:
+                    sign_in.opening_timeout = budget
                 try:
                     await stack.enter_async_context(selected)
                 except _LegacyEndpointCandidate:
@@ -851,6 +852,9 @@ class MCPTool(Tool):
                     # with the account's client and never changes saved config.
                     if cached is not None:
                         cached["legacy_client"] = selected
+                finally:
+                    if sign_in is not None:
+                        sign_in.opening_timeout = None
             yield selected
 
     async def _execute_on(self, client: Client, operation: str, /, *args, **kwargs):
@@ -1499,6 +1503,8 @@ class DocsGPTOAuth(OAuthClientProvider):
     Custom OAuth handler for DocsGPT that uses frontend redirect instead of browser.
     """
 
+    opening_timeout: asyncio.Timeout | None = None
+
     def __init__(
         self,
         mcp_url: str,
@@ -1716,12 +1722,28 @@ class DocsGPTOAuth(OAuthClientProvider):
                 )
 
     async def callback_handler(self) -> AuthorizationCodeResult:
-        """Wait for auth code from Redis using the state value.
+        """Allow time for the user to sign in without extending the network budget.
 
         Returns:
             The code, the state it came back with, and the RFC 9207 issuer
             when the authorization server sent one.
         """
+        budget = self.opening_timeout
+        if budget is None or (deadline := budget.when()) is None:
+            return await self._wait_for_code()
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        if started >= deadline:
+            raise TimeoutError
+        budget.reschedule(deadline + _OAUTH_CALLBACK_TIMEOUT)
+        try:
+            return await self._wait_for_code()
+        finally:
+            if self.opening_timeout is budget and not budget.expired():
+                budget.reschedule(deadline + min(_OAUTH_CALLBACK_TIMEOUT, clock() - started))
+
+    async def _wait_for_code(self) -> AuthorizationCodeResult:
+        """Wait for the authorization code in Redis using the state value."""
         if not self.redis_client or not self.extracted_state:
             raise Exception("Redis client or state not configured for OAuth")
         poll_interval = 1
