@@ -1143,49 +1143,32 @@ def cleanup_pending_tool_state(self):
         PendingToolStateRepository,
     )
 
-    engine = get_engine()
-    with engine.begin() as conn:
+    from docsgpt.api.answer.services import continuation_service
+    from docsgpt.background.wake import schedule_pending
+
+    retired = []
+    with get_engine().begin() as conn:
         repo = PendingToolStateRepository(conn)
         reverted = repo.revert_stale_resuming(grace_seconds=600)
-        cleared = repo.cleanup_expired()
-
-    # Reaping the resumable state retires the turn that waited on it: its
-    # message keeps what it did, with the calls it waited on as never run,
-    # and the awaiting-approval prompt is revoked. Without a clearing event
-    # the durable ``tool.approval.required`` envelope replays on reconnect
-    # and the UI toast lingers for a conversation that can no longer be
-    # resumed.
-    from docsgpt.api.answer.services import continuation_service
-
-    for row in cleared:
-        user_id = row.get("user_id")
-        conversation_id = row.get("conversation_id")
-        if not user_id or not conversation_id:
-            continue
-        agent_config = row.get("agent_config") or {}
-        reserved_message_id = (
-            agent_config.get("reserved_message_id")
-            if isinstance(agent_config, dict)
-            else None
-        )
-        if reserved_message_id:
+        for row in repo.lock_for_retirement():
+            reason = "interrupted" if row["status"] == "resuming" else continuation_service.RETIRED_EXPIRED
+            conversation_id, user = str(row["conversation_id"]), str(row["user_id"])
+            # Keep the only surviving copy of a partial answer if retirement
+            # fails. An unrelated pause can still settle on this sweep.
             try:
-                with engine.begin() as conn:
-                    continuation_service.retire_paused_message(
-                        conn, row, continuation_service.RETIRED_EXPIRED
-                    )
+                with conn.begin_nested():
+                    continuation_service.retire_paused_message(conn, row, reason)
+                    repo.delete_state(conversation_id, user)
             except Exception:
-                logger.exception(
-                    "Failed to retire expired continuation message %s",
-                    reserved_message_id,
-                )
-        continuation_service.publish_pause_retired(
-            str(user_id),
-            str(conversation_id),
-            str(reserved_message_id) if reserved_message_id else None,
-            continuation_service.RETIRED_EXPIRED,
-        )
-    return {"deleted": len(cleared), "reverted": reverted}
+                logger.exception("Failed to retire pause for conversation %s", conversation_id)
+                continue
+            message_id = (row["agent_config"] or {}).get("reserved_message_id")
+            retired.append((user, conversation_id, message_id, reason))
+
+    for user, conversation_id, message_id, reason in retired:
+        continuation_service.publish_pause_retired(user, conversation_id, message_id, reason)
+        schedule_pending(conversation_id)
+    return {"deleted": len(retired), "reverted": reverted}
 
 
 @celery.task(bind=True, acks_late=False)

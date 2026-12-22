@@ -17,6 +17,7 @@ from docsgpt.api.answer.services.continuation_service import (
     ContinuationNotPendingError,
     InvalidToolActionsError,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
 )
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
@@ -106,6 +107,13 @@ class StreamResource(Resource, BaseAnswerResource):
             "conversation_id": fields.String(
                 required=False,
                 description="Existing conversation ID (loads history)",
+            ),
+            "skip_pause_expires_at": fields.String(
+                required=False,
+                description=(
+                    "To skip a displayed pause with a new question, send its exact expires_at value. "
+                    "If that round is no longer pending, the request returns 409 without sending the question."
+                ),
             ),
             "prompt_id": fields.String(
                 required=False, default="default", description="Prompt ID"
@@ -210,6 +218,7 @@ class StreamResource(Resource, BaseAnswerResource):
                     data["tool_actions"], data["conversation_id"]
                 )
                 if not processor.decoded_token:
+                    processor.release_resume_claim(data["conversation_id"])
                     return Response(
                         self.error_stream_generate("Unauthorized"),
                         status=401,
@@ -241,6 +250,7 @@ class StreamResource(Resource, BaseAnswerResource):
                                 "request_id": processor.request_id,
                                 "reasoning_content": reasoning_content,
                                 "prior_tool_calls": processor.prior_tool_calls,
+                                "resume_claim": processor.resume_claim,
                                 "prior_turn": processor.prior_turn,
                             },
                         ),
@@ -366,11 +376,8 @@ class StreamResource(Resource, BaseAnswerResource):
                 status=409,
                 mimetype="text/event-stream",
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on (a decision
-            # for a question, say). Nothing ran and the pause still waits.
-            # Caught ahead of ``ValueError`` (its base class), so the client
-            # reads what is wrong instead of "Malformed request body".
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info(
                 "/stream - tool actions refused for conversation %s: %s",
                 data.get("conversation_id"),

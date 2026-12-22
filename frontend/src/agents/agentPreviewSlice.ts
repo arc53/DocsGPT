@@ -32,6 +32,11 @@ import {
   type QuestionAction,
   resumeQuestionCall,
 } from '../conversation/questionCall';
+import {
+  pauseForToolActions,
+  expireToolPause as expirePause,
+  pauseExpired,
+} from '../conversation/toolPause';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
 import { readChatRequest } from '../personRequests/chatRequest';
 import store from '../store';
@@ -200,7 +205,12 @@ function previewEventHandler(
       );
     } else if (data.type === 'tool_calls_pending') {
       // Nothing generates while the turn waits for the user.
-      dispatch(agentPreviewSlice.actions.setStatus('awaiting_tool_actions'));
+      dispatch(
+        agentPreviewSlice.actions.pauseForToolActions({
+          index: targetIndex,
+          pending: data.data?.pending_tool_calls,
+        }),
+      );
     } else if (data.type === 'person_request') {
       // A workflow stopped to ask a person: the preview says it waits.
       const personRequest = readChatRequest(data.request);
@@ -250,7 +260,12 @@ export const resumePreviewQuestion = createAsyncThunk<
     const { queries } = state.agentPreview;
     const { index, call } = findQuestionCall(queries, callId);
     const conversationId = queries[index]?.conversationId;
-    if (!call || !conversationId) return;
+    if (
+      !call ||
+      !conversationId ||
+      pauseExpired(queries[index].tool_calls, Date.now())
+    )
+      return;
 
     if (abortController) abortController.abort();
     abortController = new AbortController();
@@ -275,7 +290,7 @@ export const resumePreviewQuestion = createAsyncThunk<
         try {
           await handleSubmitToolActions(
             conversationId,
-            [{ call_id: callId, ...action }],
+            [{ call_id: callId, expires_at: call.expires_at, ...action }],
             state.preference.token,
             signal,
             (event) => {
@@ -303,6 +318,8 @@ export const agentPreviewSlice = createSlice({
   name: 'agentPreview',
   initialState,
   reducers: {
+    pauseForToolActions,
+    expireToolPause: expirePause,
     addQuery(state, action: PayloadAction<Query>) {
       state.queries.push(action.payload);
     },
@@ -477,6 +494,7 @@ export const selectPreviewStatus = (state: RootState) =>
   state.agentPreview.status;
 
 export const {
+  expireToolPause,
   addQuery,
   updateQuery,
   resendQuery,

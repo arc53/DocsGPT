@@ -19,6 +19,7 @@ import pytest
 AGENT = "11111111-1111-1111-1111-111111111111"
 OTHER_AGENT = "22222222-2222-2222-2222-222222222222"
 OWNER = "owner"
+CLAIM = ("00000000-0000-0000-0000-000000000002", "2026-12-21T12:00:00+00:00")
 
 
 def _wiki_entry(**config):
@@ -31,6 +32,8 @@ def _wiki_entry(**config):
 
 def _state(agent_id=AGENT, **flags):
     return {
+        "id": CLAIM[0],
+        "resumed_at": CLAIM[1],
         "messages": [],
         "pending_tool_calls": [],
         "tools_dict": {"wiki": _wiki_entry()},
@@ -172,7 +175,7 @@ class TestResumeTargetsTheSameAgent:
         conversation_id = str(uuid.uuid4())
         with pytest.raises(ValueError):
             processor.resume_from_tool_actions(tool_actions=[], conversation_id=conversation_id)
-        cont_service.release_claim.assert_called_once_with(conversation_id, OWNER)
+        cont_service.release_claim.assert_called_once_with(conversation_id, OWNER, CLAIM)
 
     def test_a_key_cannot_resume_an_agentless_chat(self, resume):
         with pytest.raises(ValueError):

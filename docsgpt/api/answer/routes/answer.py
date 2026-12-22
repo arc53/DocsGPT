@@ -16,6 +16,7 @@ from docsgpt.api.answer.services.continuation_service import (
     ContinuationNotPendingError,
     InvalidToolActionsError,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
 )
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
@@ -50,6 +51,13 @@ class AnswerResource(Resource, BaseAnswerResource):
             "conversation_id": fields.String(
                 required=False,
                 description="Existing conversation ID (loads history)",
+            ),
+            "skip_pause_expires_at": fields.String(
+                required=False,
+                description=(
+                    "To skip a displayed pause with a new question, send its exact expires_at value. "
+                    "If that round is no longer pending, the request returns 409 without sending the question."
+                ),
             ),
             "prompt_id": fields.String(
                 required=False, default="default", description="Prompt ID"
@@ -143,6 +151,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                     data["tool_actions"], data["conversation_id"]
                 )
                 if not processor.decoded_token:
+                    processor.release_resume_claim(data["conversation_id"])
                     return make_response({"error": "Unauthorized"}, 401)
                 if error := self.check_usage_on_resume(
                     processor, data["conversation_id"]
@@ -167,6 +176,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                         "request_id": processor.request_id,
                         "reasoning_content": reasoning_content,
                         "prior_tool_calls": processor.prior_tool_calls,
+                        "resume_claim": processor.resume_claim,
                         "prior_turn": processor.prior_turn,
                     },
                 )
@@ -266,9 +276,8 @@ class AnswerResource(Resource, BaseAnswerResource):
                 {"error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE},
                 409,
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on (a decision
-            # for a question, say). Nothing ran and the pause still waits.
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info(
                 "/api/answer - tool actions refused for conversation %s: %s",
                 data.get("conversation_id"),

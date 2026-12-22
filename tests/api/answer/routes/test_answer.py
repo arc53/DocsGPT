@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
+from flask.testing import FlaskClient
 
 # Static IDs
 _CONV_ID = "507f1f77bcf86cd799439011"
@@ -184,19 +185,22 @@ class TestAnswerResourcePost:
         # about retryability.
         assert body["error"] != "An error occurred processing your request"
 
-    def test_mixed_up_tool_actions_return_400_with_the_problem(
-        self, answer_client, mock_stream_processor, caplog,
-    ):
-        """A resume whose actions don't fit its calls is the client's mistake, not a 500."""
+    @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
+    def test_resume_refusal_returns_the_problem(
+        self, answer_client: FlaskClient, mock_stream_processor: MagicMock, caplog: pytest.LogCaptureFixture, code: str,
+    ) -> None:
+        """The client gets a safe reason to retry a pause that still waits."""
         from docsgpt.api.answer.services.continuation_service import (
             InvalidToolActionsError,
+            ResumeModelUnavailableError,
         )
 
-        problem = "A question call takes an answer or skipped, not a decision or a result."
-        mock_stream_processor.resume_from_tool_actions.side_effect = (
-            InvalidToolActionsError(problem)
+        refusal = (
+            ResumeModelUnavailableError()
+            if code == "resume_model_unavailable"
+            else InvalidToolActionsError("A question call takes an answer or skipped.")
         )
-
+        mock_stream_processor.resume_from_tool_actions.side_effect = refusal
         with patch(
             "docsgpt.api.answer.routes.answer.AnswerResource.validate_request",
             return_value=None,
@@ -212,7 +216,7 @@ class TestAnswerResourcePost:
             )
 
         assert resp.status_code == 400
-        assert resp.get_json() == {"error": problem, "code": "invalid_tool_actions"}
+        assert resp.get_json() == {"error": refusal.message, "code": code}
         # No traceback on the ERROR channel for a bad request.
         assert not caplog.records
 

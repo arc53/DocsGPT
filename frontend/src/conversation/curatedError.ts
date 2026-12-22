@@ -116,6 +116,8 @@ export function curatedErrorText(
       return t('conversation.errors.requestOpen');
     case 'request_check_failed':
       return t('conversation.errors.requestCheckFailed');
+    case 'resume_model_unavailable':
+      return t('conversation.errors.resumeModelUnavailable');
     // The chat's agent lives in another workspace; the bubble offers the
     // switch when the caller is in that workspace.
     case 'workspace_mismatch':

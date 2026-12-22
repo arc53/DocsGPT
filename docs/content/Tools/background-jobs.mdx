@@ -77,8 +77,11 @@ tells open tabs once it is done.
 
 - **One delivery.** A result reaches the model once. If the model already read it with `check_job`, or the user
   wrote before it was delivered, the continuation does not repeat it.
-- **Defer while busy.** If a reply is streaming in the conversation, or a tool call is waiting for approval, the
-  continuation waits and retries.
+- **Defer while busy.** A follow-up waits while a reply streams or the chat waits for a tool approval or
+  [clarifying questions](/Using/web-app#clarifying-questions). You can read the finished result under
+  [Activity → History](/Using/activity#history) by choosing **Background** and opening the job. Reading it
+  leaves the approval or question in **Needs you** with the same deadline. The follow-up stays queued
+  until the turn resumes or ends, including when the deadline passes.
 - **Folded into the user's message.** If the user writes first, the result is put in front of their message for
   the model (their message itself is stored unchanged).
 - **Batched.** Results that land together, up to eight, are answered in one turn.

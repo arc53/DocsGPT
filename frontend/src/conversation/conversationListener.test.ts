@@ -541,29 +541,36 @@ describe('conversation listener — a continuation starts in the open chat', () 
     expect(state.queries[0].prompt).toBe('new question');
   });
 
-  it('leaves a newer answer alone when an old tail finds its message gone', async () => {
-    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
-      ok: false,
-      status: 404,
-      json: async () => ({ status: 'not found' }),
-    });
-    const store = makeStore('conv-1');
-    store.dispatch(
-      setConversation([
-        { prompt: 'woken', messageId: 'msg-2', messageStatus: 'streaming' },
-        { prompt: 'new question', messageId: 'msg-3' },
-      ]),
-    );
-    await store.dispatch(
-      tailInFlightMessage({
-        messageId: 'msg-2',
-        index: 0,
-        conversationId: 'conv-1',
-      }),
-    );
-    expect(store.getState().conversation.status).toBe('loading');
-    expect(conversationService.getConversation).not.toHaveBeenCalled();
-  });
+  it.each(['loading', 'idle'] as const)(
+    'keeps a newer answer %s when an old tail finds its message gone',
+    async (status) => {
+      (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+        ok: false,
+        status: 404,
+        json: async () => ({ status: 'not found' }),
+      });
+      const store = makeStore('conv-1', status);
+      store.dispatch(
+        setConversation([
+          { prompt: 'woken', messageId: 'msg-2', messageStatus: 'streaming' },
+          { prompt: 'new question', messageId: 'msg-3' },
+        ]),
+      );
+      await store.dispatch(
+        tailInFlightMessage({
+          messageId: 'msg-2',
+          index: 0,
+          conversationId: 'conv-1',
+        }),
+      );
+      expect(conversationService.tailMessage).toHaveBeenCalledWith(
+        'msg-2',
+        'tok-1',
+      );
+      expect(store.getState().conversation.status).toBe(status);
+      expect(conversationService.getConversation).not.toHaveBeenCalled();
+    },
+  );
 
   it('leaves an answer the chat already shows alone', async () => {
     const store = makeStore('conv-1');
@@ -662,6 +669,55 @@ describe('conversation listener — tool.approval.cleared', () => {
       expect(store.getState().conversation.status).toBe('idle');
     },
   );
+
+  const waiting = {
+    prompt: 'review',
+    messageId: 'msg-1',
+    tool_calls: [
+      {
+        call_id: 'ask',
+        tool_name: 'ask_user',
+        action_name: 'ask_user',
+        arguments: {},
+        status: 'awaiting_answer' as const,
+      },
+    ],
+  };
+
+  it('reloads a question answered in another tab, even after a local refusal', async () => {
+    const store = makeStore('conv-1', 'failed');
+    store.dispatch(setConversation([waiting]));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledTimes(1);
+    expect(store.getState().conversation.queries[0].response).toBe(
+      'Set it up.',
+    );
+  });
+
+  it('shows the saved answer once an interrupted resume stops streaming', async () => {
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(sseEventReceived(CLEARED('interrupted')));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+
+    store.dispatch(conversationSlice.actions.setStatus('failed'));
+    await settle();
+    expect(store.getState().conversation.queries[0]?.response).toBe(
+      'Set it up.',
+    );
+  });
+
+  it('ignores a decision about a different turn and the local submission stream', async () => {
+    const store = makeStore('conv-1', 'idle');
+    store.dispatch(setConversation([{ ...waiting, messageId: 'other' }]));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    store.dispatch(setConversation([waiting]));
+    store.dispatch(conversationSlice.actions.setStatus('loading'));
+    store.dispatch(sseEventReceived(CLEARED('decided')));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
 
   it('leaves a decided approval to the stream that resumed it', async () => {
     const store = makeStore('conv-1', 'awaiting_tool_actions');

@@ -121,9 +121,10 @@ a [remote device](/Tools/remote-device) shows whether it is online. See
 and [The Tools page](/Tools/basics#the-tools-page).
 
 <Callout type="warning">
-  A tool that requires approval fails the node, and with it the run: a
-  workflow can't pause for someone to approve a call. Turn approval off for
-  tools you use in workflow nodes. Nodes also run only the instance
+  An AI Agent node can't pause for tool approval. A call that requires it
+  fails the node and the run. To let a person decide which step runs next,
+  add an [Ask a Person](#ask-a-person-node) node. Its answer doesn't override
+  the tool's own approval setting. Nodes also run only the instance
   guardrail floor, not the parent agent's guardrails; see
   [Guardrails scope](/Agents/guardrails#scope-and-limitations).
 </Callout>
@@ -449,6 +450,13 @@ approval before a refund goes out, or a figure only a person can give. It is
 drawn like If / Else: one row and one way out per answer, plus **No answer**,
 which the run follows when nobody answers in time.
 
+The people you ask see the request under **Activity → Now → Needs you** in
+the workflow's workspace. **Review** opens the [request panel](/Using/activity#answer-a-request)
+with the choices, an optional comment and the **Answer by** deadline. If
+you started the run in chat and are among the people asked, you can also
+answer in that chat. Other reviewers see only the request. The first answer
+counts, and the request leaves **Needs you** for everyone.
+
 - **Message**: what the person reads. It is a template, so values from the run
   are filled in: `Refund {{ agent.amount }} to {{ agent.customer }}.` **Add
   context** inserts a variable from an earlier node.
@@ -465,7 +473,7 @@ which the run follows when nobody answers in time.
   - **Whoever started the run**: in a chat, the person chatting, who sees the
     request in the chat.
   - **Team roles**: anyone with the role in the workflow's team, **Admins** or
-    **Editors and Admins**. The first answer counts.
+    **Editors and Admins**.
   - **Specific people**: members of the team you pick.
 
   The person who started the run can answer too when they hold the role asked.

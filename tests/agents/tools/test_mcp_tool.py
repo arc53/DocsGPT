@@ -1983,6 +1983,43 @@ class TestDBTokenStorage:
         assert read_secrets(row)["tokens"]["access_token"] == "at"
         assert row["status"] == "connected"
 
+    def test_a_sign_in_starts_a_grant_and_a_refresh_keeps_it(self, monkeypatch, pg_conn):
+        """Tokens from a returned code get a new ``grant_id``; refreshed tokens keep it.
+
+        A chat approval is bound to the grant (``chat_pause._binding``): a refresh must not
+        void it, while signing in again, perhaps as another account, must.
+        """
+        from mcp.shared.auth import OAuthToken
+
+        from docsgpt.agents.tools.mcp_tool import DocsGPTOAuth
+        from docsgpt.connectors.service import read_secrets
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        self._patch_db(monkeypatch, pg_conn)
+        redis_client = MagicMock()
+        redis_client.get.side_effect = {"mcp_oauth:code:st": b"the-code"}.get
+        oauth = DocsGPTOAuth(
+            mcp_url="https://mcp.grant.example.com/mcp",
+            redis_client=redis_client,
+            redirect_uri="https://example.com/callback",
+            user_id="user-grant",
+        )
+        oauth.extracted_state = "st"
+
+        def grant(access_token: str, *, sign_in: bool):
+            if sign_in:
+                asyncio.run(oauth.callback_handler())
+            asyncio.run(oauth.token_storage.set_tokens(OAuthToken(access_token=access_token, token_type="Bearer")))
+            row = ConnectorSessionsRepository(pg_conn).get_by_user_and_server_url(
+                "user-grant", "https://mcp.grant.example.com",
+            )
+            return read_secrets(row).get("grant_id")
+
+        first = grant("at-1", sign_in=True)
+        assert first
+        assert grant("at-2", sign_in=False) == first
+        assert grant("at-3", sign_in=True) not in (None, first)
+
     def test_clear_removes_row(self, monkeypatch, pg_conn):
         from mcp.shared.auth import OAuthToken
 

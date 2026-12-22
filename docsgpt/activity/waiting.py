@@ -31,6 +31,7 @@ from docsgpt.activity.common import (
     query_rows,
     request_item,
     starter_conversation_sql,
+    waiting_call_sql,
 )
 from docsgpt.person_requests.notices import workspace_of
 from docsgpt.storage.db.repositories.person_requests import answerable_sql, team_member_sql
@@ -102,19 +103,16 @@ _OPEN_REQUESTS_SQL = f"""
 """
 
 _PAUSED_TURNS_SQL = f"""
-    SELECT p.conversation_id, p.created_at, p.expires_at, p.pending_tool_calls,
+    SELECT p.conversation_id, p.created_at, p.expires_at, p.pending_tool_calls, waiting.pause_type,
            c.name AS conversation_name, c.team_id, t.name AS team_name, c.agent_id, a.name AS agent_name
     FROM pending_tool_state p
     JOIN conversations c ON c.id = p.conversation_id
+    JOIN LATERAL ({waiting_call_sql()}) waiting ON TRUE
     LEFT JOIN teams t ON t.id = c.team_id
     LEFT JOIN agents a ON a.id = c.agent_id
     WHERE p.user_id = :user_id
       AND p.status = 'pending'
       AND p.expires_at > now()
-      AND EXISTS (
-          SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-          WHERE {call_waits_for_user_sql("p", "e")}
-      )
       AND {_CHAT_IN_A_WORKSPACE_OF_THEIRS}
     ORDER BY p.created_at DESC
     LIMIT :limit
@@ -136,9 +134,7 @@ def _workspace(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _turn(row: Dict[str, Any]) -> Dict[str, Any]:
     """A paused chat turn as a row: its approval (with the tools waiting) when it has one, else its questions."""
-    calls = row.get("pending_tool_calls")
-    calls = [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
-    approval = any(call.get("pause_type") == "awaiting_approval" for call in calls)
+    approval = row["pause_type"] == "awaiting_approval"
     kind = "approval" if approval else "question"
     item: Dict[str, Any] = {
         "kind": kind,
@@ -152,7 +148,7 @@ def _turn(row: Dict[str, Any]) -> Dict[str, Any]:
         "expires_at": _iso(row.get("expires_at")),
     }
     if approval:
-        item["tools"] = approval_tools(calls)
+        item["tools"] = approval_tools(row.get("pending_tool_calls"))
     return item
 
 

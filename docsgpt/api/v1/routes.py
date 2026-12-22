@@ -32,6 +32,7 @@ from docsgpt.api.answer.services.continuation_service import (
     InvalidToolActionsError,
     RESUME_IN_PROGRESS_MESSAGE,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
     answered_call_ids,
 )
 from docsgpt import tracing
@@ -655,6 +656,7 @@ def chat_completions():
                 "reserved_message_id": processor.reserved_message_id,
                 "request_id": processor.request_id,
                 "prior_tool_calls": getattr(processor, "prior_tool_calls", []),
+                "resume_claim": getattr(processor, "resume_claim", None),
                 "prior_turn": getattr(processor, "prior_turn", {}),
             }
             question = ""
@@ -665,6 +667,8 @@ def chat_completions():
             continuation = None
 
         if not processor.decoded_token:
+            if claimed_conversation_id:
+                processor.release_resume_claim(claimed_conversation_id)
             return make_response(
                 jsonify({"error": {"message": "Unauthorized", "type": "auth_error"}}),
                 401,
@@ -734,7 +738,13 @@ def chat_completions():
         # build, immediately before running the agent) so a duplicate retry
         # short-circuits to the cached body / 409 instead of re-running.
         if idem_key:
-            claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+            claimed = False
+            try:
+                claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+            finally:
+                # A replay, a conflict or a failed lookup never starts the turn.
+                if not claimed and claimed_conversation_id:
+                    processor.release_resume_claim(claimed_conversation_id)
             if not claimed:
                 # ``completed`` cache hit, or a 409 for an in-flight same-key
                 # request — either way return without re-running the agent.
@@ -743,28 +753,31 @@ def chat_completions():
                 tracing.discard(processor.trace)
                 return replay
 
-        # An exception from the agent run propagates to the ``except`` handlers
-        # below, which release the claim so a genuine retry can re-claim.
-        response = _non_stream_response(
-            helper,
-            question,
-            agent,
-            processor,
-            model_name,
-            continuation,
-            should_persist,
-            visibility,
-            strip_reasoning_leak,
-            client_session,
-            finalize_stateless_tool_pause,
-            attachment_ids=internal_data.get("attachments") or None,
-        )
-
-        # Cache only successful (2xx) responses; ``finalize`` releases the
-        # claim on a non-2xx so a real retry can still succeed (matches OpenAI).
-        if idem_key:
-            v1_idempotency.finalize(idem_key, response)
-        return response
+        # Only this block owns the idempotency key. A refusal during
+        # setup must leave another request's pending key alone.
+        try:
+            response = _non_stream_response(
+                helper,
+                question,
+                agent,
+                processor,
+                model_name,
+                continuation,
+                should_persist,
+                visibility,
+                strip_reasoning_leak,
+                client_session,
+                finalize_stateless_tool_pause,
+                attachment_ids=internal_data.get("attachments") or None,
+            )
+            # Only successful responses are cached. Finalize releases the key on a non-2xx.
+            if idem_key:
+                v1_idempotency.finalize(idem_key, response)
+            return response
+        except Exception:
+            if idem_key:
+                v1_idempotency.release(idem_key)
+            raise
 
     def _error_response(error: BaseException) -> Response:
         """The response for an error raised while setting up or running the request."""
@@ -774,8 +787,6 @@ def chat_completions():
             # A limit used up, found before setup reached a model; nothing was claimed.
             return refused.response
         except ResumeInProgressError:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             return make_response(
                 jsonify({
                     "error": {
@@ -789,8 +800,6 @@ def chat_completions():
         except ContinuationNotPendingError:
             # Results for calls whose pause is over (a new turn moved past it,
             # or it expired) while another pause waits: nothing ran.
-            if idem_key:
-                v1_idempotency.release(idem_key)
             return make_response(
                 jsonify({
                     "error": {
@@ -801,21 +810,14 @@ def chat_completions():
                 }),
                 409,
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on: nothing ran
-            # and the pause still waits.
-            if idem_key:
-                v1_idempotency.release(idem_key)
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info("/v1/chat/completions tool actions refused: %s", e.message)
             return _invalid_request(e.message, e.code)
         except ContextOverflowError as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.info(f"/v1/chat/completions request does not fit the model: {e}")
             return _context_length_response(e)
         except ValueError as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.error(
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},
@@ -825,8 +827,6 @@ def chat_completions():
                 400,
             )
         except Exception as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.error(
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},

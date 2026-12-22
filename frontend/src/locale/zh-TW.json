@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "所有監控",
       "answer": "回答",
+      "answerBy": "請在 {{time}} 前回答",
       "apiRequests_one": "{{formatted}} 個請求",
       "apiRequests_other": "{{formatted}} 個請求",
       "approval": "核准",
@@ -243,7 +244,6 @@
         "timeout": "逾時",
         "tool_not_allowed": "工具未被允許"
       },
-      "expires": "{{time}}過期",
       "feedsSources_one": "供 {{formatted}} 個來源使用",
       "feedsSources_other": "供 {{formatted}} 個來源使用",
       "filter": "顯示",
@@ -1582,6 +1582,13 @@
       "promptBody": "你離開期間背景工作完成時，會收到瀏覽器通知。",
       "promptTitle": "完成時通知你？"
     },
+    "result": {
+      "back": "返回工作結果",
+      "empty": "此工作沒有輸出。",
+      "loadError": "無法載入工作結果",
+      "notFound": "此工作已無法使用。",
+      "title": "工作結果"
+    },
     "wake": {
       "approval": "已收到審核結果",
       "cancelled": "背景工作已取消",
@@ -1751,6 +1758,7 @@
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
       "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
       "requestOpen": "此聊天正在等待某人的回答。請求被回答或取消後，才能編輯先前的訊息。",
+      "resumeModelUnavailable": "原本的模型無法使用。請稍後再試，或使用其他模型開始新對話。",
       "serverError": "請稍後再試。造成不便，敬請見諒。",
       "stopped": "你在回覆寫出任何內容之前停止了它。請重試以取得回覆。",
       "timeLimit": "已停止：達到時間限制。目前進度已儲存。"
@@ -1956,7 +1964,11 @@
       "reconnectGeneric": "此工具的帳號需要你重新登入。",
       "secretRefLabel": "「{{label}}」（{{ref}}）",
       "secretRefs": "核准後，執行時會填入 {{refs}} 的簽章密鑰。助理永遠看不到它。",
+      "sendAnyway": "仍要傳送",
       "skip": "略過",
+      "skipChanged": "待處理的要求已變更。你的訊息「{{question}}」未傳送。",
+      "skipTitle": "略過待處理的要求？",
+      "skipWarning": "傳送此訊息將略過此對話中所有待處理的工具呼叫和問題，之後將無法再回應這些要求。",
       "state": {
         "approval": "需要核准",
         "approved": "已核准",

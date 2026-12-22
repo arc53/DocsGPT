@@ -135,13 +135,18 @@ describe('MessageInput send with a failed attachment', () => {
     vi.restoreAllMocks();
   });
 
-  const render = async (loading = false, sendBlocked = false) => {
+  const render = async (
+    loading = false,
+    sendBlocked = false,
+    confirmSend?: (send: () => void) => void,
+  ) => {
     await act(async () => {
       root.render(
         <MemoryRouter>
           <Provider store={store}>
             <MessageInput
               onSubmit={onSubmit}
+              confirmSend={confirmSend}
               loading={loading}
               sendBlocked={sendBlocked}
               showSourceButton={false}
@@ -207,6 +212,22 @@ describe('MessageInput send with a failed attachment', () => {
     // A positive tabIndex jumps the page's tab order; the composer is the
     // default 0 and is reached where it sits.
     expect(textarea().hasAttribute('tabindex')).toBe(false);
+  });
+
+  it('keeps the draft and files intact until a guarded send is confirmed', async () => {
+    store.dispatch(addAttachment(att()));
+    let confirm: () => void = () => {};
+    await render(false, false, (send) => {
+      confirm = send;
+    });
+    await type('Keep this');
+    await pressEnter();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('Keep this');
+    expect(store.getState().upload.attachments).toHaveLength(1);
+    await act(async () => confirm());
+    expect(onSubmit).toHaveBeenCalledWith('Keep this');
+    expect(textarea().value).toBe('');
   });
 
   it('sends the question and drops the failed file', async () => {

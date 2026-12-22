@@ -223,6 +223,7 @@
     "now": {
       "allMonitors": "Todos los monitores",
       "answer": "Responder",
+      "answerBy": "Responde antes del {{time}}",
       "apiRequests_many": "{{formatted}} solicitudes",
       "apiRequests_one": "{{formatted}} solicitud",
       "apiRequests_other": "{{formatted}} solicitudes",
@@ -254,7 +255,6 @@
         "timeout": "se agotó el tiempo",
         "tool_not_allowed": "una herramienta no estaba permitida"
       },
-      "expires": "caduca {{time}}",
       "feedsSources_many": "alimenta {{formatted}} fuentes",
       "feedsSources_one": "alimenta {{formatted}} fuente",
       "feedsSources_other": "alimenta {{formatted}} fuentes",
@@ -1637,6 +1637,13 @@
       "promptBody": "Recibe una notificación del navegador cuando termine el trabajo en segundo plano mientras no estás.",
       "promptTitle": "¿Te avisamos cuando termine?"
     },
+    "result": {
+      "back": "Volver al resultado de la tarea",
+      "empty": "Esta tarea no generó ningún resultado.",
+      "loadError": "No se pudo cargar el resultado de la tarea",
+      "notFound": "Esta tarea ya no está disponible.",
+      "title": "Resultado de la tarea"
+    },
     "wake": {
       "approval": "Aprobación recibida",
       "cancelled": "Tarea en segundo plano cancelada",
@@ -1815,6 +1822,7 @@
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
       "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
       "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
+      "resumeModelUnavailable": "El modelo original no está disponible. Inténtalo más tarde o inicia un nuevo chat con otro modelo.",
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado."
@@ -2027,7 +2035,11 @@
       "reconnectGeneric": "La cuenta de esta herramienta necesita que vuelvas a iniciar sesión.",
       "secretRefLabel": "«{{label}}» ({{ref}})",
       "secretRefs": "Al aprobar, se inserta el secreto de firma de {{refs}} cuando se ejecute. El asistente nunca lo ve.",
+      "sendAnyway": "Enviar de todos modos",
       "skip": "Omitir",
+      "skipChanged": "Las solicitudes pendientes cambiaron. No se envió tu mensaje «{{question}}».",
+      "skipTitle": "¿Omitir las solicitudes pendientes?",
+      "skipWarning": "Si envías este mensaje, se omitirán todas las llamadas a herramientas y preguntas pendientes de este chat. No podrás responder más tarde.",
       "state": {
         "approval": "Requiere aprobación",
         "approved": "Aprobado",

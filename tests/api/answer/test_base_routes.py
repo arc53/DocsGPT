@@ -956,6 +956,7 @@ class TestCompleteStreamWalAcceptance:
         from docsgpt.storage.db.repositories.conversations import (
             ConversationsRepository,
         )
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
 
         with flask_app.app_context():
             resource = BaseAnswerResource()
@@ -994,6 +995,8 @@ class TestCompleteStreamWalAcceptance:
             assert msgs[0]["metadata"]["error"] == GENERIC_ERROR_MESSAGE
             assert msgs[0]["metadata"]["error_code"] == "server_error"
             assert "LLM upstream failed" not in msgs[0]["metadata"]["error"]
+            journal = MessageEventsRepository(pg_conn).read_after(str(msgs[0]["id"]))
+            assert journal[-1]["event_type"] == "error"
 
     def test_workflow_node_error_persists_as_failed_not_blank_complete(
         self, pg_conn, flask_app,
@@ -2023,3 +2026,28 @@ class TestToolCallsAcrossApprovalRounds:
                     )
                 )
         delete_state.assert_called_once_with(str(conv_id), user_id, message_id=str(message_id))
+
+
+def test_stream_shows_saved_deadline_on_each_card(pg_conn, flask_app, mock_llm_creator):
+    """A single deadline reaches all calls in the pending event after the save."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+    calls = [{"call_id": "q", "pause_type": "awaiting_answer"}, {"call_id": "a", "pause_type": "awaiting_approval"}]
+    deadline = "2026-12-24T20:30:00+00:00"
+    agent = MagicMock()
+    agent.gen.return_value = iter([{"type": "tool_calls_pending", "data": {"pending_tool_calls": calls}}])
+    agent._pending_continuation = {"messages": [], "tools_dict": {}, "pending_tool_calls": calls}
+    agent.tool_calls = []
+    agent.compression_metadata = None
+    agent.compression_saved = False
+    mock_llm_creator.gen.return_value = "Approvals"
+    with flask_app.app_context(), _patch_db_session(pg_conn), patch(
+        "docsgpt.api.answer.routes.base.ContinuationService.save_state", return_value=deadline
+    ), patch("docsgpt.api.answer.routes.base.notify_paused_turn"):
+        stream = BaseAnswerResource().complete_stream(
+            question="Book a flight", agent=agent, conversation_id=None, user_api_key=None,
+            decoded_token={"sub": "user-approval"}, should_persist=True, model_id="gpt-4",
+        )
+        events = [json.loads(_extract_sse_data(chunk)) for chunk in stream if _extract_sse_data(chunk)]
+    (pending,) = [event["data"] for event in events if event["type"] == "tool_calls_pending"]
+    assert [card["expires_at"] for card in pending["pending_tool_calls"]] == [deadline, deadline]

@@ -1,6 +1,7 @@
 import i18n from 'i18next';
 
 import { baseURL } from '../api/client';
+import { ApiError } from '../api/services/apiError';
 import {
   reportWorkspaceRefusal,
   requestWorkspace,
@@ -24,7 +25,7 @@ import {
   quotaErrorParams,
 } from './quotaError';
 import { ToolCallsType } from './types';
-import { CONNECTION_LOST } from './curatedError';
+import { CONNECTION_LOST, readStreamError } from './curatedError';
 
 /**
  * Mirrors the backend's ``_SEQUENCE_NO_RE`` (application/api/answer/
@@ -476,6 +477,7 @@ export function handleFetchAnswer(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<
   | {
       result: any;
@@ -510,6 +512,9 @@ export function handleFetchAnswer(
     visibility: save_conversation ? 'listed' : 'hidden',
   };
 
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
+
   if (modelId) {
     payload.model_id = modelId;
   }
@@ -524,12 +529,13 @@ export function handleFetchAnswer(
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   return conversationService
     .answer(payload, token, signal, headers)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
+    .then(async (response) => {
+      if (response.ok) return response.json();
+      if (skipPauseExpiresAt !== undefined && response.status === 409) {
+        const { message, code } = readStreamError(await response.json());
+        throw new ApiError(response.status, message, code);
       }
+      throw new Error(response.statusText);
     })
     .then((data) => {
       const result = data.answer;
@@ -561,6 +567,7 @@ export function handleFetchAnswerSteaming(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -576,6 +583,9 @@ export function handleFetchAnswerSteaming(
     visibility: save_conversation ? 'listed' : 'hidden',
     capabilities: CLIENT_CAPABILITIES,
   };
+
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
 
   if (modelId) {
     payload.model_id = modelId;
@@ -741,6 +751,7 @@ export function handleFetchAnswerSteaming(
  */
 export type ToolAction = {
   call_id: string;
+  expires_at?: string;
   decision?: 'approved' | 'denied';
   comment?: string;
   result?: Record<string, any>;
@@ -779,6 +790,7 @@ export function handleSubmitToolActions(
   // termination flag — cheaper and stricter than substring matching
   // the wire bytes.
   let endReceived = false;
+  let conflict = false;
 
   const dispatch = (data: string) => {
     try {
@@ -793,6 +805,10 @@ export function handleSubmitToolActions(
           // ``end``, so treating only ``end`` as terminal would
           // trigger a reconnect against an already-finished stream
           // and hang on keepalives.
+          // The stream route gives a duplicate resume an untyped 409 SSE
+          // error. Preserve typed refusals (e.g. a workspace mismatch).
+          if (conflict && parsed.type === 'error' && !parsed.code)
+            data = JSON.stringify({ ...parsed, code: 'resume_in_progress' });
           if (!endReceived) _noteUsage(parsed);
           endReceived = true;
         }
@@ -818,6 +834,7 @@ export function handleSubmitToolActions(
       // HTTP failures (e.g. ``check_usage`` 429 JSON) need to be lifted
       // into a typed ``error`` frame before they reach the drainer.
       if (await _handlePreStreamHttpError(response, dispatch)) return;
+      conflict = response.status === 409;
       if (!response.body) throw new Error('No response body');
       await _drainSseBody(
         response.body,

@@ -367,7 +367,7 @@ class TestBudgetContinuation:
 
     def test_time_limit_still_schedules_the_remaining_wakes(self, bg_db, conversation, quiet, monkeypatch):
         rest = []
-        monkeypatch.setattr(continuation, "_schedule_rest", rest.append)
+        monkeypatch.setattr(wake, "schedule_pending", rest.append)
         _install(monkeypatch, lambda mid, live: _outcome("Partial", error_type="TimeLimit", error="Stopped: time limit."))
         _queue(conversation[0])
         assert continuation.continue_conversation_body(conversation[0])["state"] == "failed"

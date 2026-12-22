@@ -223,6 +223,7 @@
     "now": {
       "allMonitors": "Tous les moniteurs",
       "answer": "Répondre",
+      "answerBy": "Répondre avant le {{time}}",
       "apiRequests_many": "{{formatted}} requêtes",
       "apiRequests_one": "{{formatted}} requête",
       "apiRequests_other": "{{formatted}} requêtes",
@@ -254,7 +255,6 @@
         "timeout": "délai dépassé",
         "tool_not_allowed": "un outil n’était pas autorisé"
       },
-      "expires": "expire {{time}}",
       "feedsSources_many": "alimente {{formatted}} sources",
       "feedsSources_one": "alimente {{formatted}} source",
       "feedsSources_other": "alimente {{formatted}} sources",
@@ -1637,6 +1637,13 @@
       "promptBody": "Recevez une notification du navigateur lorsqu’une tâche en arrière-plan se termine pendant votre absence.",
       "promptTitle": "Être averti une fois terminé ?"
     },
+    "result": {
+      "back": "Retour au résultat de la tâche",
+      "empty": "Cette tâche n’a produit aucune sortie.",
+      "loadError": "Impossible de charger le résultat de la tâche",
+      "notFound": "Cette tâche n’est plus disponible.",
+      "title": "Résultat de la tâche"
+    },
     "wake": {
       "approval": "Approbation reçue",
       "cancelled": "Tâche en arrière-plan annulée",
@@ -1815,6 +1822,7 @@
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
       "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
       "requestOpen": "Ce chat attend la réponse d’une personne. Vous pourrez modifier les messages précédents une fois la demande traitée ou annulée.",
+      "resumeModelUnavailable": "Le modèle d’origine est indisponible. Réessayez plus tard ou lancez une nouvelle discussion avec un autre modèle.",
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
       "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée."
@@ -2027,7 +2035,11 @@
       "reconnectGeneric": "Vous devez vous reconnecter au compte de cet outil.",
       "secretRefLabel": "« {{label}} » ({{ref}})",
       "secretRefs": "L’approbation renseigne le secret de signature de {{refs}} lors de l’exécution. L’assistant ne le voit jamais.",
+      "sendAnyway": "Envoyer quand même",
       "skip": "Ignorer",
+      "skipChanged": "Les demandes en attente ont changé. Votre message « {{question}} » n’a pas été envoyé.",
+      "skipTitle": "Ignorer les demandes en attente ?",
+      "skipWarning": "Si vous envoyez ce message, tous les appels d’outils et toutes les questions en attente dans cette discussion seront ignorés. Vous ne pourrez plus y répondre.",
       "state": {
         "approval": "Approbation requise",
         "approved": "Approuvé",

@@ -29,11 +29,16 @@ Release notes: [changelog](/changelog). Tags: [GitHub releases](https://github.c
 
 ## Installer or `docsgpt up`
 
+For a Docker install on 1.0.0 or later, finish the backup while PostgreSQL is running. Use this
+sequence when [upgrading across 1.4.0](#upgrade-chat-apis-and-workers-together). For other upgrades
+you can omit `docsgpt down`. On 0.21.0 or a native install, replace `docsgpt backup` with the manual
+backup described below.
+
 ```bash
-docsgpt backup                     # 1.0.0 and later; see below for 0.21.0
-docsgpt upgrade                    # the latest release; --version <version> for another
-docsgpt status
+docsgpt backup && docsgpt down && docsgpt upgrade && docsgpt status
 ```
+
+`docsgpt upgrade` installs the latest release. To choose another, use `docsgpt upgrade --version <version>`.
 
 For a `uv tool` install, which is what the installer sets up, `docsgpt upgrade` installs the new package and runs its `docsgpt up`, which moves the stack to that release's images and keeps `.env` and the data. Running the install command again does the same; `DOCSGPT_VERSION=<version>` picks a release. With pipx or pip, `docsgpt upgrade` prints the command to run instead (`pipx install --force docsgpt` or `pip install -U docsgpt`); run it, then `docsgpt up`.
 
@@ -127,6 +132,9 @@ Swap `git pull` for `git checkout <tag>` if you want to pin a specific release. 
 
 ## Kubernetes
 
+Before the commands below, stop the old API and worker pods when crossing
+[1.3.0](#kubernetes-stop-the-api-and-the-worker-first) or [1.4.0](#upgrade-chat-apis-and-workers-together).
+
 The Kubernetes pods don't migrate the database when they start; the `postgres-init` Job does. Change every `arc53/docsgpt:<version>` image in `deployment/k8s/deployments/docsgpt-deploy.yaml` and `deployment/k8s/jobs/postgres-init-job.yaml` to the new release, and `arc53/docsgpt-sandbox:<version>` in `deployment/k8s/deployments/sandbox-deploy.yaml` if you run the opt-in sandbox. Then:
 
 ```bash
@@ -153,6 +161,9 @@ The image has no `docsgpt` console script, so containers run `python -m docsgpt`
 
 ## Rollback
 
+Before rolling back across 1.4.0, [check for outstanding chat pauses](#upgrade-chat-apis-and-workers-together)
+even if the database schema stayed the same.
+
 If the newer release ran no migrations, set the image tag (or package version) back and start it again. If it did, the older release may not work against the upgraded schema, and the realistic way back is the backup you took before upgrading. Go back to the older version first, then restore it with that version, so the older images start on the restored database. For a `docsgpt up` Docker install, `docsgpt upgrade --version <old>` moves back; it may report that DocsGPT does not answer, because the older release can't start on the newer schema. Then run `docsgpt restore <archive>`, or on 0.21.0, which has no `restore`, [restore by hand](#back-up-and-restore-by-hand-0210).
 
 Alembic can also undo migrations, but many downgrades drop the data the newer release added. Run the downgrade from the **newer** image, the one that knows the newer revisions, with the API and the worker stopped: with `AUTO_MIGRATE` on, a running or restarted container migrates straight back up. From the stack directory (from a checkout, add `--env-file .env -f deployment/docker-compose-hub.yaml` after `docker compose`):
@@ -171,6 +182,67 @@ Newest first. Each note says what an existing deployment has to do.
 ### Upgrading to 1.4.0
 
 These apply to the release after 1.3.0.
+
+#### Upgrade chat APIs and workers together
+
+**Plan a short interruption when moving from 1.3.0 or earlier to 1.4.0.** An older API cannot load a
+configured tool from the reference a new API saves. An older cleanup worker can reopen an accepted
+approval and later discard the answer or result, even if the action already ran.
+
+Let active requests finish. Stop all old API replicas and workers sharing the database, including
+separate workers that run cleanup or reconciliation. Wait for them to exit before starting the new
+version.
+
+- **Installer or `docsgpt up`** — Complete `docsgpt backup` first. It uses the running PostgreSQL
+  container and restarts the API and worker when it finishes. After a successful backup, run
+  `docsgpt down`, then go straight to `docsgpt upgrade`. For a native install or 0.21.0, use the
+  [manual backup instructions](#installer-or-docsgpt-up) before `docsgpt down`.
+- **Docker Compose** — Run `docker compose stop backend worker` with your usual Compose file and
+  options, then follow the upgrade steps for your Compose file.
+- **pip** — Stop the API and worker services before the [pip upgrade](#pip-install).
+
+On Kubernetes, run these commands before the [usual upgrade](#kubernetes). Stop any additional worker
+deployments too.
+
+```sh
+kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
+```
+
+**Before rolling back**, keep the new API and workers available for users to resolve outstanding pauses
+and for cleanup to finish expired or interrupted turns. Stop new traffic, let active requests finish,
+then stop the API and workers. Keep PostgreSQL running for the check. For an installer stack using
+Docker, run `docker compose stop backend worker` in the stack directory. Run this check in PostgreSQL
+before starting an older version.
+
+```sql
+SELECT count(*) AS incompatible_pauses
+FROM pending_tool_state
+WHERE agent_config->'chat_pause' IS NOT NULL
+   OR agent_config->'accepted_calls' IS NOT NULL;
+```
+
+If the count is above zero, run the newer version again to finish those turns and repeat the check.
+Once it reaches zero, follow the [rollback steps](#rollback). Restoring a pre-upgrade backup instead
+discards later changes and can bring back approvals for actions that already ran. Verify external
+results before approving them again.
+
+#### Chat approvals and questions wait three days
+
+New tool approvals and clarifying questions in the web app now wait **3 days (72 hours)** instead of
+30 minutes. The server keeps the paused turn in PostgreSQL for the longer wait. Turns already waiting
+when you upgrade keep their original deadline. You can return to them from
+[Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions). At expiry the turn ends, keeping
+the partial answer and completed calls. Unapproved calls never run.
+
+DocsGPT checks access to the workspace, agent, tool and action again before running an approved call.
+If the account, destination or arguments changed, request fresh approval. A call that was already waiting
+when you upgraded may also need fresh approval if DocsGPT can't verify which account it would have used.
+
+[Client-side results and account connections](/API/agent-api#when-a-pause-ends) still have 30 minutes
+when they're the only thing the turn needs. Pauses through a personal agent's API key or the widget also
+keep the 30-minute limit. Workflow steps and unattended runs keep their **Wait up to** settings.
+Unattended runs still default to **Deny the action**.
 
 #### A search whose query can't be embedded fails
 

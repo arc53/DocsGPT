@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.default_tools import (
     BUILTIN_AGENT_TOOLS,
     is_headless_excluded_tool,
@@ -745,6 +746,7 @@ def _mark_executed(
     user_id: Optional[str] = None,
     agent_id: Optional[str] = None,
     app_result: Optional[Dict] = None,
+    result_error: bool = False,
 ) -> None:
     """Flip the row to ``executed``. If ``proposed_ok`` is False (the
     proposed write failed earlier), upsert a fresh row in ``executed`` so
@@ -766,6 +768,7 @@ def _mark_executed(
                     artifact_id=artifact_id,
                     user_id=user_id,
                     app_result=app_result,
+                    result_error=result_error,
                 )
                 if updated:
                     return
@@ -782,6 +785,7 @@ def _mark_executed(
                 user_id=user_id,
                 agent_id=(str(agent_id) if agent_id and looks_like_uuid(str(agent_id)) else None),
                 app_result=app_result,
+                result_error=result_error,
             )
     except Exception as exc:
         if is_budget_exhausted(exc):
@@ -1082,6 +1086,7 @@ class ToolExecutor:
         # path), and the call running now: ``monitor`` binds an approval only
         # when the call that creates it was really approved.
         self.approved_call_ids: set = set()
+        self.chat_resume: Optional[ChatResume] = None
         # Who decided a resumed turn's approvals (``tool_decisions.ToolDecider``,
         # set by the resume path); None when nobody decided anything.
         self.tool_decider: Optional[Any] = None
@@ -2040,6 +2045,8 @@ class ToolExecutor:
                 return denied(secret_plan.refusal)
             require_approval = True
 
+        if self.chat_resume and (tool_id, action_name) in self.chat_resume.fresh:
+            require_approval = True
         if require_approval:
             # Asked in Activity instead of refused (the agent's setting), except a call
             # carrying a link secret: approving it fills the owner's secret in, which only
@@ -2816,6 +2823,21 @@ class ToolExecutor:
             self.tool_calls.append(tool_call_data)
             return error_message, call_id
         yield {"type": "tool_call", "data": {**tool_call_data, "status": "pending"}}
+        if self.chat_resume:
+            refusal = self.chat_resume.recheck(
+                self, tools_dict, call, llm_class_name, tool_id, action_name, call_args,
+            )
+            if refusal:
+                self.chat_resume.refused[call_id] = refusal
+                tool_call_data.update(status="error", result=refusal, error=refusal, error_type="tool_not_allowed")
+                if proposed_ok:
+                    _mark_failed(
+                        call_id, refusal, message_id=self.message_id, scope=self.journal_scope, user_id=self.user,
+                    )
+                self.tool_calls.append(tool_call_data)
+                yield {"type": "tool_call", "data": dict(tool_call_data)}
+                return refusal, call_id
+            tool_data = tools_dict[tool_id]
         # ``background`` / ``watch`` steer a hand-off; the tool never sees them.
         from docsgpt.background import handoff
 
@@ -2971,7 +2993,10 @@ class ToolExecutor:
                 explicit = handoff.wants_background(controls)
                 worker_payload = None
                 # A call holding a secret stays in this process: the worker would get the reference, not the value.
-                if explicit and substitution is None:
+                # Approved calls keep the exact checked instance and inputs
+                # in the local background pool. A queued worker would resolve
+                # the account and tool a second time after approval.
+                if explicit and substitution is None and not (self.chat_resume and call_id in self.approved_call_ids):
                     from docsgpt.background.celery_runner import worker_payload as build_worker_payload
 
                     worker_payload = build_worker_payload(self, tool_data, action_name, tool_args)
@@ -3012,7 +3037,8 @@ class ToolExecutor:
             )
 
         def journal_executed(
-            artifact_id: Optional[str] = None, stored: Optional[str] = None, app_result: Optional[Dict] = None
+            call_status: str, artifact_id: Optional[str] = None, stored: Optional[str] = None,
+            app_result: Optional[Dict] = None,
         ) -> str:
             # The model may read a secret its owner chose to show it (monitor_list); stored copies get the reference.
             exposed = self.exposed_secrets()
@@ -3038,6 +3064,7 @@ class ToolExecutor:
                 user_id=self.user,
                 agent_id=self.agent_id,
                 app_result=app_result,
+                result_error=call_status == "error",
             )
             return result_full
 
@@ -3045,7 +3072,7 @@ class ToolExecutor:
             artifact_id: Optional[str] = None, stored: Optional[str] = None, call_status: Optional[str] = None
         ) -> None:
             """Journal a call a time limit cut after it ran as executed, and keep it in the turn's saved calls."""
-            result_full = journal_executed(artifact_id, stored)
+            result_full = journal_executed(call_status or status, artifact_id, stored)
             tool_call_data["resolved_arguments"] = resolved_arguments
             tool_call_data["result_full"] = result_full
             tool_call_data["result"] = truncate_tool_result(result_full)
@@ -3166,7 +3193,7 @@ class ToolExecutor:
             script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
             if script_actions:
                 tool_call_data["script_actions"] = list(script_actions)
-        result_full = journal_executed(artifact_id or None, app_result=app_result)
+        result_full = journal_executed(status, artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
         tool_call_data["result"] = truncate_tool_result(result_full)
@@ -3363,6 +3390,10 @@ class ToolExecutor:
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
+                # Use the approved account even if a different account
+                # becomes the server's most recent one before OAuth runs.
+                if self.chat_resume and str(row_id) in self.chat_resume.implicit_mcp:
+                    tool_config["connection_id"] = self.chat_resume.implicit_mcp[str(row_id)]
                 # The stored schemas carry the server's ``x-mcp-header``
                 # annotations, which say which arguments each call also
                 # sends as ``Mcp-Param-*`` headers.

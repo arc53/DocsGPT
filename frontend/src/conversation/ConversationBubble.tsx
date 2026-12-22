@@ -51,6 +51,7 @@ import {
   toolCallTitle,
 } from '../utils/streamingStatusUtils';
 import AnswerFlow from './AnswerFlow';
+import AnswerBy from './AnswerBy';
 import ConnectToolCallBar from './ConnectToolCallBar';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import { connectorIconKey } from '../connectors/i18n';
@@ -84,6 +85,7 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -145,6 +147,7 @@ const ConversationBubble = forwardRef<
       updated?: boolean,
       index?: number,
     ) => void;
+    editConfirmation?: EditConfirmation;
     filesAttached?: { id: string; fileName: string }[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
@@ -195,6 +198,7 @@ const ConversationBubble = forwardRef<
     questionNumber,
     isStreaming,
     handleUpdatedQuestionSubmission,
+    editConfirmation,
     filesAttached,
     canEdit = true,
     conversationArtifacts,
@@ -267,7 +271,15 @@ const ConversationBubble = forwardRef<
     syncArtifactList?.(artifactListKey, artifactCards);
   }, [syncArtifactList, artifactListKey, artifactCards]);
 
-  useOutsideAlerter(editableQueryRef, () => setIsEditClicked(false), [], true);
+  useOutsideAlerter(
+    editableQueryRef,
+    () => {
+      // Escape and clicks in the skip dialog dismiss only that dialog.
+      if (!editConfirmation?.open) setIsEditClicked(false);
+    },
+    [],
+    true,
+  );
 
   useEffect(() => {
     if (messageRef.current) {
@@ -283,8 +295,12 @@ const ConversationBubble = forwardRef<
       editInputBox.trim() === (message ?? '').trim()
     )
       return;
-    setIsEditClicked(false);
-    handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    const submit = () => {
+      setIsEditClicked(false);
+      handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    };
+    if (editConfirmation) editConfirmation.confirm(submit);
+    else submit();
   };
   // A workflow run that answered only with files: nothing to show until it
   // has one (or its list failed), once it has finished.
@@ -916,8 +932,7 @@ function ToolCallApprovalBar({
   const secretRefs = toolCall.secret_refs ?? [];
   // A call that fills in a link secret is approved one at a time, never as a sticky pattern.
   const offerSticky = isRemoteDevice && secretRefs.length === 0;
-  // The command is auto-approved on the device only once the server has
-  // taken this approval (see submitTurnDecisions), so Undo leaves nothing.
+  // The device learns the command after it completes (see sendToolActions).
   const handleApproveSticky = () => {
     if (!onToolAction) return;
     void dispatch(
@@ -1017,6 +1032,7 @@ function ToolCallApprovalBar({
           )
         }
       >
+        {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
         {held && undecided > 0 && <WaitingForOthersNote />}
         {secretRefs.length > 0 && (
           <p

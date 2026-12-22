@@ -791,6 +791,7 @@ class StreamProcessor:
         self.model_user_id: Optional[str] = None
         # WAL placeholder id pulled from continuation state on resume.
         self.reserved_message_id: Optional[str] = None
+        self.resume_claim: tuple[str, str] | None = None
         self.prior_tool_calls: List[Dict[str, Any]] = []
         # The paused turn's text, reasoning and their order, finalized ahead of the resumed answer.
         self.prior_turn: Dict[str, Any] = {}
@@ -1086,10 +1087,24 @@ class StreamProcessor:
         what it did, with the calls it waited on as never run, so the model
         reads them as not run rather than missing. A ``/v1`` round rebuilt from
         the transcript is answering a pause, not moving past one, so it skips
-        this. Best-effort: a failure leaves the pause as it was and never fails
-        the new turn.
+        this. A confirmed skip must retire the displayed round before the
+        send or edit can proceed. Unconditional sends remain best-effort.
         """
         if getattr(self, "_answering_resent_round", False):
+            return
+        if "skip_pause_expires_at" in self.data:
+            from docsgpt.api.answer.services.continuation_service import (
+                NOT_PENDING_MESSAGE,
+                ContinuationNotPendingError,
+                parse_pause_deadline,
+            )
+
+            retired = self.conversation_service.abandon_pending_approval(
+                str(self.conversation_id), self.initial_user_id,
+                expires_at=parse_pause_deadline(self.data["skip_pause_expires_at"]),
+            )
+            if retired is None:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
             return
         try:
             self.conversation_service.abandon_pending_approval(
@@ -1671,8 +1686,8 @@ class StreamProcessor:
             self.model_id = get_default_model_id()
             self.model_user_id = None
 
-    def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str]) -> tuple:
-        """Get API key for agent with access control."""
+    def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
+        """Get the live key after checking access, optionally recording a new use."""
         if not agent_id:
             return None, False, None
         try:
@@ -1751,7 +1766,7 @@ class StreamProcessor:
             self._authorized_agent_row = agent
             # The agent page's "last used": its owner's chats, and on a team
             # agent its members' (the team owns it).
-            if is_owner or via_team_role:
+            if record_use and (is_owner or via_team_role):
                 now = datetime.datetime.now(datetime.timezone.utc)
                 try:
                     with db_session() as conn:
@@ -2267,12 +2282,58 @@ class StreamProcessor:
             return None
         with db_readonly() as conn:
             repo = ConversationsRepository(conn)
-            team_id = repo.team_id_of(str(conversation_id))
-            if team_id and (
-                not self.initial_user_id or repo.get_any(str(conversation_id), self.initial_user_id) is None
-            ):
+            # Continuations also accept a backfilled Mongo id. The workspace
+            # lookup needs its UUID even when the caller has left the team.
+            pg_id = str(conversation_id)
+            if not looks_like_uuid(pg_id):
+                legacy = repo.get_by_legacy_id(pg_id)
+                if legacy is None:
+                    return None
+                pg_id = str(legacy["id"])
+            team_id = repo.team_id_of(pg_id)
+            if team_id and (not self.initial_user_id or repo.get_any(pg_id, self.initial_user_id) is None):
                 raise ValueError("Conversation not found or unauthorized")
         return team_id
+
+    def _authorize_resume(self, conversation_id: str, config: dict) -> dict:
+        """Recheck chat ownership, workspace and the saved agent under this request's credentials.
+
+        Returns:
+            The live agent row, or an empty dict for an agentless chat.
+
+        Raises:
+            ValueError: The workspace, agent or original access path is no longer available.
+        """
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+        user = self.initial_user_id
+        workspace = self.workspace_team_id
+        context = config.get("chat_pause")
+        if context is not None and context.get("workspace_team_id") != workspace:
+            raise ValueError("Conversation not found or unauthorized")
+        with db_readonly() as conn:
+            chat = ConversationsRepository(conn).get_any(conversation_id, user)
+            if not chat or chat["user_id"] != user or str(chat.get("team_id") or "") != (workspace or ""):
+                raise ValueError("Conversation not found or unauthorized")
+            agent_id = config.get("agent_id")
+            if not agent_id:
+                return {}
+            refused = ValueError("This conversation can't be resumed with that agent")
+            if self.data.get("api_key"):
+                agent = AgentsRepository(conn).find_by_key(self.data["api_key"])
+                if not agent or str(agent["id"]) != str(agent_id) or agent["user_id"] != user:
+                    raise refused
+                refuse_if_owner_deactivated(conn, agent)
+                if team_of_principal(user) != workspace:
+                    raise refused
+                return agent
+
+        # Even a request that omitted agent_id must have access now. Never
+        # downgrade a team grant to a public link and keep the team's rights.
+        self._get_agent_key(str(agent_id), user, record_use=False)
+        if self._agent_team_id != workspace or (self.public_link_usage and not config.get("public_link_caller")):
+            raise refused
+        return self._authorized_agent_row
 
     def _configure_agent(self):
         """Configure the agent based on request data.
@@ -3066,19 +3127,37 @@ class StreamProcessor:
         strict = True if json_schema_strict is None else bool(json_schema_strict)
         return json_schema, strict, json_object
 
-    @_traced_setup
+    @staticmethod
+    def _resume_claim_for(state: dict | None) -> tuple[str, str] | None:
+        """Identify the exact attempt that owns a paused turn."""
+        if state and state.get("resumed_at"):
+            return state["id"], state["resumed_at"]
+        return None
+
+    def release_resume_claim(self, conversation_id: str | None) -> None:
+        """Return an unstarted turn for retry without masking the original failure."""
+        from docsgpt.api.answer.services.continuation_service import ContinuationService
+
+        if not self.resume_claim or not conversation_id:
+            return
+        try:
+            user = self.initial_user_id or (self.decoded_token or {}).get("sub")
+            ContinuationService().release_claim(str(conversation_id), user, self.resume_claim)
+        except Exception:
+            logger.warning("Failed to release a resume claim", exc_info=True)
+        self.resume_claim = None
+
     def resume_from_tool_actions(
         self,
         tool_actions: list,
         conversation_id: str,
         claimed_state: Optional[Dict[str, Any]] = None,
         extra_attachment_ids: Optional[List[str]] = None,
-    ):
+    ) -> tuple:
         """Resume a paused agent from saved continuation state.
 
-        Loads the pending state from MongoDB, recreates the agent with
-        the saved configuration, and returns an agent ready to call
-        ``gen_continuation()``.
+        Keep the claim on success for the stream to accept. On setup
+        failure, return the same pause with its original deadline.
 
         Args:
             tool_actions: Client-provided actions (approvals / results).
@@ -3095,12 +3174,35 @@ class StreamProcessor:
             it back to the model is required by DeepSeek's thinking
             mode and ignored elsewhere.
         """
+        from docsgpt.api.answer.services.continuation_service import ResumeModelUnavailableError
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        # /v1 can claim the pause before the caller and workspace checks.
+        self.resume_claim = self._resume_claim_for(claimed_state)
+        try:
+            return self._prepare_resume(tool_actions, conversation_id, claimed_state, extra_attachment_ids)
+        except Exception as exc:
+            self.release_resume_claim(conversation_id)
+            if isinstance(exc, ModelNotAvailableError):
+                raise ResumeModelUnavailableError() from exc
+            raise
+
+    @_traced_setup
+    def _prepare_resume(
+        self,
+        tool_actions: list,
+        conversation_id: str,
+        claimed_state: dict | None,
+        extra_attachment_ids: list[str] | None,
+    ) -> tuple:
+        """Authorize the caller and rebuild the paused agent before the stream starts."""
         from docsgpt.api.answer.services.continuation_service import (
             NOT_PENDING_MESSAGE,
             ContinuationNotPendingError,
             ContinuationService,
             InvalidToolActionsError,
             answered_call_ids,
+            checkpoints_decisions,
             question_action_problem,
         )
         from docsgpt.agents.agent_creator import AgentCreator
@@ -3151,12 +3253,20 @@ class StreamProcessor:
         self.workspace_team_id = self._resume_workspace(conversation_id)
 
         cont_service = ContinuationService()
-        state = claimed_state or cont_service.claim_state(
-            conversation_id, self.initial_user_id, call_ids=answered_call_ids(tool_actions)
-        )
+        deadlines = [a["expires_at"] for a in tool_actions if isinstance(a, dict) and "expires_at" in a]
+        if deadlines and any(value != deadlines[0] for value in deadlines):
+            raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+        state = claimed_state
+        if not state:
+            state = cont_service.claim_state(
+                conversation_id, self.initial_user_id, call_ids=answered_call_ids(tool_actions),
+                expires_at=deadlines[0] if deadlines else None,
+            )
+            self.resume_claim = self._resume_claim_for(state)
         if not state:
             # Decided already, moved past by a new turn, or expired.
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
         # The decisions were made when the pause was taken for them.
         decided_at = datetime.datetime.now(datetime.timezone.utc)
 
@@ -3169,10 +3279,6 @@ class StreamProcessor:
         if named_agent:
             targets.append(str(named_agent))
         if any(target.lower() != saved_agent or not target for target in targets):
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
             raise ValueError("This conversation belongs to a different agent")
 
         # A turn an outside caller (key or link) paused stays paused while the
@@ -3181,15 +3287,8 @@ class StreamProcessor:
         if saved_agent and (
             saved_config.get("public_link_caller") or saved_config.get("external_api_caller")
         ):
-            try:
-                with db_readonly() as conn:
-                    refuse_if_owner_deactivated(conn, AgentsRepository(conn).get_by_id(saved_agent))
-            except AgentPausedError:
-                try:
-                    cont_service.release_claim(conversation_id, self.initial_user_id)
-                except Exception:
-                    logger.warning("Failed to release a refused resume claim", exc_info=True)
-                raise
+            with db_readonly() as conn:
+                refuse_if_owner_deactivated(conn, AgentsRepository(conn).get_by_id(saved_agent))
 
         # The actions must answer the calls this pause waits on. A stale tab
         # deciding a call its pause no longer has would otherwise resolve the
@@ -3201,10 +3300,6 @@ class StreamProcessor:
             if isinstance(call, dict)
         }
         if any(call_id not in waiting for call_id in answered_call_ids(tool_actions)):
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
         # Questions take an answer (or skipping them), approvals a decision,
         # client calls a result; a mixed-up action is refused before anything runs.
@@ -3214,10 +3309,6 @@ class StreamProcessor:
             state.get("pending_tool_calls"), tool_actions, result_denies_approval=self._is_v1_request()
         )
         if problem:
-            try:
-                cont_service.release_claim(conversation_id, self.initial_user_id)
-            except Exception:
-                logger.warning("Failed to release a refused resume claim", exc_info=True)
             raise InvalidToolActionsError(problem)
 
         messages = state["messages"]
@@ -3233,15 +3324,33 @@ class StreamProcessor:
         # caller's identity differs from the model owner's.
         model_user_id = agent_config.get("model_user_id")
         llm_name = agent_config.get("llm_name", settings.LLM_PROVIDER)
-        api_key = agent_config.get("api_key")
-        user_api_key = agent_config.get("user_api_key")
+        from docsgpt.agents.chat_pause import ChatResume, restore_tools
+        from docsgpt.api.user.resource_access import run_reader
+
+        def authorize() -> dict:
+            return self._authorize_resume(conversation_id, agent_config)
+
+        # A saved row (including one written before chat_pause) carries the
+        # conversation id. Use the current agent key, never a serialized one.
+        try:
+            live = authorize() if state.get("conversation_id") or "chat_pause" in agent_config else {}
+        except AgentPausedError:
+            raise
+        except Exception as exc:
+            raise ValueError("Conversation not found or unauthorized") from exc
+        user_api_key = live.get("key")
         agent_id = agent_config.get("agent_id")
         prompt = agent_config.get("prompt", "")
         json_schema, json_schema_strict, json_object = self._resume_output_format(agent_config)
         retriever_config = agent_config.get("retriever_config")
 
         # Recreate dependencies
-        system_api_key = api_key or get_api_key_for_provider(llm_name)
+        system_api_key = get_api_key_for_provider(llm_name)
+        credentials = {
+            "api_key": system_api_key, "user_api_key": user_api_key, "decoded_token": self.decoded_token,
+        }
+        if retriever_config:
+            retriever_config = {**retriever_config, **credentials}
         backup_models = [m for m in agent_config.get("backup_models") or [] if isinstance(m, str)]
         llm = LLMCreator.create_llm(
             llm_name,
@@ -3260,9 +3369,6 @@ class StreamProcessor:
         # Outside if either who paused the turn or who resumes it is.
         resume_external = bool(agent_config.get("external_api_caller")) or request_external
         resume_public_link = bool(agent_config.get("public_link_caller")) or request_public_link
-        apply_resume_caller_rules(
-            tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
-        )
         tool_executor = ToolExecutor(
             user_api_key=user_api_key,
             user=self.initial_user_id,
@@ -3286,6 +3392,17 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)
+        resumer = original_token.get("sub") if isinstance(original_token, dict) else None
+        self._run_reader = "" if request_key else (resumer or "")
+        tool_executor.chat_resume = ChatResume(state, authorize)
+        if live:
+            allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
+            tool_executor.api_write_allowlist.intersection_update(allowed)
+        with run_reader(self._run_reader):
+            tools_dict = restore_tools(tool_executor, tools_dict, credentials)
+        apply_resume_caller_rules(
+            tools_dict, outside_caller=resume_external, public_link_caller=resume_public_link,
+        )
         # A turn that offered questions still does after its resume when the
         # resuming client draws forms too; one that asked already can't again.
         if offered_questions(agent_config.get("questions")):
@@ -3409,11 +3526,9 @@ class StreamProcessor:
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
         agent.tools = tool_schemas
-        # Who resumes reads the rest of the turn, as in a new one: nobody for a
-        # resume the key authenticates, whoever's token came with it.
-        resumer = original_token.get("sub") if isinstance(original_token, dict) else None
-        self._run_reader = "" if request_key else (resumer or "")
         agent = self._answers_read_by_caller(agent)
+        if self.resume_claim and checkpoints_decisions(state):
+            agent.accept_pause = functools.partial(cont_service.accept_decisions, *self.resume_claim)
         # The paused rounds' decisions, continued in the next round.
         self.decision_record.resume(agent_config.get("decisions"))
         agent.decision_record = self.decision_record

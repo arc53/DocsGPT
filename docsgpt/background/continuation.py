@@ -8,8 +8,8 @@ appended assistant message.
 
 Rules, in order:
 
-* **Defer while busy.** A generation streaming in the conversation, or a turn
-  paused for approval, re-queues the task with a backoff.
+* **Defer while busy.** A streaming generation re-queues the task with a
+  backoff. A paused turn leaves events queued until the pause is retired.
 * **Dedupe.** Wakes are claimed under the conversation's row lock, one
   continuation at a time; a job's result is taken with a conditional update,
   so a result ``check_job`` or the user's next message took is never repeated.
@@ -73,35 +73,29 @@ def defer_delay(attempt: int) -> int:
     return DEFER_BACKOFF_SECONDS[min(attempt, len(DEFER_BACKOFF_SECONDS) - 1)]
 
 
-def generation_active(conn: Connection, conversation_id: str) -> bool:
-    """Whether a turn is streaming in the conversation, or paused waiting on the user.
+def _generation_state(conn: Connection, conversation_id: str) -> Optional[str]:
+    """Return the reason a continuation must wait, or None when the chat is free.
 
-    Args:
-        conn: A database connection.
-        conversation_id: The conversation.
-
-    Returns:
-        True when a continuation must wait.
+    A pause owns the turn until retirement, including while a decision is
+    resuming or an expired pause is waiting for cleanup. Check it first:
+    a just-paused turn can still have a fresh heartbeat.
     """
-    row = conn.execute(
+    return conn.scalar(
         text(
             """
-            SELECT 1 FROM conversation_messages cm
-            WHERE cm.conversation_id = CAST(:cid AS uuid)
-              AND cm.status IN ('pending', 'streaming')
-              AND COALESCE((cm.message_metadata->>'last_heartbeat_at')::timestamptz, cm.timestamp)
-                  > now() - make_interval(secs => :fresh)
-            UNION ALL
-            SELECT 1 FROM pending_tool_state pts
-            WHERE pts.conversation_id = CAST(:cid AS uuid)
-              AND ((pts.status = 'pending' AND pts.expires_at > now())
-                   OR (pts.status = 'resuming' AND pts.resumed_at > now() - interval '10 minutes'))
-            LIMIT 1
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM pending_tool_state WHERE conversation_id = CAST(:cid AS uuid)
+            ) THEN 'paused' WHEN EXISTS (
+                SELECT 1 FROM conversation_messages cm
+                WHERE cm.conversation_id = CAST(:cid AS uuid)
+                  AND cm.status IN ('pending', 'streaming')
+                  AND COALESCE((cm.message_metadata->>'last_heartbeat_at')::timestamptz, cm.timestamp)
+                      > now() - make_interval(secs => :fresh)
+            ) THEN 'streaming' END
             """
         ),
         {"cid": str(conversation_id), "fresh": ACTIVE_HEARTBEAT_SECONDS},
-    ).fetchone()
-    return row is not None
+    )
 
 
 def is_final_job_event(event: Dict[str, Any]) -> bool:
@@ -354,8 +348,11 @@ def continue_conversation_body(conversation_id: str, attempt: int = 0) -> Dict[s
         if conversation is None:
             return {"state": "gone"}
         user_id = conversation["user_id"]
+        busy = _generation_state(conn, conversation_id)
+        if busy == "paused":
+            # Retirement schedules the queued events. The sweep covers a missed signal.
+            return {"state": "paused"}
         allowed = auto_resume_allowed(conn, conversation_id, user_id)
-        busy = generation_active(conn, conversation_id)
         messages = ConversationsRepository(conn).get_messages(conversation_id)
     if not allowed:
         # Job results stay deliverable to check_job and the user's next message.
@@ -435,7 +432,7 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         if live is not None:
             live.discard()
         _settle(wakes, "suppressed", job_state="suppressed")
-        _schedule_rest(conversation_id)
+        wake.schedule_pending(conversation_id)
         return {"state": "suppressed", "events": len(wakes)}
 
     if live is None:
@@ -474,10 +471,10 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         return {"state": "deferred", "message_id": message_id, "events": len(wakes)}
     if outcome.get("error_type") == "TimeLimit":
         # Wakes that arrived during the run are still owed a turn.
-        _schedule_rest(conversation_id)
+        wake.schedule_pending(conversation_id)
         return {"state": "failed", "message_id": message_id, "error": "TimeLimit"}
     _notify(conversation, wakes, answer)
-    _schedule_rest(conversation_id)
+    wake.schedule_pending(conversation_id)
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}
 
 
@@ -512,20 +509,6 @@ def _defer(conversation_id: str, attempt: int, reason: str) -> Dict[str, Any]:
         return {"state": "gave_up"}
     wake.schedule_continuation(conversation_id, countdown=defer_delay(attempt), attempt=attempt + 1)
     return {"state": "deferred", "reason": reason}
-
-
-def _schedule_rest(conversation_id: str) -> None:
-    """Queue another continuation when events arrived while this one ran."""
-    with db_readonly() as conn:
-        pending = conn.execute(
-            text(
-                "SELECT 1 FROM conversation_wakes WHERE conversation_id = CAST(:cid AS uuid) "
-                "AND status = 'pending' LIMIT 1"
-            ),
-            {"cid": conversation_id},
-        ).fetchone()
-    if pending is not None:
-        wake.schedule_continuation(conversation_id)
 
 
 def _run_turn(

@@ -7,6 +7,7 @@ import en from '../locale/en.json';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, opts?: Record<string, unknown>) => {
       const text =
         (key
@@ -41,6 +42,7 @@ import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
 import conversationReducer, {
+  resumeQuestion,
   setConversation,
   setToolDecision,
 } from './conversationSlice';
@@ -101,6 +103,31 @@ describe('ConversationBubble', () => {
     Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === text,
     ) as HTMLButtonElement;
+
+  it('shows the exact local deadline for an approval and omits missing dates', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    const localTime = new Intl.DateTimeFormat('en', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date(expires_at));
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        toolCalls={[
+          { ...pendingCall, expires_at },
+          { ...pendingCall, call_id: 'legacy' },
+        ]}
+        onToolAction={() => {}}
+      />,
+    );
+    expect(container.querySelectorAll('time')).toHaveLength(1);
+    expect(container.querySelector('time')?.dateTime).toBe(expires_at);
+    expect(container.textContent).toContain(`Answer by ${localTime}`);
+  });
 
   it('shows the fixed values a call will send, not what the model asked', async () => {
     await render(
@@ -662,6 +689,48 @@ describe('ConversationBubble', () => {
           ),
       );
       expect(approveAll).toHaveLength(1);
+    });
+
+    it('shows a held answer with Undo while an approval is still open', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setConversation([
+          {
+            prompt: 'q',
+            tool_calls: [
+              ...calls,
+              {
+                tool_name: 'ask_user',
+                action_name: 'ask_user',
+                call_id: 'ask',
+                arguments: {},
+                questions: [{ text: 'Which quarter?' }],
+                status: 'awaiting_answer',
+              },
+            ],
+          },
+        ]),
+      );
+      await store.dispatch(
+        resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+      );
+      await renderTurn(store);
+      expect(container.textContent).toContain('Q3');
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.waitingForOthers'),
+      );
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.approveAll').replace(
+          '{{formatted}}',
+          '2',
+        ),
+      );
+      await act(async () =>
+        buttonByText(tr('conversation.toolApproval.undo')).click(),
+      );
+      expect(
+        store.getState().conversation.queries[0].tool_calls?.[2].local_decision,
+      ).toBeUndefined();
     });
 
     it('offers no Undo once the decisions are sent', async () => {

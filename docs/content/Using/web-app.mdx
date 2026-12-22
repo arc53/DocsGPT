@@ -95,15 +95,29 @@ When a draft fails because the model's provider refused its API key, DocsGPT rem
 
 Over the API, `GET /api/user/preferences` returns `task_model_id` (`null` when you have no choice, or can no longer use it), `task_model_unavailable` (`true` when a choice is stored that can no longer run), `task_model_error` (`{"model_id", "code", "at"}` when the task model that runs now failed its last draft because its provider refused the key, code `model_auth`; otherwise `null`; a draft that works on it, or setting the task model, clears it) and `instance_task_model_id` (the model that runs without one, `null` when no model can), and `PUT /api/user/preferences` with `{"task_model_id": "<model id>"}` sets it; `null` goes back to the instance default, and a model you can't use answers `400` (`invalid_model`). A [personal access token](/API/personal-access-tokens#scopes) reads these fields with `models:read` and sets the task model with `models:write`.
 
+## Tool approvals
+
+When the assistant needs permission to use a tool, check the action and what it would send on the chat card. Choose **Approve** to run it or **Deny** to continue without it. **Approve all** covers only the calls still waiting for approval in this turn. Answer or skip questions and handle any **Connect** cards separately. The chat resumes once you've dealt with every card.
+
+DocsGPT checks your access again before running the action. If the account, destination or arguments change while you wait, the old approval can't authorize the changed action.
+
+You can leave the chat and come back through [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions). Choose **Review** for a tool approval or **Answer** for questions. The chat and Activity show the same **Answer by** date, time and time zone. You have **3 days (72 hours)** from when the chat pauses, even if it asks for both approvals and answers. A chat waiting only for you to connect an account gives you 30 minutes.
+
+If you start a new turn in the same chat, the app warns you before it skips the pending calls and questions. If you go ahead or the deadline passes, the previous turn ends. You keep the text and completed actions so far. The remaining calls never run and unanswered questions show **Not answered**.
+
+If the server accepts your reply and the turn is interrupted, reopen the chat to see the answers and tool results it saved. When DocsGPT can't confirm whether a tool ran, check the destination before asking again. For example, look in your sent mail before retrying an email.
+
 ## Clarifying questions
 
 When your answer depends on something neither the chat nor your sources settle (which quarter, who a document is for), the assistant can ask first instead of guessing. The same goes for a request that needs your own specifics: asked for a shipping policy without the regions, times or costs, it asks for them rather than writing a template full of blanks. It asks at most three short questions, once per message, and only when the answer would really differ. Each question has a few options to pick, one or several, and **Something else…** for your own words, or a field to type in when only you know the answer (a name, an order number). Picking some options opens a field under the option for the rest, such as **Another city** with the city's name, and in a question that takes several picks, an option such as **None of these** comes last and rules out the others.
 
 - **Send answers** sends your picks, and the same answer carries on.
 - **Just answer** skips the questions: the assistant goes ahead with its best guess and says what it assumed.
-- You can also type a reply in the message box, which says **Or type your answer…** while the questions wait.
+- While the message box says **Or type your answer…**, a reply without attachments answers the questions. Adding a file starts a new turn.
 
-Once answered, the questions fold into a short record of what you picked, which stays in the chat. A reply you typed instead shows as your own message under the questions. Questions waiting for you show in [Activity](/Using/activity#now) under **Needs you** and on the [**Waiting for you**](/Using/activity#notifications-for-requests) toast; they expire like a tool approval, after which they're kept as not answered.
+Once answered, the questions fold into a short record of what you picked, which stays in the chat. A reply you typed instead shows as your own message under the questions.
+
+To answer later, open [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions) and choose **Answer**, or **Review** if the same turn also needs a tool approval. You have 72 hours from when the assistant asks. Dismissing [Waiting for you](/Using/activity#notifications-for-requests) leaves the questions in Activity until you respond, start a new turn or reach the deadline.
 
 There's nothing to turn on: every chat and every agent with tools or sources can ask in the web app. An agent with neither answers straight away. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
 
