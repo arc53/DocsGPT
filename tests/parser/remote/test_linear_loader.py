@@ -287,6 +287,41 @@ class TestListingCoverage:
         with pytest.raises(linear.LinearSyncError, match="Incomplete Linear"):
             _collect(session, teams=["team-1"], include_comments=False)
 
+    @pytest.mark.parametrize("first", [
+        {"issues": [], "pageInfo": {}, "hasNextPage": True, "nextCursor": "more"},
+        {"data": {"issues": {"nodes": [], "pageInfo": {"hasNextPage": True}}}, "nextCursor": "more"},
+        {"data": {"issues": {"nodes": [], "cursor": "more"}, "hasMore": True},
+         "pageInfo": {"hasNextPage": True, "endCursor": "more"}},
+    ])
+    def test_continuation_can_be_split_across_listing_envelopes(self, first: dict) -> None:
+        """An empty inner page must not hide the next page or trigger a deletion."""
+        last = {"issues": {"nodes": [ISSUE], "pageInfo": {"hasNextPage": False, "endCursor": "last"}}}
+        session = FakeLinear({"list_issues": lambda args: last if args.get("cursor") else first})
+        [doc] = _collect(session, teams=["t"], include_comments=False)
+        assert doc.extra_info["linear_id"] == ISSUE["id"]
+        assert [args.get("cursor") for args in session.called("list_issues")] == [None, "more"]
+
+    @pytest.mark.parametrize("payload", [
+        {"issues": [], "nextCursor": 0},
+        {"issues": [], "pageInfo": {"hasMore": False}, "nextCursor": False},
+        {"issues": [], "pageInfo": {"endCursor": ""}},
+        {"issues": [], "cursor": []},
+        {"issues": [], "hasNextPage": False, "hasMore": True},
+        {"issues": [], "hasNextPage": False, "nextCursor": "more"},
+        {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}, "hasMore": True},
+        {"issues": {"nodes": [], "nextCursor": "a"}, "pageInfo": {"endCursor": "b"}},
+        {"data": {"issues": {"nodes": [], "pageInfo": {}}, "pageInfo": None}},
+        {"data": {"issues": {"nodes": [], "hasMore": False}}, "hasNextPage": "false"},
+    ])
+    def test_malformed_or_conflicting_pagination_cannot_complete_a_listing(self, payload: dict) -> None:
+        """Even invalid falsy cursors indicate a broken response, not a confirmed empty source."""
+        session = FakeLinear({"list_issues": lambda args: payload})
+        loader = LinearLoader()
+        with pytest.raises(linear.IncompleteListing):
+            asyncio.run(loader.collect(session, linear.normalize_selection({"teams": ["t"]})))
+        assert not loader.listing_complete
+        assert len(session.calls) == 1
+
     def test_a_cursor_the_tool_cannot_take_is_incomplete(self) -> None:
         schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}}}}
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "more"}}, schemas)

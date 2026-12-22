@@ -126,44 +126,60 @@ def selection_name(selection: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _pagination(envelopes: list[dict], tool: str) -> tuple[bool, Optional[str]]:
+    """Combine pagination signals from the connection, its wrappers and their pageInfo objects."""
+    more: bool | None = None
+    cursor: str | None = None
+    continuation = False
+    for envelope in envelopes:
+        for info in (envelope, envelope.get("pageInfo", {})):
+            if not isinstance(info, dict):
+                raise _incomplete(tool, "invalid page info")
+            if info.get("errors") or info.get("error"):
+                raise _incomplete(tool, "listing error")
+            for field in ("hasNextPage", "hasMore"):
+                if field not in info:
+                    continue
+                flag = info[field]
+                if not isinstance(flag, bool) or (more is not None and more != flag):
+                    raise _incomplete(tool, "invalid or conflicting page info")
+                more = flag
+            for field in ("nextCursor", "endCursor", "cursor"):
+                value = info.get(field)
+                if value is None:
+                    continue
+                if not isinstance(value, str) or not value.strip() or (cursor is not None and cursor != value):
+                    raise _incomplete(tool, "invalid or conflicting cursor")
+                cursor = value
+                # A GraphQL endCursor can identify the last item even on a terminal page.
+                continuation |= field != "endCursor"
+    if more is False and continuation:
+        raise _incomplete(tool, "conflicting page info and cursor")
+    return more if more is not None else cursor is not None, cursor
+
+
 def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool, Optional[str]]:
     """Read a bare list, a named list or a GraphQL connection, including its own page info.
 
     A missing or malformed list must never count as an empty one. A missing
     cursor with more to come matters only if the caller needs the next page.
     """
+    envelopes = []
     if isinstance(payload, list):
-        records, info = payload, {}
+        records = payload
     elif isinstance(payload, dict):
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         group = data.get(key, data)
         envelopes = [item for item in (group, data, payload) if isinstance(item, dict)]
-        if any(item.get("errors") or item.get("error") for item in envelopes):
-            raise _incomplete(tool, "listing error")
         records = group
         if isinstance(group, dict):
             records = next((group[k] for k in _LIST_KEYS if isinstance(group.get(k), list)), None)
-        info = {}
-        for envelope in envelopes:
-            if any(
-                k in envelope for k in ("pageInfo", "hasNextPage", "hasMore", "nextCursor", "endCursor", "cursor")
-            ):
-                info = envelope.get("pageInfo", envelope)
-                break
     else:
         raise _incomplete(tool, "invalid response")
     if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
         raise _incomplete(tool, "invalid records")
-    if not isinstance(info, dict):
-        raise _incomplete(tool, "invalid page info")
-    more = info.get("hasNextPage", info.get("hasMore"))
-    if ("hasNextPage" in info or "hasMore" in info) and not isinstance(more, bool):
-        raise _incomplete(tool, "invalid page info")
-    cursor = info.get("nextCursor") or info.get("endCursor") or info.get("cursor") or None
-    if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
-        raise _incomplete(tool, "invalid cursor")
-    # Paused listings need only the cursor after their records have been consumed.
-    return iter(records), more if more is not None else bool(cursor), cursor
+    more, cursor = _pagination(envelopes, tool)
+    return iter(records), more, cursor
 
 
 def unwrap(payload: Any, key: str) -> dict:
