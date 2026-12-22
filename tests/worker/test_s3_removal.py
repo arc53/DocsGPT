@@ -125,6 +125,22 @@ def test_remove_only_that_copy_then_leave_it_out_until_eligible(api, source, buc
     assert _status(source) is None
 
 
+def test_removal_cannot_forget_a_retained_copy_in_another_store(api, source, monkeypatch):
+    retained = api().json["files"][0]
+    SourcesRepository(source.pg).set_metadata_key(SOURCE_ID, OWNER, "vector_store", "pgvector")
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+
+    refused = api("DELETE", retained)
+
+    assert refused.status_code == 409
+    assert refused.json["code"] == "vector_store_mismatch"
+    assert not source.store().delete_calls
+    assert OLD in _manifest(source)["files"] and OLD_KEY in source.rows()
+    assert api().json["files"][0] == retained
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    assert api("DELETE", retained).status_code == 200
+
+
 def test_a_stale_confirmation_never_deletes_a_newer_revision(api, source, bucket):
     retained = api().json["files"][0]
     bucket.objects[OLD] = LARGE + b" another update"

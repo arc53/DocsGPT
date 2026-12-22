@@ -78,6 +78,32 @@ def test_all_skipped_keep_the_index_and_report_both_kinds_on_unchanged_runs(
     assert bucket.reads == remote_world.embedded == []
 
 
+@pytest.mark.parametrize("has_other_file", [False, True])
+def test_confirmed_store_change_stops_and_reports_any_retained_copy(
+    remote_world, bucket, monkeypatch, has_other_file,
+):
+    _seed(remote_world, bucket, monkeypatch)
+    if has_other_file:
+        bucket.objects[OTHER] = NOTES_EDITED
+    original = _manifest(remote_world)["files"]
+    repo = SourcesRepository(remote_world.pg)
+    repo.set_metadata_key(SOURCE_ID, OWNER, "vector_store", "pgvector")
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    pending = {"indexed": "pgvector", "configured": "faiss", "token": "confirmed"}
+    repo.set_metadata_key(SOURCE_ID, OWNER, "store_rebuild", pending)
+
+    with pytest.raises(RuntimeError, match="incomplete"):
+        worker.remote_worker(
+            remote_world.task, S3_DATA, "tracer", OWNER, "s3", directory=remote_world.directory,
+            operation_mode="sync", doc_id=SOURCE_ID, store_rebuild={"token": pending["token"]},
+        )
+
+    assert remote_world.embedded == []
+    assert _manifest(remote_world)["files"] == original
+    assert repo.get(SOURCE_ID, OWNER)["metadata"]["vector_store"] == "pgvector"
+    assert _status(remote_world) == {"files": 1, "retained": 1}
+
+
 def test_raising_limit_retries_a_skipped_revision_without_a_bucket_change(remote_world, bucket, monkeypatch):
     _seed(remote_world, bucket, monkeypatch)
     bucket.objects[NEW] = LARGE + b" extra"

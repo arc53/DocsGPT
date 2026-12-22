@@ -3180,6 +3180,8 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        # Even a refused store change must explain which indexed S3 copies could not be rebuilt.
+        skipped = s3_sync.skipped_revisions(remote_loader) if loader == "s3" else {}
         report = getattr(remote_loader, "report", None)
         if store_rebuild and (
             not raw_docs or _failed_any(remote_loader) or _refused_any(remote_loader)
@@ -3196,7 +3198,6 @@ def remote_worker(
         if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
             raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
         empty_linear = loader == "linear" and not raw_docs
-        skipped = s3_sync.skipped_revisions(remote_loader) if loader == "s3" else {}
         if operation_mode == "upload" and skipped and not raw_docs:
             raise DocumentParseError(
                 f"No objects could be indexed. S3 skipped {len(skipped)} file(s), including {next(iter(skipped))}. "

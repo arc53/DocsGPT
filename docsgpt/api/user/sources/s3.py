@@ -12,7 +12,7 @@ from flask_restx import Resource, fields
 from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
-from docsgpt.api.user.sources.access import SOURCE_BUSY, denied_response, edit_lock, load_source
+from docsgpt.api.user.sources.access import SOURCE_BUSY, denied_response, edit_lock, load_source, store_refusal
 from docsgpt.api.user.sources.chunks import _is_wiki_source, _resume_pending_graph_remaps
 from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
@@ -164,6 +164,9 @@ class S3SkippedFiles(Resource):
             with edit_lock(resolved):
                 with db_readonly() as conn:
                     doc = _source(conn, resolved, user, "edit")
+                    refusal = store_refusal(doc)
+                    if refusal is not None:
+                        return refusal
                     manifest = SourcesRepository(conn).get_remote_files(resolved) or {}
                 skipped = incremental.stored_skipped_files(manifest).get(path)
                 indexed = (manifest.get("files") or {}).get(path)
