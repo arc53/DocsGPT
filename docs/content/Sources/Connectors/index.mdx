@@ -308,7 +308,9 @@ Earlier versions read any repository `GITHUB_ACCESS_TOKEN` could see, private on
 
 ### Amazon S3
 
-S3 needs no server settings. Each member connects with an access key that can list and read the bucket (`s3:ListBucket`, `s3:GetObject`), then picks a bucket and optional path prefix. A custom endpoint URL connects S3-compatible storage such as MinIO or Cloudflare R2.
+Each member connects with an access key that can list and read the bucket (`s3:ListBucket`, `s3:GetObject`), then picks a bucket and optional path prefix. A custom endpoint URL connects S3-compatible storage such as MinIO or Cloudflare R2.
+
+If a replacement exceeds the size limit (50 MiB by default) or its type is excluded, the previous copy stays searchable. Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
 
 ### Reddit
 

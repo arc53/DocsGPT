@@ -298,6 +298,18 @@ issue. No configuration change is required.
 If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
 index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
 
+#### S3 syncs now enforce the file size and type limits
+
+Review `INGEST_MAX_FILE_BYTES` (50 MiB by default, `0` for unlimited) and `INGEST_EXCLUDE_TYPES` before the
+first S3 sync after upgrading. The worker checks the rules even on existing sources. Changing either setting
+makes the next sync check again, so raising the limit can pick up a file without a change in S3.
+
+**Previously indexed copies stay searchable when a replacement is skipped.** They may contain outdated text.
+Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
+Use **Remove copy** to remove an older version from DocsGPT while leaving the S3 object intact. Reingesting
+the source keeps the copy. A sync that confirms deletion from S3 removes it. If the worker cannot safely
+preserve the indexed text or fit it within the source's token limit, it stops before replacing the index.
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
