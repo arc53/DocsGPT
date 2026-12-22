@@ -56,6 +56,8 @@ type ConversationMessagesProps = {
     index?: number,
   ) => void;
   editConfirmation?: EditConfirmation;
+  /** Retrying or editing starts a new run and needs a model of its own. */
+  needsModel?: boolean;
   handleFeedback?: (query: Query, feedback: FEEDBACK, index: number) => void;
   queries: Query[];
   status: Status;
@@ -137,6 +139,7 @@ export default function ConversationMessages({
   handleQuestion,
   handleQuestionSubmission,
   editConfirmation,
+  needsModel = false,
   queries,
   status,
   handleFeedback,
@@ -418,7 +421,7 @@ export default function ConversationMessages({
             place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-            disabled={status === 'loading'}
+            disabled={status === 'loading' || needsModel}
             onClick={() => {
               const questionToRetry = queries[index].prompt;
               handleQuestion({
@@ -660,6 +663,7 @@ export default function ConversationMessages({
                           handleQuestionSubmission
                         }
                         editConfirmation={editConfirmation}
+                        needsModel={needsModel}
                         // A turn whose run waits for a person is not edited,
                         // nor any question before it: a new run would start
                         // while the request stays open in Activity, and its

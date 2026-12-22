@@ -894,6 +894,7 @@ export default function WorkflowPreview({
                                   className={index === 0 ? 'mt-5' : ''}
                                   message={query.prompt}
                                   type="QUESTION"
+                                  needsModel={needsModel}
                                   handleUpdatedQuestionSubmission={
                                     handleQuestionSubmission
                                   }

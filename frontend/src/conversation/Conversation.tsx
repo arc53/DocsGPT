@@ -285,7 +285,10 @@ export default function Conversation() {
   // including a message with files, needs a current selection.
   const answeringQuestion = !!waitingQuestion && !sendableAttachments.length;
   const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
-    useConfirmSkip(queries, status === 'loading' || isLoadingUrlChat);
+    useConfirmSkip(
+      queries,
+      status === 'loading' || isLoadingUrlChat || needsModel,
+    );
   // Text by itself answers a waiting question. Files start a new turn.
   const confirmSend = answeringQuestion ? undefined : confirmSkip;
 
@@ -677,6 +680,7 @@ export default function Conversation() {
                 }
                 handleQuestionSubmission={handleQuestionSubmission}
                 editConfirmation={editConfirmation}
+                needsModel={needsModel}
                 handleFeedback={handleFeedback}
                 // Not the last chat's turns under the URL of the one loading.
                 queries={isLoadingUrlChat ? [] : queries}
