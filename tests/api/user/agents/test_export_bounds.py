@@ -286,6 +286,22 @@ CASES = [
 
 @pytest.mark.integration
 class TestExportCountBounds:
+    def test_raising_the_file_bound_cannot_install_a_longer_path_on_a_published_agent(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A direct YAML update must leave the published graph intact on refusal."""
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        target = _workflow(pg_conn)
+        agent_id = str(target["id"])
+        AgentsRepository(pg_conn).update(agent_id, OWNER, {"status": "published"})
+        doc = serialize_agent(pg_conn, _workflow(pg_conn, n_agent_nodes=49), OWNER)
+        doc["metadata"] = {"id": agent_id}
+        refused = _import(app, pg_conn, OWNER, json={"yaml": agent_to_yaml(doc)})
+        assert refused.status_code == 400, refused.get_json()
+        assert "50 node visits" in refused.get_json()["message"]
+        assert WorkflowsRepository(pg_conn).get(str(target["workflow_id"]), OWNER)["current_graph_version"] == 1
+        assert AgentsRepository(pg_conn).get(agent_id, OWNER)["status"] == "published"
+
     @pytest.mark.parametrize("count", [50, 51, 125, 200])
     def test_workflow_files_from_the_previous_release(
         self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, count: int

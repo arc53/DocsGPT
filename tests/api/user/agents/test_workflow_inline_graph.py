@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
 from docsgpt.api.user.resource_access import (
     CODE_CONFIRMATION_REQUIRED,
@@ -38,6 +39,7 @@ from tests.api.user.test_resource_sponsors import (
     _status,
     _wf_body,
 )
+from tests.agents.test_workflow_visit_limit import _chain
 
 
 @pytest.fixture
@@ -200,6 +202,22 @@ def _workflow_agent(app, pg_conn, *, status="published", graph=None):
 
 
 class TestUpdate:
+    def test_an_overlong_draft_cannot_be_published_or_replace_a_live_graph(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """Both a stored draft and an inline save must fit before they can run."""
+        agent_id, wid = _workflow_agent(app, pg_conn, status="draft", graph=_chain(51))
+        refused = _update(app, pg_conn, agent_id, {"status": "published"})
+        assert _status(refused) == 400
+        assert "50 node visits" in _json(refused)["errors"][0]
+        assert _row(pg_conn, agent_id)["status"] == "draft"
+        published = _update(app, pg_conn, agent_id, {"status": "published", "workflow_graph": _chain(50)})
+        assert _status(published) == 200, _json(published)
+        refused = _update(app, pg_conn, agent_id, {"workflow_graph": _chain(51)})
+        assert _status(refused) == 400
+        workflow, nodes = _stored_graph(pg_conn, wid)
+        assert workflow["current_graph_version"] == 2 and len(nodes) == 50
+
     def test_graph_and_agent_fields_in_one_save(self, app, pg_conn):
         agent_id, wid = _workflow_agent(app, pg_conn)
         graph = _graph()

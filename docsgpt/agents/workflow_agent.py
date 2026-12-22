@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
 from docsgpt.agents.base import BaseAgent
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.guardrails.config import (
     DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE,
 )
@@ -141,6 +142,15 @@ class WorkflowAgent(BaseAgent):
         if not graph:
             yield {"type": "error", "error": "Failed to load workflow configuration."}
             return
+        # Refuse a known overrun before even the first preview step has side
+        # effects. Existing saved runs and resumes count the path actually taken.
+        if self._workflow_data:
+            path = overlong_path(
+                self._workflow_data.get("nodes", []), self._workflow_data.get("edges", []), embedded=True
+            )
+            if path:
+                yield {"type": "error", "error": path.message(), "user_facing": True}
+                return
         self._engine = WorkflowEngine(graph, self)
         self._engine.show_prompt_detail = self.show_prompt_detail
 

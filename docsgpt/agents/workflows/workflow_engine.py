@@ -893,8 +893,8 @@ class WorkflowEngine:
                 # Like any failure in a loop body, this goes to the loop, which
                 # applies ``on_item_error``; the run's error event is not yielded.
                 raise _LoopItemFailed(
-                    f"The loop body stopped after {self.MAX_EXECUTION_STEPS} steps without finishing. "
-                    "A cycle in the body, such as a condition that keeps routing back, is the usual cause."
+                    f"This Loop item stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Shorten the path inside the Loop or check for a condition that keeps routing back."
                 )
             # A loop that never converges would otherwise be finalized as a
             # completed run with a truncated (often empty) answer.
@@ -902,9 +902,9 @@ class WorkflowEngine:
             yield {
                 "type": "error",
                 "error": (
-                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} steps without "
-                    "reaching an end node. A loop in the graph, such as a condition that "
-                    "keeps routing back, is the usual cause."
+                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Start, End and repeat visits count. Shorten the path or check for a condition "
+                    "that keeps routing back."
                 ),
                 "user_facing": True,
             }

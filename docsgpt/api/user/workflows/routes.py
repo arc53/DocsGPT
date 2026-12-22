@@ -9,6 +9,7 @@ from flask import current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.agents.workflows.schemas import (
     AI_DECISION_MAX_BRANCHES,
     AI_DECISION_NO_MATCH,
@@ -1154,8 +1155,7 @@ def validate_workflow_structure(
         errors.append("Workflow must have at least one end node")
 
     node_ids = {n.get("id") for n in nodes}
-    node_map = {n.get("id"): n for n in nodes}
-    end_ids = {n.get("id") for n in end_nodes}
+    incoming: dict[str, list[str]] = {}
 
     for edge in edges:
         source_id = edge.get("source")
@@ -1164,6 +1164,18 @@ def validate_workflow_structure(
             errors.append(f"Edge references non-existent source: {source_id}")
         if target_id not in node_ids:
             errors.append(f"Edge references non-existent target: {target_id}")
+        if source_id in node_ids and target_id in node_ids:
+            incoming.setdefault(target_id, []).append(source_id)
+
+    # One reverse walk for every decision and Ask a Person exit. A long
+    # branch must give a visit-limit error without exhausting the call stack.
+    reaches_end = {n.get("id") for n in end_nodes}
+    pending = list(reaches_end)
+    while pending:
+        for source in incoming.get(pending.pop(), []):
+            if source not in reaches_end:
+                reaches_end.add(source)
+                pending.append(source)
 
     if start_nodes:
         start_id = start_nodes[0].get("id")
@@ -1281,7 +1293,7 @@ def validate_workflow_structure(
                 continue
             for out_edge in handle_edges:
                 target = out_edge.get("target")
-                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                if target and target not in reaches_end:
                     errors.append(
                         f"Branch '{handle}' of condition '{cnode_title}' "
                         f"must eventually reach an end node"
@@ -1385,7 +1397,7 @@ def validate_workflow_structure(
         if retry_error:
             errors.append(f"Code node '{code_title}' retry {retry_error}")
 
-    errors.extend(_ask_person_errors(nodes, edges, node_map, end_ids))
+    errors.extend(_ask_person_errors(nodes, edges, reaches_end))
     if ask_scope:
         errors.extend(ask_person_scope_errors(nodes, user_id, stored=stored_nodes))
 
@@ -1405,6 +1417,8 @@ def validate_workflow_structure(
                 f"use one of: {', '.join(STREAM_OUTPUT_VALUES)}"
             )
 
+    if not errors and (path := overlong_path(nodes, edges)):
+        errors.append(path.message())
     return errors
 
 
@@ -1421,7 +1435,7 @@ def _handle(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end_ids: Set) -> List[str]:
+def _ask_person_errors(nodes: List[Dict], edges: List[Dict], reaches_end: Set[str]) -> List[str]:
     """Problems with the graph's Ask a Person steps, apart from who they ask (:func:`ask_person_scope_errors`).
 
     A step needs a message and 1 to 4 answers with a label and a unique handle (``no_answer`` is the reserved
@@ -1433,8 +1447,7 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
     Args:
         nodes: Nodes in builder shape.
         edges: The graph's edges.
-        node_map: Nodes by id.
-        end_ids: The end nodes' ids.
+        reaches_end: The ids of nodes with a path to an End, including End itself.
 
     Returns:
         list: One message per problem.
@@ -1534,7 +1547,7 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
                 continue
             for out_edge in handle_edges:
                 target = out_edge.get("target")
-                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                if target and target not in reaches_end:
                     errors.append(f"Way out '{handle}' of '{title}' must eventually reach an end node")
     return errors
 
@@ -1719,20 +1732,6 @@ def _loop_errors(nodes: List[Dict], edges: List[Dict]) -> List[str]:
             errors.append(f"Loop '{loop_title}' body must start at exactly one node")
 
     return errors
-
-
-def _can_reach_end(
-    node_id: str, edges: List[Dict], node_map: Dict, end_ids: set, visited: set = None
-) -> bool:
-    if visited is None:
-        visited = set()
-    if node_id in end_ids:
-        return True
-    if node_id in visited or node_id not in node_map:
-        return False
-    visited.add(node_id)
-    outgoing = [e.get("target") for e in edges if e.get("source") == node_id]
-    return any(_can_reach_end(t, edges, node_map, end_ids, visited) for t in outgoing if t)
 
 
 @workflows_ns.route("/workflows")

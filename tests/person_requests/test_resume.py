@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.person_requests import resume
@@ -273,6 +273,30 @@ class TestOnce:
 
 
 class TestReentry:
+    @pytest.mark.parametrize(("padding", "expected"), [(45, "completed"), (46, "failed")])
+    def test_revisiting_the_same_ask_step_keeps_the_run_budget(
+        self, pg_conn: Connection, headless: FakeHeadless, padding: int, expected: str
+    ) -> None:
+        """With two pauses End is visit 50 or 51. Resuming never resets the count."""
+        built = graph()
+        next(edge for edge in built["edges"] if edge["id"] == "e3")["target"] = "ask"
+        first = built["edges"].pop(0)
+        path = ["start", *(f"n{i}" for i in range(padding)), first["target"]]
+        built["nodes"].extend({"id": key, "type": "state"} for key in path[1:-1])
+        built["edges"].extend(
+            {"id": f"{a}-{b}", "source": a, "target": b} for a, b in zip(path, path[1:])
+        )
+        run_id, question = _pause(pg_conn, built)
+        _approve(pg_conn, question)
+        assert _resume(pg_conn, run_id, question)["status"] == "waiting"
+        assert _run(pg_conn, run_id)["checkpoint"]["step_count"] == padding + 4
+        second = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        _approve(pg_conn, second, answer="reject")
+        _resume(pg_conn, run_id, second)
+        row = _run(pg_conn, run_id)
+        assert row["status"] == expected and len(row["steps"]) == 50
+        assert row["steps"][-1]["node_id"] == ("no" if expected == "completed" else "ask")
+
     def test_a_second_step_stops_the_run_again_and_steps_append(self, pg_conn, headless):
         run_id, first = _pause(pg_conn, graph(second_ask=True))
         _approve(pg_conn, first)
