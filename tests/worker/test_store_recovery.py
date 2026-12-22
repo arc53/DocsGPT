@@ -7,8 +7,9 @@ import pytest
 
 from docsgpt import worker
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
-from tests.worker.test_incremental_sync import harness, remote, staged  # noqa: F401 - pytest fixtures
+from tests.worker.test_incremental_sync import MemoryStore, harness, remote, staged  # noqa: F401 - pytest fixtures
 
 _UPLOAD = worker.upload_index
 
@@ -157,6 +158,44 @@ def test_confirmed_upload_builds_all_files_in_empty_faiss_and_switching_back_pau
     assert worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)["status"] == "skipped"
     monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
     assert worker.reingest_source_worker(task_self, source_id, OWNER)["reason"] == "vector_store_mismatch"
+
+
+def test_refused_rebuild_does_not_repair_the_faiss_catalog_from_empty_pgvector(
+    uploaded, task_self, pg_conn, monkeypatch,
+):
+    """A failed job leaves a write mark. Only the published store can repair it."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    catalog = SourceDocumentsRepository(pg_conn)
+    task_self.request.id = "first-publication"
+    worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    before = catalog.list_for_source(source_id)
+    assert len(before) == 3
+
+    with monkeypatch.context() as switched:
+        switched.setattr(settings, "VECTOR_STORE", "pgvector")
+        repo.set_metadata_key(source_id, OWNER, "store_rebuild", {
+            "indexed": "faiss", "configured": "pgvector", "token": "confirmed",
+        })
+        switched.setattr(worker, "embed_and_store_documents", lambda *a, **kw: 3)
+        switched.setattr(worker, "upload_index", lambda *a: PAUSED)
+        destination = MemoryStore()
+        switched.setattr(VectorCreator, "create_vectorstore", lambda *a, **kw: destination)
+        with pytest.raises(RuntimeError, match="Vector store changed"):
+            worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+        mark = repo.get(source_id, OWNER)["metadata"]["documents_stamped"]
+        assert mark["writing"] is True
+
+        worker.stamp_pending_sources()
+        assert catalog.list_for_source(source_id) == before
+        assert worker.stamp_source_documents(source_id) == {"source_id": source_id, **PAUSED}
+        assert repo.get(source_id, OWNER)["metadata"]["documents_stamped"] == mark
+
+    assert worker.stamp_pending_sources()["stamped"] == 1
+    assert len(catalog.list_for_source(source_id)) == 3
+    assert "writing" not in repo.get(source_id, OWNER)["metadata"]["documents_stamped"]
 
 
 @pytest.mark.parametrize("marked", [True, False])

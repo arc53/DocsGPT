@@ -13470,7 +13470,7 @@ def stamp_source_documents(
     Returns:
         ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
         chunk and document counts), ``repaired`` (rows only), ``dry_run``, ``skipped`` (with a
-        ``reason``: ``store_reembeds``, ``not_found``, ``busy``) or
+        ``reason``: ``store_reembeds``, ``vector_store_mismatch``, ``not_found``, ``busy``) or
         ``failed`` (with the ``error``; the source is marked so the beat tries
         the others first).
     """
@@ -13487,9 +13487,13 @@ def stamp_source_documents(
             with db_readonly() as conn:
                 sources = SourcesRepository(conn)
                 row = sources.get_by_id(str(source_id))
-                remote_files = sources.get_remote_files(str(source_id)) if row else None
-            if row is None:
-                return {**report, "status": "skipped", "reason": "not_found"}
+                if row is None:
+                    return {**report, "status": "skipped", "reason": "not_found"}
+                # A failed rebuild can leave a write mark on the previous
+                # store's catalog. An empty destination would prune every row.
+                if source_store.mismatch(row):
+                    return {**report, "status": "skipped", "reason": "vector_store_mismatch"}
+                remote_files = sources.get_remote_files(str(source_id))
             if not rewrites and not _repair_requested(row):
                 # Repaired by another run while this one waited.
                 return {**report, "status": "skipped", "reason": "store_reembeds"}
@@ -13546,7 +13550,7 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
             break
         report = stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0)
         reports.append(report)
-        if report.get("reason") != "busy":
+        if report.get("reason") not in {"busy", "vector_store_mismatch"}:
             worked += 1
     statuses = Counter(report["status"] for report in reports)
     return {

@@ -35,6 +35,35 @@ from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is t
 
 @pytest.mark.unit
 class TestStampReadsUnderTheLock:
+    @pytest.mark.parametrize("store", ["pgvector", "milvus"])
+    def test_a_publication_while_the_pass_waits_changes_which_store_can_repair(
+        self, pg_conn, patch_worker_db, held_lock, monkeypatch, store,
+    ):
+        """A repair must use the store on the row read after acquiring the lock."""
+        from docsgpt.storage.db import source_store
+
+        source_id = _upload_source(pg_conn)
+        repo = SourcesRepository(pg_conn)
+        repo.request_documents_repair(source_id)
+        monkeypatch.setattr(settings, "VECTOR_STORE", store)
+        monkeypatch.setattr(source_store, "_baseline", "faiss")
+        destination = MagicMock()
+        destination._scan_chunks.return_value = []
+        open_store = MagicMock(return_value=destination)
+        monkeypatch.setattr("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", open_store)
+
+        pending = _mark(pg_conn, source_id)
+        assert worker.stamp_source_documents(source_id, dry_run=True)["reason"] == "vector_store_mismatch"
+        assert worker.stamp_source_documents(source_id)["reason"] == "vector_store_mismatch"
+        open_store.assert_not_called()
+        assert _mark(pg_conn, source_id) == pending
+
+        held_lock.while_waiting.append(lambda: repo.set_metadata_key(source_id, "alice", "vector_store", store))
+        result = worker.stamp_source_documents(source_id)
+        assert result["status"] == ("repaired" if store == "milvus" else "stamped")
+        destination._scan_chunks.assert_called_once()
+        assert _mark(pg_conn, source_id)["done"] is True
+
     def test_a_manifest_a_sync_wrote_while_the_pass_waited_is_the_one_stamped_from(
         self, faiss_store, pg_conn, patch_worker_db, held_lock,
     ):
