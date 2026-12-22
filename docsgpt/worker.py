@@ -132,6 +132,7 @@ from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
+    is_manual_chunk,
     legacy_chunk_count,
     manual_chunk_entry,
     records_from_chunks,
@@ -3065,6 +3066,71 @@ def _remote_coverage(remote_loader: Any) -> Dict[str, Any]:
     return {"limited": remote_loader.limited, **({"partial": True, "files_failed": failed} if failed else {})}
 
 
+def _linear_index_chunks(
+    store: Any, row: dict, indexed: Iterable[str],
+) -> Tuple[Dict[str, List[str]], List[Any]]:
+    """Read the source before applying a confirmed empty Linear selection.
+
+    A manifest can omit live chunks, and older chunks may name their file
+    only in the document's path. Never delete a hand-added chunk, even one
+    attached to a deleted issue. Stop before writing if the index contains
+    content we cannot attribute to this source's Linear selection.
+
+    Args:
+        store: The source's current vector store.
+        row: The source row read for this sync.
+        indexed: Paths recorded in the previous manifest.
+
+    Returns:
+        The chunk ids to remove by path, and the manual chunks to preserve.
+    """
+    if row.get("type") != "linear":
+        raise RuntimeError("Cannot apply a Linear deletion to a different source type.")
+    known = set(indexed) | set(incremental.structure_files(row.get("directory_structure")))
+    removed: Dict[str, List[str]] = {}
+    manual = []
+    for chunk in incremental._list_chunks(store):
+        metadata = incremental._metadata_of(chunk)
+        if metadata.get("source_id") and str(metadata["source_id"]) != str(row["id"]):
+            raise RuntimeError("The Linear index contains chunks from another source.")
+        if is_manual_chunk(metadata):
+            manual.append(chunk)
+            continue
+        path = str(metadata.get("file_path") or metadata.get("path") or "")
+        key = str(metadata.get("doc_key") or "")
+        linear_id = str(metadata.get("linear_id") or "")
+        if key:
+            belongs = key.startswith(("linear:issue:", "linear:doc:"))
+        else:
+            belongs = bool(linear_id) or path in known
+        chunk_id = incremental._chunk_id(chunk)
+        if not belongs or not chunk_id:
+            raise RuntimeError("Cannot safely identify all chunks of the empty Linear source.")
+        removed.setdefault(path or key or linear_id, []).append(chunk_id)
+    return removed, manual
+
+
+def _verify_linear_deletion(source_id: str, manual: Iterable[Any]) -> None:
+    """Check the live index after a final deletion, including a staged swap.
+
+    A successful delete count or an empty staging index alone cannot prove
+    that the source no longer serves its old issues and documents. Compare
+    text and metadata, including the manual origin, since a rebuild can
+    assign new chunk ids.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    try:
+        actual = Counter(incremental.chunk_identity(chunk) for chunk in incremental._list_chunks(store))
+        if actual != Counter(incremental.chunk_identity(chunk) for chunk in manual):
+            raise RuntimeError("The Linear index did not retain exactly the manual chunks. Retry the sync.")
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+
+
 def _empty_linear_index(source_id: str, staged: Optional[str], directory: str) -> None:
     """Prepare a confirmed final deletion for the usual rebuild publication, without a blank embedding.
 
@@ -3297,6 +3363,8 @@ def remote_worker(
             duplicate_headers=cfg.chunking.duplicate_headers,
         )
         raw_docs = chunker.chunk(documents=raw_docs)
+        if loader == "linear" and not empty_linear and not raw_docs:
+            raise DocumentParseError("No text could be extracted from the listed Linear records.")
         docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
         tokens = count_tokens_docs(docs)
         logging.info("Total tokens calculated: %d", tokens)
@@ -3454,6 +3522,7 @@ def remote_worker(
             else:
                 carried = _carry_into_rebuild(
                     source_id_for_events, user, keep, lambda metadata: legacy_path_key(metadata) or "",
+                    empty_linear=empty_linear,
                 )
             if carried.docs:
                 tokens += carried.tokens
@@ -3491,8 +3560,9 @@ def remote_worker(
                     index_id=staged,
                 )
                 assert_index_complete(source_uuid)
-            if carried.record is not None:
-                # The index holds what it carried now.
+            if carried.record is not None and not empty_linear:
+                # A final Linear deletion keeps its recovery copy until the
+                # verified manifest replaces it, in case the notes did not land.
                 _save_source_sync_state(source_id_for_events, remote_files=None)
         self.update_state(state="PROGRESS", meta={"current": 100})
 
@@ -3553,6 +3623,9 @@ def remote_worker(
         legacy = legacy_chunk_count([*docs, *carried.docs])
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
+        if empty_linear and operation_mode == "sync":
+            _verify_linear_deletion(source_id_for_events, carried.manual or [])
+        if staged:
             if not _publish_swapped_index(source_id_for_events, file_data):
                 if store_rebuild:
                     raise RuntimeError(_UNRECORDED_STORE_REBUILD)
@@ -3868,6 +3941,7 @@ def _record_of(row: Dict[str, Any]) -> DocumentRecord:
 
 def _carry_into_rebuild(
     source_id: str, user: str, keep: Dict[str, Optional[str]], key: Callable[[dict], str],
+    *, empty_linear: bool = False,
 ) -> _Carried:
     """Read what a full rebuild keeps from the source's current index, before the rebuild replaces it.
 
@@ -3875,8 +3949,8 @@ def _carry_into_rebuild(
     tree entry and record, as a file-by-file sync keeps it: the rebuild
     embeds those chunks again beside the loaded ones. Every chunk added by
     hand (D23) is carried the same way. A file with no chunks left is not
-    kept. With no file to keep and no ``manual_chunks`` mark on the source,
-    the index is not read at all.
+    kept. Except on a final Linear deletion, with no file to keep and no
+    ``manual_chunks`` mark on the source, the index is not read at all.
 
     For S3, every file to keep needs a complete, verifiable read. Otherwise
     the sync stops before replacing the index.
@@ -3903,6 +3977,8 @@ def _carry_into_rebuild(
         keep: ``{path: reason}`` of the files to keep; a reason names a failed
             fetch, ``None`` a file kept for another reason.
         key: Reads a chunk's tree path from its metadata.
+        empty_linear: Verify what the final deletion will remove and carry
+            every hand-added chunk, even if its source mark is missing.
 
     Returns:
         What to carry; empty when nothing is kept.
@@ -3919,7 +3995,8 @@ def _carry_into_rebuild(
     if carried.row is None:
         return carried
     left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
-    if not keep and not left and not _json_object(carried.row.get("metadata")).get("manual_chunks"):
+    marked = _json_object(carried.row.get("metadata")).get("manual_chunks")
+    if not keep and not left and not marked and not empty_linear:
         # No file to keep, and no chunk added by hand: the chunk API marks the
         # source when it adds one. Nothing to read the index for.
         return carried
@@ -3927,17 +4004,23 @@ def _carry_into_rebuild(
     carried.manual = []
     strict = bool(keep) and carried.row.get("type") == "s3"
     store = _open_index_to_carry(source_id)
-    if store is None:
+    if empty_linear:
+        found = {}
+        found_manual = []
+        if store is not None:
+            _, found_manual = _linear_index_chunks(store, carried.row, (stored or {}).get("files") or {})
+    elif store is None:
         if strict:
             raise RuntimeError("Cannot preserve indexed S3 files. Check the source's vector store and retry.")
         return carried
-    try:
-        found, found_manual = incremental.carried_chunks(store, keep, key)
-    except NotImplementedError as err:
-        if strict:
-            raise RuntimeError("Cannot read the indexed S3 files to preserve them.") from err
-        logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
-        return carried
+    else:
+        try:
+            found, found_manual = incremental.carried_chunks(store, keep, key)
+        except NotImplementedError as err:
+            if strict:
+                raise RuntimeError("Cannot read the indexed S3 files to preserve them.") from err
+            logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
+            return carried
     by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
     manual = [_carried_chunk(c) for c in found_manual]
     if left:
@@ -3953,6 +4036,8 @@ def _carry_into_rebuild(
         left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
         seen = {incremental.chunk_identity(c) for c in left_manual}
         manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
+    if empty_linear and marked and not manual:
+        raise RuntimeError("Cannot preserve manual chunks of the empty Linear source.")
     carried.manual = manual
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
@@ -4556,6 +4641,20 @@ def _sync_remote_changes(
     )
     plan.removed = [path for path in plan.removed if path not in kept]
     manual_tokens = _manual_tokens(row.get("metadata"))
+    linear_ids = None
+    linear_manual = []
+    if loader == "linear" and not docs and not kept and getattr(remote_loader, "listing_complete", None) is True:
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        except Exception:
+            if not VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
+                raise
+            # A missing pair of files or a width change requires fresh files.
+            # The rebuild reads the old text separately before replacing it.
+            return None
+        linear_ids, linear_manual = _linear_index_chunks(store, row, manifest)
+        plan.removed = sorted(set(plan.removed) | linear_ids.keys())
+        manual_tokens = sum(count_tokens_windowed(_carried_chunk(chunk)["text"]) for chunk in linear_manual)
     if loader == "s3" and (skipped.keys() & kept.keys() or listing_cut and kept):
         # A strict read before any write. Count the live text even when the manifest is old.
         if store is None:
@@ -4626,10 +4725,12 @@ def _sync_remote_changes(
         if store is None:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         touched = {*plan.added, *plan.changed, *plan.removed}
-        ids = incremental.chunk_ids_by_path(store, touched, key=path_key)
+        ids = linear_ids if linear_ids is not None else incremental.chunk_ids_by_path(store, touched, key=path_key)
         deleted, undeleted = incremental.delete_chunk_ids(store, ids, key=path_key)
         if undeleted:
             raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
+        if linear_ids is not None:
+            _verify_linear_deletion(source_id, linear_manual)
         added = incremental.add_chunks(
             store,
             source_id=source_id,
@@ -4678,6 +4779,8 @@ def _sync_remote_changes(
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
+    if linear_manual and not _json_object(row.get("metadata")).get("manual_chunks"):
+        _write_manual_mark(source_id, _Carried(row=row, manual=[_carried_chunk(chunk) for chunk in linear_manual]))
     _record_fetch_failures(row, fetch_failed)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))

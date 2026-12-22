@@ -1517,6 +1517,191 @@ class TestLinearTracer:
         assert world.sync("linear", LINEAR_DATA)["files_added"] == 1
         assert set(world.rows()) == {"linear:issue:ENG-1310"}
 
+    @pytest.mark.parametrize("stale_manifest", [False, True])
+    def test_final_deletion_checks_live_chunks_even_when_the_manifest_is_empty(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, stale_manifest: bool,
+    ) -> None:
+        """A legacy issue without file_path cannot survive alongside its owner's attached note."""
+        world = remote_world
+        linear_workspace.documents.clear()
+        self._prepare(world, "incremental")
+        repo = SourcesRepository(world.pg)
+        manifest = repo.get_remote_files(SOURCE_ID)
+        issue = next(iter(world.store().chunks.values()))
+        path = issue["metadata"].pop("file_path")
+        assert path == issue["metadata"]["path"] == "ENG/ENG-1310.md"
+        assert list(manifest["files"]) == [path]
+        if stale_manifest:
+            repo.update(SOURCE_ID, OWNER, {"remote_files": {**manifest, "files": {}}})
+        _hand_chunk(world, "Keep this note.", issue["metadata"]["doc_key"], path)
+        other = world.store("another-source")
+        other.add_chunk("Unrelated issue.", {"file_path": path})
+        world.embedded.clear()
+        linear_workspace.issues.clear()
+
+        result = world.sync("linear", LINEAR_DATA)
+
+        assert published[-1][0] == "source.ingest.completed"
+        assert not published[-1][1].get("no_changes")
+        assert result["files_removed"] == result["chunks_deleted"] == 1
+        assert not world.embedded
+        assert _texts(world) == ["Keep this note."]
+        assert [chunk["text"] for chunk in other.get_chunks()] == ["Unrelated issue."]
+        assert world.rows() == world.tree() == {}
+        assert repo.get_remote_files(SOURCE_ID)["files"] == {}
+        world.sync("linear", LINEAR_DATA)
+        assert published[-1][1]["no_changes"] is True
+        assert _texts(world) == ["Keep this note."]
+
+    def test_a_reported_delete_must_leave_no_linear_chunks(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A store reporting success without removing the last chunks cannot certify an empty source."""
+        world = remote_world
+        self._prepare(world, "incremental")
+        before = world.store().get_chunks(), world.rows(), world.tree()
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        monkeypatch.setattr(world.store(), "delete_chunks", lambda ids: len(ids))
+        with pytest.raises(RuntimeError, match="Linear"):
+            world.sync("linear", LINEAR_DATA)
+        assert published[-1][0] == "source.ingest.failed"
+        assert (world.store().get_chunks(), world.rows(), world.tree()) == before
+        assert SourcesRepository(world.pg).get_remote_files(SOURCE_ID)["files"]
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
+    def test_an_empty_linear_sync_stops_before_removing_unrelated_content(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str,
+    ) -> None:
+        """An unexpected non-Linear document is not authorized for removal by Linear's listing."""
+        world = remote_world
+        self._prepare(world, mode)
+        world.store().add_chunk("Not an issue.", {"doc_key": "s3://bucket/other.md", "file_path": "other.md"})
+        before = world.store().get_chunks(), world.rows(), world.tree()
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        with pytest.raises(RuntimeError, match="Linear"):
+            world.sync("linear", LINEAR_DATA)
+        assert published[-1][0] == "source.ingest.failed"
+        assert (world.store().get_chunks(), world.rows(), world.tree()) == before
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
+    def test_a_final_deletion_preserves_manual_chunks_even_if_the_source_mark_is_missing(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, mode: str,
+    ) -> None:
+        """The live chunks still identify an owner's additions when writing the mark failed."""
+        world = remote_world
+        self._prepare(world, mode)
+        world.store().add_chunk("Keep this note.", {"chunk_origin": "manual", "source": "notes"})
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        world.sync("linear", LINEAR_DATA)
+        assert _texts(world) == ["Keep this note."]
+        assert SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"]["manual_chunks"] == [{"source": "notes"}]
+
+    @pytest.mark.parametrize("index", ["missing", "unreadable"])
+    def test_a_final_deletion_cannot_discard_unrecoverable_manual_chunks(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, index: str,
+    ) -> None:
+        """Keep the last publication if a marked manual chunk can't be recovered."""
+        world = remote_world
+        self._prepare(world, "rebuild")
+        _hand_chunk(world, "Keep this note.", None, "notes")
+        before = world.store().get_chunks(), world.rows(), world.tree()
+        missing = None if index == "unreadable" else SyncStore()
+        monkeypatch.setattr(worker, "_open_index_to_carry", lambda source_id: missing)
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        with pytest.raises(RuntimeError, match="manual"):
+            world.sync("linear", LINEAR_DATA)
+        assert (world.store().get_chunks(), world.rows(), world.tree()) == before
+        assert SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"]["manual_chunks"] is True
+
+    @pytest.mark.parametrize("loss", ["old_points", "manual_note", "wrong_note"])
+    def test_a_staged_final_deletion_verifies_the_live_index(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch, loss: str,
+    ) -> None:
+        """A successful swap count alone cannot prove the old points are gone or the manual notes survived."""
+        world = remote_world
+        self._prepare(world, "staged")
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        if loss != "old_points":
+            _hand_chunk(world, "Keep this note.", None, "notes")
+
+        def broken_swap(staging_id: str, expected: int) -> int:
+            """Report success with the wrong live contents."""
+            if loss != "old_points":
+                world.store().delete_index()
+            if loss == "wrong_note":
+                world.store().add_chunk("Another note.", {"chunk_origin": "manual", "source": "notes"})
+            return expected
+
+        monkeypatch.setattr(world.store(), "promote_staged", broken_swap)
+        with pytest.raises(RuntimeError, match="Linear"):
+            world.sync("linear", LINEAR_DATA)
+        assert published[-1][0] == "source.ingest.failed"
+        assert SourcesRepository(world.pg).get_remote_files(SOURCE_ID) is None
+
+    def test_a_failed_in_place_final_deletion_keeps_manual_notes_for_retry(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A failed verification must not erase the temporary copy of the owner's notes."""
+        world = remote_world
+        monkeypatch.setattr(settings, "VECTOR_STORE", "mongodb")
+        self._prepare(world, "rebuild")
+        _hand_chunk(world, "Recover this note.", None, "notes")
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        with monkeypatch.context() as broken:
+            broken.setattr(worker, "embed_and_store_documents", lambda *a, **k: world.store().delete_index())
+            with pytest.raises(RuntimeError, match="Linear"):
+                world.sync("linear", LINEAR_DATA)
+        assert world.store().get_chunks() == []
+        world.sync("linear", LINEAR_DATA)
+        assert _texts(world) == ["Recover this note."]
+        assert SourcesRepository(world.pg).get_remote_files(SOURCE_ID)["files"] == {}
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild"])
+    def test_an_empty_chunk_batch_is_not_a_confirmed_empty_listing(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, mode: str,
+    ) -> None:
+        """Never delete listed records because the chunker lost their text."""
+        world = remote_world
+        self._prepare(world, mode)
+        before = world.store().get_chunks(), world.rows(), world.tree()
+        chunker = SimpleNamespace(chunk=lambda documents: [])
+        monkeypatch.setattr(worker.ChunkerCreator, "create_chunker", lambda *a, **k: chunker)
+        with pytest.raises(worker.DocumentParseError):
+            world.sync("linear", LINEAR_DATA)
+        assert (world.store().get_chunks(), world.rows(), world.tree()) == before
+
+    def test_a_final_deletion_cannot_rebuild_across_a_store_change(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ordinary sync pauses and a confirmed cross-store rebuild still requires nonempty content."""
+        world = remote_world
+        self._prepare(world, "incremental")
+        repo = SourcesRepository(world.pg)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+        repo.set_metadata_key(SOURCE_ID, OWNER, "vector_store", "qdrant")
+        repo.set_metadata_key(SOURCE_ID, OWNER, "store_rebuild", {
+            "indexed": "qdrant", "configured": "faiss", "token": "confirmed",
+        })
+        before = world.store().get_chunks(), world.rows(), world.tree(), repo.get_remote_files(SOURCE_ID)
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        assert world.sync("linear", LINEAR_DATA)["reason"] == "vector_store_mismatch"
+        with pytest.raises(RuntimeError, match="incomplete"):
+            worker.remote_worker(
+                world.task, LINEAR_DATA, "tracer", OWNER, "linear", directory=world.directory,
+                operation_mode="sync", doc_id=SOURCE_ID, store_rebuild={"token": "confirmed"},
+            )
+        assert (world.store().get_chunks(), world.rows(), world.tree(), repo.get_remote_files(SOURCE_ID)) == before
+        assert repo.get(SOURCE_ID, OWNER)["metadata"]["vector_store"] == "qdrant"
+
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_unreadable_items_backfill_and_report_partial_results(
         self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str,
@@ -1594,10 +1779,11 @@ class TestLinearTracer:
         assert _texts(world) == ["Keep these notes."]
         assert world.rows() == {}
 
-    @pytest.mark.parametrize("old_index", ["intact", "missing", "no_sidecar", "different_width"])
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild"])
+    @pytest.mark.parametrize("old_index", ["intact", "missing", "no_sidecar", "different_width", "with_notes"])
     def test_an_empty_rebuild_persists_across_faiss_reopens(
         self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path, old_index: str,
+        tmp_path: Path, old_index: str, mode: str,
     ) -> None:
         """A final deletion publishes a usable index even when the old files cannot be opened normally."""
         from pathlib import Path
@@ -1638,12 +1824,15 @@ class TestLinearTracer:
 
         def search() -> set[str]:
             """Load the stored index again for each query."""
-            return {chunk.metadata["doc_key"] for chunk in FaissStore(SOURCE_ID, "key").search("check")}
+            return {
+                chunk.metadata.get("doc_key", chunk.page_content)
+                for chunk in FaissStore(SOURCE_ID, "key").search("check")
+            }
 
         world = remote_world
         world.task.request.id = None
         before = files()
-        self._prepare(world, "rebuild")
+        self._prepare(world, mode)
         assert search() == {"linear:issue:ENG-1310", "linear:doc:d1"}
         linear_workspace.issues.clear()
         linear_workspace.documents.clear()
@@ -1652,23 +1841,28 @@ class TestLinearTracer:
             with pytest.raises(linear.IncompleteListing):
                 world.sync("linear", LINEAR_DATA)
         assert search() == {"linear:issue:ENG-1310", "linear:doc:d1"}
+        notes = set()
+        if old_index == "with_notes":
+            FaissStore(SOURCE_ID, "key").add_chunk("Keep this note.", {"chunk_origin": "manual", "source": "notes"})
+            SourcesRepository(world.pg).set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", True)
+            notes.add("Keep this note.")
         if old_index == "missing":
             FaissStore.delete_index_files(storage, SOURCE_ID)
         elif old_index == "no_sidecar":
             (index_dir / "index.json").unlink()
             (index_dir / "index.pkl").unlink()
-        elif old_index == "different_width":
+        elif old_index in {"different_width", "with_notes"}:
             embeddings.dimension = 4
             monkeypatch.setattr(embeddings, "_vector", lambda text: [1.0, 0.0, 0.0, 0.0])
         before = files()
         world.sync("linear", LINEAR_DATA)
-        assert search() == set()
+        assert search() == notes
         assert FaissStore(SOURCE_ID, "key").index.d == embeddings.dimension
         assert world.rows() == world.tree() == {}
         assert SourcesRepository(world.pg).get_remote_files(SOURCE_ID)["files"] == {}
         linear_workspace.issues.append(dict(LINEAR_ISSUE))
         assert world.sync("linear", LINEAR_DATA)["files_added"] == 1
-        assert search() == {"linear:issue:ENG-1310"}
+        assert search() == {"linear:issue:ENG-1310", *notes}
 
 
 @pytest.mark.unit
