@@ -27,6 +27,7 @@ import requests
 from docsgpt import tracing
 from docsgpt.activity.flags import mark_ingest_running
 from docsgpt.attachment_full_text import copy_full_text, store_full_text
+from docsgpt.connectors.linear import IncompleteListing, LinearSyncError
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
 from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
@@ -63,6 +64,7 @@ from docsgpt.parser.file.image_parser import (
     convert_image_to_png,
 )
 from docsgpt.parser.remote.github_loader import GitHubTokenRejected
+from docsgpt.parser.remote.linear_loader import LinearLoader
 from docsgpt.parser.remote.remote_creator import (
     RemoteCreator,
     normalize_remote_data,
@@ -2872,6 +2874,37 @@ def _loaded_file_count(docs: Iterable[Any]) -> int:
     return len(paths) + unnamed
 
 
+def _remote_coverage(remote_loader: Any) -> Dict[str, Any]:
+    """Distinguish intentional Linear caps from individual records that could only be read in part."""
+    if not isinstance(remote_loader, LinearLoader):
+        return {"limited": False}
+    failed = remote_loader.files_failed
+    return {"limited": remote_loader.limited, **({"partial": True, "files_failed": failed} if failed else {})}
+
+
+def _empty_linear_index(source_id: str, staged: Optional[str], directory: str) -> None:
+    """Prepare a confirmed final deletion for the usual rebuild publication, without a blank embedding.
+
+    Clear only the staging index where supported. The swap will verify
+    zero staged chunks. No previous checkpoint can resume after a clear.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, staged or source_id, settings.EMBEDDINGS_KEY)
+    try:
+        with db_session() as conn:
+            IngestChunkProgressRepository(conn).delete(source_id)
+        store.delete_index()
+        if store._scan_chunks():
+            raise RuntimeError("Could not clear the empty Linear source's old chunks")
+        if store.builds_index_files():
+            store.save_local(directory)
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+
+
 def remote_worker(
     self,
     source_data,
@@ -3014,6 +3047,9 @@ def remote_worker(
             ) from exc
         if raw_docs is None:
             return _remote_unchanged(self, user, actor_id, name_job, loader, source_id_for_events)
+        if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
+            raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
+        empty_linear = loader == "linear" and not raw_docs
         # The files the load found unchanged upstream and did not fetch: kept as they are.
         not_modified = (
             conditional.paths_of(getattr(remote_loader, "not_modified", None)) if conditional is not None else set()
@@ -3208,14 +3244,18 @@ def remote_worker(
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
-            embedded = embed_and_store_documents(
-                [*docs, *carried.docs], full_path, source_uuid, self,
-                attempt_id=getattr(self.request, "id", None),
-                user_id=progress_user,
-                actor_id=progress_actor,
-                index_id=staged,
-            )
-            assert_index_complete(source_uuid)
+            if empty_linear and not carried.docs:
+                _empty_linear_index(source_id_for_events, staged, full_path)
+                embedded = 0
+            else:
+                embedded = embed_and_store_documents(
+                    [*docs, *carried.docs], full_path, source_uuid, self,
+                    attempt_id=getattr(self.request, "id", None),
+                    user_id=progress_user,
+                    actor_id=progress_actor,
+                    index_id=staged,
+                )
+                assert_index_complete(source_uuid)
             if carried.record is not None:
                 # The index holds what it carried now.
                 _save_source_sync_state(source_id_for_events, remote_files=None)
@@ -3326,8 +3366,7 @@ def remote_worker(
                 "loader": loader,
                 "operation": operation_mode,
                 "tokens": tokens,
-                # Forward-looking contract: see ingest_worker.
-                "limited": False,
+                **_remote_coverage(remote_loader),
                 **website_fields,
                 **_task_id_field(self),
             },
@@ -3350,6 +3389,7 @@ def remote_worker(
                 "operation": operation_mode,
                 "error": str(e)[:1024],
                 **failure_fields(e),
+                **({"reason": "linear_incomplete"} if isinstance(e, LinearSyncError) else {}),
                 **_task_id_field(self),
             },
             scope={"kind": "source", "id": source_id_for_events},
@@ -3364,7 +3404,7 @@ def remote_worker(
         "urls": source_data,
         "name_job": name_job,
         "user": user,
-        "limited": False,
+        **_remote_coverage(remote_loader),
     }
 
 
@@ -4337,6 +4377,7 @@ def _sync_remote_changes(
         website_fields = _record_website_report(
             source_id, user, getattr(remote_loader, "report", None) or {}, fetched_at,
         )
+    coverage = _remote_coverage(remote_loader)
     counts = {
         "files_added": len(plan.added),
         "files_changed": len(plan.changed),
@@ -4362,9 +4403,9 @@ def _sync_remote_changes(
             "loader": loader,
             "operation": "sync",
             "tokens": tokens,
-            "limited": False,
+            **coverage,
             "incremental": True,
-            **({"no_changes": True} if plan.empty else {}),
+            **({"no_changes": True} if plan.empty and not coverage.get("partial") else {}),
             **counts,
             **website_fields,
             **_task_id_field(task),
@@ -4373,7 +4414,7 @@ def _sync_remote_changes(
     )
     if not plan.empty:
         _maybe_enqueue_graph_sync(cfg, source_id, user, getattr(task.request, "id", None), actor_id)
-    return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True, **counts}
+    return {"id": source_id, "name_job": name_job, "user": user, "incremental": True, **coverage, **counts}
 
 
 def _record_website_report(source_id: str, user: str, report: dict, fetched_at: str) -> dict:
@@ -4748,6 +4789,9 @@ def _run_locked_sync(
             except Exception as error:
                 from celery.exceptions import Ignore
 
+                if isinstance(error, LinearSyncError):
+                    # The listing failed before any catalog or vector write.
+                    end_catalog_write(str(doc_id))
                 if not isinstance(error, Ignore):
                     # ``notify_skip`` is off only for a scheduled sync: with it on, a person is waiting.
                     _record_sync_failure(
@@ -4803,7 +4847,8 @@ def sync(
 
     Returns:
         ``{"status": "success"}``, ``{"status": "skipped", "reason": "wiki" | "busy" | "gone"}``
-        or ``{"status": "error", "error": ...}``.
+        or ``{"status": "error", "error": ...}``. Linear reports ``limited`` and a
+        ``partial`` status with ``files_failed`` when a selected item could not be read in full.
     """
 
     def _run(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -4833,6 +4878,11 @@ def sync(
         if isinstance(result, dict) and result.get("status") == "skipped":
             # The API refused the upload; remote_worker has said why.
             return {"status": "skipped", "reason": result.get("reason")}
+        if row_loader == "linear" and isinstance(result, dict):
+            return {
+                "status": "partial" if result.get("partial") else "success",
+                **{key: result[key] for key in ("limited", "partial", "files_failed") if key in result},
+            }
         return {"status": "success"}
 
     from celery.exceptions import Ignore
@@ -4847,6 +4897,8 @@ def sync(
     except Ignore:
         # A redelivered copy of this sync: it records no result of its own.
         raise
+    except LinearSyncError as e:
+        return {"status": "error", "reason": "linear_incomplete", "error": str(e)}
     except Exception as e:
         logging.error(f"Error during sync: {e}", exc_info=True)
         return {"status": "error", "error": str(e)}
