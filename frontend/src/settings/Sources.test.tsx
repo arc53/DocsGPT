@@ -186,7 +186,10 @@ vi.mock('../hooks', () => ({
 
 vi.mock('../api/services/userService', () => ({ default: service }));
 vi.mock('../api/services/modelService', () => ({
-  default: { getModels: vi.fn(), transformModels: vi.fn(() => []) },
+  default: {
+    getModels: vi.fn(async () => Response.json({ models: [] })),
+    transformModels: vi.fn(() => []),
+  },
 }));
 vi.mock('../preferences/preferenceApi', () => ({
   getDocs: vi.fn(async () => []),
