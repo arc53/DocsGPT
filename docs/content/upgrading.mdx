@@ -504,6 +504,11 @@ higher file limit, then shorten the path before preview or publication. Updating
 a published or otherwise runnable agent also checks its paths and leaves the current
 graph in place if the update fails.
 
+If a published or otherwise runnable agent already has a longer path, you can still save
+edits that leave the path as it is, and the builder shows a warning. An edit that changes
+the path must bring it within the limit. The agent can't get a new webhook URL, schedule or
+public link until then.
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

@@ -778,10 +778,18 @@ The file contains 96 nodes. To move it in one file, ask an admin to raise
 `AGENT_IMPORT_MAX_WORKFLOW_NODES` on the instances that export and import it.
 
 Before preview or publication, the builder and API flag a path that already
-needs more than 50 visits. You can still save an unfinished draft. How often a
-cycle repeats can depend on the input. If another node is waiting after visit
-50, the run stops with an error and its record shows a failure. Check the exit
-condition or shorten the path.
+needs more than 50 visits. A draft that nothing can run still saves with such a
+path. Every save is checked once the agent is published, or has an API key, a
+webhook URL, a public link or an active or paused schedule.
+
+An agent like that may hold a longer path from before saves checked it. You can
+still edit its prompts, titles and layout: the save goes through with a warning.
+A save that changes the path must bring it down to 50 visits. Until then the
+agent can't get a new webhook URL, schedule or public link.
+
+How often a cycle repeats can depend on the input. If another node is waiting
+after visit 50, the run stops with an error and its record shows a failure.
+Check the exit condition or shorten the path.
 
 ## Step details in the stream
 
@@ -848,4 +856,6 @@ link or an active or paused schedule, and one whose workflow another such agent 
 runs. A draft holding an unfinished workflow gets no webhook URL, schedule or public
 link (`400` with the broken rules) until its graph passes them. A request can send `workflow_graph` or `workflow`, not
 both. `POST /api/workflows` and `PUT /api/workflows/<id>` keep working for scripts
-that manage the graph on its own.
+that manage the graph on its own. Both apply the graph rules to every save, except
+that `PUT` accepts a path over the [visit limit](#node-visits-and-file-size) while no
+agent can run the workflow. A save that keeps such a path returns it in `warnings`.
