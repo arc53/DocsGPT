@@ -413,3 +413,11 @@ class TestTopicPublishAll:
         monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
         Topic("channel:x").publish_all(["a"])
         assert "publish_all failed" in caplog.text
+
+    def test_a_failed_pipeline_falls_back_to_single_publishes(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = RuntimeError("connection reset")
+        redis.publish.side_effect = [RuntimeError("connection reset"), 1]
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        Topic("channel:x").publish_all(["a", "b"])
+        assert [call.args for call in redis.publish.call_args_list] == [("channel:x", "a"), ("channel:x", "b")]

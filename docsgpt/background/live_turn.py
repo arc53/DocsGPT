@@ -70,7 +70,9 @@ class LiveTurn:
         self.user_id = str(conversation["user_id"])
         self.message_id = message_id
         self._describer = ArtifactDescriber(self.user_id, self.conversation_id)
-        self._journal = BatchedJournalWriter(message_id)
+        # Not in the background: Celery's soft time limit can interrupt a wait for
+        # the writer thread, and the row could then turn terminal before its events.
+        self._journal = BatchedJournalWriter(message_id, background=False)
         self._sequence = -1
         self._partial: Dict[str, Any] = {"answer": "", "thought": "", "sources": [], "tool_calls": []}
         self._held = ""

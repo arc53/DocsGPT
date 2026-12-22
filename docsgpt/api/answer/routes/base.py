@@ -744,8 +744,13 @@ class BaseAnswerResource:
                     exc_info=True,
                 )
 
-        # The row is built above; the client's ``end`` event does not wait for the insert.
-        run_later(write)
+        if error:
+            # Logs hides a failed turn's system error row in favour of this one,
+            # so this one must not be lost with the process.
+            write()
+        else:
+            # The row is built above; the client's ``end`` event does not wait for the insert.
+            run_later(write)
 
     @staticmethod
     def _prepare_tool_calls_for_logging(

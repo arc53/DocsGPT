@@ -433,3 +433,19 @@ def test_the_whole_turn_is_journaled_before_its_row_is_complete(bg_db, conversat
     monkeypatch.setattr(ConversationsRepository, "update_message_by_id", update)
     turn.finish(_outcome("The page changed."), metadata={})
     assert [payload.get("answer") for _, payload in journaled] == ["The page changed."]
+
+
+def test_a_soft_time_limit_during_a_write_leaves_none_running(bg_db, conversation, quiet, monkeypatch):
+    """Celery raises the limit in the task's thread, so that is where the journal is written."""
+    import threading
+
+    conversation_id, _ = conversation
+    turn = live_turn.LiveTurn.open(
+        _conversation_row(bg_db, conversation_id), str(uuid.uuid4()), prompt="p", metadata={}
+    )
+    threads = []
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: True)
+    monkeypatch.setattr(turn._journal, "_write", lambda pending: threads.append(threading.current_thread()))
+    turn.event({"answer": "The page changed."})
+    assert threads == [threading.current_thread()]
+    turn.discard()

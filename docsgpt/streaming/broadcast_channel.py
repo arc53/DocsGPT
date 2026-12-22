@@ -50,7 +50,12 @@ class Topic:
             return 0
 
     def publish_all(self, payloads: Sequence[str | bytes]) -> None:
-        """Fan out several payloads, in order, in one round trip to Redis. Never raises."""
+        """Fan out several payloads, in order, in one round trip to Redis. Never raises.
+
+        If that fails, each payload is sent on its own, so one failure does
+        not cost a subscriber the whole batch. Some may then arrive twice:
+        payloads need a sequence number subscribers skip repeats by.
+        """
         if not payloads:
             return
         redis = get_redis_instance()
@@ -63,7 +68,9 @@ class Topic:
                 pipeline.publish(self.name, payload)
             pipeline.execute()
         except Exception:
-            logger.exception("Topic.publish_all failed for %s", self.name)
+            logger.exception("Topic.publish_all failed for %s; sending one by one", self.name)
+            for payload in payloads:
+                self.publish(payload)
 
     def subscribe(
         self,
