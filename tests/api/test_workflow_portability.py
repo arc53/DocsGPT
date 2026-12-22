@@ -14,6 +14,7 @@ import pytest
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.api.user.agents.portability import (
     AgentImportError,
+    ExportAccessDenied,
     agent_to_yaml,
     apply_import,
     parse_agent_yaml,
@@ -777,14 +778,14 @@ def test_export_keeps_a_preset_by_name(pg_conn):
     assert "prompts" not in spec
 
 
-def test_export_turns_a_prompt_the_owner_cant_read_into_the_default(pg_conn):
+def test_export_refuses_a_prompt_the_owner_cant_edit(pg_conn):
     user = "u_wf_prompt_foreign"
     foreign = PromptsRepository(pg_conn).create("someone_else", "Theirs", "secret text")
     agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id=str(foreign["id"]))
-    spec = serialize_agent(pg_conn, agent, user)["spec"]
-    node = next(n for n in spec["workflow"]["nodes"] if n["id"] == "agent-1")
-    assert node["config"]["prompt_id"] == "default"
-    assert "secret text" not in agent_to_yaml(spec)
+    with pytest.raises(ExportAccessDenied) as refused:
+        serialize_agent(pg_conn, agent, user)
+    assert "secret text" not in str(refused.value)
+    assert str(foreign["id"]) not in str(refused.value)
 
 
 def test_round_trip_reuses_the_steps_prompt(pg_conn):

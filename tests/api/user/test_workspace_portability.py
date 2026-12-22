@@ -520,17 +520,17 @@ class TestTeamExport:
         assert _export(app, pg_conn, VIEWER, str(agent["id"])).status_code == 403
         assert _export(app, pg_conn, STRANGER, str(agent["id"])).status_code == 404
 
-    def test_a_members_own_folder_on_a_team_agent_goes_by_name_only(self, app, pg_conn):
+    def test_a_members_private_folder_blocks_another_members_export(self, app, pg_conn):
         _, principal = _team(pg_conn)
         top = _folder(pg_conn, ADMIN, "Private clients")
         theirs = _folder(pg_conn, ADMIN, "EU", parent=top)
         agent = AgentsRepository(pg_conn).create(principal, "Team Bot", "draft", knowledge_folder_ids=[theirs],
                                                  created_by=ADMIN)
         resp = _export(app, pg_conn, EDITOR, str(agent["id"]))
+        assert resp.status_code == 403
         assert "Private clients" not in resp.get_data(as_text=True)
-        assert parse_agent_yaml(resp.get_data(as_text=True))["spec"]["sources"] == [
-            {"name": "EU", "type": "folder", "key": "folder-0"}
-        ]
+        assert "EU" not in resp.get_data(as_text=True)
+        assert _export(app, pg_conn, ADMIN, str(agent["id"])).status_code == 200
 
 
 # ---------------------------------------------------------------------------

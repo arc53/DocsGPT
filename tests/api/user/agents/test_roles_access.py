@@ -497,7 +497,7 @@ class TestExportAgent:
         assert _status(_call(app, pg_conn, ExportAgent, "get", path, STRANGER)) == 404
         assert _status(_call(app, pg_conn, ExportAgent, "get", path, EDITOR)) == 200
 
-    def test_an_editors_export_names_the_owners_folder_only(self, app, pg_conn):
+    def test_an_editor_cannot_export_the_owners_private_folder(self, app, pg_conn):
         import yaml
 
         from docsgpt.api.user.agents.portability import ExportAgent
@@ -515,7 +515,9 @@ class TestExportAgent:
             doc = yaml.safe_load(resp.get_data(as_text=True))
             return [s for s in doc["spec"]["sources"] if s.get("type") == "folder"]
 
-        assert _folder_entries(EDITOR) == [{"name": "EU", "type": "folder", "key": "folder-0"}]
+        denied = _call(app, pg_conn, ExportAgent, "get", path, EDITOR)
+        assert _status(denied) == 403
+        assert "EU" not in denied.get_data(as_text=True)
         # The folder's owner still gets its path.
         assert _folder_entries(OWNER) == [
             {"name": "EU", "type": "folder", "key": "folder-0", "path": ["Private clients", "EU"], "ref": eu}

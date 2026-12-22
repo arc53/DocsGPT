@@ -515,10 +515,11 @@ class TestNoResurrectedSponsor:
         assert WorkflowsRepository(pg_conn).get_by_id(wid)["resource_sponsors"]
 
         agent = AgentsRepository(pg_conn).get(agent_id, OWNER)
-        doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, OWNER)))
+        doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, OWNER, exporter=EDITOR)))
+        doc["spec"]["tools"] = []
         for node in doc["spec"]["workflow"]["nodes"]:
             if node.get("type") == "agent":
-                node["config"]["tools"] = []
+                node["config"]["config"]["tools"] = []
         apply_import(pg_conn, OWNER, doc)
         assert WorkflowsRepository(pg_conn).get_by_id(wid)["resource_sponsors"] == {}
 

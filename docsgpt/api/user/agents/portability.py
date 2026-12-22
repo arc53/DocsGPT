@@ -21,11 +21,10 @@ applied twice updates rather than duplicating.
 
 Knowledge folders an agent (or a workflow agent node) reads live travel as
 ``spec.sources`` entries with ``type: folder``: by name, plus the path for a
-folder of a tree the exporter sees whole (their own, or the team's for a team
-agent; another person's folder tree never leaves); import matches the
-workspace's one folder tree by path, then by name, and drops the rest with a
-warning. A folder picked by hand is keyed by the entry's ``key``, its full
-path, or its name when no other folder entry shares it.
+folder of a tree the exporter can edit (their own, or a team's tree).
+Import matches the workspace's folder tree by path, then by name, and
+drops the rest with a warning. A folder picked by hand is keyed by the
+entry's ``key``, its full path, or its name when no other folder entry shares it.
 
 Workflow agents additionally carry their graph under ``spec.workflow``.
 The graph's agent nodes reference tools, sources and models by raw id in
@@ -43,6 +42,7 @@ import logging
 import re
 from collections import Counter
 from typing import Any, NamedTuple, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 from flask import Response, current_app, has_request_context, jsonify, make_response, request
@@ -61,6 +61,7 @@ from docsgpt.agents.default_tools import (
 from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
+from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
 from docsgpt.api.user.agents.starters import StartersError, normalize_starters, stored_starters
 from docsgpt.api.user.resource_access import (
     AccessDenied,
@@ -102,8 +103,8 @@ from docsgpt.workspaces.context import (
 )
 from docsgpt.workspaces.locks import lock_owner_items
 from docsgpt.workspaces.outside import CODE_TEAM_LOCKED, POLICY_EDITORS, POLICY_LOCKED, team_policy
-from docsgpt.workspaces.principal import is_principal_id, team_of_principal
-from docsgpt.workspaces.roles import role_at_least, team_role_for
+from docsgpt.workspaces.principal import is_principal_id
+from docsgpt.workspaces.roles import role_at_least
 from docsgpt.workspaces.team_models import (
     CODE_CUSTOM_MODEL_ADMIN_REQUIRED,
     CODE_NOT_AVAILABLE_TO_TOKENS,
@@ -377,6 +378,15 @@ def _live_requires_secrets(tool_type: str) -> list:
     return _secret_field_names(inst.get_config_requirements() or {})
 
 
+def _portable_url(value: str) -> str:
+    """Keep the action endpoint without URL credentials, query parameters or fragments."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
 def _safe_export_config(stored_config: dict, config_requirements: dict) -> dict:
     """Return only config values provably non-secret (allowlist).
 
@@ -395,8 +405,14 @@ def _safe_export_config(stored_config: dict, config_requirements: dict) -> dict:
     safe: dict[str, Any] = {}
     for key, value in (stored_config or {}).items():
         spec = requirements.get(key)
-        if isinstance(spec, dict) and not spec.get("secret"):
-            safe[key] = value
+        if not isinstance(spec, dict) or spec.get("secret"):
+            continue
+        # Even a legacy schema marking them public cannot make stored credentials portable.
+        if key in ("actions", "encrypted_credentials", "auth_credentials", "headers", "api_key"):
+            continue
+        if key in ("url", "server_url", "base_url") and isinstance(value, str):
+            value = _portable_url(value)
+        safe[key] = value
     return safe
 
 
@@ -471,7 +487,7 @@ def _export_api_tool_actions(stored_config: dict) -> dict:
         if not isinstance(action, dict):
             continue
         entry = {k: action[k] for k in _API_ACTION_SAFE_KEYS if k in action}
-        entry["url"] = str(action.get("url") or "").split("?", 1)[0]
+        entry["url"] = _portable_url(str(action.get("url") or ""))
         for param_type in _ACTION_PARAM_TYPES:
             section = action.get(param_type)
             if isinstance(section, dict):
@@ -636,20 +652,23 @@ def _apply_action_overrides(base_actions: list, overrides, tool_type: str, warni
 # ---------------------------------------------------------------------------
 
 
-def _serialize_prompt(conn, agent: dict, user: str):
+def _serialize_prompt(access: ExportAccess, agent: dict) -> str | dict:
+    """A preset name or an editable prompt, including a shared one."""
     prompt_id = agent.get("prompt_id")
-    if not prompt_id:
+    if not prompt_id or prompt_id == "default":
         return "default"
     if str(prompt_id) in STORED_PROMPT_PRESETS:
         # A preset has no row: the file carries its name.
         return str(prompt_id)
-    row = PromptsRepository(conn).get(str(prompt_id), user)
-    if not row:
-        return "default"
-    return {"name": row.get("name") or "", "content": row.get("content") or ""}
+    row = access.row("prompt", str(prompt_id))
+    entry = {"name": row.get("name") or "", "content": row.get("content") or ""}
+    if row["user_id"] != access.owner:
+        entry["ref"] = str(row["id"])
+    return entry
 
 
-def _serialize_sources(conn, agent: dict, user: str) -> list:
+def _serialize_sources(access: ExportAccess, agent: dict) -> list:
+    """All direct source references, in order, with the same checks on primary and extra sources."""
     ids: list[str] = []
     if agent.get("source_id"):
         ids.append(str(agent["source_id"]))
@@ -657,12 +676,11 @@ def _serialize_sources(conn, agent: dict, user: str) -> list:
         s = str(sid)
         if s and s not in ids:
             ids.append(s)
-    repo = SourcesRepository(conn)
     out = []
     for sid in ids:
-        row = repo.get(sid, user)
-        if not row:
+        if sid == "default":
             continue
+        row = access.row("source", sid)
         out.append(
             {
                 "name": row.get("name") or "",
@@ -687,67 +705,32 @@ def _folder_key(index: int) -> str:
     return f"folder-{index}"
 
 
-def _folder_entries(conn, folder_ids, exporter: Optional[str]) -> list[tuple[str, dict]]:
-    """``(folder_id, entry)`` per existing source folder, in order; see :func:`_serialize_folders`."""
-    from sqlalchemy import text as _sql_text
-
+def _folder_entries(access: ExportAccess, folder_ids: list) -> list[tuple[str, dict]]:
+    """Export editable knowledge folders by path, after checking the entire subtree."""
     from docsgpt.api.user.folders.service import folder_paths
     from docsgpt.storage.db.repositories.folders import FoldersRepository
 
-    ids = [str(f).lower() for f in folder_ids or [] if f and looks_like_uuid(str(f))]
-    if not ids:
-        return []
-    rows = conn.execute(
-        _sql_text(
-            "SELECT id::text, user_id, name FROM folders "
-            "WHERE id = ANY(CAST(:ids AS uuid[]))"
-        ),
-        {"ids": ids},
-    ).fetchall()
-    row_of = {r[0].lower(): (r[1], r[2]) for r in rows}
-    exporter_paths: Optional[dict] = None
+    ids = list(dict.fromkeys(str(f).lower() for f in folder_ids or [] if f))
+    if any(not looks_like_uuid(fid) for fid in ids):
+        raise ExportAccessDenied()
+    owners = access.folders(ids)
+    paths: dict[str, dict] = {}
     out: list[tuple[str, dict]] = []
-    for fid in dict.fromkeys(ids):
-        if fid not in row_of:
-            continue
-        owner, name = row_of[fid]
-        entry: dict = {"name": name or "", "type": FOLDER_ENTRY_TYPE, "key": _folder_key(len(out))}
-        if exporter and owner == exporter:
-            if exporter_paths is None:
-                exporter_paths = folder_paths(FoldersRepository(conn).list_for_user(exporter, "source"))
-            path = exporter_paths.get(fid) or []
-            if path:
-                entry["path"] = [p["name"] or "" for p in path]
-            entry["ref"] = fid
-        out.append((fid, entry))
+    for fid in ids:
+        owner = owners[fid]
+        if owner not in paths:
+            paths[owner] = folder_paths(FoldersRepository(access.conn).list_for_user(owner, "source"))
+        path = [part["name"] or "" for part in paths[owner].get(fid, [])]
+        if not path:
+            raise ExportAccessDenied()
+        out.append((fid, {
+            "name": path[-1], "type": FOLDER_ENTRY_TYPE, "key": _folder_key(len(out)), "path": path, "ref": fid,
+        }))
     return out
 
 
-def _serialize_folders(conn, folder_ids, exporter: Optional[str]) -> list:
-    """Knowledge folders as ``spec.sources`` entries: ``{name, type: folder, key[, path, ref]}``.
-
-    Exported whoever owns them (a teammate may have attached theirs), and
-    import matches the workspace's folders by path, then by name. Only a
-    folder of ``exporter``'s tree carries its ``path`` (the names down to it)
-    and ``ref``; anyone else's carries its name alone, so an export never
-    shows another person's folder tree. ``key`` (``folder-N``) is how a
-    workflow node names the entry. Folders that no longer exist are left out.
-
-    Args:
-        conn: Open database connection.
-        folder_ids: The holder's folder ids, in order.
-        exporter: Whose folder tree the export may show: the person
-            exporting, or the team's principal for a team's agent (every
-            member sees the team's one tree).
-
-    Returns:
-        list: One entry per existing source folder.
-    """
-    return [entry for _, entry in _folder_entries(conn, folder_ids, exporter)]
-
-
-def _serialize_tools(conn, agent: dict, user: str) -> list:
-    repo = UserToolsRepository(conn)
+def _serialize_tools(access: ExportAccess, agent: dict) -> list:
+    """Export builtins and editable tools under the same credential redaction rules."""
     out = []
     for tid in agent.get("tools") or []:
         tid_str = str(tid)
@@ -760,9 +743,7 @@ def _serialize_tools(conn, agent: dict, user: str) -> list:
                 }
             )
             continue
-        row = repo.get_any(tid_str, user)
-        if not row:
-            continue
+        row = access.row("tool", tid_str)
         requirements = row.get("config_requirements") or {}
         requires_secrets = _secret_field_names(requirements)
         config = _safe_export_config(row.get("config") or {}, requirements)
@@ -791,27 +772,31 @@ def _serialize_tools(conn, agent: dict, user: str) -> list:
     return out
 
 
-def _serialize_models(conn, agent: dict, user: str, *, endpoints: bool = True) -> dict:
+def _serialize_models(
+    access: ExportAccess, agent: dict, *, endpoints: bool = True, workflow: bool = False
+) -> dict:
     """The portable ``spec.model`` block: catalog ids as they are, custom models described.
 
     Args:
-        conn: Open connection.
+        access: The caller and the model-owning workspace.
         agent: The agent row (or the ids a workflow's nodes name).
-        user: The owner the custom models resolve as.
-        endpoints: Whether a team's model carries its base URL; only the team's Admins see it.
+        endpoints: Whether a team's model may carry its base URL. Only Admins see it.
+        workflow: A deleted step model travels as an unresolved selection on its step.
 
     Returns:
         ``{default, available}``.
     """
-    repo = UserCustomModelsRepository(conn)
-    hide_endpoint = not endpoints and is_principal_id(user)
+    repo = UserCustomModelsRepository(access.conn)
 
-    def describe(model_id: str):
+    def describe(model_id: str) -> str | dict | None:
         mid = str(model_id)
         if looks_like_uuid(mid):
-            row = repo.get(mid, user)
-            if not row:
+            row = repo.get_by_id(mid)
+            if row is None and workflow:
                 return None
+            if not row or row["user_id"] != access.owner:
+                raise ExportAccessDenied()
+            role = access.check_owner(access.owner)
             described = {
                 "type": "custom",
                 "display_name": row.get("display_name") or "",
@@ -821,7 +806,11 @@ def _serialize_models(conn, agent: dict, user: str, *, endpoints: bool = True) -
                 "requires_secrets": ["api_key"],
                 "ref": mid,
             }
-            if hide_endpoint:
+            hide_endpoint = is_principal_id(access.owner) and (
+                not endpoints or not role_at_least(role, MODEL_ACTIONS["manage"])
+            )
+            if hide_endpoint or _portable_url(described["base_url"]) != described["base_url"]:
+                # Never change the destination of a custom model. A ref can resolve only in its own workspace.
                 del described["base_url"]
             return described
         return mid
@@ -855,6 +844,11 @@ def _effective_node_config(config: dict) -> dict:
     return nested if isinstance(nested, dict) else config
 
 
+def _node_values(value: Any) -> list:
+    """Accept the same singleton references as the graph save's reference checks."""
+    return value if isinstance(value, list) else [value] if value else []
+
+
 def _strip_shadowed_ref_keys(config: dict) -> None:
     """Drop flat ``tools``/``sources``/``folders``/``model_id`` shadowed by a nested config.
 
@@ -873,38 +867,23 @@ def _prompt_key(index: int) -> str:
     return f"prompt-{index}"
 
 
-def _serialize_node_prompts(conn, prompt_ids: list[str], user: str) -> tuple[list, dict[str, str]]:
+def _serialize_node_prompts(access: ExportAccess, prompt_ids: list[str]) -> tuple[list, dict[str, str]]:
     """The ``spec.prompts`` section for the saved prompts a workflow's nodes name, and each id's key.
 
-    Each prompt the owner can read travels as ``{key, name, content}``, like a
-    classic agent's prompt; one they can't (deleted, or someone else's) has no
-    entry, and its nodes are written with the ``default`` preset, as the run
-    falls back to it.
-
-    Args:
-        conn: Open database connection.
-        prompt_ids: The prompt UUIDs the nodes name, each once.
-        user: The workflow's owner.
-
-    Returns:
-        ``(section, key_by_id)``: the entries, and ``prompt-N`` by lower-case prompt id.
+    Each prompt the exporter can edit travels as ``{key, name, content}``, like a classic agent's prompt.
     """
-    repo = PromptsRepository(conn)
     section: list = []
     key_by_id: dict[str, str] = {}
     for prompt_id in prompt_ids:
-        row = repo.get(prompt_id, user)
-        if not row:
-            continue
         key = _prompt_key(len(section))
         key_by_id[prompt_id.lower()] = key
-        section.append({"key": key, "name": row.get("name") or "", "content": row.get("content") or ""})
+        section.append({"key": key, **_serialize_prompt(access, {"prompt_id": prompt_id})})
     return section, key_by_id
 
 
 def _serialize_workflow(
-    conn, agent: dict, user: str, exporter: Optional[str] = None, *, model_endpoints: bool = True
-):
+    access: ExportAccess, agent: dict, *, model_endpoints: bool = True
+) -> tuple[Optional[dict], list, list, dict, list]:
     """Build the portable ``spec.workflow`` block plus its reference sections.
 
     Agent nodes hold raw tool/source/folder/model/prompt ids; those are
@@ -913,9 +892,8 @@ def _serialize_workflow(
     ``prompts`` for the nodes' saved prompts, and the node configs are
     rewritten to portable keys: ``tool-N``, the source's name, a folder
     entry's ``folder-N`` key (two folders may share a name), a custom model's
-    display name, ``prompt-N`` (a preset keeps its name). ``exporter`` decides
-    how much of each folder leaves (see :func:`_serialize_folders`); it
-    defaults to ``user``. ``model_endpoints`` is as in :func:`serialize_agent`.
+    display name, ``prompt-N`` (a preset keeps its name). All attached
+    resources are checked against the person exporting.
     Returns ``(workflow_block, tools, sources, model, prompts)``; the block is
     None when the agent has no resolvable workflow.
     """
@@ -923,9 +901,11 @@ def _serialize_workflow(
     workflow_id = agent.get("workflow_id")
     if not workflow_id:
         return None, [], [], empty_model, []
-    row = WorkflowsRepository(conn).get(str(workflow_id), user)
+    conn = access.conn
+    check_token("workflows", str(workflow_id))
+    row = WorkflowsRepository(conn).get(str(workflow_id), access.owner)
     if row is None:
-        return None, [], [], empty_model, []
+        raise ExportAccessDenied()
     # Lazy import, same as _apply_workflow — keeps route modules decoupled at load.
     from docsgpt.api.user.workflows.routes import get_workflow_graph_version
 
@@ -944,16 +924,18 @@ def _serialize_workflow(
             continue
         cfg = _effective_node_config(n.get("config") or {})
         pid = cfg.get("prompt_id")
-        if isinstance(pid, str) and looks_like_uuid(pid) and pid.lower() not in prompt_ids:
-            prompt_ids.append(pid.lower())
-        for tid in cfg.get("tools") or []:
+        if pid and pid not in ("default", *STORED_PROMPT_PRESETS):
+            if not isinstance(pid, str) or not looks_like_uuid(pid):
+                raise ExportAccessDenied()
+            if pid.lower() not in prompt_ids:
+                prompt_ids.append(pid.lower())
+        for tid in _node_values(cfg.get("tools")):
             if str(tid) and str(tid) not in tool_ids:
                 tool_ids.append(str(tid))
-        for sid in cfg.get("sources") or []:
+        for sid in _node_values(cfg.get("sources")):
             if str(sid) and str(sid) not in source_ids:
                 source_ids.append(str(sid))
-        folders = cfg.get("folders") or []
-        for fid in folders if isinstance(folders, list) else [folders]:
+        for fid in _node_values(cfg.get("folders")):
             if str(fid).lower() and str(fid).lower() not in folder_ids:
                 folder_ids.append(str(fid).lower())
         mid = cfg.get("model_id")
@@ -961,27 +943,25 @@ def _serialize_workflow(
             model_ids.append(str(mid))
 
     # Serialize the references through the classic per-resource serializers so
-    # secret redaction and identity rules stay in one place. Unresolvable ids
-    # (dangling rows) are dropped from both the section and the node config;
-    # every emitted entry carries its ``ref``, which keys the maps below.
+    # access, secret redaction and identity rules stay in one place.
     tools: list = []
     tool_key_by_id: dict[str, str] = {}
-    for entry in _serialize_tools(conn, {"tools": tool_ids}, user):
+    for entry in _serialize_tools(access, {"tools": tool_ids}):
         tool_key_by_id[str(entry["ref"])] = _tool_key(len(tools))
         tools.append(entry)
 
     sources: list = []
     source_name_by_id: dict[str, str] = {}
-    for entry in _serialize_sources(conn, {"extra_source_ids": source_ids}, user):
+    for entry in _serialize_sources(access, {"extra_source_ids": source_ids}):
         source_name_by_id[str(entry["ref"])] = entry["name"]
         sources.append(entry)
     folder_key_by_id: dict[str, str] = {}
-    for fid, entry in _folder_entries(conn, folder_ids, exporter or user):
+    for fid, entry in _folder_entries(access, folder_ids):
         folder_key_by_id[fid] = entry["key"]
         sources.append(entry)
 
     model = _serialize_models(
-        conn, {"models": model_ids, "default_model_id": ""}, user, endpoints=model_endpoints
+        access, {"models": model_ids}, endpoints=model_endpoints, workflow=True
     )
     model_name_by_id: dict[str, str] = {}
     for entry in model["available"]:
@@ -989,7 +969,7 @@ def _serialize_workflow(
             model_name_by_id[str(entry.get("ref") or "")] = entry.get("display_name") or ""
         elif isinstance(entry, str):
             model_name_by_id[entry] = entry
-    prompts, prompt_key_by_id = _serialize_node_prompts(conn, prompt_ids, user)
+    prompts, prompt_key_by_id = _serialize_node_prompts(access, prompt_ids)
 
     # Pass 2: emit nodes/edges with agent node configs rewritten to the
     # portable keys. (Node settings sit under ``config`` here; the workflow
@@ -1001,32 +981,32 @@ def _serialize_workflow(
             cfg = _effective_node_config(config)
             cfg["tools"] = [
                 tool_key_by_id[str(t)]
-                for t in cfg.get("tools") or []
+                for t in _node_values(cfg.get("tools"))
                 if str(t) in tool_key_by_id
             ]
             cfg["sources"] = [
                 source_name_by_id[str(s)]
-                for s in cfg.get("sources") or []
+                for s in _node_values(cfg.get("sources"))
                 if str(s) in source_name_by_id
             ]
             if "folders" in cfg:
-                folders = cfg.get("folders") or []
                 cfg["folders"] = [
                     folder_key_by_id[str(f).lower()]
-                    for f in (folders if isinstance(folders, list) else [folders])
+                    for f in _node_values(cfg.get("folders"))
                     if str(f).lower() in folder_key_by_id
                 ]
             if cfg.get("model_id"):
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
             pid = cfg.get("prompt_id")
             if isinstance(pid, str) and looks_like_uuid(pid):
-                # A prompt the owner can't read runs as the default preset, so it travels as one.
-                cfg["prompt_id"] = prompt_key_by_id.get(pid.lower(), "default")
+                cfg["prompt_id"] = prompt_key_by_id[pid.lower()]
             _strip_shadowed_ref_keys(config)
         elif n.get("node_type") == "ask_person":
             # The people an Ask a Person step names are this workspace's users: their ids stay here, and
             # the step asks Admins instead (``personal=False``: where the file lands is not known yet).
             forget_ask_people(_effective_node_config(config).get("ask"))
+            if isinstance(config.get("config"), dict):
+                config.pop("ask", None)
         nodes_out.append(
             {
                 "id": n["node_id"],
@@ -1151,7 +1131,7 @@ def _validated_import_config(spec: dict, current: Optional[dict], warnings: list
 
 
 def serialize_agent(
-    conn, agent: dict, user: str, exporter: Optional[str] = None, *, model_endpoints: bool = True
+    conn: Connection, agent: dict, user: str, exporter: Optional[str] = None, *, model_endpoints: bool = True
 ) -> dict:
     """Build the portable export document for an agent row.
 
@@ -1159,32 +1139,30 @@ def serialize_agent(
         conn: Open database connection.
         agent: The agent row.
         user: Whom its references resolve as (the agent's owner).
-        exporter: Whose folder tree the export may show: only its knowledge
-            folders carry a path (see :func:`_serialize_folders`). Defaults
-            to ``user``.
+        exporter: The actual caller. Defaults to the owner for internal callers.
         model_endpoints: Whether a team's custom model carries its base URL. Only the team's Admins and
             Owner see it, so an Editor's export leaves it out.
 
     Returns:
         dict: The export document.
     """
-    exporter = exporter or user
+    access = ExportAccess(conn, exporter or user, user)
+    access.agent(agent)
     is_workflow = (agent.get("agent_type") or "") == "workflow"
     if is_workflow:
         # A workflow agent's behavior lives in its graph: the agent-level
         # prompt/source/tool/model slots are unused, so the top-level sections
         # instead carry the references collected from the graph's agent nodes.
         workflow_block, tools, sources, model, node_prompts = _serialize_workflow(
-            conn, agent, user, exporter, model_endpoints=model_endpoints
+            access, agent, model_endpoints=model_endpoints
         )
         prompt = "default"
     else:
-        tools = _serialize_tools(conn, agent, user)
-        sources = _serialize_sources(conn, agent, user) + _serialize_folders(
-            conn, agent.get("knowledge_folder_ids"), exporter
-        )
-        model = _serialize_models(conn, agent, user, endpoints=model_endpoints)
-        prompt = _serialize_prompt(conn, agent, user)
+        tools = _serialize_tools(access, agent)
+        sources = _serialize_sources(access, agent)
+        sources.extend(entry for _, entry in _folder_entries(access, agent.get("knowledge_folder_ids") or []))
+        model = _serialize_models(access, agent, endpoints=model_endpoints)
+        prompt = _serialize_prompt(access, agent)
     spec = {
         "name": agent.get("name") or "",
         "description": agent.get("description") or "",
@@ -2504,7 +2482,7 @@ def _rewrite_node_refs(
     sources_repo = SourcesRepository(conn)
 
     resolved_tools = []
-    for ref in cfg.get("tools") or []:
+    for ref in _node_values(cfg.get("tools")):
         ref = str(ref)
         if ref in tool_ids_by_key:
             tid = tool_ids_by_key[ref]
@@ -2521,7 +2499,7 @@ def _rewrite_node_refs(
     cfg["tools"] = resolved_tools
 
     resolved_sources = []
-    for ref in cfg.get("sources") or []:
+    for ref in _node_values(cfg.get("sources")):
         ref = str(ref)
         if ref in source_ids_by_name:
             sid = source_ids_by_name[ref]
@@ -2541,9 +2519,8 @@ def _rewrite_node_refs(
         from docsgpt.api.user.folder_knowledge import owned_source_folders
 
         folder_ids_by_name = folder_ids_by_name or {}
-        raw_folders = cfg.get("folders") or []
         resolved_folders = []
-        for ref in raw_folders if isinstance(raw_folders, list) else [raw_folders]:
+        for ref in _node_values(cfg.get("folders")):
             ref = str(ref)
             if ref in folder_ids_by_name:
                 fid = folder_ids_by_name[ref]
@@ -3159,6 +3136,13 @@ def _token_denied_response(reason: str):
     )
 
 
+def _export_access_refusal() -> Response:
+    """The same actionable message for every dependency refusal, with no private details."""
+    return make_response(jsonify({
+        "success": False, "error": ExportAccessDenied.code, "message": ExportAccessDenied.message,
+    }), 403)
+
+
 def _export_refusal(conn, agent_id: str, user: str, denied: AccessDenied):
     """The response for an export :func:`require` refused.
 
@@ -3191,13 +3175,18 @@ def _export_refusal(conn, agent_id: str, user: str, denied: AccessDenied):
                 }),
                 403,
             )
+        return _export_access_refusal()
     return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
 
 
 @agents_portability_ns.route("/export_agent")
 class ExportAgent(Resource):
-    @api.doc(params={"id": "Agent ID"}, description="Export an agent as YAML")
-    def get(self):
+    @api.doc(
+        params={"id": "Agent ID"},
+        description="Export an agent as YAML. Requires Editor access to the agent and every item it uses.",
+    )
+    def get(self) -> Response:
+        """Return one complete YAML file or a refusal without dependency details."""
         if not (decoded_token := request.decoded_token):
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
@@ -3215,26 +3204,14 @@ class ExportAgent(Resource):
                 return make_response(
                     jsonify({"success": False, "message": "Agent not found"}), 404
                 )
-            # Serialized as the owner: the agent's prompt, sources, tools and
-            # workflow are the owner's (secrets are never exported). A folder
-            # carries its path only from a tree the exporter sees whole: the
-            # team's one tree for a team agent, else their own; anyone else's
-            # goes by its name alone.
-            owner_id = ra.owner_id
-            tree_owner = owner_id if ra.is_team_item else user
-            # A team's model's endpoint is for its Admins only (they manage the model).
-            owning_team = team_of_principal(owner_id)
-            model_endpoints = owning_team is None or role_at_least(
-                team_role_for(conn, user, owning_team), MODEL_ACTIONS["manage"]
-            )
-            agent["slug"] = ensure_agent_slug(conn, agent, owner_id)
             try:
-                export = serialize_agent(
-                    conn, agent, owner_id, exporter=tree_owner, model_endpoints=model_endpoints
-                )
+                export = serialize_agent(conn, agent, ra.owner_id, exporter=user)
+                export["metadata"]["slug"] = ensure_agent_slug(conn, agent, ra.owner_id)
                 body = agent_to_yaml(export)
                 # Import measures the file in bytes; refuse here a file it would refuse.
                 check_export_size(body)
+            except ExportAccessDenied:
+                return _export_access_refusal()
             except AgentExportError as exc:
                 return exc.response()
         filename = f"{export['metadata'].get('slug') or 'agent'}.agent.yaml"
