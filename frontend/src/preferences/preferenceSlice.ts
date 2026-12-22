@@ -99,6 +99,13 @@ export interface Preference {
   selectedAgent: Agent | null;
   selectedModel: Model | null;
   availableModels: Model[];
+  /**
+   * What a chat may send to while the model list can't be loaded: the saved
+   * choice, or the instance default (`modelId` null) for a user who never
+   * chose. The server checks it. Null while the list is known, or when the
+   * user has to pick a model.
+   */
+  modelFallback: { modelId: string | null; name: string | null } | null;
   // RBAC roles for the current principal, fetched fresh from /api/user/me each
   // session (DB-authoritative — deliberately NOT persisted to localStorage, so
   // a demotion can't survive a reload). ``rolesResolved`` gates UI that must
@@ -152,6 +159,7 @@ const initialState: Preference = {
   selectedAgent: null,
   selectedModel: null,
   availableModels: [],
+  modelFallback: null,
   roles: [],
   rolesResolved: false,
   ttsAvailable: true,
@@ -171,7 +179,7 @@ const MODEL_SELECTION_REQUIRED_KEY = 'DocsGPTModelSelectionRequired';
 // A missing choice on a clean profile follows the server default. A choice
 // that disappeared must stay empty, even after the stale model is forgotten.
 type StoredModelChoice =
-  { id: string; source?: Model['source'] } | 'reselect' | null;
+  { id: string; source?: Model['source']; name?: string } | 'reselect' | null;
 
 function storedModelChoice(): StoredModelChoice {
   try {
@@ -181,7 +189,7 @@ function storedModelChoice(): StoredModelChoice {
       localStorage.getItem(SELECTED_MODEL_KEY) ?? 'null',
     );
     return typeof saved?.id === 'string' && saved.id.trim()
-      ? { id: saved.id, source: saved.source }
+      ? { id: saved.id, source: saved.source, name: saved.display_name }
       : null;
   } catch {
     return null;
@@ -332,6 +340,7 @@ export const prefSlice = createSlice({
     },
     setSelectedModel: (state, action: PayloadAction<Model | null>) => {
       state.selectedModel = action.payload;
+      state.modelFallback = null;
     },
     setAvailableModels: {
       prepare(models: Model[], defaultModelId?: string | null) {
@@ -350,6 +359,7 @@ export const prefSlice = createSlice({
       ) {
         const { choice, defaultModelId } = action.meta;
         state.availableModels = action.payload;
+        state.modelFallback = null;
         if (choice === 'reselect') {
           state.selectedModel = null;
           return;
@@ -369,6 +379,36 @@ export const prefSlice = createSlice({
               (!choice?.source ||
                 (model.source ?? 'builtin') === choice.source),
           ) ?? null;
+      },
+    },
+    /**
+     * The model list couldn't be loaded. Only a destination the user already
+     * had is kept. `requireChoice` (a refused model) and a list that is known
+     * but has nothing selected both still wait for a pick.
+     */
+    modelsLoadFailed: {
+      prepare({ requireChoice = false }: { requireChoice?: boolean } = {}) {
+        return {
+          payload: undefined,
+          meta: { choice: storedModelChoice(), requireChoice },
+        };
+      },
+      reducer(
+        state,
+        action: PayloadAction<
+          undefined,
+          string,
+          { choice: StoredModelChoice; requireChoice: boolean }
+        >,
+      ) {
+        const { choice, requireChoice } = action.meta;
+        state.modelFallback =
+          requireChoice ||
+          choice === 'reselect' ||
+          state.selectedModel ||
+          state.availableModels.length > 0
+            ? null
+            : { modelId: choice?.id ?? null, name: choice?.name ?? null };
       },
     },
     setRoles: (state, action: PayloadAction<string[]>) => {
@@ -422,6 +462,7 @@ export const prefSlice = createSlice({
       // Only a confirmed built-in can stay selected while the new
       // workspace's model list loads.
       state.availableModels = [];
+      state.modelFallback = null;
       if (state.selectedModel && state.selectedModel.source !== 'builtin')
         state.selectedModel = null;
       state.agents = null;
@@ -460,6 +501,7 @@ export const {
   setSelectedAgent,
   setSelectedModel,
   setAvailableModels,
+  modelsLoadFailed,
   setRoles,
   clearRoles,
   setSpeechAvailability,
@@ -636,6 +678,13 @@ export const selectSelectedModel = (state: RootState) =>
   state.preference.selectedModel;
 export const selectAvailableModels = (state: RootState) =>
   state.preference.availableModels;
+export const selectModelFallback = (state: RootState) =>
+  state.preference.modelFallback ?? null;
+/** The model id a chat without an agent sends, if there is one to name. */
+export const selectChatModelId = (state: RootState): string | undefined =>
+  state.preference.selectedModel?.id ??
+  state.preference.modelFallback?.modelId ??
+  undefined;
 export const selectRoles = (state: RootState) => state.preference.roles;
 export const selectRolesResolved = (state: RootState) =>
   state.preference.rolesResolved;

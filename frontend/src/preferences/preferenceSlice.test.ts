@@ -16,6 +16,7 @@ import reducer, {
   renameConversation,
   setConversationsHead,
   setConversationsLoading,
+  modelsLoadFailed,
   prefListenerMiddleware,
   receiveConversations,
   selectAnalyticsEnabled,
@@ -497,6 +498,54 @@ describe('model pick across a workspace switch', () => {
       expect(reopened.getState().preference.selectedModel).toEqual(chosen);
     },
   );
+
+  describe('while the model list cannot be loaded', () => {
+    const save = (id: string) =>
+      localStorage.setItem(
+        'DocsGPTSelectedModel',
+        JSON.stringify({ id, display_name: 'Saved model' }),
+      );
+    const fallback = (store: ReturnType<typeof storeWithListener>) =>
+      store.getState().preference.modelFallback;
+
+    it('names the saved choice, and leaves the default to the server without one', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toEqual({ modelId: null, name: null });
+      save('chosen');
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toEqual({
+        modelId: 'chosen',
+        name: 'Saved model',
+      });
+      // The list settles it.
+      const chosen = model('chosen', 'builtin');
+      store.dispatch(setAvailableModels([chosen], null));
+      expect(fallback(store)).toBeNull();
+      expect(store.getState().preference.selectedModel).toEqual(chosen);
+    });
+
+    it('names nothing while the user has to pick a model', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed({ requireChoice: true }));
+      expect(fallback(store)).toBeNull();
+      // A known list with nothing selected is a pick still to make.
+      store.dispatch(setAvailableModels([model('other', 'builtin')], null));
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toBeNull();
+      localStorage.setItem('DocsGPTModelSelectionRequired', 'true');
+      const reloaded = storeWithListener();
+      reloaded.dispatch(modelsLoadFailed());
+      expect(fallback(reloaded)).toBeNull();
+    });
+
+    it('drops the destination on a workspace switch', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed());
+      store.dispatch(switchWorkspace('t1'));
+      expect(fallback(store)).toBeNull();
+    });
+  });
 
   it('keeps a stale saved id from inheriting the default after an empty catalogue and a reload', () => {
     localStorage.setItem(

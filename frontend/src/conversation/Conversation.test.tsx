@@ -8,6 +8,7 @@ const state = {
     selectedAgent: null,
     agents: [],
     selectedModel: null as { id: string } | null,
+    modelFallback: null as { modelId: string | null } | null,
   },
   conversation: {
     conversationId: null,
@@ -79,6 +80,7 @@ let root: Root;
 beforeEach(() => {
   vi.useFakeTimers();
   state.preference.selectedModel = null;
+  state.preference.modelFallback = null;
   state.conversation.queries = [];
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -105,6 +107,14 @@ describe('Conversation model selection', () => {
     state.preference.selectedModel = { id: 'alternative' };
     await act(async () => root.render(<Conversation />));
     expect(send().disabled).toBe(false);
+  });
+
+  it('sends while the list cannot be loaded, and keeps the picker that retries it', async () => {
+    state.preference.modelFallback = { modelId: null };
+    state.conversation.queries = [{ prompt: 'Hello' }];
+    await act(async () => root.render(<Conversation />));
+    expect(send().disabled).toBe(false);
+    expect(picker()).not.toBeNull();
   });
 
   it('offers a replacement in an open chat, including after a refusal by the server', async () => {

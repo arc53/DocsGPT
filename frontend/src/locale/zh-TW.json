@@ -1823,7 +1823,9 @@
       "choose": "請選擇模型以傳送訊息。",
       "hostedAlias": "{{name}}（DocsGPT 託管版）",
       "hostedDocsGPT": "DocsGPT（託管版）",
-      "loadFailed": "無法載入模型。請重新整理頁面再試一次。",
+      "loadFailed": "無法載入模型。",
+      "loadFailedDefault": "無法載入模型。訊息會傳送給預設模型。",
+      "loadFailedSaved": "無法載入模型。訊息會傳送給 {{model}}。",
       "none": "沒有可用的模型。請聯絡管理員設定模型。"
     },
     "openFile": "開啟檔案",

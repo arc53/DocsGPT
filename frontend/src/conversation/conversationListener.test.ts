@@ -89,6 +89,7 @@ const makeStore = (
     sharedAgents: null,
     selectedAgent: null,
     selectedModel: null,
+    modelFallback: null,
     availableModels: [],
     roles: [],
     rolesResolved: false,

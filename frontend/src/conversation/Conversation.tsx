@@ -24,6 +24,7 @@ import { useMediaQuery } from '../hooks';
 import {
   selectAgents,
   selectConversationId,
+  selectModelFallback,
   selectSelectedAgent,
   selectSelectedModel,
   selectToken,
@@ -112,7 +113,10 @@ export default function Conversation() {
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
   const selectedModel = useSelector(selectSelectedModel);
-  const needsModel = !selectedAgent && !selectedModel;
+  // While the model list can't be loaded, a send can still name the saved
+  // choice or leave the instance default to the server, which checks either.
+  const modelFallback = useSelector(selectModelFallback);
+  const needsModel = !selectedAgent && !selectedModel && !modelFallback;
   const modelRefused =
     queries[lastShownIndex(queries)]?.errorCode === 'model_unavailable';
   const agents = useSelector(selectAgents);
@@ -745,7 +749,7 @@ export default function Conversation() {
               !isLoadingUrlChat &&
               !selectedAgent &&
               !answeringQuestion &&
-              (needsModel || modelRefused) && (
+              (!selectedModel || modelRefused) && (
                 <div className="mb-2 w-72 max-w-full self-center">
                   <HeroModelSelect requireChoice={modelRefused} />
                 </div>

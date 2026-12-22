@@ -20,7 +20,7 @@ afterEach(() => {
 
 // The slice reads the streaming setting at module load. Exercise the real
 // request handler and reducer together for both modes.
-async function openChat(streaming: boolean) {
+async function openChat(streaming: boolean, listFailed = false) {
   window.__DOCSGPT_ENV__ = { VITE_API_STREAMING: String(streaming) };
   const {
     default: conversation,
@@ -30,6 +30,7 @@ async function openChat(streaming: boolean) {
   } = await import('./conversationSlice');
   const {
     default: preference,
+    modelsLoadFailed,
     prefListenerMiddleware,
     setAvailableModels,
     setSelectedModel,
@@ -42,7 +43,7 @@ async function openChat(streaming: boolean) {
       getDefault().prepend(prefListenerMiddleware.middleware),
   });
   store.dispatch(setConversationId('chat'));
-  store.dispatch(setSelectedModel(removed));
+  store.dispatch(listFailed ? modelsLoadFailed() : setSelectedModel(removed));
   store.dispatch(addQuery({ prompt: 'First', response: 'Done' }));
   store.dispatch(addQuery({ prompt: 'Next' }));
   return {
@@ -144,3 +145,22 @@ it('keeps an untyped HTTP error generic', async () => {
   expect(store.getState().conversation.queries[1].errorCode).toBeUndefined();
   expect(store.getState().preference.selectedModel).toEqual(removed);
 });
+
+it.each([
+  ['the saved choice', JSON.stringify(removed), 'removed'],
+  ['no model id, for the instance default,', null, undefined],
+])(
+  'sends %s while the list cannot be loaded, and asks for a model once refused',
+  async (_name, saved, modelId) => {
+    if (saved) localStorage.setItem('DocsGPTSelectedModel', saved);
+    const { store, send, setAvailableModels } = await openChat(false, true);
+    service.answer.mockResolvedValueOnce(
+      Response.json(refusal, { status: 400 }),
+    );
+    await send();
+    expect(service.answer.mock.calls[0][0].model_id).toBe(modelId);
+    expect(store.getState().preference.modelFallback).toBeNull();
+    store.dispatch(setAvailableModels([replacement], replacement.id));
+    expect(store.getState().preference.selectedModel).toBeNull();
+  },
+);

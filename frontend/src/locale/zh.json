@@ -1823,7 +1823,9 @@
       "choose": "请选择模型以发送消息。",
       "hostedAlias": "{{name}}（DocsGPT 托管版）",
       "hostedDocsGPT": "DocsGPT（托管版）",
-      "loadFailed": "无法加载模型。请刷新页面重试。",
+      "loadFailed": "无法加载模型。",
+      "loadFailedDefault": "无法加载模型。消息将发送给默认模型。",
+      "loadFailedSaved": "无法加载模型。消息将发送给 {{model}}。",
       "none": "没有可用的模型。请联系管理员配置模型。"
     },
     "openFile": "打开文件",

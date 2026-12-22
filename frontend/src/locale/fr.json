@@ -1887,7 +1887,9 @@
       "choose": "Choisissez un modèle pour envoyer un message.",
       "hostedAlias": "{{name}} (DocsGPT hébergé)",
       "hostedDocsGPT": "DocsGPT (hébergé)",
-      "loadFailed": "Impossible de charger les modèles. Rechargez la page pour réessayer.",
+      "loadFailed": "Impossible de charger les modèles.",
+      "loadFailedDefault": "Impossible de charger les modèles. Les messages sont envoyés au modèle par défaut.",
+      "loadFailedSaved": "Impossible de charger les modèles. Les messages sont envoyés à {{model}}.",
       "none": "Aucun modèle n’est disponible. Demandez à un administrateur d’en configurer un."
     },
     "openFile": "Ouvrir le fichier",

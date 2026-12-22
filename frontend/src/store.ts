@@ -69,6 +69,7 @@ const preloadedState: { preference: Preference } = {
     // Restore a saved id only after this workspace's catalogue confirms it.
     selectedModel: null,
     availableModels: [],
+    modelFallback: null,
     roles: [],
     rolesResolved: false,
     ttsAvailable: true,

@@ -1857,7 +1857,9 @@
       "choose": "Choose a model to send a message.",
       "hostedAlias": "{{name}} (hosted DocsGPT)",
       "hostedDocsGPT": "DocsGPT (hosted)",
-      "loadFailed": "Couldn’t load models. Reload the page to try again.",
+      "loadFailed": "Couldn’t load models.",
+      "loadFailedDefault": "Couldn’t load models. Messages go to the default model.",
+      "loadFailedSaved": "Couldn’t load models. Messages go to {{model}}.",
       "none": "No models are available. Ask an administrator to configure one."
     },
     "openFile": "Open file",

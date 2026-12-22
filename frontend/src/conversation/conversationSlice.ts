@@ -23,6 +23,7 @@ import { getConversations } from '../preferences/preferenceApi';
 import {
   receiveConversations,
   renameConversation,
+  selectChatModelId,
   setSelectedAgent,
   setSelectedModel,
 } from '../preferences/preferenceSlice';
@@ -548,7 +549,7 @@ async function answerQuestion(
   let currentConversationId = state.conversation.conversationId;
   const modelId =
     state.preference.selectedAgent?.default_model_id ||
-    state.preference.selectedModel?.id;
+    selectChatModelId(state);
 
   // Reuse the key on the target Query when present (retry path),
   // else mint and persist so a later retry can re-send it.
@@ -569,7 +570,8 @@ async function answerQuestion(
   // HTTP and streamed refusals belong to the same turn. A late response
   // must not displace a newer choice or a different chat's answer.
   const failTurn = (error: StreamError) => {
-    const { conversation, preference } = getState() as RootState;
+    const current = getState() as RootState;
+    const { conversation } = current;
     if (
       signal.aborted ||
       conversation.conversationId !== currentConversationId ||
@@ -587,8 +589,7 @@ async function answerQuestion(
     if (
       error.code === 'model_unavailable' &&
       !state.preference.selectedAgent &&
-      modelId &&
-      preference.selectedModel?.id === modelId
+      selectChatModelId(current) === modelId
     )
       dispatch(setSelectedModel(null));
   };

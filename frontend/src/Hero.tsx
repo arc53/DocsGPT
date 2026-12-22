@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import modelService from './api/services/modelService';
 import DocsGPTLogo from './assets/full-logo-b.svg';
 import DocsGPTLogoWhite from './assets/full-logo-w.svg';
+import { Button } from './components/ui/button';
 import { InlineMessage } from './components/ui/inline-message';
 import {
   Select,
@@ -20,7 +21,9 @@ import HeroSuggestions from './hero/HeroSuggestions';
 import { useDarkTheme } from './hooks';
 import { groupModels } from './models/modelGroups';
 import {
+  modelsLoadFailed,
   selectAvailableModels,
+  selectModelFallback,
   selectSelectedModel,
   selectToken,
   setAvailableModels,
@@ -30,10 +33,15 @@ import { captureWorkspace } from './workspace/requestWorkspace';
 
 import type { Model } from './models/types';
 
+/** Waits between loads of a list that failed; the last one repeats. */
+const MODELS_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+
 /**
  * The model picker of the empty chat. The list is the workspace's (a team
  * offers no one's own custom models): it loads again after a sign-in or a
- * switch, and an answer from before a switch is dropped.
+ * switch, and an answer from before a switch is dropped. A failed load is
+ * tried again until one succeeds, sooner when the network or the tab comes
+ * back.
  */
 export function HeroModelSelect({
   requireChoice = false,
@@ -44,6 +52,7 @@ export function HeroModelSelect({
   const dispatch = useDispatch();
   const selectedModel = useSelector(selectSelectedModel);
   const availableModels = useSelector(selectAvailableModels);
+  const fallback = useSelector(selectModelFallback);
   const token = useSelector(selectToken);
   const workspaceId = useSelector(selectFolderWorkspaceId);
   const [loadedFor, setLoadedFor] = useState<{
@@ -51,13 +60,20 @@ export function HeroModelSelect({
     workspace: string;
     failed: boolean;
   } | null>(null);
+  // Only a retry the user asked for shows as busy.
+  const [retrying, setRetrying] = useState(false);
+  const loadRef = useRef<() => Promise<void>>(async () => undefined);
   const listIsCurrent =
     loadedFor?.token === token && loadedFor?.workspace === workspaceId;
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight: Promise<void> | null = null;
+    let failures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const workspace = captureWorkspace();
-    const loadModels = async () => {
+    const request = async () => {
+      clearTimeout(retryTimer);
       try {
         const response = await modelService.getModels(token);
         if (!response.ok) throw new Error('Failed to load models');
@@ -72,17 +88,49 @@ export function HeroModelSelect({
             requireChoice ? undefined : (data.default_model_id ?? null),
           ),
         );
+        failures = 0;
         setLoadedFor({ token, workspace: workspace.id, failed: false });
       } catch {
-        if (!cancelled && workspace.isCurrent())
-          setLoadedFor({ token, workspace: workspace.id, failed: true });
+        if (cancelled || !workspace.isCurrent()) return;
+        dispatch(modelsLoadFailed({ requireChoice }));
+        setLoadedFor({ token, workspace: workspace.id, failed: true });
+        const last = MODELS_RETRY_DELAYS_MS.length - 1;
+        const delay = MODELS_RETRY_DELAYS_MS[Math.min(failures, last)];
+        failures += 1;
+        // A hidden tab waits for its return instead.
+        retryTimer = setTimeout(() => {
+          if (document.visibilityState !== 'hidden') void loadModels();
+        }, delay);
       }
     };
+    // A second ask joins the request already out.
+    const loadModels = () =>
+      (inFlight ??= request().finally(() => {
+        inFlight = null;
+      }));
+    const wake = () => {
+      if (failures > 0 && document.visibilityState !== 'hidden')
+        void loadModels();
+    };
+    loadRef.current = loadModels;
     void loadModels();
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
     };
   }, [dispatch, token, workspaceId, requireChoice]);
+
+  const retry = async () => {
+    setRetrying(true);
+    await loadRef.current();
+    setRetrying(false);
+  };
 
   // Don't offer the refused model from the old list during a refresh.
   const awaitingReplacement =
@@ -94,6 +142,9 @@ export function HeroModelSelect({
       onSelect={(model) => dispatch(setSelectedModel(model))}
       listIsCurrent={listIsCurrent}
       loadFailed={loadedFor?.failed}
+      fallback={fallback}
+      onRetry={() => void retry()}
+      retrying={retrying}
     />
   );
 }
@@ -105,12 +156,20 @@ export function ModelSelect({
   onSelect,
   listIsCurrent = true,
   loadFailed = false,
+  fallback = null,
+  onRetry,
+  retrying = false,
 }: {
   availableModels: Model[];
   selectedModel: Model | null;
   onSelect: (model: Model) => void;
   listIsCurrent?: boolean;
   loadFailed?: boolean;
+  /** Where a message goes while the list can't be loaded. */
+  fallback?: { modelId: string | null; name: string | null } | null;
+  /** Loads the list again after a failure. */
+  onRetry?: () => void;
+  retrying?: boolean;
 }) {
   const { t } = useTranslation();
   const hasModels = availableModels.length > 0;
@@ -121,6 +180,14 @@ export function ModelSelect({
   // team's.
   const userModels = listIsCurrent ? groups.user : [];
   const teamModels = listIsCurrent ? groups.team : [];
+  const failedMessage = !fallback
+    ? t('conversation.models.loadFailed')
+    : fallback.modelId
+      ? t('conversation.models.loadFailedSaved', {
+          model: fallback.name ?? fallback.modelId,
+          interpolation: { escapeValue: false },
+        })
+      : t('conversation.models.loadFailedDefault');
   const modelItems = (models: Model[]) =>
     models.map((model) => (
       <SelectItem key={model.id} value={model.id}>
@@ -187,17 +254,26 @@ export function ModelSelect({
         </SelectContent>
       </Select>
       {listIsCurrent && !selectedModel && (
-        <InlineMessage
-          level={hasModels ? 'info' : 'warning'}
-          role="status"
-          className="mt-2"
-        >
-          {loadFailed
-            ? t('conversation.models.loadFailed')
-            : hasModels
-              ? t('conversation.models.choose')
-              : t('conversation.models.none')}
-        </InlineMessage>
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          <InlineMessage level={hasModels ? 'info' : 'warning'} role="status">
+            {loadFailed
+              ? failedMessage
+              : hasModels
+                ? t('conversation.models.choose')
+                : t('conversation.models.none')}
+          </InlineMessage>
+          {loadFailed && onRetry && (
+            <Button
+              type="button"
+              variant="link"
+              size="inline"
+              loading={retrying}
+              onClick={onRetry}
+            >
+              {t('retry')}
+            </Button>
+          )}
+        </div>
       )}
     </>
   );

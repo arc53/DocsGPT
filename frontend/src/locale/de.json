@@ -1836,7 +1836,9 @@
       "choose": "Wähle ein Modell, um eine Nachricht zu senden.",
       "hostedAlias": "{{name}} (gehostetes DocsGPT)",
       "hostedDocsGPT": "DocsGPT (gehostet)",
-      "loadFailed": "Die Modelle konnten nicht geladen werden. Lade die Seite neu und versuche es noch einmal.",
+      "loadFailed": "Die Modelle konnten nicht geladen werden.",
+      "loadFailedDefault": "Die Modelle konnten nicht geladen werden. Nachrichten gehen an das Standardmodell.",
+      "loadFailedSaved": "Die Modelle konnten nicht geladen werden. Nachrichten gehen an {{model}}.",
       "none": "Keine Modelle verfügbar. Bitte einen Administrator, ein Modell einzurichten."
     },
     "openFile": "Datei öffnen",
