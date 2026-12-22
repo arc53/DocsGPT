@@ -11,7 +11,7 @@ bytes and :func:`parser_key`, and stores what it parsed.
 Rules:
 
 * Only a complete parse is stored: never one the parser raised on, and never
-  one whose metadata says pages were left out (``ocr_pages_failed``, or
+  one whose metadata says languages or pages were left out (``ocr_language_warning``, ``ocr_pages_failed``, or
   ``ocr_pages_refused`` when OCR was refused for the run).
 * Rows belong to one user and are never read for another: reusing across
   users would tell one user that someone else holds the same file.
@@ -64,6 +64,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from docsgpt.cache import LOCK_RELEASE_LUA, LOCK_RENEW_LUA, get_redis_instance
 from docsgpt.core.settings import settings
 from docsgpt.parser.file.base_parser import only_image_placeholders
+from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.storage.db.session import db_session
 from docsgpt.utils import strip_null_bytes
 
@@ -133,6 +134,15 @@ def _parser_chain(parser: Any, depth: int = 0) -> List[Dict[str, Any]]:
         value = getattr(parser, attr, None)
         if isinstance(value, (bool, int, float, str)):
             entry[attr] = value
+    # Explicit languages may live on Docling or a supplied native engine.
+    # A lazily built engine leaves them unset, so init never changes the key.
+    languages = getattr(parser, "ocr_languages", None)
+    if languages is None:
+        languages = getattr(getattr(parser, "engine", None), "languages", None)
+    if isinstance(languages, (list, tuple)):
+        entry["ocr_languages"] = list(languages)
+    if getattr(parser, "force_full_page_ocr", False) is True:
+        entry["force_full_page_ocr"] = True
     # A parser's engine object is left out: it is built on first use, so it
     # would key a parser differently before and after its first parse. The
     # engine the settings resolve to is in the key instead (``_resolved_ocr``).
@@ -326,6 +336,8 @@ class ParseCache:
             # as the entry keeps being used.
             return None
         metadata = row.get("parser_metadata")
+        if isinstance(metadata, dict) and incomplete_ocr(metadata):
+            return None
         self.hits += 1
         return content, dict(metadata) if isinstance(metadata, dict) else {}
 
@@ -346,7 +358,7 @@ class ParseCache:
     def store(self, content_sha256: str, parser: Any, content: Any, metadata: Optional[Dict[str, Any]]) -> bool:
         """Keep a complete parse.
 
-        Refused: a partly OCR'd one (``ocr_pages_failed``, ``ocr_pages_refused``),
+        Refused: a partly OCR'd one (missing languages or pages),
         and one that is image placeholders and nothing else.
 
         Args:
@@ -359,7 +371,7 @@ class ParseCache:
             Whether the parse was stored.
         """
         metadata = dict(metadata or {})
-        if self._broken or metadata.get("ocr_pages_failed") or metadata.get("ocr_pages_refused"):
+        if self._broken or incomplete_ocr(metadata):
             return False
         if isinstance(content, list):
             content = [str(part) for part in content]

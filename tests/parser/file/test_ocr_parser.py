@@ -244,12 +244,12 @@ class TestTesseractEngine:
         assert op.collapse_cjk_spaces("hello world 你 好 ok 再 见") == "hello world 你好 ok 再见"
 
     def test_nonzero_exit_and_timeout_become_parse_errors(self, monkeypatch):
-        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tesseract")
+        monkeypatch.setattr(op, "check_languages", lambda langs: op.LanguageSelection(("eng",), {}))
         monkeypatch.setattr(
             subprocess, "run",
-            lambda *a, **k: subprocess.CompletedProcess(a[0], 1, stdout=b"", stderr=b"Error opening data file"),
+            lambda *a, **k: subprocess.CompletedProcess(a[0], 1, stdout=b"", stderr=b"Invalid image"),
         )
-        with pytest.raises(DocumentParseError, match="Error opening data file"):
+        with pytest.raises(DocumentParseError, match="Invalid image"):
             op.TesseractEngine().ocr_image(Image.new("RGB", (10, 10)))
 
         def timeout(*a, **k):
@@ -881,9 +881,9 @@ class TestScannedPageProbeImageGate:
 
 @pytest.mark.unit
 class TestTesseractLanguagePacks:
-    def test_missing_pack_with_exit_zero_is_a_typed_error(self, monkeypatch):
+    def test_missing_pack_with_exit_zero_keeps_text_and_reports_the_pack(self, monkeypatch):
         """tesseract drops a missing pack, exits 0 and OCRs with the rest — that must not pass silently."""
-        monkeypatch.setattr(op.shutil, "which", lambda name: "/usr/bin/tesseract")
+        monkeypatch.setattr(op, "check_languages", lambda langs: op.LanguageSelection(("eng", "chi_sim"), {}))
 
         def fake_run(cmd, input=None, capture_output=None, timeout=None, check=None):
             return subprocess.CompletedProcess(
@@ -893,8 +893,8 @@ class TestTesseractLanguagePacks:
 
         monkeypatch.setattr(op.subprocess, "run", fake_run)
         engine = op.TesseractEngine(languages=["eng", "chi_sim"])
-        with pytest.raises(op.OcrUnavailableError, match="chi_sim"):
-            engine.ocr_image(Image.new("RGB", (10, 10), "white"))
+        assert engine.ocr_image(Image.new("RGB", (10, 10), "white")) == "English only"
+        assert engine.language_warning == {"unavailable": ["chi_sim"]}
 
     def test_list_langs_is_parsed(self, monkeypatch):
         op.tesseract_languages.cache_clear()

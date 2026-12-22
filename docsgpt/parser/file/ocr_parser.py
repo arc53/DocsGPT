@@ -50,6 +50,14 @@ from docsgpt.parser.file.base_parser import (
     module_available,
 )
 
+from docsgpt.parser.file.tesseract import (
+    LANGUAGE_ERROR,
+    LanguageSelection,
+    LanguageWarning,
+    check_languages,
+    requested_languages,
+    warning_text,
+)
 from docsgpt.core.optional_deps import install_hint
 
 logger = logging.getLogger(__name__)
@@ -77,10 +85,6 @@ _MIN_RENDER_DPI, _MAX_RENDER_DPI = 72, 600
 # usable ~125 dpi; anything larger renders at the scale that fits.
 _MAX_RENDER_PIXELS = 40_000_000
 _TESSERACT_TIMEOUT_SECONDS = 300
-# tesseract reports a missing language pack on stderr and, when at least one
-# other requested pack loads, exits 0 and silently OCRs with what it has —
-# so the exit code alone cannot catch OCR_LANGS=eng+chi_sim without chi_sim.
-_TESSERACT_LANG_ERROR_RE = re.compile(r"Error opening data file|Failed loading language")
 _TESSERACT_LANG_RE = re.compile(r"^[A-Za-z0-9_/\-]+$")
 # Default instruction (``OCR_DEEPSEEK_PROMPT``). Measured 2026-09 on real
 # pages against their text layers, Ollama deepseek-ocr:3b: "Free OCR." kept
@@ -139,6 +143,20 @@ class OcrRateLimitedError(TransientParseError):
 
 class OcrUnavailableError(DocumentParseError):
     """The selected OCR engine cannot run on this host (missing binary or endpoint)."""
+
+
+class OcrLanguageError(OcrUnavailableError):
+    """No usable text remains after a Tesseract pack failure."""
+
+    def __init__(self, warning: LanguageWarning, filename: str = "") -> None:
+        self.warning = warning
+        self.filename = filename
+        super().__init__(warning, filename)
+
+    def __str__(self) -> str:
+        """Name the affected file and fix, without exposing worker paths or stderr."""
+        target = f" from {self.filename}" if self.filename else ""
+        return f"No text could be read{target}. {warning_text(self.warning)}"
 
 
 class OcrEngine(Protocol):
@@ -343,40 +361,38 @@ class TesseractEngine:
         self.languages = languages
         self.psm = psm
         self.timeout = timeout
+        self._packs: Optional[LanguageSelection] = None
+
+    def reset_usage(self) -> None:
+        """Forget this file's selection so the next file sees any repairs."""
+        self._packs = None
+
+    @property
+    def language_warning(self) -> LanguageWarning:
+        """The languages not verified for this file, empty if OCR wasn't needed."""
+        return self._packs.warning if self._packs else {}
 
     @staticmethod
     def available() -> bool:
         """Whether a ``tesseract`` binary is on PATH."""
         return shutil.which("tesseract") is not None
 
-    def _language_arg(self) -> str:
-        if self.languages:
-            langs = [lang.strip() for lang in self.languages if lang and lang.strip()]
-        else:
-            from docsgpt.core.settings import settings
-
-            configured = str(settings.OCR_LANGS or "eng")
-            langs = [lang.strip() for lang in configured.split("+") if lang.strip()]
-        return "+".join(langs) or "eng"
-
     def command(self) -> List[str]:
-        """The tesseract command line, for logging and tests."""
-        return ["tesseract", "stdin", "stdout", "-l", self._language_arg(), "--psm", str(self.psm)]
+        """The requested command before OCR, or the verified subset actually being used."""
+        languages = self._packs.usable if self._packs else requested_languages(self.languages)
+        return ["tesseract", "stdin", "stdout", "-l", "+".join(languages), "--psm", str(self.psm)]
 
-    def ocr_image(self, image) -> str:
-        """OCR one PIL image.
+    def ocr_image(self, image: Any) -> str:
+        """Read one page with the available requested languages.
 
         Raises:
-            OcrUnavailableError: No tesseract binary on PATH.
-            DocumentParseError: tesseract failed or timed out.
+            OcrLanguageError: No requested pack could be loaded.
+            DocumentParseError: Tesseract failed or timed out.
         """
-        if not self.available():
-            raise OcrUnavailableError(
-                "OCR_ENGINE=tesseract but no tesseract binary is on PATH. Install "
-                "tesseract-ocr plus language packs (Docker: build with "
-                "INSTALL_TESSERACT=true; local: apt/brew install tesseract-ocr), "
-                "or set OCR_ENGINE=deepseek / install the docling extra."
-            )
+        if self._packs is None:
+            self._packs = check_languages(self.languages)
+        if not self._packs.usable:
+            raise OcrLanguageError(self.language_warning)
         try:
             completed = subprocess.run(
                 self.command(),
@@ -390,14 +406,12 @@ class TesseractEngine:
         except OSError as exc:
             raise DocumentParseError(f"tesseract could not be started: {exc}") from exc
         stderr = completed.stderr.decode("utf-8", "replace").strip()
-        if _TESSERACT_LANG_ERROR_RE.search(stderr):
-            # Exit code 0 here means tesseract dropped the missing pack and
-            # OCR'd with the rest: Chinese scans would come out as garbage
-            # with no signal. Fail the file and name the fix instead.
-            raise OcrUnavailableError(
-                f"tesseract could not load a language pack for OCR_LANGS={self._language_arg()!r}: "
-                f"{stderr[:300]}. Install the tesseract-ocr-<lang> package for every language listed."
-            )
+        if LANGUAGE_ERROR.search(stderr):
+            # The installation may change after verification. Tesseract
+            # exits zero with useful text if at least one pack still loads.
+            self._packs = self._packs.after_load_error(stderr)
+            if completed.returncode:
+                raise OcrLanguageError(self.language_warning)
         if completed.returncode != 0:
             raise DocumentParseError(f"tesseract failed (exit {completed.returncode}): {stderr[:300]}")
         return collapse_cjk_spaces(completed.stdout.decode("utf-8", "replace")).strip()
@@ -1035,13 +1049,15 @@ def _reset_usage(engine: OcrEngine) -> None:
         reset()
 
 
-def usage_metadata(engine: OcrEngine) -> Dict[str, int]:
-    """Flat ``ocr_*`` usage fields for an engine that reports usage and made requests, else {}.
+def usage_metadata(engine: OcrEngine) -> Dict[str, Any]:
+    """Flat ``ocr_*`` language warning or API usage fields for the current file.
 
     Parser metadata of the file: the reader puts them in the file's parse
     record (``ocr``: ``requests``, ``prompt_tokens``, ``completion_tokens``),
     never on its chunks (D20).
     """
+    if isinstance(engine, TesseractEngine) and engine.language_warning:
+        return {"ocr_language_warning": engine.language_warning}
     usage_fn = getattr(engine, "usage", None)
     if not callable(usage_fn):
         return {}
@@ -1055,7 +1071,7 @@ def usage_metadata(engine: OcrEngine) -> Dict[str, int]:
     }
 
 
-def _log_usage(name: str, engine: OcrEngine, usage: Dict[str, int]) -> None:
+def _log_usage(name: str, engine: OcrEngine, usage: Dict[str, Any]) -> None:
     """One line per file: requests sent, 429s, time spent waiting, pages billed, tokens and cost.
 
     Replaces a warning per retry, which drowned a rate-limited ingest's log.
@@ -1066,7 +1082,7 @@ def _log_usage(name: str, engine: OcrEngine, usage: Dict[str, int]) -> None:
     """
     stats_fn = getattr(engine, "rate_limit_stats", None)
     stats = stats_fn() if callable(stats_fn) else {}
-    if not usage and not stats.get("attempts"):
+    if not usage.get("ocr_requests") and not stats.get("attempts"):
         return
     from docsgpt.parser.file.ocr_usage import log_context
 
@@ -1306,8 +1322,8 @@ class NativeOcrPdfParser(BaseParser):
 
     ocr_enabled = True
     batch_ocr_pages = True
-    #: Its metadata now has the engine and the page layout: the parse cache reads a PDF again.
-    parse_version = 2
+    #: Older results may be missing a language without a warning.
+    parse_version = 3
 
     def __init__(
         self,
@@ -1321,7 +1337,7 @@ class NativeOcrPdfParser(BaseParser):
         self.text_parser = text_parser
         self.min_text_chars = max(1, int(min_text_chars))
         self.last_engine: Optional[str] = None
-        self.last_ocr_usage: Dict[str, int] = {}
+        self.last_ocr_usage: Dict[str, Any] = {}
         #: Pages ``ocr_pages(skip_failed=True)`` left out of its most recent result.
         self.last_ocr_failed_pages = 0
         #: ``(reason, pages)`` when the most recent ``ocr_pages`` call left
@@ -1344,14 +1360,21 @@ class NativeOcrPdfParser(BaseParser):
             with open(path, "rb") as f:
                 for block in iter(lambda: f.read(1024 * 1024), b""):
                     digest.update(block)
-            return (str(path.resolve()), stat.st_size, digest.hexdigest(), engine.name, dpi)
+            languages = requested_languages(engine.languages) if isinstance(engine, TesseractEngine) else None
+            return (str(path.resolve()), stat.st_size, digest.hexdigest(), engine.name, dpi, languages)
         except OSError:
             return None
+
+    def _page_store(self) -> Any:
+        """Resume paid requests across jobs. A local override has no shared page key."""
+        if isinstance(self.engine, TesseractEngine) and self.engine.languages is not None:
+            return None
+        return _stored_pages()
 
     def _kept(self, key: Optional[Tuple]) -> Dict[int, str]:
         """The pages of this file recognised already: by an earlier run (stored), then by this process."""
         pages: Dict[int, str] = {}
-        stored = _stored_pages()
+        stored = self._page_store()
         if stored is not None:
             pages.update(stored.load())
         if key is not None:
@@ -1361,7 +1384,9 @@ class NativeOcrPdfParser(BaseParser):
 
     def _keep(self, key: Optional[Tuple], pages: Dict[int, str]) -> None:
         """Keep the pages recognised so far for a later parse; with none, forget them (the parse finished)."""
-        stored = _stored_pages()
+        if isinstance(self.engine, TesseractEngine) and self.engine.language_warning:
+            pages = {}
+        stored = self._page_store()
         if stored is not None:
             stored.save(pages)
         if key is None:
@@ -1394,14 +1419,19 @@ class NativeOcrPdfParser(BaseParser):
             self.engine = build_native_ocr_engine()
         return self.engine
 
-    def _text_layer_counts(self, pdf) -> List[int]:
+    def _text_layer_counts(self, pdf: Any) -> List[int]:
+        """Count text, treating short, image-free pages as meeting the text threshold."""
         counts: List[int] = []
         for index in range(len(pdf)):
             page = pdf[index]
             try:
                 textpage = page.get_textpage()
                 try:
-                    counts.append(max(0, textpage.count_chars()))
+                    count = max(0, textpage.count_chars())
+                    # A short, digital title has no bitmap for OCR to read.
+                    if 0 < count < self.min_text_chars and not _page_has_image(page):
+                        count = self.min_text_chars
+                    counts.append(count)
                 finally:
                     textpage.close()
             finally:
@@ -1443,6 +1473,7 @@ class NativeOcrPdfParser(BaseParser):
         _reset_usage(engine)
         self.last_ocr_failed_pages = 0
         self.last_ocr_refused = None
+        self.last_ocr_usage = {}
         failures: Dict[int, BaseException] = {}
         try:
             dpi = render_dpi()
@@ -1485,7 +1516,10 @@ class NativeOcrPdfParser(BaseParser):
             self.last_ocr_refused = (refused.reason, len(missing))
             return {index: kept[index] for index in requested if index in kept}
         rate_limited = any(isinstance(error, OcrRateLimitedError) for error in failures.values())
-        if missing and (rate_limited or not skip_failed):
+        if language_warning := self.last_ocr_usage.get("ocr_language_warning"):
+            if not skip_failed and not any(kept.get(index) for index in requested):
+                raise OcrLanguageError(language_warning, path.name)
+        elif missing and (rate_limited or not skip_failed):
             # Kept for the retry: only the missing pages are sent again.
             self._keep(key, kept)
             raise _missing_pages_error(
@@ -1544,7 +1578,10 @@ class NativeOcrPdfParser(BaseParser):
         file again (unchanged, same engine and resolution) sends only the
         pages still missing. The text comes back only once every page has.
 
-        The exception is OCR refused for the run (its payer is out of
+        An unavailable Tesseract language leaves a partial result with
+        the file's warning, or raises OcrLanguageError if nothing was read.
+
+        The other exception is OCR refused for the run (its payer is out of
         allowance, or it has none): the file is not at fault and waiting will
         not help this run, so what there is comes back: the pages with a text
         layer and the pages recognised before the refusal, with
@@ -1573,6 +1610,9 @@ class NativeOcrPdfParser(BaseParser):
         ocr_pages = 0
         refused: Optional[OcrRefusedError] = None
         refused_pages = 0
+        failed_pages = 0
+        self._last_metadata = {}
+        _reset_usage(engine)
         try:
             page_count = len(pdf)
             if page_count == 0:
@@ -1609,20 +1649,20 @@ class NativeOcrPdfParser(BaseParser):
                         page.close()
                     yield index, image
 
-            _reset_usage(engine)
             failures: Dict[int, BaseException] = {}
             refused = _standing_refusal(engine)
             if refused is None or all(index in kept for index in scanned):
                 kept.update(ocr_images(engine, _scanned_pages(), failures=failures))
                 refused = next((e for e in failures.values() if isinstance(e, OcrRefusedError)), None)
             missing = [index for index in scanned if index not in kept]
-            if missing and refused is not None:
-                # OCR may not run for this run: keep what the file gives
-                # without it. The read above stops at the refusal, so the
-                # text pages it did not get to are read here.
-                self._keep(key, kept)
+            language_warning = engine.language_warning if isinstance(engine, TesseractEngine) else {}
+            if (missing and refused is not None) or language_warning:
+                # A refusal or broken installation can stop the iterator
+                # before later text pages. Keep even a scan's thin layer
+                # when OCR could not add anything to it.
+                self._keep(key, kept if refused else {})
                 for index in range(page_count):
-                    if counts[index] >= self.min_text_chars and not pages_text[index]:
+                    if counts[index] and not pages_text[index] and not kept.get(index):
                         page = pdf[index]
                         try:
                             textpage = page.get_textpage()
@@ -1633,13 +1673,18 @@ class NativeOcrPdfParser(BaseParser):
                         finally:
                             page.close()
                 for index in scanned:
-                    pages_text[index] = kept.get(index, "")
-                refused_pages = len(missing)
-                ocr_pages = len(scanned) - refused_pages
+                    pages_text[index] = kept.get(index) or pages_text[index]
+                if refused:
+                    refused_pages = len(missing)
+                else:
+                    failed_pages = len(missing)
+                ocr_pages = len(scanned) - len(missing)
                 self.last_ocr_usage = usage_metadata(engine)
                 _log_usage(path.name, engine, self.last_ocr_usage)
                 if not any(text.strip() for text in pages_text):
-                    raise refused
+                    if refused:
+                        raise refused
+                    raise OcrLanguageError(language_warning, path.name)
             elif missing:
                 # A page that failed fails only itself: the rest are kept, and
                 # a retry of this file sends only what is missing. Never a
@@ -1661,7 +1706,7 @@ class NativeOcrPdfParser(BaseParser):
             if pdf is not None:
                 pdf.close()
 
-        if refused_pages:
+        if refused_pages or language_warning:
             kept = [(index + 1, text) for index, text in enumerate(pages_text) if text.strip()]
             content = "\n\n".join(text for _, text in kept)
             self.last_engine = engine.name
@@ -1669,16 +1714,14 @@ class NativeOcrPdfParser(BaseParser):
                 "parse_engine": engine.name,
                 "pdf_pages": page_count,
                 "ocr_pages": ocr_pages,
-                "ocr_refused": refused.reason,
-                "ocr_pages_refused": refused_pages,
+                **({"ocr_refused": refused.reason, "ocr_pages_refused": refused_pages} if refused else {}),
+                **({"ocr_pages_failed": failed_pages} if failed_pages else {}),
                 LAYOUT_KEY: {
                     "pages": page_spans([text for _, text in kept], "\n\n", [number for number, _ in kept]),
                 },
                 **self.last_ocr_usage,
             }
-            logger.info(
-                "Parsed %s without OCR for %d of its page(s): %s", path.name, refused_pages, refused,
-            )
+            logger.info("Read %s with incomplete OCR: %s", path.name, refused or warning_text(language_warning))
             return content
         content = "\n\n".join(pages_text)
         _check_near_empty(path.name, engine.name, content, page_count, ocr_pages)
@@ -1712,6 +1755,7 @@ class NativeOcrImageParser(BaseParser):
     """Image parser that OCRs every frame (multi-page TIFFs included) with the native engine."""
 
     ocr_enabled = True
+    parse_version = 2
 
     def __init__(self, engine: Optional[OcrEngine] = None, parser_config: Optional[Dict] = None) -> None:
         super().__init__(parser_config)
@@ -1749,23 +1793,30 @@ class NativeOcrImageParser(BaseParser):
             self.engine = build_native_ocr_engine()
         engine = self.engine
         _reset_usage(engine)
+        self._last_metadata = {}
         try:
             with Image.open(path) as image:
                 frames = ImageSequence.Iterator(image) if path.suffix.lower() in (".tif", ".tiff") else [image]
                 # A TIFF frame is the same object seeked to the next page, so a
                 # frame handed to a concurrent request must be a copy.
+                failures = {} if isinstance(engine, TesseractEngine) else None
                 texts = ocr_images(
-                    engine, ((index, fit_to_pixel_budget(frame).copy()) for index, frame in enumerate(frames))
+                    engine, ((index, fit_to_pixel_budget(frame).copy()) for index, frame in enumerate(frames)),
+                    failures=failures,
                 )
+                if failures and not engine.language_warning:
+                    raise next(iter(failures.values()))
         except DocumentParseError:
             raise
         except Exception as exc:
             raise DocumentParseError(f"Failed to OCR {path.name} ({engine.name}): {exc}") from exc
 
         content = "\n\n".join(texts.values())
+        usage = usage_metadata(engine)
+        if not content.strip() and usage.get("ocr_language_warning"):
+            raise OcrLanguageError(usage["ocr_language_warning"], path.name)
         _check_near_empty(path.name, engine.name, content, max(1, len(texts)), len(texts))
         self.last_engine = engine.name
-        usage = usage_metadata(engine)
         self._last_metadata = {"parse_engine": engine.name, "ocr_pages": len(texts), **usage}
         _log_usage(path.name, engine, usage)
         return content

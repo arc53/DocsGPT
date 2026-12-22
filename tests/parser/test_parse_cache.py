@@ -257,6 +257,23 @@ class TestWhatIsStored:
         _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), partial)
         assert partial.calls == 2
 
+    def test_a_missing_language_never_masks_a_repaired_extraction(self, tmp_path, cache_db):
+        partial = CountingParser(metadata={"ocr_pages": 2, "ocr_language_warning": {"unavailable": ["deu"]}})
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), partial)
+        assert _rows(cache_db) == 0
+        fixed = CountingParser(output="all the text")
+        _, docs = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), fixed)
+        assert docs[0].text == "all the text"
+        assert _rows(cache_db) == 1
+
+    def test_a_cached_incomplete_row_is_not_reused(self, tmp_path, cache_db):
+        parser = CountingParser()
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        cache_db.execute(text("""UPDATE parsed_files SET parser_metadata =
+            '{"ocr_language_warning": {"unverified": ["eng"]}}'::jsonb"""))
+        _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+        assert parser.calls == 2
+
     def test_cheap_text_formats_are_not_cached(self, tmp_path, cache_db):
         parser = CountingParser()
         _read(_folder(tmp_path, "one", {"a.md": b"# hi"}), parser, suffix=".md")
@@ -476,3 +493,24 @@ class TestRecognisedPagesOfAnUnfinishedParse:
             kept.load()
             monkeypatch.setattr(parse_cache, "db_session", lambda: pytest.fail("a query for nothing"))
             kept.save({})
+
+
+def test_parser_keys_include_language_overrides_through_delegates() -> None:
+    """A per-parser language choice must survive a wrapper's fingerprint."""
+    from docsgpt.parser.file.anydoc_parser import AnydocParser
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+    from docsgpt.parser.file.ocr_parser import NativeOcrImageParser, NativeOcrPdfParser, TesseractEngine
+
+    for build in (
+        lambda lang: NativeOcrPdfParser(engine=TesseractEngine(languages=[lang])),
+        lambda lang: NativeOcrImageParser(engine=TesseractEngine(languages=[lang])),
+        lambda lang: DoclingPDFParser(ocr_languages=[lang]),
+    ):
+        de = AnydocParser(fallback_parser=build("deu"))
+        fr = AnydocParser(fallback_parser=build("fra"))
+        assert parse_cache.parser_key(de) != parse_cache.parser_key(fr)
+
+    parser = NativeOcrPdfParser()
+    key = parse_cache.parser_key(parser)
+    parser.init_parser()
+    assert parse_cache.parser_key(parser) == key
