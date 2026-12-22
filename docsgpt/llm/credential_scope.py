@@ -201,8 +201,8 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
 
     A provider's own key (as its plugin resolves it: the provider key, or
     ``API_KEY`` when the provider is ``LLM_PROVIDER``) belongs to the
-    provider's endpoint. ``FALLBACK_LLM_API_KEY`` belongs to the endpoint of
-    ``FALLBACK_LLM_PROVIDER``. A catalog model that names a ``base_url`` binds
+    provider's endpoint. ``FALLBACK_LLM_API_KEY`` belongs to the configured
+    backup's endpoint. A catalog model that names a ``base_url`` binds
     its key (its own, or its provider's) to that URL. A credential setting
     that nothing claims maps to an empty set.
 
@@ -246,24 +246,30 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
 
     fallback_provider = (settings.FALLBACK_LLM_PROVIDER or "").lower()
     fallback_key = settings.FALLBACK_LLM_API_KEY
-    if fallback_key and fallback_provider:
+    if fallback_key and fallback_provider and not settings.FALLBACK_LLM_NAME:
         claim(fallback_key, provider_endpoint(fallback_provider, settings))
 
+    catalog = []
     try:
         from docsgpt.core.model_registry import ModelRegistry
 
-        catalog = list(ModelRegistry.get_instance().models.values())
+        registry = ModelRegistry.get_instance()
+        catalog = list(registry.models.values())
+        if fallback_key and fallback_provider and settings.FALLBACK_LLM_NAME:
+            backup = registry.get_global_fallback_model(settings)
+            if backup is not None:
+                endpoint = backup.base_url
+                if endpoint is None:
+                    endpoint = provider_endpoint(fallback_provider, settings)
+                claim(fallback_key, endpoint)
     except Exception as exc:  # noqa: BLE001 - fewer claims only refuses more
         logger.warning("Could not read the model catalog to scope API keys: %s", exc)
-        catalog = []
     for model in catalog:
         provider = getattr(getattr(model, "provider", None), "value", None)
         if model.api_key:
             claim(model.api_key, model.base_url)
         if model.base_url and not model.api_key and provider not in ("openai_compatible", "docsgpt"):
             claim(own_key(provider), model.base_url)
-        if fallback_key and model.base_url and model.id == settings.FALLBACK_LLM_NAME:
-            claim(fallback_key, model.base_url)
     return hosts
 
 

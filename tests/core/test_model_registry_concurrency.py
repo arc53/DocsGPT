@@ -23,7 +23,7 @@ import pytest
 from docsgpt.core import model_registry as registry_module
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_settings import AvailableModel, ModelProvider
-from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
+from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, ProviderCatalog, load_model_yamls
 from docsgpt.core.settings import settings
 
 THREADS = 8
@@ -71,7 +71,7 @@ def _slow_catalog_load(monkeypatch, loader) -> List[int]:
         time.sleep(LOAD_DELAY_SECONDS)
         return loader(settings_obj)
 
-    monkeypatch.setattr(registry_module, "load_catalog_models", slow)
+    monkeypatch.setattr(registry_module, "_load_catalogs", slow)
     return calls
 
 
@@ -106,14 +106,16 @@ def _run_together(target) -> List[Dict[str, Any]]:
 @pytest.mark.unit
 class TestConcurrentFirstAccess:
     def test_no_request_sees_an_empty_or_partial_registry(self, monkeypatch):
-        catalog = {
-            f"model-{i}": AvailableModel(
-                id=f"model-{i}", provider=ModelProvider.OPENAI, display_name=f"Model {i}"
-            )
-            for i in range(5)
-        }
+        catalog = ProviderCatalog(
+            provider="openai",
+            models=[
+                AvailableModel(id=f"model-{i}", provider=ModelProvider.OPENAI, display_name=f"Model {i}")
+                for i in range(5)
+            ],
+        )
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "key")
         monkeypatch.setattr(settings, "LLM_NAME", "model-3")
-        calls = _slow_catalog_load(monkeypatch, lambda _settings: dict(catalog))
+        calls = _slow_catalog_load(monkeypatch, lambda _settings: [catalog])
 
         def first_request():
             registry = ModelRegistry.get_instance()
@@ -137,12 +139,12 @@ class TestConcurrentFirstAccess:
             attempts.append(1)
             if len(attempts) == 1:
                 raise ValueError("bad yaml")
-            return {
-                "m": AvailableModel(id="m", provider=ModelProvider.OPENAI, display_name="M"),
-            }
+            model = AvailableModel(id="m", provider=ModelProvider.OPENAI, display_name="M")
+            return [ProviderCatalog(provider="openai", models=[model])]
 
         monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
-        monkeypatch.setattr(registry_module, "load_catalog_models", flaky)
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "key")
+        monkeypatch.setattr(registry_module, "_load_catalogs", flaky)
 
         with pytest.raises(ValueError, match="bad yaml"):
             ModelRegistry.get_instance()
@@ -159,9 +161,9 @@ class TestConcurrentFirstAccess:
         def blocking(_settings):
             started.set()
             release.wait(5)
-            return {}
+            return []
 
-        monkeypatch.setattr(registry_module, "load_catalog_models", blocking)
+        monkeypatch.setattr(registry_module, "_load_catalogs", blocking)
         monkeypatch.setattr(ModelRegistry, "_read_user_version", classmethod(lambda cls, user_id: None))
         loader = threading.Thread(target=ModelRegistry.get_instance)
         loader.start()
@@ -193,7 +195,7 @@ class TestConcurrentFirstRequestCredentials:
         from docsgpt.llm.llm_creator import LLMCreator
 
         self._configure_benchmark(monkeypatch)
-        _slow_catalog_load(monkeypatch, registry_module.load_catalog_models)
+        _slow_catalog_load(monkeypatch, registry_module._load_catalogs)
 
         def first_chat_request():
             # Mirrors StreamProcessor: default model, its provider, that

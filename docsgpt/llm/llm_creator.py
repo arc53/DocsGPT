@@ -1,8 +1,7 @@
-import uuid
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
-from docsgpt.core.model_settings import AvailableModel, ModelProvider
-from docsgpt.llm.credential_scope import provider_endpoint, valid_model_endpoint
+from docsgpt.core.model_settings import AvailableModel
+from docsgpt.llm.credential_scope import valid_model_endpoint
 from docsgpt.llm.providers import PROVIDERS_BY_NAME, Provider
 
 if TYPE_CHECKING:
@@ -17,15 +16,6 @@ class ModelNotAvailableError(ValueError):
         message = f"Model {model_id!r} is not available" if model_id else "No model is available"
         super().__init__(f"{message}{': ' + reason if reason else '.'}")
         self.model_id = model_id
-
-
-def _is_custom_model_id(model_id: str) -> bool:
-    """True for ids shaped like a user's custom-model record (a UUID)."""
-    try:
-        uuid.UUID(str(model_id))
-    except ValueError:
-        return False
-    return True
 
 
 def _resolve_model(
@@ -49,12 +39,10 @@ def _resolve_model(
         return model
     if registry.is_ocr_model(model_id):
         raise ModelNotAvailableError(model_id, "it is an OCR model and cannot answer a chat.")
-    if global_fallback and not _is_custom_model_id(model_id) and model_id not in ("docsgpt", "docsgpt-local"):
-        settings = _settings()
-        name = (settings.FALLBACK_LLM_PROVIDER or "").lower()
-        endpoint = provider_endpoint(name, settings)
-        if settings.FALLBACK_LLM_NAME == model_id and valid_model_endpoint(endpoint):
-            return AvailableModel(id=model_id, provider=ModelProvider(name), display_name=model_id, base_url=endpoint)
+    if global_fallback:
+        backup = registry.get_global_fallback_model(_settings())
+        if backup and backup.id == model_id:
+            return backup
     raise ModelNotAvailableError(model_id, "choose an enabled model or ask your administrator to restore it.")
 
 
@@ -64,15 +52,15 @@ def _dispatch_key(model: AvailableModel, plugin: Provider, *, global_fallback: b
     Raises:
         ModelNotAvailableError: The provider, endpoint or its credentials are unavailable.
     """
-    from docsgpt.core.model_registry import is_custom_source
+    from docsgpt.core.model_registry import is_custom_source, model_destination_error
 
     settings = _settings()
     if model.base_url is not None and not valid_model_endpoint(model.base_url):
         raise ModelNotAvailableError(model.id, "its endpoint is invalid.")
     if is_custom_source(model) and plugin.name != "openai_compatible":
         raise ModelNotAvailableError(model.id, "its custom provider is unsupported.")
-    if model.hosted_docsgpt and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings):
-        raise ModelNotAvailableError(model.id, "hosted DocsGPT is disabled.")
+    if reason := model_destination_error(model, settings):
+        raise ModelNotAvailableError(model.id, reason)
     if plugin.name == "docsgpt":
         return None
     if plugin.name == "openai_compatible":
@@ -86,7 +74,11 @@ def _dispatch_key(model: AvailableModel, plugin: Provider, *, global_fallback: b
 
     # A saved provider or a key copied from another call must never override this model's own provider.
     key = model.api_key
-    if global_fallback and plugin.name == (settings.FALLBACK_LLM_PROVIDER or "").lower():
+    if (
+        global_fallback
+        and model.id == settings.FALLBACK_LLM_NAME
+        and plugin.name == (settings.FALLBACK_LLM_PROVIDER or "").lower()
+    ):
         key = key or settings.FALLBACK_LLM_API_KEY
     key = key or plugin.get_api_key(settings)
     if not key or not key.strip():

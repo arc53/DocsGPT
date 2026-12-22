@@ -249,6 +249,9 @@ def get_token_limit(model_id: str, user_id: Optional[str] = None) -> int:
 
     registry = ModelRegistry.get_instance()
     model = registry.get_model(model_id, user_id=user_id)
+    if model is None and model_id and model_id == settings.FALLBACK_LLM_NAME:
+        # The fallback payload and attachment checks use the backup's canonical id.
+        model = registry.get_global_fallback_model(settings)
     if model:
         return model.capabilities.context_window
     return settings.DEFAULT_LLM_TOKEN_LIMIT

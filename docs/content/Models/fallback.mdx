@@ -35,6 +35,11 @@ When `FALLBACK_LLM_API_KEY` is unset, the fallback uses its provider's own key, 
 
 If `FALLBACK_LLM_NAME` is a catalog model that carries its own key and endpoint, such as a DeepSeek model enabled with `DEEPSEEK_API_KEY`, that key and endpoint are used instead.
 
+You can use `FALLBACK_LLM_API_KEY` as the only key for a backup provider such as OpenAI or Anthropic.
+The named backup keeps its catalog endpoint, upstream model ID and limits without adding the provider
+to the picker. If the last catalog definition of that ID is disabled or unusable, DocsGPT skips the
+backup. It never retries that ID at the provider's default endpoint.
+
 ## Example
 
 OpenAI answers; Anthropic takes over when it fails:

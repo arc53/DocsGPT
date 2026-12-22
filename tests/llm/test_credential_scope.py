@@ -20,8 +20,11 @@ and endpoint each one produces.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 from typing import Optional
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -37,7 +40,7 @@ from docsgpt.core.settings import settings
 from docsgpt.llm.anthropic import AnthropicLLM
 from docsgpt.llm.credential_scope import CredentialScopeError, credential_hosts, endpoint_origin
 from docsgpt.llm.google_ai import GoogleLLM
-from docsgpt.llm.groq import GroqLLM
+from docsgpt.llm.groq import GROQ_BASE_URL, GroqLLM
 from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.llm.novita import NovitaLLM
 from docsgpt.llm.open_router import OpenRouterLLM
@@ -252,6 +255,184 @@ class TestUnresolvableModels:
             "openai", "k", None, None, model_id="gpt-5.5", backup_models=["gpt-5.4-mini", "deepseek-v4-flash"]
         )
         assert target(llm.fallback_llm) == ("dk", DEEPSEEK_URL)
+
+
+@pytest.mark.unit
+class TestGlobalFallbackCatalog:
+    """The backup key grants access to one intended destination, including during a real fallback."""
+
+    @pytest.fixture
+    def outage(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mock:
+        """Record SDK construction and requests for a failed Groq primary and its configured backup."""
+        configure(
+            monkeypatch, LLM_PROVIDER="groq", GROQ_API_KEY="primary-key", MODELS_CONFIG_DIR=str(tmp_path),
+            FALLBACK_LLM_PROVIDER="openai", FALLBACK_LLM_NAME="backup-1", FALLBACK_LLM_API_KEY="backup-key",
+        )
+        monkeypatch.setattr("docsgpt.llm.base.gen_cache", lambda method: method)
+        monkeypatch.setattr("docsgpt.llm.base.gen_token_usage", lambda method: method)
+        monkeypatch.setattr("docsgpt.usage._count_prompt_tokens", lambda messages, tools: 10)
+        sdk = Mock(side_effect=lambda **kw: sdk.primary if kw["base_url"] == GROQ_BASE_URL else sdk.backup)
+        reply = SimpleNamespace(message=SimpleNamespace(content="ok"))
+        sdk.primary.chat.completions.create.side_effect = RuntimeError("primary outage")
+        sdk.backup.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", sdk)
+        return sdk
+
+    @pytest.mark.parametrize("provider_key", [None, "normal-openai-key"])
+    def test_backup_uses_its_catalog_destination_and_capabilities(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_key: str | None
+    ) -> None:
+        """A dedicated fallback key works without opening up the provider's other models."""
+        (tmp_path / "backup.yaml").write_text(dedent("""
+            provider: openai
+            models:
+              - id: backup-1
+                base_url: https://proxy.example/v1
+                upstream_model_id: proxy-model
+                context_window: 12345
+                max_output_tokens: 37
+        """))
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", provider_key)
+        if not provider_key:
+            with pytest.raises(ModelNotAvailableError):
+                chat("backup-1")
+            assert "gpt-5.5" not in ModelRegistry().models
+        primary = chat()
+        messages = [{"role": "user", "content": "private prompt"}]
+        assert primary.gen(model=primary.model_id, messages=messages) == "ok"
+        assert outage.call_args_list == [
+            call(api_key="primary-key", base_url=GROQ_BASE_URL),
+            call(api_key="backup-key", base_url="https://proxy.example/v1"),
+        ]
+        outage.primary.chat.completions.create.assert_called_once()
+        outage.backup.chat.completions.create.assert_called_once()
+        request = outage.backup.chat.completions.create.call_args.kwargs
+        assert request["model"] == "proxy-model"
+        assert request["messages"] == messages
+        assert request["max_completion_tokens"] == 37
+        assert primary.fallback_llm._canonical_model_id == "backup-1"
+        assert primary.fallback_llm.capabilities.context_window == 12345
+        assert credential_hosts()["backup-key"] == {"https://proxy.example:443"}
+        with pytest.raises(CredentialScopeError):
+            OpenAILLM(api_key="backup-key")
+
+    @pytest.mark.parametrize(
+        "definition",
+        [
+            "provider: openai\nmodels:\n  - id: backup-1\n    enabled: false",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://oai.arc53.com/v1",
+            "provider: anthropic\nmodels:\n  - id: backup-1",
+            "provider: openai_compatible\napi_key_env: MISSING_KEY\nbase_url: https://proxy.example/v1\n"
+            "models:\n  - id: backup-1",
+        ],
+        ids=["disabled", "invalid-endpoint", "hosted-without-opt-in", "other-provider", "missing-compatible-key"],
+    )
+    def test_unavailable_definition_is_never_an_unlisted_name(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, definition: str
+    ) -> None:
+        """Even if the original provider has a fallback key, an unusable replacement blocks it."""
+        monkeypatch.delenv("MISSING_KEY", raising=False)
+        (tmp_path / "a-original.yaml").write_text("provider: openai\nmodels:\n  - id: backup-1\n")
+        (tmp_path / "z-override.yaml").write_text(definition)
+        primary = chat()
+        with pytest.raises(RuntimeError, match="primary outage"):
+            primary.gen(model=primary.model_id, messages=[{"role": "user", "content": "private prompt"}])
+        outage.assert_called_once_with(api_key="primary-key", base_url=GROQ_BASE_URL)
+        outage.primary.chat.completions.create.assert_called_once()
+        outage.backup.chat.completions.create.assert_not_called()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_only_the_named_backup_can_use_the_fallback_key(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A flag on a different registered model cannot grant it the dedicated backup credential."""
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "openai-key")
+        llm = LLMCreator.create_llm("openai", None, None, None, model_id="gpt-5.5", global_fallback=True)
+        assert target(llm) == ("openai-key", OPENAI_URL)
+
+    def test_builtin_fallback_with_its_own_key_keeps_catalog_capabilities(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The documented fallback-only setup still works for a stock model with a dedicated key."""
+        from docsgpt.llm.providers import PROVIDERS_BY_NAME
+        from docsgpt.pricing import resolve_model_rates
+
+        groq = PROVIDERS_BY_NAME["groq"]
+        primary_models = Mock(wraps=groq.get_models)
+        monkeypatch.setattr(groq, "get_models", primary_models)
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        backup = chat().fallback_llm
+        assert target(backup) == ("backup-key", OPENAI_URL)
+        assert backup.capabilities.api_flavor == "responses"
+        assert resolve_model_rates(backup._canonical_model_id).prompt == backup.capabilities.input_cost_per_million
+        assert not any(model.provider == ModelProvider.OPENAI for model in ModelRegistry().get_enabled_models())
+        assert primary_models.call_count == 1
+
+    def test_backup_only_context_limit_is_checked_before_sending_the_prompt(self, outage: Mock, tmp_path: Path) -> None:
+        """The fallback cannot take a ten-token request when the YAML allows only five."""
+        (tmp_path / "backup.yaml").write_text("provider: openai\nmodels:\n  - id: backup-1\n    context_window: 5\n")
+        primary = chat()
+        with pytest.raises(RuntimeError, match="primary outage"):
+            primary.gen(model=primary.model_id, messages=[{"role": "user", "content": "private prompt"}])
+        outage.backup.chat.completions.create.assert_not_called()
+
+    def test_a_suppressed_cloud_catalog_is_not_revived_by_a_backup_key(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """OPENAI_BASE_URL deliberately suppresses the OpenAI catalog, including as a backup."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "http://localhost:11434/v1")
+        assert chat().fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_hosted_proxy_needs_current_opt_in(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A named proxy on the hosted service is subject to the same dispatch-time opt-in."""
+        (tmp_path / "backup.yaml").write_text(
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://oai.arc53.com/v1\n"
+        )
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+        assert target(chat().fallback_llm) == ("backup-key", "https://oai.arc53.com/v1")
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+        assert chat().fallback_llm is None
+        assert credential_hosts()["backup-key"] == set()
+
+    @pytest.mark.parametrize("provider_key", [None, "regular-key"])
+    def test_catalog_backup_cannot_take_a_new_server_url_after_registration(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, provider_key: str | None
+    ) -> None:
+        """A cached OpenAI catalog entry must not follow an SDK default to a newly hidden endpoint."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", provider_key)
+        primary = chat()
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://oai.arc53.com/v1")
+        assert primary.fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_registered_compatible_backup_keeps_its_own_key_even_under_a_stale_provider(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A fallback provider hint cannot claim the endpoint of a model with a different provider."""
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-key")
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "deepseek-v4-flash")
+        assert target(chat().fallback_llm) == ("deepseek-key", DEEPSEEK_URL)
+        assert credential_hosts()["backup-key"] == set()
+
+    @pytest.mark.parametrize(
+        "name", ["docsgpt", "docsgpt-local", "novita/deepseek/deepseek-ocr-2", "495dc894-8d85-4db1-bc9f-b123b65e831f"]
+    )
+    def test_reserved_names_are_not_unlisted_fixed_endpoint_backups(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """An absent custom model, OCR id or hosted alias cannot be synthesized at OpenAI."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", name)
+        assert chat().fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
 
 
 @pytest.mark.unit

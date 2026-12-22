@@ -1,8 +1,8 @@
 """Layered model registry.
 
-Loads model catalogs from YAML files (built-in + operator-supplied),
-groups them by provider name, then for each registered provider plugin
-calls ``get_models`` to produce the final per-provider model list.
+Resolves duplicate model ids in YAML load order before asking provider
+plugins to register models. A dedicated fallback key can enable a single
+backup separately, without adding it to the picker or default candidates.
 
 End-user BYOM (per-user model records in Postgres) is layered on top:
 when a lookup arrives with a ``user_id``, the registry consults a
@@ -31,11 +31,12 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-from docsgpt.core.model_settings import AvailableModel, ModelProvider
+from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
 from docsgpt.core.model_yaml import (
     BUILTIN_MODELS_DIR,
     ProviderCatalog,
@@ -85,6 +86,19 @@ def hosted_endpoint_disabled(url: str) -> bool:
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
     return hosted_docsgpt_endpoint(url) and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings)
+
+
+def model_destination_error(model: AvailableModel, settings: "Settings") -> Optional[str]:
+    """Recheck destination policies that may have changed since registration."""
+    from docsgpt.llm.providers import PROVIDERS_BY_NAME
+
+    # OPENAI_BASE_URL suppresses the cloud catalog. A cached entry with no URL
+    # would otherwise inherit the newly configured server in the OpenAI client.
+    if model.provider == ModelProvider.OPENAI and model.base_url is None and settings.OPENAI_BASE_URL:
+        return "the OpenAI catalog is disabled by OPENAI_BASE_URL."
+    if model.hosted_docsgpt and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings):
+        return "hosted DocsGPT is disabled."
+    return None
 
 
 class ModelRegistry:
@@ -203,15 +217,15 @@ class ModelRegistry:
             return None
 
     def _load_models(self) -> None:
+        """Build the regular, OCR and fallback destinations from the same YAML snapshot."""
         from docsgpt.core.settings import settings
 
-        # Build first, then publish: the catalog and its default always
-        # describe the same load.
-        models = load_catalog_models(settings)
-        ocr_models = load_ocr_models(settings)
+        catalogs = _load_catalogs(settings)
+        models = _chat_models(settings, catalogs)
+        self._fallback_only_model = _fallback_only_model(settings, catalogs, models)
         self.default_model_id = resolve_default_model_id(settings, models)
         self.models = models
-        self.ocr_models = ocr_models
+        self.ocr_models = _ocr_models(catalogs)
 
         logger.info(
             "ModelRegistry loaded %d models and %d OCR models, default: %s",
@@ -268,10 +282,6 @@ class ModelRegistry:
 
         layer: Dict[str, AvailableModel] = {}
         try:
-            from docsgpt.core.model_settings import (
-                ModelCapabilities,
-                ModelProvider,
-            )
             from docsgpt.storage.db.repositories.user_custom_models import (
                 UserCustomModelsRepository,
             )
@@ -395,6 +405,26 @@ class ModelRegistry:
         if cached and model_id in cached[0]:
             self._user_models.pop(user_id, None)
         return self.get_model(model_id, user_id=user_id)
+
+    def get_global_fallback_model(self, settings: "Settings") -> Optional[AvailableModel]:
+        """Look up the deployment backup for the configured provider and model id.
+
+        User and team models resolve separately under their owner and always carry their own key.
+
+        Args:
+            settings: Current fallback settings and hosted-model policy.
+
+        Returns:
+            The model that scopes the dedicated backup key, or None if it is unavailable.
+        """
+        name = settings.FALLBACK_LLM_NAME
+        provider = (settings.FALLBACK_LLM_PROVIDER or "").lower()
+        model = self.models.get(name) or self._fallback_only_model
+        if not model or model.id != name or model.provider != provider or not model.enabled:
+            return None
+        if model_destination_error(model, settings):
+            return None
+        return model
 
     def get_all_models(
         self, user_id: Optional[str] = None
@@ -536,16 +566,81 @@ def _catalog_definitions(settings: "Settings", catalogs: List[ProviderCatalog]) 
     return definitions
 
 
-def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
+def _fallback_only_model(
+    settings: "Settings", catalogs: List[ProviderCatalog], models: Dict[str, AvailableModel]
+) -> Optional[AvailableModel]:
+    """Resolve an operator backup outside the picker without bypassing a catalog declaration.
+
+    A dedicated key can enable the named model of a fixed-endpoint provider for fallback alone.
+    Only a genuinely unlisted name can use the provider endpoint without a catalog entry.
+
+    Args:
+        settings: Deployment settings, including the operator's backup.
+        catalogs: The same ordered definitions used to build the picker.
+        models: Already registered chat models, which resolve through the regular lookup.
+
+    Returns:
+        A model reserved for global fallback, or None if no additional model is eligible.
+    """
+    from docsgpt.llm.credential_scope import provider_endpoint, valid_model_endpoint
+    from docsgpt.llm.providers import PROVIDERS_BY_NAME
+    from docsgpt.llm.providers.openai_compatible import local_model_names
+
+    name = settings.FALLBACK_LLM_NAME
+    if not isinstance(name, str) or not name or name in models or name in ("docsgpt", "docsgpt-local"):
+        return None
+    try:
+        uuid.UUID(name)
+    except ValueError:
+        pass
+    else:
+        return None  # A missing user's model is never a provider model.
+
+    provider = (settings.FALLBACK_LLM_PROVIDER or "").lower()
+    plugin = PROVIDERS_BY_NAME.get(provider)
+    if not plugin or not plugin.api_key_setting:
+        return None
+    definition = _catalog_definitions(settings, catalogs).get(name)
+    if definition:
+        if _is_ocr(definition) or not definition.enabled or definition.provider != provider:
+            return None
+        # Retry only the missing provider key. The same catalog precedence, filters,
+        # hosted policy and endpoint checks still apply, including to disabled overrides.
+        if plugin.is_enabled(settings) or not settings.FALLBACK_LLM_API_KEY:
+            return None
+        scoped = settings.model_copy(update={plugin.api_key_setting: settings.FALLBACK_LLM_API_KEY})
+        model = _chat_models(scoped, catalogs, only=definition).get(name)
+        return model if model and model.enabled and model.provider == provider else None
+
+    endpoint = provider_endpoint(provider, settings)
+    if name in local_model_names(settings) or not valid_model_endpoint(endpoint):
+        return None
+    return AvailableModel(
+        id=name,
+        provider=ModelProvider(provider),
+        display_name=name,
+        base_url=endpoint,
+        capabilities=ModelCapabilities(context_window=settings.DEFAULT_LLM_TOKEN_LIMIT),
+    )
+
+
+def _chat_models(
+    settings: "Settings", catalogs: List[ProviderCatalog], *, only: Optional[AvailableModel] = None
+) -> Dict[str, AvailableModel]:
     """The models to chat with that the enabled provider plugins make of ``catalogs``.
+
+    Args:
+        settings: The deployment settings, optionally with a dedicated backup key.
+        catalogs: The YAMLs in load order.
+        only: Restrict a backup key to its provider and the selected catalog definition.
 
     Raises:
         ValueError: A YAML names a provider no plugin is registered under.
     """
     from docsgpt.llm.credential_scope import valid_model_endpoint
-    from docsgpt.llm.providers import ALL_PROVIDERS, PROVIDERS_BY_NAME
+    from docsgpt.llm.providers import ALL_PROVIDERS
 
-    definitions = _catalog_definitions(settings, catalogs)
+    definitions = {only.id: only} if only else _catalog_definitions(settings, catalogs)
     catalogs_by_provider: Dict[str, List[ProviderCatalog]] = defaultdict(list)
     plugin_names = {p.name for p in ALL_PROVIDERS}
     for c in catalogs:
@@ -562,6 +657,8 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
 
     models: Dict[str, AvailableModel] = {}
     for provider in ALL_PROVIDERS:
+        if only and only.provider != provider.name:
+            continue
         if not provider.is_enabled(settings):
             continue
         # Keep each id's original position within its provider (and hence the implicit default),
@@ -574,6 +671,8 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
             if rows:
                 selected.append(catalog.model_copy(update={"models": rows}))
         for model in provider.get_models(settings, selected):
+            if only and model.id != only.id:
+                continue
             # A dynamic registration cannot replace another provider's declaration, even if unavailable.
             definition = definitions.get(model.id)
             if definition and (_is_ocr(definition) or definition.provider.value != provider.name):
@@ -581,7 +680,7 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
             if model.base_url is not None and not valid_model_endpoint(model.base_url):
                 logger.error("Model %s has an invalid base_url. Set a complete HTTP(S) endpoint.", model.id)
                 continue
-            if model.hosted_docsgpt and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings):
+            if model_destination_error(model, settings):
                 continue
             registered[model.id] = model
         models.update((key, model) for key, model in registered.items() if model is not None)
