@@ -4,6 +4,7 @@ import argparse
 import re
 import socket
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -2000,6 +2001,65 @@ class TestVectorStoreCheck:
         check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
         assert check.level == "warn"
         assert "do not load" in check.detail
+
+
+class TestStoreBaselineCheck:
+    """The saved store of unmarked sources, next to VECTOR_STORE."""
+
+    @pytest.fixture
+    def database(self, pg_conn, monkeypatch):
+        """Doctor's own engine, answering from the test's transaction."""
+        from contextlib import nullcontext
+
+        import sqlalchemy
+
+        engine = MagicMock()
+        engine.connect.side_effect = lambda: nullcontext(pg_conn)
+        monkeypatch.setattr(sqlalchemy, "create_engine", lambda *args, **kwargs: engine)
+        return pg_conn
+
+    def _check(self, store="qdrant"):
+        return commands._check_store_baseline("postgresql://u:secret@db/docsgpt", {"VECTOR_STORE": store})
+
+    def test_a_difference_names_both_stores_the_count_and_the_command(self, database):
+        from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        assert (self._check().level, "no vector store saved yet" in self._check().detail) == ("ok", True)
+        AppMetadataRepository(database).set("vector_store_baseline", "faiss")
+        # Every source has its store on record: the old baseline pauses none.
+        assert self._check().level == "ok"
+        assert self._check().detail == "saved vector store faiss, VECTOR_STORE qdrant"
+        SourcesRepository(database).create("Docs", user_id="alice", type="local")
+        check = self._check()
+        assert check.level == "warn"
+        assert "saved vector store faiss, VECTOR_STORE qdrant; 1 source(s)" in check.detail
+        assert "docsgpt vector-store-baseline --set qdrant" in check.detail
+        assert self._check("faiss").level == "ok"
+
+    def test_it_reads_the_database_the_uri_names(self, pg_conn):
+        uri = pg_conn.engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+        check = commands._check_store_baseline(uri, {"VECTOR_STORE": "qdrant"})
+        assert check.level == "ok" and "no vector store saved yet" in check.detail
+
+    def test_a_baseline_that_cannot_be_read_is_unknown(self):
+        check = commands._check_store_baseline("postgresql://u:secret@127.0.0.1:1/docsgpt", {"VECTOR_STORE": "qdrant"})
+        assert check.level == "warn" and check.detail.startswith("unknown: ")
+        assert "secret" not in check.detail
+
+    def test_other_checks_say_what_is_missing(self):
+        assert commands._check_store_baseline(None, {}) is None
+        assert self._check("not-a-store") is None
+
+    def test_doctor_prints_it(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
+        monkeypatch.setattr(
+            commands, "_check_store_baseline", lambda uri, env: commands.Check("baseline", "warn", f"asked {uri}"),
+        )
+        (tmp_path / ".env").write_text("LLM_PROVIDER=docsgpt\n", encoding="utf-8")
+        assert _run(["doctor", "--dir", str(tmp_path), "--postgres-uri", "postgresql://other"], _context()) == 0
+        assert "[warn] baseline  asked postgresql://other" in capsys.readouterr().out
 
 
 class _VectorCursor:

@@ -9,6 +9,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
+from sqlalchemy import text
+
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
 from docsgpt.storage.db.session import db_session
@@ -20,6 +22,8 @@ if TYPE_CHECKING:
 
     from docsgpt.storage.db.repositories.sources import SourcesRepository
 
+#: The ``app_metadata`` key of the store unmarked sources are assumed to use.
+BASELINE_KEY = "vector_store_baseline"
 #: The baseline while the database could not be read: unmarked sources stay paused.
 UNKNOWN = "unknown"
 #: What a refused write says meanwhile. A rebuild could replace an index that never moved.
@@ -43,7 +47,7 @@ def record_baseline() -> None:
     global _baseline, _next_retry
     try:
         with db_session() as conn:
-            baseline = AppMetadataRepository(conn).setdefault("vector_store_baseline", settings.VECTOR_STORE)
+            baseline = AppMetadataRepository(conn).setdefault(BASELINE_KEY, settings.VECTOR_STORE)
         _baseline = baseline
     except Exception:
         _baseline = UNKNOWN
@@ -74,7 +78,7 @@ def baseline(connection: Connection | None = None) -> str | None:
     if _baseline == UNKNOWN:
         _retry_unknown()
     if _baseline is None and connection is not None:
-        return AppMetadataRepository(connection).get("vector_store_baseline")
+        return AppMetadataRepository(connection).get(BASELINE_KEY)
     return _baseline
 
 
@@ -90,14 +94,32 @@ def mismatch(
     Standalone maintenance commands can pass their read connection to use
     the saved baseline without running the application's boot-time write.
     """
-    recorded = SourceOperationalState.parse(row.get("metadata")).vector_store
-    indexed = recorded if isinstance(recorded, str) and recorded else baseline(connection)
+    indexed = _recorded_store(row) or baseline(connection)
     current = configured or settings.VECTOR_STORE
-    if not indexed or indexed == current or row.get("type") == "wiki":
-        return None
-    if SourceConfig.parse(row.get("config")).kind == "wiki":
+    if not indexed or indexed == current or _is_wiki(row):
         return None
     return {"indexed": indexed, "configured": current}
+
+
+def _recorded_store(row: dict) -> str | None:
+    """The store the source's last publication recorded, or None for an unmarked source."""
+    recorded = SourceOperationalState.parse(row.get("metadata")).vector_store
+    return recorded if isinstance(recorded, str) and recorded else None
+
+
+def _is_wiki(row: dict) -> bool:
+    """Whether the source is a wiki, which no store change pauses."""
+    return row.get("type") == "wiki" or SourceConfig.parse(row.get("config")).kind == "wiki"
+
+
+def count_unmarked(connection: Connection) -> int:
+    """How many sources follow the baseline: not a wiki, and no store on record."""
+    # The rest of an object's metadata can be large (hand-added chunks) and isn't needed.
+    rows = connection.execute(text(
+        "SELECT type, config, CASE WHEN jsonb_typeof(metadata) = 'object' "
+        "THEN jsonb_build_object('vector_store', metadata -> 'vector_store') ELSE metadata END AS metadata FROM sources"
+    )).mappings()
+    return sum(1 for row in rows if not _recorded_store(row) and not _is_wiki(row))
 
 
 def is_unchecked(change: dict[str, str] | None) -> bool:

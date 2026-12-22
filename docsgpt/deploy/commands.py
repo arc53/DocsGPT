@@ -1829,6 +1829,55 @@ def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
     return Check("store", "warn" if client else "ok", detail)
 
 
+def _check_store_baseline(uri: Optional[str], env: Mapping[str, str]) -> Optional[Check]:
+    """The saved store of sources with none on record, next to ``VECTOR_STORE``; never a failure.
+
+    While the two differ those sources are paused, whether the store changed or the first upgraded
+    start saved the wrong name.
+
+    Args:
+        uri: The database to check.
+        env: The stack's settings file.
+
+    Returns:
+        The ``baseline`` line; None without a database, or when the settings don't load (the ``store`` line says so).
+    """
+    if not uri:
+        return None
+    try:
+        with _service_environment(env):
+            from sqlalchemy import create_engine
+            from sqlalchemy.pool import NullPool
+
+            from docsgpt.core.db_uri import normalize_postgres_uri
+            from docsgpt.core.settings import Settings
+            from docsgpt.storage.db import source_store
+            from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+
+            _forget_shell_settings(env)
+            current = Settings(_env_file=None).VECTOR_STORE
+    except Exception:  # noqa: BLE001 - the store check reports settings that do not load
+        return None
+    try:
+        engine = create_engine(
+            normalize_postgres_uri(uri), poolclass=NullPool, connect_args={"connect_timeout": 5},
+        )
+        with engine.connect() as conn:
+            saved = AppMetadataRepository(conn).get(source_store.BASELINE_KEY)
+            unmarked = source_store.count_unmarked(conn) if saved and saved != current else 0
+    except Exception:  # noqa: BLE001 - the postgres check says why the database can't be read
+        return Check("baseline", "warn", "unknown: the saved vector store could not be read, so sources with no store "
+                                         "on record stay paused and can't be rebuilt until it can")
+    if not saved:
+        return Check("baseline", "ok", f"no vector store saved yet; the first start saves VECTOR_STORE ({current})")
+    detail = f"saved vector store {saved}, VECTOR_STORE {current}"
+    if not unmarked:
+        return Check("baseline", "ok", detail)
+    return Check("baseline", "warn", f"{detail}; {unmarked} source(s) with no store on record count as indexed in "
+                                     f"{saved} and are paused. If {saved} was never their store, run `docsgpt "
+                                     f"vector-store-baseline --set {current}`; if it was, rebuild them or restore it")
+
+
 def _check_vector_search(env: Mapping[str, str]) -> Optional[Check]:
     """pgvector's HNSW search settings, as a search session of the vectors database reads them.
 
@@ -1960,6 +2009,9 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _check_analytics(env, redis_urls.get("broker")),
         _check_vector_store(env, docker),
     ]
+    baseline = _check_store_baseline(args.postgres_uri or env.get("POSTGRES_URI"), env)
+    if baseline is not None:
+        checks.append(baseline)
     vector_search = _check_vector_search(env)
     if vector_search is not None:
         checks.append(vector_search)
