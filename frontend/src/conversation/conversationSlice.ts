@@ -70,6 +70,7 @@ import {
   Query,
   ResearchStep,
   Status,
+  TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import {
   answeredCall,
@@ -93,10 +94,6 @@ import {
   WorkflowStepEvent,
 } from './workflowProgress';
 
-// Maps a server message dict into the client ``Query`` shape. Only
-// terminal ``complete`` rows expose ``response``; non-terminal rows
-// would carry the WAL placeholder text, which must never render.
-// ``failed`` rows surface as ``error`` so they pick up Retry.
 // The API stores feedback lowercase ('like' / 'dislike') so analytics can
 // count it; the thumbs compare against the uppercase FEEDBACK union.
 function toClientFeedback(value: unknown): FEEDBACK | undefined {
@@ -129,6 +126,20 @@ export function readStoredError(
   }
   const stored = readStreamError({ error, code, params });
   return { ...stored, message: stored.message || FAILED_FALLBACK };
+}
+
+// Timeouts and workflows can save the work completed before an error.
+// A terminated producer may instead have left its reservation placeholder.
+function keepsFailedAnswer(
+  code: string | undefined,
+  workflowRunId: string | undefined,
+  response: unknown,
+): boolean {
+  if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
+  return (
+    code === 'time_limit' ||
+    (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
+  );
 }
 
 export function mapServerQueryToClient(raw: any): Query {
@@ -166,18 +177,6 @@ export function mapServerQueryToClient(raw: any): Query {
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
-  if (
-    isTerminalComplete ||
-    (isFailed && metadata.error_code === 'time_limit')
-  ) {
-    query.response = raw?.response ?? '';
-    // The order the parts streamed in, saved with the message.
-    query.segments = hydrateSegments(
-      raw?.segments ?? metadata.segments,
-      query.response,
-      query.thought,
-    );
-  }
   if (isFailed) {
     const stored = readStoredError(
       metadata.error,
@@ -186,6 +185,19 @@ export function mapServerQueryToClient(raw: any): Query {
     );
     query.error = stored.message;
     setErrorDetail(query, stored.code, stored.params);
+  }
+  if (
+    isTerminalComplete ||
+    (isFailed &&
+      keepsFailedAnswer(query.errorCode, query.workflow_run_id, raw?.response))
+  ) {
+    query.response = raw?.response ?? '';
+    // The order the parts streamed in, saved with the message.
+    query.segments = hydrateSegments(
+      raw?.segments ?? metadata.segments,
+      query.response,
+      query.thought,
+    );
   }
   return query;
 }
@@ -2132,7 +2144,6 @@ export const conversationSlice = createSlice({
         query.tool_calls = tail.tool_calls;
       }
       if (status === 'failed') {
-        // Surface as error so the placeholder text never renders.
         const stored = readStoredError(
           tail?.error,
           tail?.error_code,
@@ -2140,12 +2151,16 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (stored.code !== 'time_limit') {
+        if (
+          !keepsFailedAnswer(
+            stored.code,
+            tail?.workflow_run_id ?? query.workflow_run_id,
+            tail?.response,
+          )
+        ) {
           delete query.response;
           return;
         }
-        // A failed time-limit tail still carries the saved answer's details.
-        // Apply them below, preserving already streamed text if it is absent.
       }
       // /tail returns reconstructed partials mid-stream so a second tab
       // can render the in-flight bubble; spinner is driven by status.
