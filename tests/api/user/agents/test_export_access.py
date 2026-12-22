@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 
 import docsgpt.api.user  # noqa: F401
 from docsgpt.agents.default_tools import default_tool_id
+from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
 from docsgpt.api.user.agents.portability import ExportAgent, parse_agent_yaml
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.folders import FolderItemsRepository
@@ -183,16 +184,23 @@ def test_shared_tools_keep_their_secrets_even_with_stale_requirements(app: Flask
     """URLs, action headers and encrypted credentials must never escape with a shared tool."""
     tid, _ = _team(pg_conn)
     url = "https://example:secret-password@example.com/path?key=secret-query#secret-fragment"
+    credentials = {
+        field: f"secret-{field}"
+        for field in (
+            API_TOOL_SECRETS_KEY, "encrypted_credentials", "auth_credentials", "oauth_task_id",
+            "api_key", "password", "bearer_token", "token",
+        )
+    }
     tool = UserToolsRepository(pg_conn).create(
         OWNER, "api_tool",
         config={
             "actions": {"fetch": {"url": url, "headers": {"properties": {
                 "Authorization": {"value": "secret-header", "filled_by_llm": False},
             }}}},
-            "encrypted_credentials": "sealed-secret", "server_url": url, "headers": {"key": "secret-header"},
+            **credentials, "server_url": url, "headers": {"key": "secret-header"},
         },
         config_requirements={
-            k: {"secret": False} for k in ("actions", "server_url", "headers", "encrypted_credentials")
+            k: {"secret": False} for k in ("actions", "server_url", "headers", *credentials)
         },
     )
     tool_id = str(tool["id"])
@@ -201,6 +209,6 @@ def test_shared_tools_keep_their_secrets_even_with_stale_requirements(app: Flask
     response = _export(app, pg_conn, EDITOR, aid)
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert "secret-" not in body and "sealed-secret" not in body
+    assert "secret-" not in body
     [entry] = parse_agent_yaml(body)["spec"]["tools"]
     assert entry["config"]["actions"]["fetch"]["url"] == "https://example.com/path"

@@ -380,29 +380,26 @@ def _portable_url(value: str) -> str:
 
 
 def _safe_export_config(stored_config: dict, config_requirements: dict) -> dict:
-    """Return only config values provably non-secret (allowlist).
+    """Return the public fields declared by the tool, with credentials and URL parameters removed.
 
-    Export must never leak a credential. A key is emitted ONLY if
-    ``config_requirements`` declares it and does not mark it secret.
-    Anything not described by requirements — e.g. MCP free-form ``headers``,
-    ``url`` query strings, ``server_url`` that routinely embed tokens, or
-    tools with empty ``config_requirements`` — is dropped. Reuse on import
-    matches the existing tool; create re-collects config from the user. This
-    blocklist-free approach can't be defeated by a stale or empty
-    ``config_requirements``. (``api_tool`` is the one exception: its
-    user-authored ``config["actions"]`` travel via
-    ``_export_api_tool_actions``, redacted under the same posture.)
+    A stored schema may be stale. Always exclude the credential fields used by
+    built-in tools, sign-in handles, encrypted values and free-form headers.
+    API actions travel separately through ``_export_api_tool_actions``.
     """
+    from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
+
+    reserved = {
+        "actions", "headers", "encrypted_credentials", "auth_credentials", API_TOOL_SECRETS_KEY,
+        "api_key", "password", "bearer_token", "token", "oauth_task_id",
+        "access_token", "refresh_token", "client_secret",
+    }
     requirements = config_requirements or {}
     safe: dict[str, Any] = {}
     for key, value in (stored_config or {}).items():
         spec = requirements.get(key)
-        if not isinstance(spec, dict) or spec.get("secret"):
+        if not isinstance(spec, dict) or spec.get("secret") or key.lower() in reserved:
             continue
-        # Even a legacy schema marking them public cannot make stored credentials portable.
-        if key in ("actions", "encrypted_credentials", "auth_credentials", "headers", "api_key"):
-            continue
-        if key in ("url", "server_url", "base_url") and isinstance(value, str):
+        if key.lower() in ("url", "server_url", "base_url") and isinstance(value, str):
             value = _portable_url(value)
         safe[key] = value
     return safe
