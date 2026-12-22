@@ -580,7 +580,7 @@ class InternalSearchTool(Tool):
         Returns:
             str: A count with the matches' types, folders and dates, then one page of documents.
         """
-        from docsgpt.retriever.catalogue import list_documents
+        from docsgpt.retriever.catalogue import list_documents, rows_for_prompt
 
         try:
             document_filter = DocumentFilter.parse(
@@ -641,7 +641,7 @@ class InternalSearchTool(Tool):
         if first:
             summary.append(f"Dates: {first} to {last}.")
         lines = [" ".join(summary), ""]
-        for row in rows:
+        for row in rows_for_prompt(rows):
             parts = [quote_source_name(row.path or row.name)]
             if row.title and row.title not in (row.name, row.path):
                 parts.append(f"title: {quote_source_name(row.title)}")
