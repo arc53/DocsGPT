@@ -24,7 +24,8 @@ from tests.worker.test_document_tracer import (  # noqa: F401
     bucket,
     remote_world,
 )
-from tests.worker.test_s3_retention import _manifest
+from tests.worker.test_s3_removal import api  # noqa: F401
+from tests.worker.test_s3_retention import LARGE, _manifest
 
 pytestmark = pytest.mark.unit
 SCAN = "reports/scan.pdf"
@@ -46,7 +47,7 @@ def packs(monkeypatch: pytest.MonkeyPatch) -> dict[bytes, dict]:
         """Simulate the PDF parser without contacting an OCR engine."""
         data = path.read_bytes()
         if data == b"no text":
-            raise OcrLanguageError(WARNING, path.name)
+            raise OcrLanguageError(issues.get(data, WARNING), path.name)
         metadata = {"ocr_language_warning": issues[data]} if data in issues else {}
         return "the readable text layer", metadata
 
@@ -156,3 +157,168 @@ def test_failed_catalog_refresh_leaves_the_parse_retryable(
     remote_world.sync("s3", S3_DATA)
     assert not remote_world.rows()[SCAN_KEY]["parse"].get("partial")
     assert not _source_warning(remote_world)
+
+
+@pytest.mark.parametrize("mode", ["only_skip", "incremental", "full"])
+def test_oversized_replacement_keeps_the_indexed_warning_until_a_successful_read(
+    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, published: list,
+    mode: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A size exclusion can outlive the pack problem on the worker."""
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", len(NOTES))
+    bucket.objects[SCAN] = b"scan"
+    remote_world.ingest("s3", S3_DATA)
+    previous = remote_world.rows()[SCAN_KEY]["parse"]
+    packs.clear()
+    bucket.objects[SCAN] = LARGE
+    if mode != "only_skip":
+        bucket.objects["notes.md"] = NOTES
+    if mode == "full":
+        remote_world.staged = True
+        remote_world.forget_manifest()
+    bucket.reads.clear()
+
+    for attempt in range(2):
+        result = remote_world.sync("s3", S3_DATA)
+        assert result["s3_skipped"] == {"files": 1, "retained": 1}
+        assert _source_warning(remote_world) == {**WARNING, "files": [SCAN]}
+        assert published[-1][1]["ocr_language_warning"] == result["ocr_language_warning"] == {
+            **WARNING, "files": [SCAN],
+        }
+        assert remote_world.rows()[SCAN_KEY]["parse"] == previous
+        assert SCAN not in bucket.reads
+        if attempt:
+            assert result["no_changes"]
+
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    result = remote_world.sync("s3", S3_DATA)
+    assert SCAN in bucket.reads
+    assert not _source_warning(remote_world)
+    assert "ocr_language_warning" not in result and "s3_skipped" not in result
+    assert not remote_world.rows()[SCAN_KEY]["parse"].get("partial")
+
+
+@pytest.fixture
+def source(
+    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, monkeypatch: pytest.MonkeyPatch,
+) -> RemoteWorld:
+    """Two indexed PDFs with different language problems, both now too large to fetch."""
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", len(NOTES))
+    packs[b"other"] = {"unverified": ["fra"]}
+    bucket.objects.update({SCAN: b"scan", "other.pdf": b"other"})
+    remote_world.ingest("s3", S3_DATA)
+    bucket.objects.update({SCAN: LARGE, "other.pdf": LARGE})
+    remote_world.sync("s3", S3_DATA)
+    return remote_world
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_removal_drops_only_the_affected_files_packs(
+    source: RemoteWorld, api: Any, bucket: FakeBucket, published: list, explicit: bool,
+) -> None:
+    """Both deletion paths must trim the aggregate even if the next listing is unchanged."""
+    for path, expected in ((SCAN, {"files": ["other.pdf"], "unverified": ["fra"]}), ("other.pdf", None)):
+        if explicit:
+            confirmed = next(item for item in api().json["files"] if item["path"] == path)
+            assert api("DELETE", confirmed).status_code == 200
+            assert _source_warning(source) == expected
+        else:
+            del bucket.objects[path]
+        result = source.sync("s3", S3_DATA)
+        assert _source_warning(source) == expected
+        assert result.get("ocr_language_warning") == published[-1][1].get("ocr_language_warning") == expected
+        assert f"s3://tracer-bucket/{path}" not in source.rows()
+        if explicit:
+            assert result["no_changes"] and path in bucket.objects
+
+
+def test_failed_download_keeps_the_indexed_warning_beside_new_pack_failures(
+    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, published: list,
+) -> None:
+    """A failed fetch cannot prove the earlier extraction complete."""
+    bucket.objects[SCAN] = b"scan"
+    remote_world.ingest("s3", S3_DATA)
+    bucket.failing[SCAN] = "AccessDenied"
+    packs[b"other"] = {"unverified": ["fra"]}
+    bucket.objects["other.pdf"] = b"other"
+    result = remote_world.sync("s3", S3_DATA)
+
+    assert result["files_failed"] == 1
+    warning = _source_warning(remote_world)
+    assert warning == result["ocr_language_warning"] == published[-1][1]["ocr_language_warning"]
+    assert set(warning["files"]) == {SCAN, "other.pdf"}
+    assert warning["unavailable"] == ["deu"] and warning["unverified"] == ["fra"]
+
+
+def test_explicit_removal_keeps_pack_errors_for_scans_with_no_catalog_row(
+    source: RemoteWorld, api: Any, bucket: FakeBucket, packs: dict,
+) -> None:
+    """An omitted scan has no catalog row to reconstruct its pack codes from."""
+    packs[b"no text"] = {"unavailable": ["ita"]}
+    bucket.objects["blank.pdf"] = b"no text"
+    source.sync("s3", S3_DATA)
+    assert set(_source_warning(source)["files"]) == {SCAN, "other.pdf", "blank.pdf"}
+    for retained in api().json["files"]:
+        assert api("DELETE", retained).status_code == 200
+    assert _source_warning(source) == {"files": ["blank.pdf"], "unavailable": ["ita"]}
+
+
+def test_repair_is_visible_when_the_completion_event_is_sent(
+    remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client that refetches immediately on completion must see the updated source."""
+    bucket.objects[SCAN] = b"scan"
+    remote_world.ingest("s3", S3_DATA)
+    packs.clear()
+    observed = []
+
+    def capture(user: str, actor: str | None, event: str, payload: dict, **kwargs: Any) -> None:
+        """Observe both the source and the completion payload before the task returns."""
+        if event == "source.ingest.completed":
+            observed.append((_source_warning(remote_world), payload.get("ocr_language_warning")))
+
+    monkeypatch.setattr(worker, "_publish_source_event", capture)
+    remote_world.sync("s3", S3_DATA)
+    assert observed == [(None, None)]
+
+
+def test_unchanged_sync_exposes_only_public_codes_and_indexed_keys(source: RemoteWorld, published: list) -> None:
+    """An older saved warning may include internal diagnostics or names no longer in the index."""
+    repo = SourcesRepository(source.pg)
+    repo.set_metadata_key(SOURCE_ID, OWNER, "ocr_language_warning", {
+        "files": [SCAN, "other.pdf", "/tmp/unknown.pdf"], "unavailable": ["deu", "bad\nvalue"],
+        "unverified": ["fra"], "stderr": "internal diagnostic",
+    })
+
+    result = source.sync("s3", S3_DATA)
+
+    assert result["no_changes"]
+    assert result["ocr_language_warning"] == published[-1][1]["ocr_language_warning"] == {
+        "files": [SCAN, "other.pdf"], "unavailable": ["deu"], "unverified": ["fra"],
+    }
+
+
+def test_failed_staged_repair_keeps_the_live_copys_warnings_until_retry(
+    source: RemoteWorld, packs: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A successful parse alone does not make the repaired copy searchable."""
+    before = source.rows()
+    warning = _source_warning(source)
+    assert set(warning["files"]) == {SCAN, "other.pdf"}
+    source.staged = True
+    old = _manifest(source)
+    old["settings"] = "previous chunking"
+    SourcesRepository(source.pg).update(SOURCE_ID, OWNER, {"remote_files": old})
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    packs.clear()
+    source.fail_after = 0
+
+    with pytest.raises(RuntimeError, match="embedding service down"):
+        source.sync("s3", S3_DATA)
+
+    assert _source_warning(source) == warning
+    assert source.rows() == before
+    source.fail_after = None
+    source.sync("s3", S3_DATA)
+    assert not _source_warning(source)
+    assert all(not row["parse"].get("partial") for row in source.rows().values())

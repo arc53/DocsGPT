@@ -3541,15 +3541,9 @@ def remote_worker(
                 directory_structure=directory_structure, connection_id=connection_id,
                 remote_loader=remote_loader, fetched_at=fetched_at, content_hashes=content_hashes,
                 not_modified=not_modified, fingerprint=fingerprint,
+                ocr_state=ocr_tally.refused() if ocr_tally is not None else None,
             )
             if outcome is not None:
-                if outcome.get("incremental"):
-                    # As for a rebuild below: what this load counted is what
-                    # waits for OCR now, newly refused or read at last.
-                    _save_ocr_skipped(
-                        source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None,
-                        actor_id, language_warning=language_warning,
-                    )
                 return outcome
 
         staged = None
@@ -3712,8 +3706,10 @@ def remote_worker(
         if operation_mode != "sync":
             # A new source's row exists only now; a sync stored its totals after loading.
             _save_source_ocr(source_id_for_events, user, ocr_tally)
-        # A loader that parses files (S3) reads them all on every sync, so
-        # what this run counted is what waits for OCR.
+        if loader == "s3" and carried.records:
+            language_warning = s3_sync.language_warning(
+                _reader_language_warnings(remote_loader), ((record.path, record.parse) for record in carried.records),
+            )
         _save_ocr_skipped(
             source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
             language_warning=language_warning,
@@ -3721,19 +3717,19 @@ def remote_worker(
         warnings = s3_sync.report(skipped, carried.manifest)
         if content_files is not None:
             try:
-                _save_source_sync_state(
-                    source_id_for_events,
-                    remote_files=incremental.build_manifest(
-                        "content", content_key, {**_content_manifest(content_files), **carried.manifest},
-                        skipped=skipped,
-                        fingerprint=(
-                            fingerprint
-                            if not carried.failed and not _refused_any(remote_loader)
-                            and not _failed_any(remote_loader)
-                            and getattr(remote_loader, "listing_complete", None) is not False else None
-                        ),
+                manifest = incremental.build_manifest(
+                    "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                    skipped=skipped,
+                    fingerprint=(
+                        fingerprint
+                        if not carried.failed and not _refused_any(remote_loader)
+                        and not _failed_any(remote_loader)
+                        and getattr(remote_loader, "listing_complete", None) is not False else None
                     ),
                 )
+                if loader == "s3":
+                    s3_sync.record_unread_languages(manifest, remote_loader)
+                _save_source_sync_state(source_id_for_events, remote_files=manifest)
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 if skipped:
                     raise
@@ -4368,7 +4364,7 @@ class _ConditionalSync:
         clean: Whether that sync left nothing to retry: no file whose fetch
             failed, none waiting for OCR, none half-written.
         current: The fingerprint this sync computed, once it has.
-        warnings: S3 policy skips still in force on an unchanged source.
+        warnings: Policy skips and OCR issues still in force on an unchanged source.
     """
 
     previous: Dict[str, Dict[str, Any]]
@@ -4447,7 +4443,10 @@ def _conditional_sync(
     return _ConditionalSync(
         previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
         clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
-        warnings=s3_sync.report(skipped, manifest),
+        warnings={
+            **s3_sync.report(skipped, manifest),
+            **_ocr_language_fields(s3_sync.stored_language_warning(metadata.get("ocr_language_warning"), manifest)),
+        },
     )
 
 
@@ -4583,6 +4582,7 @@ def _sync_remote_changes(
     content_hashes: Optional[Dict[str, str]] = None,
     not_modified: Iterable[str] = (),
     fingerprint: Optional[str] = None,
+    ocr_state: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Sync a remote source by re-embedding only the files whose text changed.
 
@@ -4699,6 +4699,17 @@ def _sync_remote_changes(
         )
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
+    language_issues = _reader_language_warnings(remote_loader)
+    language_warning = summarize_warnings(language_issues)
+    if loader == "s3" and kept:
+        # A partial read never receives fetch validators. Most unchanged
+        # objects have them and need no catalog lookup on an incremental sync.
+        unverified = {path for path, record in kept.items() if not record.get("fetch")}
+        if unverified:
+            with db_readonly() as conn:
+                language_warning = s3_sync.language_warning(
+                    language_issues, s3_sync.retained_parses(conn, source_id, unverified),
+                )
     plan = incremental.plan_content_sync(
         manifest,
         {
@@ -4764,6 +4775,8 @@ def _sync_remote_changes(
             else None
         ),
     )
+    if loader == "s3":
+        s3_sync.record_unread_languages(new_manifest, remote_loader)
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
         tokens += sum(int(record.get("tokens") or 0) for record in kept.values())
@@ -4787,6 +4800,8 @@ def _sync_remote_changes(
         for path in [*plan.changed, *plan.removed, *plan.added]:
             pending[path] = incremental.pending_content_record(pending.get(path))
         pending_manifest = incremental.build_manifest("content", key, pending, skipped=skipped)
+        if loader == "s3" and stored_manifest.get("unread_ocr_languages"):
+            pending_manifest["unread_ocr_languages"] = stored_manifest["unread_ocr_languages"]
         if not _save_source_sync_state(source_id, remote_files=pending_manifest):
             return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
         task.update_state(state="PROGRESS", meta={"current": 60, "status": "Storing changed documents"})
@@ -4863,6 +4878,8 @@ def _sync_remote_changes(
     if linear_manual and not _json_object(row.get("metadata")).get("manual_chunks"):
         _write_manual_mark(source_id, _Carried(row=row, manual=[_carried_chunk(chunk) for chunk in linear_manual]))
     _record_fetch_failures(row, fetch_failed)
+    # Clients refetch the source as soon as the completion event arrives.
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id, language_warning=language_warning)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))
     website_fields = {}
@@ -4882,7 +4899,7 @@ def _sync_remote_changes(
         # Kept with their earlier chunks: their fetch failed (D1).
         **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
         **s3_sync.report(skipped, kept),
-        **_ocr_language_fields(summarize_warnings(_reader_language_warnings(remote_loader))),
+        **_ocr_language_fields(language_warning),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "

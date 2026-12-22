@@ -105,6 +105,7 @@ def _forget_copy(source_id: str, path: str, manifest: dict, totals: dict) -> Non
         metadata["s3_skipped"] = s3_sync.manifest_report(manifest)["s3_skipped"]
         documents = SourceDocumentsRepository(conn)
         documents.delete_keys(source_id, [record["doc_key"] for record in documents.rows_at_path(source_id, path)])
+        s3_sync.forget_language_warning(conn, source_id, path, manifest, metadata)
         repo.update(source_id, row["user_id"], {
             **totals, "remote_files": manifest, "metadata": metadata,
             "directory_structure": incremental.structure_from_files(tree),

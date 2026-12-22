@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import Connection
 
 from docsgpt.parser import incremental
+from docsgpt.parser.file.tesseract import LanguageWarning, public_warning, summarize_warnings
 from docsgpt.parser.incremental import SkippedFile
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
@@ -92,6 +93,83 @@ def report(skipped: Mapping[str, SkippedFile], indexed: Iterable[str]) -> dict[s
 def manifest_report(manifest: dict[str, Any]) -> dict[str, Any]:
     """Summarize the policy exclusions stored alongside the indexed revisions."""
     return report(incremental.stored_skipped_files(manifest), manifest.get("files") or {})
+
+
+def stored_language_warning(value: Any, indexed: Mapping[str, dict]) -> LanguageWarning:
+    """Return public pack codes and current object keys for an unchanged listing."""
+    issues = public_warning(value)
+    if not issues or not isinstance(value.get("files"), list):
+        return {}
+    paths = [path for path in value["files"] if isinstance(path, str) and path in indexed]
+    return {**issues, "files": paths} if paths else {}
+
+
+def language_warning(
+    current: Mapping[str, LanguageWarning], retained: Iterable[tuple[str | None, Any]],
+) -> LanguageWarning:
+    """Combine this read's pack issues with the parse records of copies still in the index.
+
+    The previous source summary has lost which pack belongs to which file.
+    Rebuild it by path so a deletion or repair drops just that file's packs.
+    A failed read of a replacement can report a different missing pack too.
+
+    Args:
+        current: Issues by key from this read, including scans with no text.
+        retained: Key and catalog parse record of each copy kept without a fresh parse.
+    """
+    by_file = dict(current)
+    for path, record in retained:
+        ocr = record.get("ocr") if isinstance(record, dict) else None
+        issue = public_warning(ocr.get("language_warning")) if isinstance(ocr, dict) else {}
+        if path and issue:
+            prior = public_warning(by_file.get(path))
+            by_file[path] = {key: [*prior.get(key, []), *issue.get(key, [])] for key in prior.keys() | issue.keys()}
+    return summarize_warnings(dict(sorted(by_file.items())))
+
+
+def retained_parses(conn: Connection, source_id: str, paths: set[str]) -> Iterable[tuple[str, Any]]:
+    """Yield the catalog parses of retained keys that may still have an OCR warning."""
+    if not paths:
+        return
+    repo = SourceDocumentsRepository(conn)
+    rows = repo.rows_at_path(source_id, next(iter(paths))) if len(paths) == 1 else repo.list_for_source(source_id)
+    for row in rows:
+        if row.get("path") in paths:
+            yield row["path"], row.get("parse")
+
+
+def record_unread_languages(manifest: dict, loader: Any) -> None:
+    """Keep pack issues for failed reads separately from the indexed copies' catalog parses.
+
+    These reads produced no text, so there is no new catalog row for an
+    explicit removal of another file to recover their pack codes from.
+    """
+    issues = getattr(loader, "ocr_language_warnings", None)
+    if not isinstance(issues, dict):
+        return
+    unread = {path: public_warning(issue) for path, issue in issues.items() if path in loader.fetch_failed}
+    if unread:
+        manifest["unread_ocr_languages"] = unread
+
+
+def forget_language_warning(conn: Connection, source_id: str, path: str, manifest: dict, metadata: dict) -> None:
+    """Remove just the confirmed copy's OCR warning, preserving issues on other keys."""
+    unread = manifest.get("unread_ocr_languages")
+    if not isinstance(unread, dict):
+        unread = {}
+    unread.pop(path, None)
+    if not unread:
+        manifest.pop("unread_ocr_languages", None)
+    previous = metadata.get("ocr_language_warning")
+    files = previous.get("files") if isinstance(previous, dict) else None
+    if not isinstance(files, list) or path not in files:
+        return
+    remaining = {name for name in files if isinstance(name, str) and name != path}
+    updated = language_warning(unread, retained_parses(conn, source_id, remaining))
+    if updated:
+        metadata["ocr_language_warning"] = updated
+    else:
+        metadata.pop("ocr_language_warning", None)
 
 
 def warning_fields(row: dict, manifest: dict) -> dict:
