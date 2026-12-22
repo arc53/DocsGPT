@@ -266,6 +266,22 @@ class TestChecks:
         env["OPENAI_BASE_URL"] = "https://"
         assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
 
+    @pytest.mark.parametrize("url", ["None", " nOnE ", "  ", ""])
+    def test_unset_endpoint_uses_native_openai(self, url: str) -> None:
+        """The provider and default model checks agree when the settings file has an unset URL."""
+        env = {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "sk-test", "OPENAI_BASE_URL": url}
+        provider = commands._check_provider(env)
+        model = commands._check_model(env)
+        assert provider.level == model.level == "ok"
+        assert provider.detail == "openai" and "(openai)" in model.detail
+
+    def test_local_endpoint_and_name_follow_optional_string_settings(self) -> None:
+        """Strip a configured URL and treat the placeholder name as missing."""
+        env = {"LLM_PROVIDER": "openai", "OPENAI_BASE_URL": "  http://localhost:8090/v1  ", "LLM_NAME": "local"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+        env["LLM_NAME"] = " None "
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
     def test_a_provider_with_a_key_and_a_base_url(self):
         check = commands._check_provider(
             {"LLM_PROVIDER": "openai", "API_KEY": "x", "OPENAI_BASE_URL": "http://localhost:8090/v1"}
