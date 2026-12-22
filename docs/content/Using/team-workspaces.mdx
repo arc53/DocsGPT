@@ -209,7 +209,7 @@ Nothing pauses. The model keeps running on the key they entered, also after they
 
 ### Deleting a team model
 
-Deleting a team model asks you to confirm and names the team's agents and workflows that use it. An agent set to it runs on the instance's default model instead. A workflow node set to it stops with *Model '…' is not available* until someone picks another model for the node; see [Where the model appears](/Models/custom-models#where-the-model-appears).
+Before you confirm deletion, review the team's agents and workflows that use the model. If you disable or delete it, agents that use it as their primary model and workflow steps set to it stop until you restore the model or choose a replacement. See [Where the model appears](/Models/custom-models#where-the-model-appears).
 
 While the team has a custom model, the team can't be deleted: a team Admin removes them on the team's **Custom models** page first. The team's **Settings** names them and offers **Open Custom models**.
 

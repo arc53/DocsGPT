@@ -244,6 +244,29 @@ when they're the only thing the turn needs. Pauses through a personal agent's AP
 keep the 30-minute limit. Workflow steps and unattended runs keep their **Wait up to** settings.
 Unattended runs still default to **Deny the action**.
 
+#### Review hosted model choices
+
+A stock installation still uses **DocsGPT (hosted)**, model ID `docsgpt-local`. Despite its ID, this model
+sends requests to `https://oai.arc53.com`. If you configured another provider, model or inference server,
+hosted DocsGPT is now off by default. This also applies to previously saved selections and backups.
+
+An older picker could save the first model automatically. That entry looks exactly like a deliberate
+choice. Before enabling hosted DocsGPT again, review where prompts and retrieved text may go.
+
+1. Check `LLM_PROVIDER`, `LLM_NAME`, `OPENAI_BASE_URL` and the keys on the API and every worker.
+   Check `FALLBACK_LLM_NAME` and any task, title, compression, judge and graph extraction overrides.
+   If you copied an older template and then changed providers, remove `LLM_NAME=docsgpt` or replace it
+   with the intended model ID.
+2. Review the model in **New Chat** in each browser and workspace, and **Settings → General → Models**.
+   Ask owners to review their agents' defaults and backups, workflow **AI Agent** steps, scheduled
+   model overrides and **LLM screening** in source settings. Replace stale choices and save the changes.
+   A paused chat keeps its original model. Restore that model to continue it or start a new turn.
+3. To allow hosted requests, set `ENABLE_HOSTED_DOCSGPT=true` explicitly. Otherwise leave it off.
+   Restart the API and workers with the same settings. This routing change needs no database migration.
+4. Run `docsgpt doctor`. If the default is missing, the API and worker still start, and the model list can
+   contain alternatives. Pick an enabled model or [repair the default](/Models/local-inference#default-model-selection).
+   For several compatible endpoints, set `LLM_NAME` to the model at the intended destination.
+
 #### A search whose query can't be embedded fails
 
 When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
@@ -995,7 +1018,7 @@ The default model, the one that answers when a request names none, is now the fi
 - **Only a provider key set**, for example `LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`: chats used to go to the public DocsGPT API. They now go to that provider, billed to your key.
 - **`LLM_PROVIDER=openai` with the key in `API_KEY`**: the key used to register no OpenAI model, so chats silently used the hosted DocsGPT API. They now go to OpenAI.
 
-To keep using the hosted model, set `LLM_NAME=docsgpt-local`. To pick a specific model of your provider, set `LLM_NAME` to its id. The API and the worker log an `ERROR` at startup when `LLM_PROVIDER` names a provider but the default is still the hosted model. See [Default model selection](/Models/local-inference#default-model-selection).
+In 1.0.0, `LLM_NAME=docsgpt-local` selects the hosted model. Set `LLM_NAME` to your provider's model ID to choose a different model. If you're upgrading to 1.4.0 or later, [review the hosted model opt-in](#review-hosted-model-choices) and the current [default selection rules](/Models/local-inference#default-model-selection).
 
 #### API keys stay with their provider
 

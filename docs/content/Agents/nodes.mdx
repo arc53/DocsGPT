@@ -133,11 +133,13 @@ and [The Tools page](/Tools/basics#the-tools-page).
 
 - **Agent type**: **Classic** (retrieves from the node's knowledge before
   answering) or **Research** (plans and searches in several steps).
-- **Model**: the model this node calls. The builder asks for one on every
-  agent node; a node saved through the API without one runs on the agent's
-  model. A [custom model](/Models/custom-models#where-the-model-appears) set
-  here is the workflow owner's: whoever runs the workflow agent, the node calls
-  it with the owner's endpoint and key.
+- **Model** selects where the node sends its prompt, documents and tool results. The builder starts
+  with the instance default if available. Otherwise, choose an enabled model for the step. If a saved
+  model becomes unavailable, open the step and choose a replacement. For
+  [custom models](/Models/custom-models#where-the-model-appears), the node uses the workflow owner's
+  endpoint and key. **DocsGPT (hosted)** sends data to the [hosted service](/Models/cloud-providers#hosted-docsgpt).
+  A node saved through the API without a model inherits the agent's model. If the instance lacks a
+  default, **Preview** also asks for a model for the run. That choice leaves the steps' settings intact.
 
 **Input and output**
 

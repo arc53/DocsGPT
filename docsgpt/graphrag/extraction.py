@@ -151,9 +151,7 @@ def _resolve_extraction_model(config: SourceConfig, user: Optional[str]) -> str:
         The model id to extract with.
 
     Raises:
-        ModelNotAvailableError: No step names a model that can run. Built
-            without a model, the LLM would answer with ``LLM_PROVIDER``'s own
-            (the hosted ``docsgpt`` one, possibly the disabled default).
+        ModelNotAvailableError: No extraction override or task model is available. Stop before dispatch.
     """
     for label, choice in (
         ("the source's extraction model", config.graph.extraction_model),

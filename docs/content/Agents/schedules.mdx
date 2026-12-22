@@ -187,7 +187,7 @@ A `cron` whose runs come closer together than `SCHEDULE_MIN_INTERVAL` answers `4
 | `name` | Display name. |
 | `end_at` | ISO 8601 time after which a recurring schedule stops and shows **Completed**. |
 | `tool_allowlist` | Tool ids whose approval-gated actions may run without approval. Actions that don't need approval run whether or not their tool is listed. The web app sends the tools ticked under **Tools that need approval**. Default: none. On `PUT`, leaving it out keeps the saved list. |
-| `model_id` | Model to run with instead of the agent's default. |
+| `model_id` | An enabled model the agent's owner can use. Overrides the agent default for this run. A saved ID that becomes unavailable stops the run. |
 | `token_budget` | Tokens one run may use. A run that goes over is recorded as failed with `budget_exceeded`. |
 
 ```bash

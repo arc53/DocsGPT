@@ -45,6 +45,12 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Agent type:** The underlying operational logic or architecture the agent uses. DocsGPT supports different types of agents, each suited for different kinds of tasks. The agent form offers **Classic** and **Research**; workflow agents are chosen when you create the agent, and the Agentic type is set through the API or an imported YAML file.
 
+**Models** controls where this agent sends requests. A new agent starts with the instance default
+if one is available. Otherwise, choose an enabled model and check **Default Model**. Additional
+models are [backups](/Models/fallback). If a saved primary becomes unavailable, replace it explicitly.
+A shared agent uses the owner's models and credentials. **DocsGPT (hosted)** sends the prompt and
+included context to the [hosted service](/Models/cloud-providers#hosted-docsgpt).
+
 **Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
 **Tool rounds, Tool time limit and Knowledge searches** appear under **Advanced settings** for Classic and Agentic agents. They limit the number of tool rounds, the time available to call tools and the number of searches of the agent's sources in one answer. The time limit includes time spent waiting for the model. Leaving a switch off uses the instance setting. See [Limits on a turn's tool calls](#tool-call-limits).
