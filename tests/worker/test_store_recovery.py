@@ -10,6 +10,7 @@ import pytest
 from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
+from docsgpt.parser.file.ocr_parser import OcrLanguageError
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.worker.test_incremental_sync import (  # noqa: F401 - pytest fixtures
@@ -434,6 +435,31 @@ def test_partial_upload_parse_record_stops_recovery_before_writing(
     assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
 
 
+def test_recovery_names_the_original_upload_when_ocr_is_incomplete(
+    uploaded: tuple, task_self: Any, pg_conn: Any, published: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reingest worker owns the failed event for a recovery of stored files."""
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    tree = repo.get(source_id, OWNER)["directory_structure"]
+    tree["Paris.txt"]["original_path"] = "Reports/Paris.txt"
+    repo.update(source_id, OWNER, {"directory_structure": tree})
+
+    def read(reader: SimpleDirectoryReader, file: Path, **kwargs: Any) -> tuple[str, dict]:
+        """Keep the digital text of a document that needs another pack."""
+        warning = {"ocr_language_warning": {"unavailable": ["deu"]}} if file.name == "Paris.txt" else {}
+        return file.read_text(), warning
+
+    monkeypatch.setattr(SimpleDirectoryReader, "_read_file", read)
+    monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+    with pytest.raises(OcrLanguageError, match="deu"):
+        worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    kind, event = published[-1]
+    assert kind == "source.ingest.failed" and event["reason"] == "ocr_language_packs"
+    assert event["ocr_language_warning"] == {"unavailable": ["deu"], "files": ["Reports/Paris.txt"]}
+    assert "Reports/Paris.txt" in event["error"] and "No text" not in event["error"]
+
+
 def _change_store(world, monkeypatch, destination="mongodb"):
     """Leave a valid manifest from one backend in front of an empty destination."""
     row = world.row()
@@ -493,6 +519,24 @@ def test_a_superseded_sync_cannot_promote_or_retire_the_previous_manifest(
 
 @pytest.mark.usefixtures("patch_worker_db")
 class TestRemoteRecovery:
+    def test_remote_pack_failure_uses_the_file_parse_record(
+        self, remote: Any, task_self: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """A loader can return partial text without a separate warning map."""
+        remote.sync()
+        _change_store(remote, monkeypatch)
+        remote.loader.pages["scan.pdf"] = "partly readable"
+        docs = remote.loader.load_data(None)
+        docs[-1].parse = {"partial": True, "ocr": {"language_warning": {"unavailable": ["deu"]}}}
+        monkeypatch.setattr(remote.loader, "load_data", lambda inputs: docs)
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        with pytest.raises(OcrLanguageError, match="scan.pdf"):
+            _rebuild_remote(remote, task_self, tmp_path)
+        kind, event = remote.events[-1]
+        assert kind == "source.ingest.failed" and event["reason"] == "ocr_language_packs"
+        assert event["ocr_language_warning"] == {"unavailable": ["deu"], "files": ["scan.pdf"]}
+        assert "TESSERACT_LANGS" in event["error"]
+
     @pytest.mark.parametrize("metadata, record", [
         ({"ocr_refused": "budget", "ocr_pages_refused": 1}, None),
         ({"ocr_pages_refused": 1}, None),
@@ -588,6 +632,29 @@ class TestRemoteRecovery:
 
 
 class TestConnectorRecovery:
+    def test_connector_recovery_names_all_files_affected_by_missing_packs(
+        self, harness: Any, task_self: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """A warning covers all affected files, even beside readable documents."""
+        harness.sync()
+        _change_store(harness, monkeypatch)
+        packs = {"doc1.md": {"unavailable": ["deu"]}, "doc3.md": {"unverified": ["fra"]}}
+
+        def metadata(file: Path) -> dict:
+            """Report two separate problems with this worker's language packs."""
+            issue = packs.get(Path(file).name)
+            return {"ocr_language_warning": issue} if issue else {}
+
+        monkeypatch.setattr(harness.parser, "get_file_metadata", metadata)
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        with pytest.raises(OcrLanguageError, match="deu"):
+            _rebuild_drive(harness, task_self)
+        kind, event = harness.events[-1]
+        assert kind == "source.ingest.failed" and event["reason"] == "ocr_language_packs"
+        assert event["ocr_language_warning"] == {
+            "unavailable": ["deu"], "unverified": ["fra"], "files": ["Docs/doc1.md", "Docs/doc3.md"],
+        }
+
     def test_mixed_file_with_only_a_refused_page_count_blocks_recovery(
         self, harness: Any, task_self: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
     ) -> None:

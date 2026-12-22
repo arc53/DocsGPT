@@ -1455,8 +1455,10 @@ def ingest_worker(
                         _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
-            if rebuild_source is not None:
-                _require_complete_ocr(reader, raw_docs)
+            previous_paths = None
+            if old_entries is not None:
+                previous_paths = _previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
+                _require_complete_ocr(reader, raw_docs, previous_paths)
             # A file that failed to parse is stored without its hash, so a
             # reingest counts it as edited and tries it again; the others it
             # leaves unparsed.
@@ -1481,8 +1483,7 @@ def ingest_worker(
             # Each file's identity, keyed by the path it was uploaded under (not its stored name).
             content_hashes = _upload_documents(
                 raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
-                previous=_previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
-                if old_entries is not None else None,
+                previous=previous_paths,
             )
             language_warning = summarize_warnings(
                 _reader_language_warnings(reader, recorded_original_paths(stored_entries))
@@ -1673,13 +1674,47 @@ def _partial_parse(doc: Any) -> bool:
     return incomplete_ocr(getattr(doc, "extra_info", None) or {}) or _partial_record(getattr(doc, "parse", None))
 
 
-def _require_complete_ocr(reader: Any, docs: Iterable[Any]) -> None:
-    """Reject a recovery read with omitted files or partial text before chunking discards diagnostics."""
+class _RebuildLanguageError(OcrLanguageError):
+    """A rebuild needs every requested language, even when some text was readable."""
+
+    def __str__(self) -> str:
+        """Name the files without claiming the parser returned no text."""
+        return f"OCR is incomplete for {self.filename}. {warning_text(self.warning)}"
+
+
+def _require_complete_ocr(reader: Any, docs: Iterable[Any], paths: dict[str, str] | None = None) -> None:
+    """Check a recovery read before chunking discards file diagnostics.
+
+    Collect pack issues from both omitted files and readable documents so a
+    generic incomplete-source error cannot hide the instructions for repair.
+
+    Args:
+        reader: The directory reader or remote loader.
+        docs: Parsed documents, before chunking.
+        paths: Original upload paths by stored name.
+    """
     records = getattr(reader, "parse_records", None)
-    if (
-        _refused_any(reader) or any(_partial_parse(doc) for doc in docs)
-        or (isinstance(records, dict) and any(_partial_record(record) for record in records.values()))
-    ):
+    by_file = _reader_language_warnings(reader)
+    partial = _refused_any(reader)
+    for name, record in records.items() if isinstance(records, dict) else ():
+        if _partial_record(record):
+            partial = True
+            ocr = record.get("ocr")
+            if isinstance(ocr, dict) and ocr.get("language_warning"):
+                by_file[name] = ocr["language_warning"]
+    for doc in docs:
+        if not _partial_parse(doc):
+            continue
+        partial = True
+        meta = getattr(doc, "extra_info", None) or {}
+        issue = meta.get("ocr_language_warning") or _parse_ocr(doc).get("language_warning")
+        name = meta.get("key") or meta.get("file_path") or meta.get("source") or getattr(doc, "doc_id", None)
+        if issue and name:
+            by_file[str(name)] = issue
+    warning = summarize_warnings({(paths or {}).get(name, name): issue for name, issue in by_file.items()})
+    if warning:
+        raise _RebuildLanguageError(warning, ", ".join(warning["files"][:5]))
+    if partial:
         raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
 
 
@@ -1777,6 +1812,7 @@ def reingest_source_worker(
     # ``name`` in the failed event payload when the failure happens
     # after the source lookup. Empty string until the lookup succeeds.
     source_name = ""
+    file_name_map = {}
     # Tracks inner-block failures so a ``completed`` event reflects
     # partial-success accurately rather than masking it.
     inner_warnings: list[str] = []
@@ -1870,6 +1906,7 @@ def reingest_source_worker(
             return _not_run("wiki", _REINGEST_WIKI)
         if not source_store.can_write(source, store_rebuild):
             return _not_run("vector_store_mismatch", _SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+        file_name_map = _normalize_file_name_map(source.get("file_name_map"))
         state = SourceOperationalState.parse(source.get("metadata"))
         if store_rebuild or (
             state.rechunk_pending and VectorCreator.store_class(settings.VECTOR_STORE).index_files_missing(
@@ -1906,7 +1943,6 @@ def reingest_source_worker(
 
         storage = StorageCreator.get_storage()
         source_file_path = source.get("file_path", "")
-        file_name_map = _normalize_file_name_map(source.get("file_name_map"))
         # The generation of the stored files as a sync last left them, read
         # before the files are: a clean run marks the index current for it,
         # and a change made meanwhile (a new generation) keeps it stale.
@@ -2415,6 +2451,7 @@ def reingest_source_worker(
                 "filename": source_name,
                 "operation": "reingest",
                 "error": str(e)[:1024],
+                **_source_failure_fields(e, file_name_map),
             },
             scope={"kind": "source", "id": str(source_id)},
         )
@@ -5349,6 +5386,8 @@ def sync(
         raise
     except LinearSyncError as e:
         return {"status": "error", "reason": "linear_incomplete", "error": str(e)}
+    except OcrLanguageError as e:
+        return {"status": "error", "error": str(e), **_source_failure_fields(e)}
     except Exception as e:
         logging.error(f"Error during sync: {e}", exc_info=True)
         return {"status": "error", "error": str(e)}
@@ -10076,6 +10115,8 @@ def _ingest_connector(
                             # Spent whether or not the rebuild goes on to finish; a
                             # new source's row exists only after its upload.
                             _save_source_ocr(source_id_for_events, user, ocr_tally)
+                if store_rebuild:
+                    _require_complete_ocr(reading.reader, reading.raw_docs)
                 try:
                     selection_fingerprint = remote_loader.sync_fingerprint(api_source_config)
                 except ConnectorAuthError:
@@ -10193,8 +10234,8 @@ def _ingest_connector(
                             # Spent whether or not the rebuild goes on to finish; a
                             # new source's row exists only after its upload.
                             _save_source_ocr(source_id_for_events, user, ocr_tally)
-            if store_rebuild:
-                _require_complete_ocr(reader, raw_docs)
+                if store_rebuild:
+                    _require_complete_ocr(reader, raw_docs)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
