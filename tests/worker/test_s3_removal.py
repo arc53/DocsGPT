@@ -186,6 +186,24 @@ def test_busy_source_and_storage_failures_keep_the_warning(api, source, monkeypa
     assert OLD in _manifest(source)["files"]
 
 
+def test_a_graph_failure_leaves_the_ids_available_to_retry(api, source, monkeypatch):
+    from docsgpt.graphrag import store
+
+    SourcesRepository(source.pg).update(SOURCE_ID, OWNER, {"config": {"kind": "graphrag"}})
+    graph = MagicMock()
+    graph.delete_chunks.side_effect = [RuntimeError("Graph unavailable"), {}]
+    monkeypatch.setattr(store, "GraphStore", lambda: graph)
+    retained = api().json["files"][0]
+
+    assert api("DELETE", retained).status_code == 503
+    assert _keys(source) == {OLD, OTHER}
+    assert _status(source) == {"files": 2, "retained": 1}
+    assert api("DELETE", retained).status_code == 200
+    first, second = graph.delete_chunks.call_args_list
+    assert first == second and first.args[0] == SOURCE_ID and len(first.args[1]) == 1
+    assert _keys(source) == {OTHER}
+
+
 @pytest.mark.parametrize("changes", [{"type": "github"}, {"config": {"kind": "wiki"}}])
 def test_no_s3_removal_after_a_source_changes_kind(api, source, changes):
     retained = api().json["files"][0]

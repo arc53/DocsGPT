@@ -66,6 +66,11 @@ def _remove_chunks(doc: dict, path: str) -> dict:
     _resume_pending_graph_remaps(doc)
     store = get_vector_store(source_id)
     ids = incremental.chunk_ids_by_path(store, [path], key=legacy_path_key)
+    if ids and SourceConfig.parse(doc.get("config")).kind == "graphrag":
+        from docsgpt.graphrag.store import GraphStore
+
+        # As in the chunk editor, keep the IDs available for retry if graph cleanup fails.
+        GraphStore().delete_chunks(source_id, ids[path])
     incremental.delete_chunk_ids(store, ids, key=legacy_path_key)
     # Check the live store even when its delete reported success. A failed scan must raise.
     remaining = incremental._list_chunks(store)
@@ -73,10 +78,6 @@ def _remove_chunks(doc: dict, path: str) -> dict:
         metadata = incremental._metadata_of(chunk)
         if not is_manual_chunk(metadata) and legacy_path_key(metadata) == path:
             raise RuntimeError("The indexed copy still has chunks")
-    if ids and SourceConfig.parse(doc.get("config")).kind == "graphrag":
-        from docsgpt.graphrag.store import GraphStore
-
-        GraphStore().delete_chunks(source_id, ids[path])
     return {
         **chunk_totals(remaining),
         "tokens": sum(count_tokens_windowed(chunk.get("text") or "") for chunk in remaining),
