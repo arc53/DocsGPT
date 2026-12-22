@@ -85,6 +85,12 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('explains how to continue when a paused chat loses its model', () => {
+    expect(curatedErrorText(t, 'x', 'resume_model_unavailable')).toBe(
+      'conversation.errors.resumeModelUnavailable',
+    );
+  });
+
   it("keeps the server's text for an unknown code or none", () => {
     expect(curatedErrorText(t, 'Quota used up.', 'quota_exceeded')).toBe(
       'Quota used up.',

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
+from sqlalchemy.engine import Connection
 
 from docsgpt.api.v1.routes import (
     _extract_bearer_token,
@@ -584,15 +585,25 @@ class TestChatCompletionsHappyPath:
         assert error["code"] == "tool_call_not_pending"
         assert error["message"] == NOT_PENDING_MESSAGE
 
-    def test_mixed_up_tool_actions_are_an_invalid_request_with_the_problem(self, pg_conn, caplog):
-        """Actions that don't fit the calls the pause waits on are told why, without an ERROR traceback."""
-        from docsgpt.api.answer.services.continuation_service import InvalidToolActionsError
+    @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
+    def test_resume_refusal_returns_the_problem(
+        self, pg_conn: Connection, caplog: pytest.LogCaptureFixture, code: str,
+    ) -> None:
+        """The client gets a safe reason to retry a pause that still waits."""
+        from docsgpt.api.answer.services.continuation_service import (
+            InvalidToolActionsError,
+            ResumeModelUnavailableError,
+        )
 
-        problem = "A question call takes an answer or skipped, not a decision or a result."
+        refusal = (
+            ResumeModelUnavailableError()
+            if code == "resume_model_unavailable"
+            else InvalidToolActionsError("A question call takes an answer or skipped.")
+        )
         app = _build_app()
         fake_processor = MagicMock()
         fake_processor.decoded_token = {"sub": "u-test"}
-        fake_processor.resume_from_tool_actions.side_effect = InvalidToolActionsError(problem)
+        fake_processor.resume_from_tool_actions.side_effect = refusal
         with _patch_v1_db(pg_conn), patch(
             "docsgpt.api.v1.routes.translate_request",
             return_value={
@@ -609,20 +620,54 @@ class TestChatCompletionsHappyPath:
         ), patch(
             "docsgpt.api.v1.routes.ContinuationService.claim_state",
             return_value={"pending_tool_calls": [{"call_id": "call-q", "pause_type": "awaiting_answer"}]},
-        ), caplog.at_level("ERROR", logger="docsgpt.api.v1.routes"):
+        ), patch("docsgpt.api.v1.routes.v1_idempotency.release") as release, caplog.at_level(
+            "ERROR", logger="docsgpt.api.v1.routes",
+        ):
             with app.test_client() as c:
                 resp = c.post(
                     "/v1/chat/completions",
-                    headers={"Authorization": "Bearer x"},
+                    headers={"Authorization": "Bearer x", "Idempotency-Key": "still-running"},
                     json={"messages": [{"role": "tool", "content": "ok"}]},
                 )
         assert resp.status_code == 400
         assert resp.get_json()["error"] == {
-            "message": problem,
+            "message": refusal.message,
             "type": "invalid_request_error",
-            "code": "invalid_tool_actions",
+            "code": code,
         }
+        # This attempt failed before it could acquire the idempotency key.
+        release.assert_not_called()
         assert not caplog.records
+
+    @pytest.mark.parametrize("status", [200, 409, 500])
+    def test_idempotency_check_returns_an_unstarted_resume_claim(self, pg_conn: Connection, status: int) -> None:
+        """A replay, conflict or lookup failure ends setup before the stream can take the pause."""
+        app = _build_app()
+        lookup = MagicMock(return_value=(False, app.response_class(status=status)))
+        if status == 500:
+            lookup.side_effect = RuntimeError("lookup failed")
+        processor = MagicMock(decoded_token={"sub": "u-test"})
+        processor.resume_from_tool_actions.return_value = (MagicMock(), [], {}, [], [], "")
+        with (
+            _patch_v1_db(pg_conn),
+            patch("docsgpt.api.v1.routes.translate_request", return_value={
+                "conversation_id": "conv-1", "tool_actions": [{"call_id": "c1", "result": "ok"}],
+            }),
+            patch("docsgpt.api.v1.routes._conversation_belongs_to_agent", return_value=True),
+            patch("docsgpt.api.v1.routes.StreamProcessor", return_value=processor),
+            patch("docsgpt.api.v1.routes.ContinuationService.claim_state", return_value={"id": "p1"}),
+            patch("docsgpt.api.v1.routes._V1AnswerHelper.check_usage_on_resume", return_value=None),
+            patch("docsgpt.api.v1.routes.v1_idempotency.claim_or_replay", lookup),
+            app.test_client() as client,
+        ):
+            response = client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer x", "Idempotency-Key": "repeated"},
+                json={"messages": [{"role": "tool", "content": "ok"}]},
+            )
+        assert response.status_code == status
+        lookup.assert_called_once()
+        processor.release_resume_claim.assert_called_once_with("conv-1")
 
     def test_a_resume_hands_its_new_attachments_to_the_resumed_turn(self, pg_conn):
         from docsgpt.api.answer.services.continuation_service import (

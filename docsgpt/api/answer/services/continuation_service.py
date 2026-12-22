@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "_make_serializable",
     "answered_call_ids",
+    "checkpoints_decisions",
     "ContinuationNotPendingError",
     "ContinuationService",
     "InvalidToolActionsError",
@@ -43,6 +44,7 @@ __all__ = [
     "RETIRED_EXPIRED",
     "RETIRED_MOVED_ON",
     "ResumeInProgressError",
+    "ResumeModelUnavailableError",
     "ended_on_retired_pause",
     "question_action_problem",
     "retire_paused_message",
@@ -57,6 +59,16 @@ class ResumeInProgressError(ValueError):
 # this constant rather than ``str(exc)`` so no exception text — and nothing an
 # exception might later be constructed from — can reach a response body.
 RESUME_IN_PROGRESS_MESSAGE = "Resume already in progress for this conversation."
+
+
+class ResumeModelUnavailableError(ValueError):
+    """The saved model cannot be used. Keep the pause and hide private model details."""
+
+    code = "resume_model_unavailable"
+    message = "The original model is unavailable. Try again later or start a new chat with another model."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
 
 
 class ContinuationNotPendingError(ValueError):
@@ -150,6 +162,19 @@ def pause_ttl_seconds(calls: List[Dict], config: Mapping[str, Any]) -> int:
             ):
                 return WAIT_SECONDS[DEFAULT_WAIT]
     return PENDING_STATE_TTL_SECONDS
+
+
+def checkpoints_decisions(state: Mapping[str, Any]) -> bool:
+    """Whether this chat will record the human response before executing any calls."""
+    config = state.get("agent_config") or {}
+    return bool(
+        config.get("reserved_message_id")
+        and not config.get("external_api_caller")
+        and any(
+            isinstance(call, dict) and call.get("pause_type") in (AWAITING_ANSWER, "awaiting_approval")
+            for call in state.get("pending_tool_calls") or []
+        )
+    )
 
 
 def answered_call_ids(tool_actions: Any) -> List[str]:
@@ -611,7 +636,10 @@ class ContinuationService:
                 if call_ids is not None and repo.load_state(pg_conv_id, user) is not None:
                     raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
                 return None
-        _publish_decided(str(pg_conv_id), user, claimed)
+        # A failed setup can give this pause back. Keep the card in other tabs
+        # until the decision commits. Older and client-only turns have no such step.
+        if not checkpoints_decisions(claimed):
+            _publish_decided(str(pg_conv_id), user, claimed)
         return claimed
 
     def accept_decisions(
@@ -624,11 +652,13 @@ class ContinuationService:
             ContinuationNotPendingError: Recovery or another tab overtook this worker.
         """
         with db_session() as conn:
-            if not PendingToolStateRepository(conn).accept_decisions(
+            accepted = PendingToolStateRepository(conn).accept_decisions(
                 state_id, resumed_at, answers, approved, client_results
-            ):
+            )
+            if not accepted:
                 raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
 
+        publish_pause_retired(accepted["user_id"], str(accepted["conversation_id"]), accepted["message_id"], "decided")
         return state_id, resumed_at
 
     def finish_interrupted(

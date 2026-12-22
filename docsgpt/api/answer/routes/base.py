@@ -900,16 +900,15 @@ class BaseAnswerResource:
         Returns:
             None, or the refusal Response.
         """
-        error = self.check_usage(
-            processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
-        )
-        if error is None or not conversation_id or not processor.resume_claim:
-            return error
-        user = processor.initial_user_id or (processor.decoded_token or {}).get("sub")
         try:
-            ContinuationService().release_claim(str(conversation_id), user, processor.resume_claim)
+            error = self.check_usage(
+                processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
+            )
         except Exception:
-            logger.exception("Failed to release resume claim after a usage refusal")
+            processor.release_resume_claim(conversation_id)
+            raise
+        if error is not None:
+            processor.release_resume_claim(conversation_id)
         return error
 
     @_traced_stream

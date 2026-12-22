@@ -1939,6 +1939,31 @@ describe('resumeQuestion', () => {
     }
   });
 
+  it('keeps the question and model error visible until a successful retry', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementationOnce(
+      frames([
+        {
+          type: 'error',
+          error: 'Model unavailable',
+          code: 'resume_model_unavailable',
+        },
+      ]),
+    );
+    const store = makeStore();
+    const answer = { callId: 'ask-1', action: { answer: 'Q3' } };
+    await store.dispatch(resumeQuestion(answer));
+    expect(waitingCall(store)?.call_id).toBe('ask-1');
+    expect(store.getState().conversation.queries[0].errorCode).toBe(
+      'resume_model_unavailable',
+    );
+    vi.mocked(handleSubmitToolActions).mockImplementationOnce(
+      frames([{ type: 'end' }]),
+    );
+    await store.dispatch(resumeQuestion(answer));
+    expect(waitingCall(store)).toBeFalsy();
+    expect(store.getState().conversation.queries[0].errorCode).toBeUndefined();
+  });
+
   it('brings the cards back when the server refuses the resume', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(
       frames([{ type: 'error', error: 'Too many requests', code: 'quota' }]),

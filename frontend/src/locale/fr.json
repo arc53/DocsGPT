@@ -1822,6 +1822,7 @@
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
       "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
       "requestOpen": "Ce chat attend la réponse d’une personne. Vous pourrez modifier les messages précédents une fois la demande traitée ou annulée.",
+      "resumeModelUnavailable": "Le modèle d’origine est indisponible. Réessayez plus tard ou lancez une nouvelle discussion avec un autre modèle.",
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
       "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée."

@@ -303,12 +303,15 @@ class PendingToolStateRepository:
     def accept_decisions(
         self, state_id: str, resumed_at: str, answers: dict, approved: list[str],
         client_results: dict[str, dict[str, str]] | None = None,
-    ) -> bool:
+    ) -> dict | None:
         """Commit a screened decision before dispatch, only for this exact claim.
 
         A claimed row can be given back until this point. From here on, a
         failure recovers the outcome and never reopens the calls. Only this
         terminal snapshot is updated, leaving ordered model inputs untouched.
+
+        Returns:
+            The recipient and message to notify after commit, or None if the claim was lost.
         """
         accepted = {"answers": answers, "approved": approved}
         if client_results is not None:
@@ -320,10 +323,12 @@ class PendingToolStateRepository:
                 WHERE id = CAST(:id AS uuid) AND status = 'resuming'
                   AND resumed_at = CAST(:claimed AS timestamptz)
                   AND agent_config->'accepted_calls' IS NULL
+                RETURNING user_id, conversation_id, agent_config->>'reserved_message_id' AS message_id
             """),
             {"id": state_id, "claimed": resumed_at, "accepted": json.dumps(accepted)},
         )
-        return result.rowcount == 1
+        row = result.fetchone()
+        return row_to_dict(row) if row is not None else None
 
     def take_accepted(self, state_id: str, resumed_at: str) -> Optional[dict]:
         """Take only the exiting stream's accepted claim for immediate recovery."""

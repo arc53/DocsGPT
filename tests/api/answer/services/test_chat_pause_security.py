@@ -15,8 +15,13 @@ from sqlalchemy.engine import Connection
 
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.routes.base import BaseAnswerResource
-from docsgpt.api.answer.services.continuation_service import ContinuationService, ResumeInProgressError
+from docsgpt.api.answer.services.continuation_service import (
+    ContinuationService,
+    ResumeInProgressError,
+    ResumeModelUnavailableError,
+)
 from docsgpt.api.answer.services.stream_processor import StreamProcessor
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.security.encryption import encrypt_json
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.connector_policies import ConnectorPoliciesRepository
@@ -51,7 +56,6 @@ def db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
     from docsgpt.agents import approval_recheck, chat_pause, tool_executor
     from docsgpt.api.answer.services import continuation_service, stream_processor
     from docsgpt.connectors import resolve, service
-    from docsgpt.llm.llm_creator import LLMCreator
 
     for module in (
         continuation_service,
@@ -755,6 +759,101 @@ def test_changed_arguments_cannot_reuse_approval(db: Connection) -> None:
     resume[3][0]["arguments"]["body"] = "other"
     run, _ = _execute(resume)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [False, True])
+def test_missing_model_keeps_the_same_pause_available_for_retry(
+    db: Connection, monkeypatch: pytest.MonkeyPatch, question: bool,
+) -> None:
+    """The model can disappear while a question or approval is waiting."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool, question=question, reserve=True)
+    service = ContinuationService()
+    pending = service.load_state(conversation, "alice")
+    assert pending is not None
+    publish = Mock()
+    monkeypatch.setattr("docsgpt.events.publisher.publish_user_event", publish)
+    with monkeypatch.context() as patch:
+        patch.setattr(LLMCreator, "create_llm", Mock(side_effect=ModelNotAvailableError("private-model-id")))
+        with pytest.raises(ResumeModelUnavailableError) as error:
+            _resume(conversation, question=question)
+        assert "private-model-id" not in str(error.value)
+        assert isinstance(error.value.__cause__, ModelNotAvailableError)
+
+    assert service.load_state(conversation, "alice") == pending
+    publish.assert_not_called()
+    resumed = _resume(conversation, question=question)
+    with pytest.raises(ResumeInProgressError):
+        _resume(conversation, question=question)
+    publish.assert_not_called()
+    run, _ = _execute(resumed)
+    publish.assert_called_once_with(
+        "alice", "tool.approval.cleared",
+        {
+            "conversation_id": conversation,
+            "message_id": pending["agent_config"]["reserved_message_id"],
+            "reason": "decided",
+        },
+        scope={"kind": "conversation", "id": conversation},
+    )
+    if question:
+        run.assert_not_called()
+    else:
+        run.assert_called_once_with("send_message", body="hello", recipient="private-recipient")
+
+
+def test_failed_usage_check_returns_the_pause_before_streaming(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A usage check can raise after the agent is ready and before the stream takes over."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    service = ContinuationService()
+    pending = service.load_state(conversation, "alice")
+    processor = StreamProcessor({}, {"sub": "alice"})
+    processor.resume_from_tool_actions([{"call_id": "c1", "decision": "approved"}], conversation)
+    resource = BaseAnswerResource()
+    monkeypatch.setattr(resource, "check_usage", Mock(side_effect=RuntimeError("usage lookup failed")))
+    with pytest.raises(RuntimeError, match="usage lookup failed"):
+        resource.check_usage_on_resume(processor, conversation)
+    assert service.load_state(conversation, "alice") == pending
+
+
+def test_workspace_failure_releases_preclaimed_pause(db: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The v1 caller already owns the claim when the workspace check runs."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool)
+    service = ContinuationService()
+    pending = service.load_state(conversation, "alice")
+    claimed = service.claim_state(conversation, "alice", ["c1"])
+    processor = StreamProcessor({}, {"sub": "alice"})
+    monkeypatch.setattr(processor, "_resume_workspace", Mock(side_effect=RuntimeError("workspace lookup failed")))
+    with pytest.raises(RuntimeError, match="workspace lookup failed"):
+        processor.resume_from_tool_actions(
+            [{"call_id": "c1", "decision": "approved"}], conversation, claimed_state=claimed,
+        )
+    assert service.load_state(conversation, "alice") == pending
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_late_setup_failure_releases_only_unaccepted_claims(
+    db: Connection, monkeypatch: pytest.MonkeyPatch, accepted: bool,
+) -> None:
+    """After tool restoration, cleanup still respects an already recorded decision."""
+    tool = UserToolsRepository(db).create("alice", "example", actions=[_action()])
+    conversation = _pause(db, tool, reserve=True)
+    service = ContinuationService()
+    pending = service.load_state(conversation, "alice")
+    repo = PendingToolStateRepository(db)
+    claimed = service.claim_state(conversation, "alice", ["c1"])
+    if accepted:
+        assert repo.accept_decisions(claimed["id"], claimed["resumed_at"], {}, ["c1"])
+    expected = repo.load_state_any(conversation, "alice") if accepted else pending
+    processor = StreamProcessor({}, {"sub": "alice"})
+    monkeypatch.setattr(processor, "_answers_read_by_caller", Mock(side_effect=RuntimeError("agent setup failed")))
+    with pytest.raises(RuntimeError, match="agent setup failed"):
+        processor.resume_from_tool_actions(
+            [{"call_id": "c1", "decision": "approved"}], conversation, claimed_state=claimed,
+        )
+    assert repo.load_state_any(conversation, "alice") == expected
 
 
 @pytest.mark.parametrize("preclaimed", [False, True])

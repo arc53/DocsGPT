@@ -17,6 +17,7 @@ from docsgpt.api.answer.services.continuation_service import (
     ContinuationNotPendingError,
     InvalidToolActionsError,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
 )
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
@@ -217,6 +218,7 @@ class StreamResource(Resource, BaseAnswerResource):
                     data["tool_actions"], data["conversation_id"]
                 )
                 if not processor.decoded_token:
+                    processor.release_resume_claim(data["conversation_id"])
                     return Response(
                         self.error_stream_generate("Unauthorized"),
                         status=401,
@@ -374,11 +376,8 @@ class StreamResource(Resource, BaseAnswerResource):
                 status=409,
                 mimetype="text/event-stream",
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on (a decision
-            # for a question, say). Nothing ran and the pause still waits.
-            # Caught ahead of ``ValueError`` (its base class), so the client
-            # reads what is wrong instead of "Malformed request body".
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info(
                 "/stream - tool actions refused for conversation %s: %s",
                 data.get("conversation_id"),

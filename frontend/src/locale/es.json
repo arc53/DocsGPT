@@ -1822,6 +1822,7 @@
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
       "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
       "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
+      "resumeModelUnavailable": "El modelo original no está disponible. Inténtalo más tarde o inicia un nuevo chat con otro modelo.",
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado."
