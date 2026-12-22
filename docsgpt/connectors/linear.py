@@ -15,7 +15,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Iterator, Optional
+from functools import partial
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
 
 from docsgpt.connectors import catalog
 
@@ -289,10 +290,11 @@ def _accepts_option(spec: Any, value: str | bool) -> bool:
 
 @dataclass(frozen=True)
 class Page:
-    """One page and whether the listing continues."""
+    """One page, with a way to recover a discarded preview within the same listing budget."""
 
     records: Iterator[dict]
     has_more: bool
+    reread: Callable[[], Awaitable[Iterator[dict]]]
 
 
 async def pages(
@@ -321,11 +323,25 @@ async def pages(
     cursor_name = argument(schema, "cursor", "after")
     cursor: Optional[str] = None
     seen: set[str] = set()
-    for _ in range(_MAX_PAGES):
-        records, more, cursor = _read_page(
-            await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})}), key, tool,
-        )
-        yield Page(records, more)
+    remaining = _MAX_PAGES
+
+    async def read(params: dict) -> tuple[Iterator[dict], bool, Optional[str]]:
+        """Charge both pagination and any later recovery to this pick."""
+        nonlocal remaining
+        if not remaining:
+            raise _incomplete(tool, f"more results after {_MAX_PAGES} pages")
+        remaining -= 1
+        return _read_page(await session.call(tool, params), key, tool)
+
+    async def reread(params: dict) -> Iterator[dict]:
+        """Keep just the request, never a reference to the original page of bodies."""
+        records, _, _ = await read(params)
+        return records
+
+    while True:
+        params = {**arguments, **({cursor_name: cursor} if cursor else {})}
+        records, more, cursor = await read(params)
+        yield Page(records, more, partial(reread, params))
         if not more:
             return
         if not cursor or not cursor_name:
@@ -333,7 +349,6 @@ async def pages(
         if cursor in seen:
             raise _incomplete(tool, "repeated cursor")
         seen.add(cursor)
-    raise _incomplete(tool, f"more results after {_MAX_PAGES} pages")
 
 
 async def paged(

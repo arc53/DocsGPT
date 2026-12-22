@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from unittest.mock import patch
 
 import pytest
@@ -761,6 +762,113 @@ class TestNewestAcrossPicks:
         assert doc.extra_info["doc_key"] == "linear:issue:uuid"
         assert doc.extra_info["updated_at"] == "4"
 
+    @pytest.mark.parametrize("kind", ["issues", "documents"])
+    @pytest.mark.parametrize("field", ["id", "identifier"])
+    def test_a_late_alias_collapse_preserves_the_next_distinct_winner(
+        self, kind: str, field: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A display ID and its UUID cannot consume both slots while a later page reveals the pair."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
+        records = [
+            {field: "ENG-1", "updatedAt": 10, "title": "Newest"},
+            {"id": "U", "updatedAt": 9},
+            {"id": "V", "updatedAt": 8},
+            {"id": "W", "updatedAt": 7},
+            {"id": "U", "identifier": "ENG-1", "updatedAt": 6},
+        ]
+
+        def page(args: dict) -> dict:
+            index = int(args.get("cursor", 0))
+            return {kind: [{**records[index], "content": "Body"}],
+                    "nextCursor": str(index + 1) if index + 1 < len(records) else None}
+
+        tool = f"list_{kind}"
+        schemas = {**SCHEMAS, tool: {"properties": {"project": {}, "cursor": {}}}}
+        session = FakeLinear({"list_issues": lambda args: [], tool: page}, schemas)
+        docs = _collect(session, projects=["p"], include_documents=kind == "documents", include_comments=False)
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["U", "V"]
+        assert "Newest" in docs[0].text
+        assert len(session.called(tool)) == len(records)
+
+    @pytest.mark.parametrize(("identifier", "uuid", "expected"), [("ENG-1", "Z", "M"), ("ZZ-1", "A", "A")])
+    def test_a_late_uuid_can_reverse_a_tie_in_either_direction(
+        self, identifier: str, uuid: str, expected: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Rank the newest revision by the final ID even if its alias lost the earlier tie."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        records = [
+            {"id": identifier, "updatedAt": 10}, {"id": "M", "updatedAt": 10},
+            {"id": "other", "updatedAt": 5}, {"id": uuid, "identifier": identifier, "updatedAt": 4},
+        ]
+
+        def page(args: dict) -> dict:
+            index = int(args.get("cursor", 0))
+            return {"issues": [records[index]], "nextCursor": str(index + 1) if index < 3 else None}
+
+        session = FakeLinear({"list_issues": page, "list_comments": lambda args: []})
+        [doc] = _collect(session, teams=["t"])
+        assert doc.extra_info["linear_id"] == expected
+        assert doc.extra_info["updated_at"] == "10"
+        assert session.called("list_comments") == [{"issueId": expected}]
+
+    @pytest.mark.parametrize("recovery", ["available", "changed", "over-budget"])
+    def test_many_old_identifiers_cannot_hide_an_evicted_winner(
+        self, recovery: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Restore the selected revision only if its page can still prove that identity and date."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
+        aliases = [f"ENG-{n}" for n in range(8)]
+        rows = [
+            *({"id": name, "updatedAt": 20 - n} for n, name in enumerate(aliases)),
+            {"id": "V", "updatedAt": 10},
+            {"id": "W", "updatedAt": 9},
+            *({"id": "U", "identifier": name, "updatedAt": 1} for name in aliases),
+        ]
+        monkeypatch.setattr(linear, "_MAX_PAGES", len(rows) + int(recovery != "over-budget"))
+        bodies = []
+
+        class Body(str):
+            """Make the lifetime of each listing body observable without keeping it alive."""
+
+        def page(args: dict) -> dict:
+            assert sum(reference() is not None for reference in bodies) <= 6
+            index = int(args.get("cursor", 0))
+            row = rows[index]
+            if len(bodies) >= len(rows):
+                assert row["id"] == "V"
+                if recovery == "changed":
+                    row = {**row, "updatedAt": 11}
+            body = Body(f"Description on page {index}")
+            bodies.append(weakref.ref(body))
+            return {"issues": [{**row, "description": body}],
+                    "nextCursor": str(index + 1) if index + 1 < len(rows) else None}
+
+        session = FakeLinear({"list_issues": page})
+        loader = LinearLoader()
+        selection = linear.normalize_selection({"teams": ["t"], "include_comments": False})
+        if recovery == "available":
+            docs = asyncio.run(loader.collect(session, selection))
+            assert [doc.extra_info["linear_id"] for doc in docs] == ["U", "V"]
+            assert "Description on page 8" in docs[1].text
+            assert loader.limited
+        else:
+            with pytest.raises(linear.IncompleteListing):
+                asyncio.run(loader.collect(session, selection))
+            assert not loader.listing_complete
+        assert len(session.calls) == linear._MAX_PAGES
+
+    def test_an_ambiguous_identifier_cannot_merge_two_uuids(self) -> None:
+        """A fallback with two known owners cannot safely be assigned to either one."""
+        session = FakeLinear({"list_issues": lambda args: [
+            {"id": "a", "identifier": "ENG-1"}, {"id": "b", "identifier": "ENG-1"}, {"id": "ENG-1"},
+        ]})
+        with pytest.raises(linear.IncompleteListing, match="ambiguous"):
+            _collect(session, teams=["t"], include_comments=False)
+
     @pytest.mark.parametrize("schema", [
         {}, {"orderBy": {"enum": ["createdAt"]}}, {"orderBy": {"const": "createdAt"}},
         {"orderBy": {"type": "object"}},
@@ -839,6 +947,16 @@ class TestNewestAcrossPicks:
         docs = _collect(session, projects=["a", "b"], include_comments=False, include_documents=True)
         assert len(docs) == 2 and all("Complete" in doc.text for doc in docs)
 
+    def test_an_overlapping_body_preserves_the_title_and_identifier_of_the_same_revision(self) -> None:
+        """A complete body on a second pick can supplement a richer preview from the first."""
+        session = FakeLinear({"list_issues": lambda args: [
+            {"id": "U", "identifier": "ENG-1", "title": "Preview", "descriptionTruncated": True}
+            if args["team"] == "a" else {"id": "U", "description": "Complete"}
+        ]})
+        [doc] = _collect(session, teams=["a", "b"], include_comments=False)
+        assert doc.text.startswith("# ENG-1: Preview")
+        assert "Complete" in doc.text
+
     def test_distinct_uuids_with_the_same_name_remain_distinct_files(self) -> None:
         session = FakeLinear({
             "list_issues": lambda args: [{"id": f"uuid-{n}", "identifier": "ENG-1"} for n in range(2)],
@@ -889,6 +1007,29 @@ class TestNewestAcrossPicks:
         docs = _collect(session, projects=["p"], include_documents=True)
         assert [doc.extra_info["linear_id"] for doc in docs] == ["9", "4"]
         assert len(session.called("list_documents")) == 6
+
+    def test_unreadable_previews_do_not_spend_the_page_budget_twice(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Reserve a full document for backfill and skip unreadable details without rereading their titles."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 1)
+        monkeypatch.setattr(linear, "_MAX_PAGES", 8)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+
+        def page(args: dict) -> dict:
+            index = int(args.get("cursor", 0))
+            record = {"id": str(index), "updatedAt": 10 - index, "title": f"Document {index}"}
+            if index == 7:
+                record["content"] = "Complete"
+            return {"documents": [record], "nextCursor": str(index + 1) if index < 7 else None}
+
+        session = FakeLinear({
+            "list_issues": lambda args: [], "list_documents": page, "get_document": lambda args: {},
+        })
+        loader = LinearLoader()
+        selection = linear.normalize_selection({"projects": ["p"], "include_documents": True})
+        [doc] = asyncio.run(loader.collect(session, selection))
+        assert doc.extra_info["linear_id"] == "7"
+        assert loader.files_failed == 7 and not loader.limited
+        assert len(session.called("list_documents")) == 8
 
 
 @pytest.mark.unit
