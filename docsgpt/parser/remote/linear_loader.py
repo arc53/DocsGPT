@@ -147,7 +147,7 @@ class LinearLoader(BaseRemote):
             issue, key = item.record, item.key
             partial = False
             if linear.is_truncated(issue.get("description")) or issue.get("descriptionTruncated"):
-                full = await self._detail(session, "issue", key)
+                full = await self._detail(session, "issue", item)
                 if linear.has_body(full, "description"):
                     issue = {**issue, **full}
                 else:
@@ -169,21 +169,20 @@ class LinearLoader(BaseRemote):
         return documents
 
     @staticmethod
-    async def _detail(session: Any, kind: str, key: str) -> dict:
-        """Read one selected record, leaving out fields that cannot improve the listing."""
+    async def _detail(session: Any, kind: str, item: Candidate) -> dict:
+        """Read one selected record without letting a detail response change its identity."""
         tool = f"get_{kind}"
         schema = await session.input_schema(tool)
         name = linear.argument(schema, "id", f"{kind}Id") if schema is not None else None
         if not name:
             return {}
         try:
-            full = linear.unwrap(await session.call(tool, {name: key}), kind)
+            payload = await session.call(tool, {name: item.key})
         except MCPToolError:
-            logger.warning("Linear sync could not read %s %s", kind, key)
+            logger.warning("Linear sync could not read %s %s", kind, item.key)
             return {}
-        # A detail tool can use a display identifier as its id. Keep the
-        # stable key already selected across the listings.
-        return {k: v for k, v in full.items() if k != "id" and v not in (None, "")}
+        full = linear.unwrap(payload, kind, identities=item.aliases | {item.key})
+        return {k: v for k, v in full.items() if k not in ("id", "identifier") and v not in (None, "")}
 
     async def _comments(self, session: Any, key: str) -> tuple[list[dict], bool]:
         """Keep the comments read so far if the issue's remaining comments are unavailable."""
@@ -257,18 +256,13 @@ class LinearLoader(BaseRemote):
 
     async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
         """Fill the document cap with the most recently updated readable project documents."""
-        unreadable: set[str] = set()
-
         async def readable(item: Candidate) -> bool:
-            """Fetch missing bodies in rank order, skipping documents Linear cannot read in full."""
+            """Check each distinct document once, skipping bodies Linear cannot read in full."""
             if linear.has_body(item.record, "content"):
-                unreadable.discard(item.key)
                 return True
-            if item.key in unreadable:
-                return False
-            full = await self._detail(session, "document", item.key)
+            full = await self._detail(session, "document", item)
             if not linear.has_body(full, "content"):
-                unreadable.add(item.key)
+                self.files_failed += 1
                 return False
             item.record = {**item.record, "contentTruncated": False, **full}
             return True
@@ -278,7 +272,6 @@ class LinearLoader(BaseRemote):
             session, "documents", picks, int(settings.LINEAR_MAX_DOCUMENTS), readable=readable,
         )
         self.limited |= limited
-        self.files_failed += len(unreadable)
         return [self._linear_document(item.record, item.pick) for item in selected]
 
     @staticmethod

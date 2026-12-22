@@ -308,7 +308,7 @@ class TestListingCoverage:
     @pytest.mark.parametrize("payload", [
         None, "try later", {}, {"issues": None}, {"errors": [{"message": "denied"}], "issues": []},
         {"issues": {"nodes": [], "error": "denied"}}, {"data": {"issues": [], "errors": ["denied"]}},
-        {"issues": [], "hasNextPage": None},
+        {"issues": [], "hasNextPage": None}, {"issues": [], "isError": True},
         {"issues": [ISSUE, None]}, {"issues": [], "hasNextPage": True},
         {"issues": {"nodes": [], "pageInfo": {"hasNextPage": True}}},
     ])
@@ -739,6 +739,73 @@ class TestNewestAcrossPicks:
         docs = _collect(session, projects=["p"], include_documents=True, include_comments=False)
         assert [doc.extra_info["doc_key"] for doc in docs] == ["linear:issue:uuid", "linear:doc:doc-uuid"]
         assert all("Complete." in doc.text for doc in docs)
+
+    @pytest.mark.parametrize(("fields", "envelope"), [
+        ({"id": "other"}, {}),
+        ({"id": "other", "identifier": "ENG-1"}, {}),
+        ({"id": "U", "identifier": "ENG-2"}, {}),
+        ({"id": "U", "uuid": "other"}, {}),
+        ({"id": {"id": "U"}}, {}),
+        ({"id": "U", "errors": ["denied"]}, {}),
+        ({"id": "U", "error": "denied"}, {}),
+        ({"id": "U"}, {"errors": [{"message": "denied"}]}),
+        ({"id": "U"}, {"isError": True}),
+        ({"id": "U"}, {"id": "other"}),
+    ])
+    def test_unrelated_or_failed_details_cannot_overwrite_selected_records(
+        self, fields: dict, envelope: dict, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Keep the issue preview, backfill the document, and report both failed reads."""
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        listed = {"id": "U", "identifier": "ENG-1", "updatedAt": 2, "title": "Listed"}
+        detail = {**fields, "description": "Unrelated", "content": "Unrelated", "title": "Unrelated"}
+        session = FakeLinear({
+            "list_issues": lambda args: [{**listed, "description": "Preview (truncated)"}],
+            "get_issue": lambda args: {**envelope, "issue": detail},
+            "list_documents": lambda args: [listed, {"id": "V", "content": "Backfill", "updatedAt": 1}],
+            "get_document": lambda args: {**envelope, "document": detail},
+        })
+        loader = LinearLoader()
+        selection = linear.normalize_selection({
+            "projects": ["p"], "include_documents": True, "include_comments": False,
+        })
+        issue, document = asyncio.run(loader.collect(session, selection))
+        assert issue.extra_info["doc_key"] == "linear:issue:U"
+        assert "Listed" in issue.text and "Preview" in issue.text and "Unrelated" not in issue.text
+        assert document.extra_info["doc_key"] == "linear:doc:V" and "Backfill" in document.text
+        assert loader.files_failed == 2 and loader.listing_complete and not loader.limited
+
+    def test_known_aliases_from_other_previews_are_valid_detail_ids(self) -> None:
+        """A different pick can establish an older display ID for the selected UUID."""
+        session = FakeLinear({
+            "list_issues": lambda args: [
+                {"id": "U", "identifier": "NOW-1", "descriptionTruncated": True, "updatedAt": 2},
+                {"id": "U", "identifier": "OLD-1", "updatedAt": 1},
+            ],
+            "get_issue": lambda args: {"errors": [], "data": {"issue": {"id": "OLD-1", "description": "Full"}}},
+            "list_documents": lambda args: [
+                {"id": "D", "updatedAt": 2}, {"id": "D", "identifier": "PLAN", "updatedAt": 1},
+            ],
+            "get_document": lambda args: {"id": "PLAN", "content": "Full"},
+        })
+        loader = LinearLoader()
+        selection = linear.normalize_selection({
+            "projects": ["p"], "include_documents": True, "include_comments": False,
+        })
+        issue, document = asyncio.run(loader.collect(session, selection))
+        assert issue.extra_info["doc_key"] == "linear:issue:U" and "NOW-1" in issue.text
+        assert document.extra_info["doc_key"] == "linear:doc:D"
+        assert "Full" in issue.text and "Full" in document.text and not loader.files_failed
+
+    def test_an_error_bearing_document_is_not_evidence_of_an_empty_source(self) -> None:
+        """The only listed document was unreadable, so a rebuild cannot discard the prior index."""
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            "list_documents": lambda args: [{"id": "U"}],
+            "get_document": lambda args: {"id": "U", "content": "Unusable", "error": "failed"},
+        })
+        with pytest.raises(linear.IncompleteListing):
+            _collect(session, projects=["p"], include_documents=True)
 
     def test_a_later_page_can_use_the_identifier_of_an_older_trimmed_copy(
         self, monkeypatch: pytest.MonkeyPatch,

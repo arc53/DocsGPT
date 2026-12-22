@@ -127,6 +127,11 @@ def selection_name(selection: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _has_error(envelope: dict) -> bool:
+    """Check both MCP and GraphQL error fields, including responses with partial data."""
+    return bool(envelope.get("errors") or envelope.get("error") or envelope.get("isError"))
+
+
 def _pagination(envelopes: list[dict], tool: str) -> tuple[bool, Optional[str]]:
     """Combine pagination signals from the connection, its wrappers and their pageInfo objects."""
     more: bool | None = None
@@ -136,7 +141,7 @@ def _pagination(envelopes: list[dict], tool: str) -> tuple[bool, Optional[str]]:
         for info in (envelope, envelope.get("pageInfo", {})):
             if not isinstance(info, dict):
                 raise _incomplete(tool, "invalid page info")
-            if info.get("errors") or info.get("error"):
+            if _has_error(info):
                 raise _incomplete(tool, "listing error")
             for field in ("hasNextPage", "hasMore"):
                 if field not in info:
@@ -183,11 +188,28 @@ def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool,
     return iter(records), more, cursor
 
 
-def unwrap(payload: Any, key: str) -> dict:
-    """A single record from a get tool's answer, bare or as ``{key: {...}}``."""
-    if isinstance(payload, dict) and isinstance(payload.get(key), dict):
-        return payload[key]
-    return payload if isinstance(payload, dict) else {}
+def unwrap(payload: Any, key: str, *, identities: frozenset[str]) -> dict:
+    """Read a detail only if every explicit identity agrees with the selected record.
+
+    Some tools return only a body, while others use an identifier in place
+    of the UUID. An error or conflicting ID on any wrapper invalidates the
+    whole detail, even if the nested body looks complete.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    data = payload.get("data", payload)
+    if not isinstance(data, dict):
+        return {}
+    record = data.get(key, data)
+    for envelope in (payload, data, record):
+        if not isinstance(envelope, dict) or _has_error(envelope):
+            return {}
+        for field in ("id", "identifier", "uuid", f"{key}Id"):
+            if field in envelope:
+                value = envelope[field]
+                if not isinstance(value, str) or value.strip() not in identities:
+                    return {}
+    return record
 
 
 def name_of(value: Any) -> str:
