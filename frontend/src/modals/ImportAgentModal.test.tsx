@@ -704,6 +704,69 @@ describe('ImportAgentModal', () => {
     },
   );
 
+  it.each([
+    ['modals.importAgent.useInstanceDefault', { decision: 'inherit' }],
+    ['Team model', { decision: 'replace', model_id: 'team-1' }],
+  ])(
+    'resolves the workflow default with %s independently of a step with a similar id',
+    async (label, decision) => {
+      await reviewUpdate({
+        review: { ...review, slug_collision: false, removals: [] },
+        model_choices: [
+          { workflow_default: true },
+          { step_id: 'workflow_default', step_title: 'Answer' },
+        ],
+        replacement_models: [{ id: 'team-1', name: 'Team model' }],
+      });
+      await pickOption(
+        'modals.importAgent.stepModel:Answer',
+        'modals.importAgent.inheritModel',
+      );
+      await clickButton('modals.importAgent.import');
+      expect(service.importAgent).not.toHaveBeenCalled();
+      await pickOption(
+        'modals.importAgent.workflowDefaultModel',
+        label as string,
+      );
+      await clickButton('modals.importAgent.import');
+      const { resolution } = service.importAgent.mock.calls[0][0];
+      expect(resolution.workflow_default).toEqual(decision);
+      expect(resolution.workflow_models).toEqual({
+        workflow_default: { decision: 'inherit' },
+      });
+    },
+  );
+
+  it('keeps the key for a workflow default when the step switches to inheritance', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [{ display_name: 'Portable', status: 'create' }],
+      model_choices: [
+        { workflow_default: true, create_model: 'Portable' },
+        { step_id: 's', step_title: 'Answer', create_model: 'Portable' },
+      ],
+    });
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-needed');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'modals.importAgent.inheritModel',
+    );
+    await clickButton('modals.importAgent.import');
+    const { resolution } = service.importAgent.mock.calls[0][0];
+    expect(resolution.models).toEqual({ Portable: { api_key: 'sk-needed' } });
+    expect(resolution.workflow_default).toBeUndefined();
+    expect(resolution.workflow_models).toEqual({ s: { decision: 'inherit' } });
+  });
+
   it('distinguishes steps, model choices and key fields with identical names', async () => {
     await reviewUpdate({
       review: { ...review, slug_collision: false, removals: [] },

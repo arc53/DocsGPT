@@ -699,7 +699,7 @@ The response reports `agent_id`, `action` (`created` or `updated`), `status`, `a
 | `prompt` | `reuse`, `update` (the agent's own prompt takes the file's text), `create` or `default` |
 | `prompts` | A workflow agent's step prompts, one entry per `spec.prompts` entry with its `key` and `name`: `reuse` (one of your prompts has that name and text) or `create` |
 | `models` | `matched` or `unavailable` for catalog models. A custom model can be `reuse`, `create` (needs an `api_key`) or `unavailable`. Only an Admin can add a team model. An Editor sees `custom_model_admin_required` and a token sees `not_available_to_tokens` |
-| `model_choices` | Workflow steps that need a model decision, each with `step_id` and `step_title`. When present, `create_model` names the model you can add with an API key |
+| `model_choices` | Unresolved workflow models. The run default has `workflow_default: true`. A step has `step_id` and `step_title`. When present, `create_model` names the model you can add with an API key |
 | `replacement_models` | Available replacements by `id` and `name`, including enabled custom models in the destination workspace |
 | `workflow` | For a workflow agent: `create` or `update` with node and edge counts, `delete` when the import would remove the workflow, or `null` |
 
@@ -721,7 +721,7 @@ The server checks the live agent and workflow again under lock, even for old fil
 | --- | --- |
 | `409 import_confirmation_required` | Inspect the returned `review` object, including `deletes_workflow`. Resolve the losses or explicitly confirm this update. |
 | `409 import_review_stale` | Plan again. The token is tied to the exact YAML, caller, workspace, target, revision and items being removed. |
-| `409 import_model_resolution_required` | Resolve the returned `model_choices` by step ID. A removal confirmation cannot choose a model. |
+| `409 import_model_resolution_required` | Resolve the run default and each step listed in `model_choices`. A removal confirmation cannot choose a model. |
 
 ### The resolution
 
@@ -736,6 +736,7 @@ The server checks the live agent and workflow again under lock, even for old fil
     "tool-2": { "decision": "skip" }
   },
   "models": { "My custom model": { "api_key": "..." } },
+  "workflow_default": { "decision": "inherit" },
   "workflow_models": {
     "answer": { "decision": "replace", "model_id": "<replacement model id>" },
     "summarize": { "decision": "inherit" }
@@ -747,6 +748,7 @@ The server checks the live agent and workflow again under lock, even for old fil
 - `sources` maps a source entry's `key`, or its name when it has no key, to a source ID in the destination.
 - `tools` takes a decision per tool key: `reuse` an existing tool, `create` a new one with the given secrets, or `skip` it.
 - `models` supplies the API key for a custom model to create. Use the entry's `key` when present, otherwise its display name.
+- `workflow_default` sets the model for workflow runs. Use `replace` with an enabled `model_id` from the destination, or `inherit` to use the instance default.
 - `workflow_models` maps a step ID to `replace` with an enabled model ID from the destination, or `inherit` to use the run's model.
 - `folders` maps an entry's `key`, full path or unique name to a Knowledge folder ID in the destination. A missing folder is left unattached with a warning.
 
@@ -780,7 +782,9 @@ visit limit on a runnable update, `plan.workflow.overlong_path` gives the
 
 A saved step prompt travels in `spec.prompts` with a `key` such as `prompt-0`, its name and its content. A preset travels by name. Step references use the same destination and access checks as the agent. Named tool approvers and **Ask a Person** recipients stay out of the file. The affected `spec` or step carries `approvers_omitted: true`. The imported setting asks team Admins or the owner in Personal. Removing named recipients from an existing agent requires review even without this marker.
 
-A step that inherits the run's model has an empty or omitted `model_id`. If a selected custom model was deleted, export writes `model_id: {unresolved: true}` without its former ID. A missing selection in an older file also requires a decision when the live step has an explicit model. Supply the described model's key when offered, pick an available replacement or explicitly choose inheritance. This applies to new drafts with unresolved selections too.
+The workflow's run default travels in `spec.model.default`, even on a draft without a graph. A step with an empty or omitted `model_id` inherits the run's model. Steps that select their own models keep their overrides.
+
+If a selected custom model was deleted, export writes `{unresolved: true}` in the affected default or step field without its former ID. If the live selection disappears after export, import asks before using another account at the same endpoint. A missing selection in an older file also requires a decision when the live workflow or step has an explicit model. Supply the described model's key when offered, pick an available replacement or explicitly choose inheritance. This applies to new drafts with unresolved selections too.
 
 Omitting `workflow` keeps the current graph. On a draft, confirming an explicit `workflow: null` removes the link and **deletes** the workflow, run history and artifacts if no other agent uses it. Check the plan for `"action": "delete"`. A published workflow agent keeps its workflow.
 

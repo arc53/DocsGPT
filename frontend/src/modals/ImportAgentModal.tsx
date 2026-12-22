@@ -48,7 +48,7 @@ import {
 } from '../preferences/preferenceSlice';
 import {
   ImportChanges,
-  StepModelDecisions,
+  WorkflowModelDecisions,
   type ImportReview,
   type ModelChoice,
   type ModelDecision,
@@ -159,7 +159,8 @@ type Resolutions = {
   toolSecrets: Record<string, Record<string, string>>;
   /** API keys are sent only on import, never on a fresh review. */
   modelKeys: Record<string, string>;
-  workflowModels: Record<string, ModelDecision>;
+  /** A missing step id identifies the run default, so every string remains a valid step id. */
+  workflowModels: Map<string | undefined, ModelDecision>;
 };
 
 /** One picked file: its YAML, the server's plan of exactly that YAML, and the mappings made on that plan. */
@@ -181,7 +182,7 @@ const EMPTY_SESSION: ImportSession = {
     folders: {},
     toolSecrets: {},
     modelKeys: {},
-    workflowModels: {},
+    workflowModels: new Map(),
   },
   confirmed: false,
   mappingsChanged: false,
@@ -237,7 +238,7 @@ export default function ImportAgentModal({
   );
   const missingDecision = plan?.model_choices?.some(
     ({ step_id, create_model }) =>
-      !Object.hasOwn(workflowModels, step_id) &&
+      !workflowModels.has(step_id) &&
       !(create_model && suppliedKeys.has(create_model)),
   );
   const blocked = Boolean(missingDecision || (changes && !session.confirmed));
@@ -483,6 +484,7 @@ export default function ImportAgentModal({
       folders: Record<string, string>;
       tools: Record<string, { secrets: Record<string, string> }>;
       models: Record<string, { api_key: string }>;
+      workflow_default?: ModelDecision;
       workflow_models?: Record<string, ModelDecision>;
       review_token?: string;
       confirm_removals?: string;
@@ -496,11 +498,14 @@ export default function ImportAgentModal({
     if (changes && session.confirmed)
       resolution.confirm_removals = changes.token;
     if (plan.model_choices?.length) {
-      resolution.workflow_models = Object.fromEntries(
-        plan.model_choices
-          .filter(({ step_id }) => Object.hasOwn(workflowModels, step_id))
-          .map(({ step_id }) => [step_id, workflowModels[step_id]]),
-      );
+      const steps: [string, ModelDecision][] = [];
+      for (const { step_id } of plan.model_choices) {
+        const decision = workflowModels.get(step_id);
+        if (!decision) continue;
+        if (step_id === undefined) resolution.workflow_default = decision;
+        else steps.push([step_id, decision]);
+      }
+      resolution.workflow_models = Object.fromEntries(steps);
     }
     plan.tools.forEach((tool) => {
       if (tool.status === 'create') {
@@ -515,12 +520,11 @@ export default function ImportAgentModal({
         const key = model.key || model.display_name;
         if (model.status !== 'create' || !key || !suppliedKeys.has(key))
           return [];
-        // A user may enter a key, then decide to replace the model or inherit
-        // on every affected step. Do not send a credential no step needs.
-        const steps = plan.model_choices?.filter((c) => c.create_model === key);
+        // Keep a key while the run default or any step still needs it.
+        const uses = plan.model_choices?.filter((c) => c.create_model === key);
         if (
-          steps?.length &&
-          steps.every(({ step_id }) => Object.hasOwn(workflowModels, step_id))
+          uses?.length &&
+          uses.every(({ step_id }) => workflowModels.has(step_id))
         )
           return [];
         return [[key, { api_key: modelKeys[key] }]];
@@ -937,16 +941,16 @@ export default function ImportAgentModal({
             )}
 
             {Boolean(plan.model_choices?.length) && (
-              <StepModelDecisions
+              <WorkflowModelDecisions
                 choices={plan.model_choices ?? []}
                 options={plan.replacement_models ?? []}
                 decisions={workflowModels}
                 suppliedKeys={suppliedKeys}
                 onChoose={(step, decision) =>
                   setResolution('workflowModels', (prev) => {
-                    if (decision) return { ...prev, [step]: decision };
-                    const next = { ...prev };
-                    delete next[step];
+                    const next = new Map(prev);
+                    if (decision) next.set(step, decision);
+                    else next.delete(step);
                     return next;
                   })
                 }

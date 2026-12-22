@@ -147,15 +147,29 @@ def test_folders_and_sources_below_them_require_edit(app: Flask, pg_conn: Connec
     assert _export(app, pg_conn, VIEWER, aid).status_code == 403
 
 
-def test_private_model_is_not_exported_through_an_agent_grant(app: Flask, pg_conn: Connection) -> None:
+@pytest.mark.parametrize("run_default", [False, True])
+def test_private_model_is_not_exported_through_an_agent_grant(
+    app: Flask, pg_conn: Connection, run_default: bool,
+) -> None:
     """A personal model has no grants, even on an editable agent."""
     tid, _ = _team(pg_conn)
     mid = str(UserCustomModelsRepository(pg_conn).create(
         OWNER, "upstream", "Private model", "https://private.invalid", "secret-token",
     )["id"])
-    aid = str(_workflow_agent(pg_conn, OWNER, {"model_id": mid})["id"])
+    aid = str(_workflow_agent(pg_conn, OWNER, {} if run_default else {"model_id": mid})["id"])
+    if run_default:
+        AgentsRepository(pg_conn).update(aid, OWNER, {"default_model_id": mid})
     TeamResourceGrantsRepository(pg_conn).grant(tid, "agent", aid, OWNER, OWNER, "editor")
     _assert_refused(_export(app, pg_conn, EDITOR, aid), mid, "private.invalid")
+
+
+def test_a_workflow_default_must_belong_to_the_agent_owner(app: Flask, pg_conn: Connection) -> None:
+    """Even an agent owner cannot carry someone else's custom model in a draft without a graph."""
+    mid = str(UserCustomModelsRepository(pg_conn).create(
+        EDITOR, "upstream", "Private model", "https://private.invalid", "secret-token",
+    )["id"])
+    agent = AgentsRepository(pg_conn).create(OWNER, "Pipeline", "draft", agent_type="workflow", default_model_id=mid)
+    _assert_refused(_export(app, pg_conn, OWNER, str(agent["id"])), mid, "private.invalid")
 
 
 def test_dangling_reference_refuses_the_whole_file(app: Flask, pg_conn: Connection) -> None:

@@ -24,7 +24,7 @@ from docsgpt.api.user.agents.portability import (
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
-from tests.api.user.agents.test_team_models_portability import _model
+from tests.api.user.agents.test_team_models_portability import BASE, _model
 from tests.api.user.test_workspace_portability import (
     ADMIN, EDITOR, _node_config, _post, _team, _team_ws, _workflow_agent,
 )
@@ -35,6 +35,7 @@ MISSING = "f76a401d-429e-4781-90ad-8f41a503c782"
 STEP = "agent-1"
 CHOICES = [{"step_id": STEP, "step_title": "Answer"}]
 INHERIT = {"workflow_models": {STEP: {"decision": "inherit"}}}
+RUN_CHOICE = {"workflow_default": True}
 
 
 def _published(conn: Connection, owner: str, model_id: str | None = MISSING, *, nested: bool = False) -> dict:
@@ -55,6 +56,166 @@ def _config(doc: dict) -> dict:
 def _replace(model_id: str) -> dict:
     """An explicit replacement for the affected step."""
     return {"workflow_models": {STEP: {"decision": "replace", "model_id": model_id}}}
+
+
+def _with_default(conn: Connection, owner: str, default: str, step: str | None = None) -> dict:
+    """Set the workflow agent's run default independently of the saved step selection."""
+    aid = str(_published(conn, owner, step)["id"])
+    repo = AgentsRepository(conn)
+    repo.update(aid, owner, {"default_model_id": default})
+    return repo.get(aid, owner)
+
+
+@pytest.mark.parametrize("selection", ["inherit", "same", "override"])
+def test_run_default_and_step_model_round_trip_independently(pg_conn: Connection, selection: str) -> None:
+    """Keep inherited steps empty and distinguish an override with the same display name."""
+    default = _model(pg_conn, EDITOR, "Local", upstream="run")
+    step = default if selection == "same" else None
+    if selection == "override":
+        step = _model(pg_conn, EDITOR, "Local", upstream="step")
+    agent = _with_default(pg_conn, EDITOR, default, step)
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, EDITOR)))
+    model = doc["spec"]["model"]
+    assert model["default"] == ("custom-model-1" if selection == "override" else "Local")
+    assert _config(doc)["model_id"] == ("custom-model-0" if selection == "override" else "Local" if step else None)
+    assert [m["ref"] for m in model["available"]] == ([step, default] if selection == "override" else [default])
+    assert bool(model["available"][-1].get("default_only")) == (selection != "same")
+    for action in ("updated", "created"):
+        plan = plan_import(pg_conn, EDITOR, doc)
+        assert plan["review"]["removals"] == [] and plan["model_choices"] == []
+        result = apply_import(pg_conn, EDITOR, doc, {"review_token": plan["review"]["token"]})
+        assert result["action"] == action
+        saved = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+        assert saved["default_model_id"] == default and not saved.get("models")
+        assert _node_config(pg_conn, saved["workflow_id"], EDITOR)["model_id"] == step
+        doc["metadata"] = {}
+
+
+def test_a_catalog_run_default_stays_distinct_from_a_custom_step_name(pg_conn: Connection) -> None:
+    """An explicit catalog default must not bind a custom model named like it."""
+    step = _model(pg_conn, EDITOR, "catalog-model")
+    agent = _with_default(pg_conn, EDITOR, "catalog-model", step)
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    assert doc["spec"]["model"]["default"] == "catalog-model"
+    assert _config(doc)["model_id"] == "custom-model-0"
+    with patch("docsgpt.api.user.agents.import_models.model_is_usable", return_value=True):
+        result = apply_import(pg_conn, EDITOR, doc)
+    saved = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert saved["default_model_id"] == "catalog-model"
+    assert _node_config(pg_conn, saved["workflow_id"], EDITOR)["model_id"] == step
+
+
+def test_a_draft_without_a_graph_keeps_its_team_default_and_hides_the_endpoint(pg_conn: Connection) -> None:
+    """The run default is attached to the agent, even before a graph exists."""
+    tid, owner = _team(pg_conn)
+    mid = _model(pg_conn, owner)
+    agent = AgentsRepository(pg_conn).create(
+        owner, "Draft", "draft", agent_type="workflow", default_model_id=mid, created_by=ADMIN,
+    )
+    doc = serialize_agent(pg_conn, agent, owner, exporter=EDITOR)
+    assert doc["spec"]["workflow"] is None
+    assert doc["spec"]["model"]["default"] == "Team Llama"
+    assert BASE not in agent_to_yaml(doc)
+    assert BASE in agent_to_yaml(serialize_agent(pg_conn, agent, owner, exporter=ADMIN))
+    result = apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, owner))
+    assert AgentsRepository(pg_conn).get(result["agent_id"], owner)["default_model_id"] == mid
+
+
+def test_a_deleted_default_and_step_need_separate_decisions(pg_conn: Connection) -> None:
+    """Neither a removal token nor resolving only one selection can turn both into inheritance."""
+    agent = _with_default(pg_conn, EDITOR, MISSING, MISSING)
+    body = agent_to_yaml(serialize_agent(pg_conn, agent, EDITOR))
+    assert MISSING not in body
+    doc = parse_agent_yaml(body)
+    assert doc["spec"]["model"]["default"] == {"unresolved": True}
+    assert _config(doc)["model_id"] == {"unresolved": True}
+    replacement = _model(pg_conn, EDITOR)
+    app = Flask(__name__)
+    plan = _post(app, pg_conn, ImportAgentPlan, EDITOR, {"yaml": body}).get_json()["plan"]
+    assert plan["model_choices"] == [RUN_CHOICE, *CHOICES]
+    assert MISSING not in json.dumps(plan)
+    choose = {"workflow_default": {"decision": "replace", "model_id": replacement}}
+    for pick in (choose, INHERIT, {"confirm_removals": plan["review"]["token"]}):
+        response = _post(app, pg_conn, ImportAgent, EDITOR, {"yaml": body, "resolution": pick})
+        assert response.status_code == 409 and response.get_json()["error"] == "import_model_resolution_required"
+        assert MISSING not in response.get_data(as_text=True)
+    resolution = {**choose, **INHERIT, "review_token": plan["review"]["token"]}
+    response = _post(app, pg_conn, ImportAgent, EDITOR, {"yaml": body, "resolution": resolution})
+    assert response.status_code == 200, response.get_json()
+    saved = AgentsRepository(pg_conn).get(response.get_json()["agent_id"], EDITOR)
+    assert saved["default_model_id"] == replacement
+    assert not _node_config(pg_conn, saved["workflow_id"], EDITOR).get("model_id")
+
+
+@pytest.mark.parametrize("change", ["deleted", "disabled"])
+def test_losing_the_selected_team_model_after_review_cannot_switch_credentials(
+    pg_conn: Connection, change: str,
+) -> None:
+    """Another account at the same endpoint remains available only as an explicit replacement."""
+    tid, owner = _team(pg_conn)
+    ws = _team_ws(tid, owner, "admin")
+    alternate = _model(pg_conn, owner, "Other account")
+    selected = _model(pg_conn, owner, "Selected account")
+    repo = UserCustomModelsRepository(pg_conn)
+    assert repo.update(alternate, owner, {"api_key_plaintext": "sk-other-account"})
+    agent = _with_default(pg_conn, owner, selected, selected)
+    doc = serialize_agent(pg_conn, agent, owner, exporter=ADMIN)
+    plan = plan_import(pg_conn, ADMIN, doc, workspace=ws)
+    assert plan["model_choices"] == []
+    if change == "deleted":
+        assert repo.delete(selected, owner)
+    else:
+        assert repo.update(selected, owner, {"enabled": False})
+    with pytest.raises(ImportRefused) as exc:
+        apply_import(pg_conn, ADMIN, doc, {"review_token": plan["review"]["token"]}, workspace=ws)
+    assert exc.value.body["model_choices"] == [RUN_CHOICE, *CHOICES]
+    assert _node_config(pg_conn, agent["workflow_id"], owner)["model_id"] == selected
+    assert AgentsRepository(pg_conn).get(str(agent["id"]), owner)["default_model_id"] == selected
+    choice = {"workflow_default": {"decision": "replace", "model_id": alternate}, **INHERIT}
+    apply_import(pg_conn, ADMIN, doc, choice, workspace=ws)
+    assert AgentsRepository(pg_conn).get(str(agent["id"]), owner)["default_model_id"] == alternate
+
+
+@pytest.mark.parametrize("legacy", ["empty", "omitted", "unavailable"])
+def test_changing_the_run_default_cannot_silently_redirect_inherited_steps(
+    pg_conn: Connection, legacy: str,
+) -> None:
+    """A legacy or edited file needs a real decision even when the workflow block is omitted."""
+    mid = _model(pg_conn, EDITOR)
+    agent = _with_default(pg_conn, EDITOR, mid)
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    del doc["spec"]["workflow"]
+    doc["spec"]["model"] = {} if legacy == "omitted" else {"default": "" if legacy == "empty" else MISSING}
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["model_choices"] == [RUN_CHOICE]
+    foreign = _model(pg_conn, ADMIN)
+    for choice in ({}, {"decision": "replace", "model_id": foreign}, {"decision": "replace", "model_id": MISSING}):
+        with pytest.raises(ImportRefused) as exc:
+            apply_import(pg_conn, EDITOR, doc, {
+                "workflow_default": choice, "confirm_removals": plan["review"]["token"],
+            })
+        assert exc.value.body["error"] == "import_model_resolution_required"
+    assert AgentsRepository(pg_conn).get(str(agent["id"]), EDITOR)["default_model_id"] == mid
+    result = apply_import(pg_conn, EDITOR, doc, {
+        "workflow_default": {"decision": "inherit"}, "review_token": plan["review"]["token"],
+    })
+    saved = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert not saved.get("default_model_id") and saved["workflow_id"] == agent["workflow_id"]
+
+
+def test_importing_a_run_default_into_another_workspace_requires_its_key_or_a_choice(pg_conn: Connection) -> None:
+    """Adding a model with a key resolves the run default without pinning an inherited step."""
+    agent = _with_default(pg_conn, ADMIN, _model(pg_conn, ADMIN, "Portable"))
+    doc = serialize_agent(pg_conn, agent, ADMIN)
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["model_choices"] == [{**RUN_CHOICE, "create_model": "Portable"}]
+    with pytest.raises(ImportRefused):
+        apply_import(pg_conn, EDITOR, doc)
+    with patch("docsgpt.api.user.agents.portability.validate_user_base_url"):
+        result = apply_import(pg_conn, EDITOR, doc, {"models": {"Portable": {"api_key": "sk-new"}}})
+    created = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert UserCustomModelsRepository(pg_conn).get(created["default_model_id"], EDITOR)["display_name"] == "Portable"
+    assert not _node_config(pg_conn, created["workflow_id"], EDITOR).get("model_id")
 
 
 @pytest.mark.parametrize("nested", [False, True])

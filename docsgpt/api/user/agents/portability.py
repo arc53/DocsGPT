@@ -63,10 +63,11 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
-from docsgpt.api.user.agents.import_models import replacement_models, resolve_step_models
+from docsgpt.api.user.agents.import_models import replacement_models, resolve_workflow_models
 from docsgpt.api.user.agents.import_review import (
     ImportRefused,
     ImportTarget,
+    dependencies,
     require_confirmation,
     source_key,
     stale_review,
@@ -782,7 +783,7 @@ def _serialize_models(
         access: The caller and the model-owning workspace.
         agent: The agent row (or the ids a workflow's nodes name).
         endpoints: Whether a team's model may carry its base URL. Only Admins see it.
-        workflow: A deleted step model travels as an unresolved selection on its step.
+        workflow: A deleted model travels as an unresolved run default or step selection.
 
     Returns:
         ``{default, available}``.
@@ -823,16 +824,18 @@ def _serialize_models(
             available.append(described)
 
     raw_default = str(agent.get("default_model_id") or "")
-    default_value = raw_default
+    default_value: str | dict = raw_default
     if looks_like_uuid(raw_default) and not any(
         isinstance(m, dict) and m["ref"].lower() == raw_default.lower() for m in available
     ):
         # A default does not imply an allowlist. Carry its description so an
         # importer cannot mistake its name for a catalog id or a different model.
         default_only = describe(raw_default)
-        if not isinstance(default_only, dict):
-            raise ExportAccessDenied()
-        available.append({**default_only, "default_only": True})
+        if isinstance(default_only, dict):
+            available.append({**default_only, "default_only": True})
+        else:
+            # Only a deleted workflow selection can be unavailable here.
+            default_value = {"unresolved": True}
 
     names = Counter(entry["display_name"] if isinstance(entry, dict) else entry for entry in available)
     if raw_default and not looks_like_uuid(raw_default):
@@ -918,10 +921,11 @@ def _serialize_workflow(
     Returns ``(workflow_block, tools, sources, model, prompts)``; the block is
     None when the agent has no resolvable workflow.
     """
-    empty_model = {"default": "", "available": []}
+    run_default = {"default_model_id": agent.get("default_model_id")}
     workflow_id = agent.get("workflow_id")
     if not workflow_id:
-        return None, [], [], empty_model, []
+        model = _serialize_models(access, run_default, endpoints=model_endpoints, workflow=True)
+        return None, [], [], model, []
     conn = access.conn
     check_token("workflows", str(workflow_id))
     row = WorkflowsRepository(conn).get(str(workflow_id), access.owner)
@@ -982,7 +986,7 @@ def _serialize_workflow(
         sources.append(entry)
 
     model = _serialize_models(
-        access, {"models": model_ids}, endpoints=model_endpoints, workflow=True
+        access, {**run_default, "models": model_ids}, endpoints=model_endpoints, workflow=True
     )
     model_name_by_id: dict[str, str] = {}
     for entry in model["available"]:
@@ -1181,9 +1185,8 @@ def serialize_agent(
     access.agent(agent)
     is_workflow = (agent.get("agent_type") or "") == "workflow"
     if is_workflow:
-        # A workflow agent's behavior lives in its graph: the agent-level
-        # prompt/source/tool/model slots are unused, so the top-level sections
-        # instead carry the references collected from the graph's agent nodes.
+        # Steps carry their own dependencies. The agent's default model
+        # supplies the run model for steps with no explicit selection.
         workflow_block, tools, sources, model, node_prompts = _serialize_workflow(
             access, agent, model_endpoints=model_endpoints
         )
@@ -1770,7 +1773,7 @@ def plan_import(
 
     models = []
     resolved_models = _apply_models(
-        conn, owner, spec, resolution, warnings, add_refusal=_model_add_refusal(team, ws.role), plan=models,
+        conn, owner, spec, resolution, warnings, live=live, add_refusal=_model_add_refusal(team, ws.role), plan=models,
     )
 
     workflow_plan = None
@@ -1804,8 +1807,10 @@ def plan_import(
         conn, owner, spec, live, tool_map, source_map, folder_map, prompt_ids, [], personal=not team,
     )
     choices = []
-    if spec.get("agent_type") == "workflow" and isinstance(wf_spec, dict):
-        choices = resolve_step_models(conn, owner, live.nodes, nodes, resolved_models.by_key, resolution, plan=models)
+    if spec.get("agent_type") == "workflow":
+        fields["default_model_id"], choices = resolve_workflow_models(
+            conn, owner, live, spec, nodes, resolved_models.by_key, resolution, plan=models,
+        )
     if spec.get("agent_type") == "workflow" and "workflow" in spec and wf_spec is None:
         if target["status"] != "published":
             fields["workflow_id"] = None
@@ -2387,6 +2392,7 @@ def _apply_models(
     resolution: dict,
     warnings: list,
     *,
+    live: ImportTarget,
     created_by: Optional[str] = None,
     add_refusal: Optional[str] = None,
     plan: Optional[list[dict]] = None,
@@ -2403,6 +2409,7 @@ def _apply_models(
         spec: The file's ``spec``.
         resolution: The client's picks (``models``: display name -> ``{api_key}``).
         warnings: Collects what was left off.
+        live: The target before import, including its currently selected model ids.
         created_by: The person importing, recorded on a model added for a team.
         add_refusal: Why no custom model may be added (from :func:`_model_add_refusal`), or None.
         plan: Collect status entries instead of creating missing models during a dry run.
@@ -2422,13 +2429,18 @@ def _apply_models(
     created_any = False
 
     available = model_spec.get("available") or []
+    live_models: set[str] = set()
+    if available and spec.get("agent_type") == "workflow" and live.agent:
+        live_models = {
+            dep.item.lower() for dep in dependencies(live.agent, live.nodes) if dep.kind in {"default_model", "model"}
+        }
     keys = Counter(
         entry if isinstance(entry, str) else str(entry.get("key") or entry.get("display_name") or "")
         for entry in available if isinstance(entry, (str, dict))
     )
     ambiguous = {key for key, count in keys.items() if count > 1}
     for key in sorted(ambiguous):
-        warnings.append(f"Multiple models share the name '{key}'; select the model for each affected step")
+        warnings.append(f"Multiple models share the name '{key}'. Choose a model for each use.")
 
     refused = _unowned_models(conn, user, [e for e in available if isinstance(e, str)])
     for entry in available:
@@ -2453,7 +2465,11 @@ def _apply_models(
         # or another custom model that happens to share the display name.
         name_to_id[key] = None
         match = _find_custom_model(customs, entry, by_endpoint=team)
-        if match:
+        # A portable match can serve another workspace. If this file names a live
+        # selection that disappeared, a different account needs an explicit choice.
+        ref = str(entry.get("ref") or "").strip().lower()
+        changed_ref = match is not None and ref in live_models and str(match["id"]).lower() != ref
+        if match and not changed_ref:
             if not default_only:
                 models.append(str(match["id"]))
             if key not in ambiguous:
@@ -2462,7 +2478,7 @@ def _apply_models(
             warnings.append(_model_left_off(display_name, add_refusal))
         if plan is not None:
             status = "reuse" if match else "create"
-            if key in ambiguous or (not match and (add_refusal or not entry.get("base_url"))):
+            if key in ambiguous or changed_ref or (not match and (add_refusal or not entry.get("base_url"))):
                 status = "unavailable"
             if match and not match.get("enabled"):
                 status = "unavailable"
@@ -2517,6 +2533,11 @@ def _apply_models(
             models.append(str(created["id"]))
         name_to_id[key] = str(created["id"])
 
+    if spec.get("agent_type") == "workflow":
+        # The run default and step selections share the same strict resolver.
+        # A default never restricts which other models a step can select.
+        return _ResolvedModels(None, None, name_to_id, created_any)
+
     default_id = ""
     raw_default = model_spec.get("default") or ""
     if raw_default:
@@ -2569,7 +2590,7 @@ def _rewrite_node_refs(
     Anything unresolvable is dropped with a warning so the graph imports
     degraded rather than pointing at foreign resources (a step without its
     prompt runs its own text). Model choices are checked separately by
-    ``resolve_step_models`` against the live graph.
+    ``resolve_workflow_models`` against the live graph.
     """
     tools_repo = UserToolsRepository(conn)
     sources_repo = SourcesRepository(conn)
@@ -2876,7 +2897,7 @@ def _reference_fields(
 ) -> dict:
     """The proposed agent dependencies, shared between plan and apply.
 
-    A workflow stores references on its steps alone. Keep a classic primary source only if
+    Workflow model selections are resolved against the live graph separately. Keep a classic primary source only if
     the resolved list still contains it, so explicitly clearing all sources also clears the primary.
     """
     kind = spec.get("agent_type") or "classic"
@@ -2886,8 +2907,8 @@ def _reference_fields(
         "agent_type": kind,
         "prompt_id": None if workflow else prompt_id,
         "tools": [] if workflow else tool_ids,
-        "models": None if workflow else models.allowed,
-        "default_model_id": None if workflow else models.default_id,
+        "models": models.allowed,
+        "default_model_id": models.default_id,
         "source_id": primary if not workflow and primary in source_ids else None,
         "extra_source_ids": [] if workflow else source_ids,
         "knowledge_folder_ids": [] if workflow else folder_ids,
@@ -2964,7 +2985,7 @@ def _apply_locked(
     folder_ids, folder_ids_by_name = _apply_folders(conn, owner, spec, resolution, warnings)
     tool_ids, tool_ids_by_key = _apply_tools(conn, owner, spec, resolution, warnings, created_by, retained=retained)
     models = _apply_models(
-        conn, owner, spec, resolution, warnings,
+        conn, owner, spec, resolution, warnings, live=live,
         created_by=created_by, add_refusal=_model_add_refusal(ws.is_team, ws.role),
     )
     # Check new matches and retained shares against the same workspace boundary as a save.
@@ -3025,8 +3046,9 @@ def _apply_locked(
             conn, owner, spec, live, tool_ids_by_key, source_ids_by_name,
             folder_ids_by_name, prompt_ids, warnings, personal=not ws.is_team,
         )
-        if isinstance(spec.get("workflow"), dict):
-            resolve_step_models(conn, owner, live.nodes, nodes, models.by_key, resolution)
+        authoritative["default_model_id"], _ = resolve_workflow_models(
+            conn, owner, live, spec, nodes, models.by_key, resolution,
+        )
         workflow_result = _apply_workflow(conn, owner, spec, live, nodes, created_by)
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
@@ -3313,8 +3335,8 @@ class ImportAgentPlan(Resource):
             "the resolution plan. A team needs the editor role. Knowledge-folder entries carry key, path, "
             "path_key and target_path; a team's plan marks a custom model or a personal-only tool "
             "unavailable with a reason. The review includes changes requiring confirmation and a token "
-            "bound to this file, caller, workspace, target and revision. model_choices lists workflow steps "
-            "that need an explicit replacement or inheritance decision."
+            "bound to this file, caller, workspace, target and revision. model_choices lists any unresolved "
+            "workflow run default (workflow_default: true) and steps (step_id) requiring a model decision."
         )
     )
     def post(self):
@@ -3354,8 +3376,9 @@ class ImportAgent(Resource):
             "agent and what the import creates are the team's. resolution.folders is keyed by a folder "
             "entry's key, its path_key, or its name when no other folder entry shares it. Resolve dependencies "
             "or send the reviewed token as resolution.confirm_removals before removing references or updating "
-            "a different agent by slug. Supply resolution.workflow_models by step id with decision inherit "
-            "or replace and model_id for unresolved step models. Missing decisions and stale reviews return 409."
+            "a different agent by slug. Use resolution.workflow_default for the run default and "
+            "resolution.workflow_models by step id for overrides. Choose inherit or replace with model_id. "
+            "Missing decisions and stale reviews return 409."
         )
     )
     def post(self):

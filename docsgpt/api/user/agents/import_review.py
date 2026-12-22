@@ -208,10 +208,14 @@ class ImportTarget:
         """
         before = dependencies(self.agent, self.nodes)
         after = dependencies({**self.agent, **fields}, nodes)
-        # Surviving steps have their own, stronger model decision gate.
+        # The workflow default and surviving steps have their own, stronger model decision gate.
         # Removing a whole step still requires reviewing its lost model.
         surviving = {str(n["id"]) for n in nodes if n.get("type") == "agent"}
-        lost = {d for d in before - after if not (d.kind == "model" and d.step and d.step in surviving)}
+        lost = {
+            d for d in before - after
+            if not (d.kind == "model" and d.step and d.step in surviving)
+            and not (d.kind == "default_model" and fields.get("agent_type") == "workflow")
+        }
         titles = {str(n["id"]): n.get("title") or str(n["id"]) for n in self.nodes}
         removals = []
         counts = Counter((ref.step, ref.kind) for ref in lost)

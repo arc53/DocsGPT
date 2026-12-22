@@ -37,11 +37,12 @@ export type ImportReview = {
 };
 
 export type ModelChoice = {
-  step_id: string;
-  step_title: string;
-  /** Supplying this model's key can also resolve this step. */
+  /** Supplying this model's key can also resolve this selection. */
   create_model?: string;
-};
+} & (
+  | { step_id: string; step_title: string }
+  | { workflow_default: true; step_id?: never }
+);
 
 export type ModelDecision =
   { decision: 'inherit' } | { decision: 'replace'; model_id: string };
@@ -121,8 +122,8 @@ export function ImportChanges({
   );
 }
 
-/** An empty selection is never shorthand for inheriting the run's model. */
-export function StepModelDecisions({
+/** The workflow default has no step id. Every step may inherit it or override it. */
+export function WorkflowModelDecisions({
   choices,
   options,
   decisions,
@@ -131,12 +132,16 @@ export function StepModelDecisions({
 }: {
   choices: ModelChoice[];
   options: ReplacementModel[];
-  decisions: Record<string, ModelDecision>;
+  decisions: ReadonlyMap<string | undefined, ModelDecision>;
   suppliedKeys: Set<string>;
-  onChoose: (step: string, decision?: ModelDecision) => void;
+  onChoose: (step: string | undefined, decision?: ModelDecision) => void;
 }) {
   const { t } = useTranslation();
-  const steps = distinctLabels(choices.map((c) => [c.step_id, c.step_title]));
+  const steps = distinctLabels(
+    choices.flatMap((c) =>
+      'workflow_default' in c ? [] : [[c.step_id, c.step_title]],
+    ),
+  );
   const models = distinctLabels(options.map((m) => [m.id, m.name]));
   return (
     <div className="flex flex-col gap-5">
@@ -146,9 +151,7 @@ export function StepModelDecisions({
         </AlertDescription>
       </Alert>
       {choices.map(({ step_id: step, create_model: create }) => {
-        const picked = Object.hasOwn(decisions, step)
-          ? decisions[step]
-          : undefined;
+        const picked = decisions.get(step);
         const value =
           picked?.decision === 'replace'
             ? `model:${picked.model_id}`
@@ -156,11 +159,15 @@ export function StepModelDecisions({
               (create && suppliedKeys.has(create) ? 'file' : ''));
         return (
           <FormField
-            key={step}
-            label={t('modals.importAgent.stepModel', {
-              name: steps.get(step),
-              ...noEscape,
-            })}
+            key={step === undefined ? 'default' : `step:${step}`}
+            label={
+              step === undefined
+                ? t('modals.importAgent.workflowDefaultModel')
+                : t('modals.importAgent.stepModel', {
+                    name: steps.get(step),
+                    ...noEscape,
+                  })
+            }
             hint={
               create
                 ? t('modals.importAgent.modelKeyAlternative', {
@@ -198,7 +205,9 @@ export function StepModelDecisions({
                   </SelectItem>
                 )}
                 <SelectItem value="inherit">
-                  {t('modals.importAgent.inheritModel')}
+                  {step === undefined
+                    ? t('modals.importAgent.useInstanceDefault')
+                    : t('modals.importAgent.inheritModel')}
                 </SelectItem>
                 {options.map((model) => (
                   <SelectItem key={model.id} value={`model:${model.id}`}>

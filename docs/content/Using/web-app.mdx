@@ -81,7 +81,7 @@ To import an agent from another instance, follow these steps.
 1. In **Manage Agents**, choose **Import**. Choose a `.yaml` or `.yml` file and select **Review**.
 2. Check the destination. A new agent starts as a draft. An update keeps the agent's current status, so changes to a published agent take effect immediately. Check the name carefully when only the slug matches.
 3. Check **Sources**, **Tools** and **Models**. A Knowledge folder matches by path, then name. For a missing source or folder, choose one in the destination or **Leave unattached**. After changing a match on an update, select **Review** again.
-4. Enter any keys needed to create tools or models. If a workflow step's model is unavailable, choose a replacement or **Use the run’s model**. Even an old file with an empty choice cannot silently clear a step's existing model.
+4. Enter any keys needed to create tools or models. If the workflow's default model is missing, choose a replacement or **Use the instance default**. For each step with a missing model, choose a replacement or **Use the run’s model**. An old file with an empty choice also prompts you before clearing a saved selection.
 5. Check any removals, including named approvers. Resolve them or check the box to confirm the changes to the named agent. Choose **Import**. If the agent changed during review, review it again.
 
 The dialog lists anything skipped before **Continue to agent** opens the agent.
