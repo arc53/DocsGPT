@@ -36,6 +36,7 @@ import { ActiveState } from '../../models/misc';
 import { isCatalogModel } from '../../models/modelGroups';
 import ShareToTeamModal from '../../teams/ShareToTeamModal';
 import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
+import { asRecord } from '../../utils/wireGuards';
 import {
   selectCurrentOutsidePolicyOrNull,
   selectWorkspaceId,
@@ -1717,8 +1718,15 @@ function WorkflowBuilderInner() {
               label: n.title,
             };
             if (n.type === 'agent' && n.data) {
-              const retry = normalizeRetryConfig(savedData.retry);
-              nodeData.config = { ...savedData, retry };
+              // The engine unwraps exactly one config. Edit its settings
+              // flat without promoting a deeper wrapper or loop metadata.
+              const nested = asRecord(savedData.config);
+              const config = nested
+                ? readContainerData(nested).data
+                : savedData;
+              delete config.config;
+              config.retry = normalizeRetryConfig(config.retry);
+              nodeData.config = config;
             } else if (n.type === 'loop' && n.data) {
               nodeData.config = savedData;
             } else if (n.type === 'condition' && n.data) {
