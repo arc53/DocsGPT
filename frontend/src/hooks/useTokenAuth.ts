@@ -97,22 +97,28 @@ function redirectToOidcLogin() {
   window.location.replace(`${baseURL}${endpoints.USER.OIDC_LOGIN}`);
 }
 
-function takeOidcReturnPath(): string | null {
+/** Restore this tab's destination and report whether a new document will load. */
+function restoreOidcReturnPath(): boolean {
   const path = sessionStorage.getItem(OIDC_RETURN_TO_KEY);
   sessionStorage.removeItem(OIDC_RETURN_TO_KEY);
-  if (!path?.startsWith('/') || path.startsWith('//')) return null;
+  if (!path?.startsWith('/') || path.startsWith('//')) return false;
+  let target: URL;
   try {
     // URL parsing also handles backslashes and other authority separators.
-    const target = new URL(path, window.location.origin);
-    if (
-      target.origin !== window.location.origin ||
-      OIDC_CALLBACK_HASH.test(target.hash)
-    )
-      return null;
-    return path;
+    target = new URL(path, window.location.origin);
   } catch {
-    return null;
+    return false;
   }
+  const { origin, pathname, search } = window.location;
+  if (target.origin !== origin || OIDC_CALLBACK_HASH.test(target.hash))
+    return false;
+  if (target.pathname === pathname && target.search === search) {
+    // A fragment change alone won't reload the app to pick up the new token.
+    window.history.replaceState(window.history.state, '', target);
+    return false;
+  }
+  window.location.replace(path);
+  return true;
 }
 
 export default function useAuth() {
@@ -162,14 +168,13 @@ export default function useAuth() {
         localStorage.setItem('authToken', newToken);
         setOidcErrorCode(null);
         sessionStorage.removeItem(OIDC_ATTEMPT_KEY);
-        const returnTo = takeOidcReturnPath();
-        if (returnTo && returnTo !== '/') {
-          // Full reload: React Router doesn't observe history.replaceState,
-          // so this is the simplest way back to the pre-login deep link.
-          window.location.replace(returnTo);
-          return;
-        }
-        dispatch(setToken(newToken)); // effect re-runs and finishes loading
+        if (restoreOidcReturnPath()) return;
+        // BrowserRouter won't observe replaceState on its own.
+        window.dispatchEvent(
+          new PopStateEvent('popstate', { state: window.history.state }),
+        );
+        dispatch(setToken(newToken));
+        setIsAuthLoading(false);
         return;
       }
       setOidcErrorCode(result.error);
@@ -269,9 +274,7 @@ export default function useAuth() {
       const stored = localStorage.getItem('authToken');
       if (!stored || (getJwtRemainingMs(stored) ?? 0) <= 0) return;
       sessionStorage.removeItem(OIDC_ATTEMPT_KEY);
-      const returnTo = takeOidcReturnPath();
-      if (returnTo) window.location.replace(returnTo);
-      else window.location.reload();
+      if (!restoreOidcReturnPath()) window.location.reload();
     };
     window.addEventListener('storage', resume);
     resume();

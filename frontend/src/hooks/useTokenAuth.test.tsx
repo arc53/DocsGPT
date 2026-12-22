@@ -2,6 +2,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
+import { BrowserRouter, useLocation } from 'react-router-dom';
 
 const service = vi.hoisted(() => ({
   getConfig: vi.fn(),
@@ -72,13 +73,14 @@ afterEach(() => {
 let auth: ReturnType<typeof import('./useTokenAuth').default>;
 
 const start = async (current: string | null, stored = current, mounts = 1) => {
-  // Renewal state is kept per module: each test starts with none.
+  // Each document starts with a fresh router and module-level renewal state.
+  act(() => root.render(null));
   vi.resetModules();
   const { prefSlice } = await import('../preferences/preferenceSlice');
   const { default: useTokenAuth } = await import('./useTokenAuth');
   function Auth() {
     auth = useTokenAuth();
-    return null;
+    return useLocation().hash;
   }
   const store = configureStore({ reducer: { preference: prefSlice.reducer } });
   store.dispatch(prefSlice.actions.setToken(current));
@@ -89,9 +91,11 @@ const start = async (current: string | null, stored = current, mounts = 1) => {
     root.render(
       <Provider store={store}>
         <StrictMode>
-          {Array.from({ length: mounts }, (_, i) => (
-            <Auth key={i} />
-          ))}
+          <BrowserRouter>
+            {Array.from({ length: mounts }, (_, i) => (
+              <Auth key={i} />
+            ))}
+          </BrowserRouter>
         </StrictMode>
       </Provider>,
     );
@@ -169,6 +173,40 @@ describe('OIDC sign-in and return navigation', () => {
     expect(sessionStorage.getItem('oidc_return_to')).toBeNull();
     expect(sessionStorage.getItem('oidc_login_attempted')).toBeNull();
     expect(window.location.hash).toBe('');
+  });
+
+  it('finishes sign-in in place when only the original fragment changes', async () => {
+    const redirect = replace();
+    window.history.replaceState(null, '', '/#help');
+    await start(null);
+    expect(sessionStorage.getItem('oidc_return_to')).toBe('/#help');
+
+    window.history.replaceState(null, '', '/#oidc_code=one-time');
+    const fresh = token('alice', now(), 3600);
+    service.exchangeOidcCode.mockResolvedValue(renewedResponse(fresh));
+    const store = await start(null);
+    expect(store.getState().preference.token).toBe(fresh);
+    expect(auth.isAuthLoading).toBe(false);
+    expect(service.getMe).toHaveBeenCalledExactlyOnceWith(fresh);
+    expect(window.location.hash).toBe('#help');
+    expect(container.textContent).toBe('#help');
+    expect(sessionStorage.getItem('oidc_return_to')).toBeNull();
+    expect(sessionStorage.getItem('oidc_login_attempted')).toBeNull();
+    expect(redirect).toHaveBeenCalledTimes(1); // Only the initial sign-in.
+  });
+
+  it('finishes a same-document return even if Redux already has the token', async () => {
+    const redirect = replace();
+    sessionStorage.setItem('oidc_return_to', '/app?workspace=42#help');
+    window.history.replaceState(null, '', '/app?workspace=42#oidc_code=once');
+    const fresh = token('alice', now(), 3600);
+    service.exchangeOidcCode.mockResolvedValue(renewedResponse(fresh));
+    await start(fresh);
+    expect(auth.isAuthLoading).toBe(false);
+    expect(window.location.hash).toBe('#help');
+    expect(container.textContent).toBe('#help');
+    expect(service.getMe).toHaveBeenCalledExactlyOnceWith(fresh);
+    expect(redirect).not.toHaveBeenCalled();
   });
 
   it.each(['auth_unavailable', 'account_disabled', 'not_authorized'])(
@@ -429,6 +467,21 @@ describe('OIDC renewal timing', () => {
 });
 
 describe('concurrent OIDC tabs', () => {
+  it('resets the previous account at the original fragment when another tab signs in', async () => {
+    const redirect = replace();
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    sessionStorage.setItem('oidc_return_to', '/#help');
+    window.history.replaceState(null, '', '/#oidc_error=auth_unavailable');
+    await start(null);
+    expect(auth.oidcFailed).toBe(true);
+    await act(async () => storeInOtherTab(token('bob', now(), 300)));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe('#help');
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
   it('adopts a storage event even after losing the refresh token race with a 404', async () => {
     service.refreshOidcSession.mockResolvedValue({ ok: false, status: 404 });
     const store = await start(token('alice'));
