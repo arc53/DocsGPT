@@ -310,13 +310,16 @@ def _accepts_option(spec: Any, value: str | bool) -> bool:
     return expected in allowed if isinstance(allowed, list) else allowed == expected
 
 
+PageReader = Callable[[], Awaitable[Iterator[dict]]]
+
+
 @dataclass(frozen=True)
 class Page:
     """One page, with a way to recover a discarded preview within the same listing budget."""
 
     records: Iterator[dict]
     has_more: bool
-    reread: Callable[[], Awaitable[Iterator[dict]]]
+    reread: PageReader
 
 
 async def pages(

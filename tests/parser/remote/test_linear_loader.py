@@ -936,6 +936,27 @@ class TestNewestAcrossPicks:
         with pytest.raises(linear.IncompleteListing, match="ambiguous"):
             _collect(session, teams=["t"], include_comments=False)
 
+    def test_two_promoted_aliases_share_one_recovery_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Do not exhaust the budget fetching two newly selected issues from the same page."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 2)
+        monkeypatch.setattr(linear, "_MAX_PAGES", 6)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
+        pages = [
+            [{"id": key, "title": key, "updatedAt": 2} for key in keys]
+            for keys in (["M", "N"], ["O", "P"], ["ZZ-1", "ZZ-2"], ["Q"])
+        ]
+        pages.append([{"id": "A", "identifier": "ZZ-1", "updatedAt": 1},
+                      {"id": "B", "identifier": "ZZ-2", "updatedAt": 1}])
+
+        def page(args: dict) -> dict:
+            index = int(args.get("cursor", 0))
+            return {"issues": pages[index], "nextCursor": str(index + 1) if index + 1 < len(pages) else None}
+
+        session = FakeLinear({"list_issues": page})
+        docs = _collect(session, teams=["t"], include_comments=False)
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["A", "B"]
+        assert [args.get("cursor") for args in session.called("list_issues")] == [None, "1", "2", "3", "4", "2"]
+
     @pytest.mark.parametrize("schema", [
         {}, {"orderBy": {"enum": ["createdAt"]}}, {"orderBy": {"const": "createdAt"}},
         {"orderBy": {"type": "object"}},

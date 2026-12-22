@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Iterator
+from typing import Any, Awaitable, Callable
 
 from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError
@@ -43,7 +43,7 @@ class _Preview:
     timestamp: str | int | float | None
     pick: dict
     complete: bool
-    reread: Callable[[], Awaitable[Iterator[dict]]] | None
+    reread: linear.PageReader | None
 
     def rank(self, key: str) -> tuple:
         """Newest first, undated last, then the resolved ID and a complete copy of the same revision."""
@@ -56,14 +56,25 @@ class _Preview:
             record["identifier"] = self.identifier or self.key
         return Candidate(key, record, self.pick, aliases)
 
-    async def restore(self, field: str) -> dict:
-        """Recover a winner displaced from the cache before its UUID was known."""
-        assert self.reread is not None
-        for record in await self.reread():
+
+@dataclass
+class _Recovery:
+    """Share the most recent recovery read across winners without retaining every page."""
+
+    source: linear.PageReader | None = None
+    records: tuple[dict, ...] = ()
+
+    async def restore(self, preview: _Preview, field: str) -> dict:
+        """Only recover the same revision and identity that participated in ranking."""
+        assert preview.reread is not None
+        if self.source is not preview.reread:
+            self.records = tuple(await preview.reread())
+            self.source = preview.reread
+        for record in self.records:
             if (
-                _identity(record) == (self.key, self.identifier)
-                and upstream_time(record.get("updatedAt")) == self.updated
-                and linear.has_body(record, field) == self.complete
+                _identity(record) == (preview.key, preview.identifier)
+                and upstream_time(record.get("updatedAt")) == preview.updated
+                and linear.has_body(record, field) == preview.complete
             ):
                 return record
         raise linear.IncompleteListing("Incomplete Linear listing (record changed during selection). Retry the sync.")
@@ -142,6 +153,7 @@ async def newest(
                 distinct[key] = preview
 
         selected = []
+        recovery = _Recovery()
         for key in sorted(distinct, key=lambda k: distinct[k].rank(k)):
             if len(selected) == limit:
                 return selected, True
@@ -149,13 +161,13 @@ async def newest(
             record = records.get(preview.key)
             evicted = record is None and preview.reread is not None
             if evicted and (readable is None or preview.complete):
-                record = await preview.restore(field)
+                record = await recovery.restore(preview, field)
             item = preview.candidate(key, frozenset(aliases.get(key, ())), record)
             if readable is not None and not await readable(item):
                 continue
             if evicted and record is None:
                 # Only recover the listing metadata once the detail tool has supplied a body.
-                item.record = {**await preview.restore(field), **item.record}
+                item.record = {**await recovery.restore(preview, field), **item.record}
             selected.append(item)
         return selected, False
     except MCPToolError as exc:
