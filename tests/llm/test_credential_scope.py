@@ -24,7 +24,7 @@ from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Optional
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -38,7 +38,7 @@ from docsgpt.core.model_utils import (
 from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 from docsgpt.core.settings import settings
 from docsgpt.llm.anthropic import AnthropicLLM
-from docsgpt.llm.credential_scope import CredentialScopeError, credential_hosts, endpoint_origin
+from docsgpt.llm.credential_scope import CredentialScopeError, check_credential_scope, credential_hosts, endpoint_origin
 from docsgpt.llm.google_ai import GoogleLLM
 from docsgpt.llm.groq import GROQ_BASE_URL, GroqLLM
 from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
@@ -732,6 +732,69 @@ class TestSdkEnvironmentEndpoints:
     environment when the caller passes none. The guard checks the endpoint
     the LLM class passes, so the client must use exactly that endpoint.
     """
+
+    @pytest.mark.parametrize(
+        ("provider", "module", "constructor"),
+        [
+            ("google", "google_ai", "genai.Client"),
+            ("anthropic", "anthropic", "Anthropic"),
+            ("openai", "openai", "OpenAI"),
+            ("groq", "openai", "OpenAI"),
+            ("openrouter", "openai", "OpenAI"),
+            ("novita", "openai", "OpenAI"),
+            ("openai_compatible", "openai", "OpenAI"),
+        ],
+    )
+    def test_model_endpoint_is_checked_and_passed_to_the_sdk(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, module: str, constructor: str
+    ) -> None:
+        """An operator's per-model proxy must survive default selection and client construction."""
+        url = "https://proxy.example/gemini"
+        catalog = ""
+        if provider == "openai_compatible":
+            catalog = "base_url: https://catalog.example/v1\napi_key_env: PROXY_KEY\n"
+            monkeypatch.setenv("PROXY_KEY", "proxy-key")
+        (tmp_path / "proxy.yaml").write_text(
+            f"provider: {provider}\n{catalog}models:\n  - id: proxied\n    base_url: {url}\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER=provider, API_KEY="proxy-key", LLM_NAME="proxied", MODELS_CONFIG_DIR=str(tmp_path)
+        )
+        assert ModelRegistry().default_model_id == "proxied"
+        with (
+            patch(f"docsgpt.llm.{module}.check_credential_scope", wraps=check_credential_scope) as check,
+            patch(f"docsgpt.llm.{module}.{constructor}") as client,
+        ):
+            llm = chat()
+        check.assert_called_once_with("proxy-key", url, llm.provider_name)
+        client.assert_called_once()
+        args = client.call_args.kwargs
+        assert args["api_key"] == "proxy-key"
+        if provider == "google":
+            assert args["vertexai"] is False
+            assert args["http_options"] == {"base_url": url, "api_version": "v1beta"}
+        else:
+            assert args["base_url"] == url
+
+    def test_hosted_docsgpt_rejects_a_different_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The hosted client has a fixed destination, even when an operator opts in."""
+        (tmp_path / "proxy.yaml").write_text(
+            "provider: docsgpt\nmodels:\n  - id: proxied\n    base_url: https://proxy.example/v1\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER="docsgpt", ENABLE_HOSTED_DOCSGPT=True, LLM_NAME="proxied",
+            MODELS_CONFIG_DIR=str(tmp_path),
+        )
+        registry = ModelRegistry()
+        assert registry.default_model_id is None
+        assert registry.get_model("proxied") is None
+        # Recheck stale registry entries before constructing the hosted client.
+        registry.get_model("docsgpt-local").base_url = "https://proxy.example/v1"
+        with patch("docsgpt.llm.openai.OpenAI") as client, pytest.raises(ModelNotAvailableError):
+            chat("docsgpt-local")
+        client.assert_not_called()
 
     def test_gemini_ignores_google_gemini_base_url(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="google", GOOGLE_API_KEY="g-key")

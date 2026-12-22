@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from docsgpt.core.model_settings import AvailableModel
-from docsgpt.llm.credential_scope import valid_model_endpoint
+from docsgpt.llm.credential_scope import model_endpoint_error
 from docsgpt.llm.providers import PROVIDERS_BY_NAME, Provider
 
 if TYPE_CHECKING:
@@ -55,8 +55,9 @@ def _dispatch_key(model: AvailableModel, plugin: Provider, *, global_fallback: b
     from docsgpt.core.model_registry import is_custom_source, model_destination_error
 
     settings = _settings()
-    if model.base_url is not None and not valid_model_endpoint(model.base_url):
-        raise ModelNotAvailableError(model.id, "its endpoint is invalid.")
+    error = model_endpoint_error(plugin.name, model.base_url)
+    if error:
+        raise ModelNotAvailableError(model.id, error)
     if is_custom_source(model) and plugin.name != "openai_compatible":
         raise ModelNotAvailableError(model.id, "its custom provider is unsupported.")
     if reason := model_destination_error(model, settings):

@@ -637,7 +637,7 @@ def _chat_models(
     Raises:
         ValueError: A YAML names a provider no plugin is registered under.
     """
-    from docsgpt.llm.credential_scope import valid_model_endpoint
+    from docsgpt.llm.credential_scope import model_endpoint_error
     from docsgpt.llm.providers import ALL_PROVIDERS
 
     definitions = {only.id: only} if only else _catalog_definitions(settings, catalogs)
@@ -677,8 +677,9 @@ def _chat_models(
             definition = definitions.get(model.id)
             if definition and (_is_ocr(definition) or definition.provider.value != provider.name):
                 continue
-            if model.base_url is not None and not valid_model_endpoint(model.base_url):
-                logger.error("Model %s has an invalid base_url. Set a complete HTTP(S) endpoint.", model.id)
+            error = model_endpoint_error(provider.name, model.base_url)
+            if error:
+                logger.error("Skipping model %s. %s", model.id, error)
                 continue
             if model_destination_error(model, settings):
                 continue

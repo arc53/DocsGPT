@@ -37,8 +37,8 @@ DOCSGPT_BASE_URL = "https://oai.arc53.com"
 #: Endpoint the Anthropic client is given when the model names none. Passed
 #: explicitly, so the SDK's own ``ANTHROPIC_BASE_URL`` variable never applies.
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
-#: The Gemini API endpoint the ``google-genai`` client is pinned to, so the
-#: SDK's ``GOOGLE_GEMINI_BASE_URL`` and Vertex AI switches never apply.
+#: The Gemini API endpoint used when a model names no proxy. The client is
+#: pinned explicitly so the SDK's base URL and Vertex AI switches never apply.
 GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/"
 #: The Gemini API version the client is pinned to.
 GOOGLE_API_VERSION = "v1beta"
@@ -85,6 +85,17 @@ def valid_model_endpoint(url: Optional[str]) -> bool:
         )
     except ValueError:
         return False
+
+
+def model_endpoint_error(provider: str, url: Optional[str]) -> Optional[str]:
+    """Explain why a model's endpoint override cannot be used, without exposing the URL."""
+    if url is None:
+        return None
+    if not valid_model_endpoint(url):
+        return "Set base_url to a complete HTTP(S) endpoint."
+    if provider == "docsgpt" and url.rstrip("/") != DOCSGPT_BASE_URL:
+        return "Hosted DocsGPT has a fixed endpoint. Remove the base_url override."
+    return None
 
 
 def hosted_docsgpt_endpoint(url: Optional[str]) -> bool:
