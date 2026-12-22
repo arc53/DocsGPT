@@ -12,6 +12,8 @@ It is deliberately short-sighted:
   next request at once.
 * An entry is reused for at most ``MAX_AGE_S``. A stream can run for minutes,
   and what it re-reads later (a permission, a deactivated owner) must be fresh.
+* The first tool call ends it: what a tool may do (a revoked key, a withdrawn
+  grant) is checked against the database, as it is right before the tool runs.
 * A repository write to a table stops memoizing that table for the rest of the
   request, so a turn always reads its own writes, committed or not.
 
@@ -40,6 +42,7 @@ class _Memo:
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str], tuple[float, Any]] = {}
         self._written: set[str] = set()
+        self._stopped = False
 
     def get(self, table: str, key: str) -> Any:
         """A copy of the row, or None when it is absent or too old."""
@@ -53,9 +56,15 @@ class _Memo:
         """Keep a copy of ``row`` under each key, unless the request has written to ``table``."""
         kept = copy.deepcopy(row)
         with self._lock:
-            if table not in self._written:
+            if not self._stopped and table not in self._written:
                 for key in keys:
                     self._rows[(table, key)] = (read_at, kept)
+
+    def stop(self) -> None:
+        """Drop everything and keep nothing from now on."""
+        with self._lock:
+            self._stopped = True
+            self._rows.clear()
 
     def forget(self, table: str) -> None:
         """Drop ``table``'s rows and keep none from now on."""
@@ -132,6 +141,13 @@ def memoized(
     if row is not None:
         memo.put(table, [key, *(also(row) if also else ())], row, read_at)
     return row
+
+
+def stop() -> None:
+    """Read everything from the database for the rest of this request."""
+    memo = _MEMO.get()
+    if memo is not None:
+        memo.stop()
 
 
 def forget(table: str) -> None:

@@ -20,6 +20,7 @@ import logging
 from typing import Callable, Iterator, Optional, Sequence
 
 import redis as redis_lib
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.cache import get_pubsub_redis_instance, get_redis_instance
 
@@ -50,7 +51,9 @@ class Topic:
             return 0
 
     def publish_all(self, payloads: Sequence[str | bytes]) -> None:
-        """Fan out several payloads, in order, in one round trip to Redis. Never raises.
+        """Fan out several payloads, in order, in one round trip to Redis.
+
+        Raises nothing but Celery's soft time limit, which is for the task to end on.
 
         If that fails, each payload is sent on its own, so one failure does
         not cost a subscriber the whole batch. Some may then arrive twice:
@@ -67,6 +70,8 @@ class Topic:
             for payload in payloads:
                 pipeline.publish(self.name, payload)
             pipeline.execute()
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("Topic.publish_all failed for %s; sending one by one", self.name)
             for payload in payloads:

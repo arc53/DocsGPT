@@ -12,6 +12,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.api.events.routes import (
     _SSE_LINE_SPLIT,
@@ -421,3 +422,10 @@ class TestTopicPublishAll:
         monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
         Topic("channel:x").publish_all(["a", "b"])
         assert [call.args for call in redis.publish.call_args_list] == [("channel:x", "a"), ("channel:x", "b")]
+
+    def test_a_soft_time_limit_goes_through(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = SoftTimeLimitExceeded()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        with pytest.raises(SoftTimeLimitExceeded):
+            Topic("channel:x").publish_all(["a"])

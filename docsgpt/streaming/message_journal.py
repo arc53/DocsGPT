@@ -9,6 +9,7 @@ before the publish so a fast reconnect sees the row. See
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 import threading
 import time
@@ -21,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from docsgpt.storage.db.repositories.message_events import (
     MessageEventsRepository,
 )
+from docsgpt.storage.db.serialization import wire_safe
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.streaming.broadcast_channel import Topic
 from docsgpt.streaming.event_replay import encode_pubsub_message
@@ -258,6 +260,8 @@ class BatchedJournalWriter:
         # thread share.
         self._lock = threading.Lock()
         self._writing = False
+        # The buffer starts with a batch whose write was cut short.
+        self._interrupted = False
         # Latched once the parent row is found to be gone. A deleted parent
         # never returns, so every subsequent write would FK-fail identically.
         self._parent_missing = False
@@ -343,23 +347,28 @@ class BatchedJournalWriter:
                 try:
                     self._write(pending)
                 except SoftTimeLimitExceeded:
-                    self._put_back(pending)
+                    # What of it was committed is found out when it is written again.
+                    with self._lock:
+                        self._buffer[:0] = pending
+                        self._interrupted = True
                     raise
         except BaseException:
             with self._lock:
                 self._writing = False
             raise
 
-    def _put_back(self, pending: list[tuple[int, str, dict[str, Any]]]) -> None:
-        """Return an interrupted batch to the buffer, less what was committed before the interruption."""
-        try:
-            with db_readonly() as conn:
-                latest = MessageEventsRepository(conn).latest_sequence_no(self._message_id)
-        except Exception:
-            logger.exception("BatchedJournalWriter: reading the journal failed for message_id=%s", self._message_id)
-            latest = None
-        with self._lock:
-            self._buffer[:0] = [event for event in pending if latest is None or event[0] > latest]
+    def _not_journaled(
+        self, repository: MessageEventsRepository, pending: list[tuple[int, str, dict[str, Any]]]
+    ) -> list[tuple[int, str, dict[str, Any]]]:
+        """The events of an interrupted batch that its write did not commit."""
+        rows = repository.read_after(self._message_id, min(seq for seq, _, _ in pending) - 1)
+        journaled = {row["sequence_no"]: (row["event_type"], row["payload"]) for row in rows}
+        return [
+            (seq, event_type, payload)
+            for seq, event_type, payload in pending
+            # As stored: a payload read back from JSON has lists for tuples and string keys.
+            if journaled.get(seq) != (event_type, json.loads(json.dumps(wire_safe(payload))))
+        ]
 
     def _take_buffer(self) -> list[tuple[int, str, dict[str, Any]]]:
         """Empty the buffer and restart the batch interval; an empty one ends the writer's run."""
@@ -407,11 +416,14 @@ class BatchedJournalWriter:
         runaway buffer is corruption. Celery's soft time limit is not a failed
         write: it is raised once, for the task to end on, so it goes through.
         """
+        missing = pending
         try:
             with db_session() as conn:
-                MessageEventsRepository(conn).bulk_record(
-                    self._message_id, pending
-                )
+                repository = MessageEventsRepository(conn)
+                if self._interrupted and pending:
+                    missing = self._not_journaled(repository, pending)
+                    self._interrupted = False
+                repository.bulk_record(self._message_id, missing)
         except IntegrityError as exc:
             if _is_foreign_key_violation(exc):
                 # The parent ``conversation_messages`` row is gone. In
@@ -441,6 +453,10 @@ class BatchedJournalWriter:
                 self._message_id,
                 len(pending),
             )
+            # Committed before an interruption, but not published then.
+            for event in [event for event in pending if event not in missing]:
+                self._publish(*event)
+            pending[:] = missing
             self._flush_per_row(pending)
             return
         except SoftTimeLimitExceeded:
@@ -460,18 +476,27 @@ class BatchedJournalWriter:
         for seq, event_type, payload in pending:
             try:
                 wires.append(encode_pubsub_message(self._message_id, seq, event_type, payload))
+            except SoftTimeLimitExceeded:
+                raise
             except Exception:
                 logger.exception("channel:%s encode failed: seq=%s type=%s", self._message_id, seq, event_type)
         try:
             Topic(message_topic_name(self._message_id)).publish_all(wires)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("channel:%s publish failed: n=%d", self._message_id, len(wires))
 
     def _flush_per_row(
         self, pending: list[tuple[int, str, dict[str, Any]]]
     ) -> None:
-        """Per-row fallback after a bulk collision. Publishes after each commit."""
-        for seq, event_type, payload in pending:
+        """Per-row fallback after a bulk collision. Publishes after each commit.
+
+        Takes each event off ``pending`` once it is done with, and keeps the
+        number it is written under there, so an interrupted batch can go on.
+        """
+        while pending:
+            seq, event_type, payload = pending[0]
             committed_seq: Optional[int] = None
             try:
                 with db_session() as conn:
@@ -486,6 +511,7 @@ class BatchedJournalWriter:
                             conn
                         ).latest_sequence_no(self._message_id)
                     retry_seq = (latest if latest is not None else -1) + 1
+                    pending[0] = (retry_seq, event_type, payload)
                     with db_session() as conn:
                         MessageEventsRepository(conn).record(
                             self._message_id, retry_seq, event_type, payload
@@ -523,6 +549,7 @@ class BatchedJournalWriter:
 
             if committed_seq is not None:
                 self._publish(committed_seq, event_type, payload)
+            del pending[0]
 
     def _publish(
         self, sequence_no: int, event_type: str, payload: dict[str, Any]
@@ -533,6 +560,8 @@ class BatchedJournalWriter:
                 self._message_id, sequence_no, event_type, payload
             )
             Topic(message_topic_name(self._message_id)).publish(wire)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception(
                 "channel:%s publish failed: seq=%s type=%s",

@@ -1061,27 +1061,101 @@ class TestPublishBatch:
 class TestSoftTimeLimit:
     """Celery raises the limit once, wherever the task's thread is; a write must not swallow it."""
 
-    @pytest.mark.parametrize("effects", [
-        [SoftTimeLimitExceeded()],
-        [IntegrityError("", {}, Exception()), SoftTimeLimitExceeded()],
-        [IntegrityError("", {}, Exception()), IntegrityError("", {}, Exception()), SoftTimeLimitExceeded()],
-    ], ids=["bulk", "per-row", "per-row retry"])
-    @pytest.mark.parametrize("journaled", [MagicMock(return_value=None), MagicMock(side_effect=RuntimeError("down"))])
-    def test_reaches_the_task_and_the_batch_stays(self, effects, journaled):
+    @pytest.fixture()
+    def journal(self, monkeypatch):
+        """An in-memory journal; ``interrupt`` names the step that raises the limit, once."""
+        from types import SimpleNamespace
+
         module = "docsgpt.streaming.message_journal"
-        repository = MagicMock(latest_sequence_no=journaled)
-        repository.bulk_record.side_effect = effects[:1]
-        repository.record.side_effect = effects[1:]
-        with patch(f"{module}.db_session") as session, patch(f"{module}.db_readonly") as readonly, patch(
-            f"{module}.MessageEventsRepository", return_value=repository
-        ), patch(f"{module}.Topic"):
-            # A MagicMock's truthy ``__exit__`` would swallow the exception.
-            session.return_value.__exit__.return_value = readonly.return_value.__exit__.return_value = False
-            if len(effects) == 3:
-                journaled = repository.latest_sequence_no = MagicMock(return_value=None)
-            writer = BatchedJournalWriter("msg-1", background=False)
-            writer.record(0, "answer", {})
-            with pytest.raises(SoftTimeLimitExceeded):
-                writer.flush()
-        assert [event[0] for event in writer._buffer] == [0]
+        state = SimpleNamespace(rows={}, published=[], interrupt=None, read_error=None)
+
+        def limit(step):
+            if state.interrupt == step:
+                state.interrupt = None
+                raise SoftTimeLimitExceeded()
+
+        def insert(events):
+            numbers = [seq for seq, _, _ in events]
+            if len(set(numbers)) < len(numbers) or state.rows.keys() & set(numbers):
+                raise IntegrityError("", {}, Exception())
+            state.rows.update({seq: (kind, json.loads(json.dumps(payload))) for seq, kind, payload in events})
+
+        def bulk_record(message_id, events):
+            limit("bulk insert")
+            insert(events)
+            limit("bulk commit")
+
+        def record(message_id, seq, kind, payload):
+            limit(f"insert {seq}")
+            insert([(seq, kind, payload)])
+            limit(f"commit {seq}")
+
+        def read_after(message_id, last):
+            if state.read_error:
+                raise state.read_error
+            return [
+                {"sequence_no": seq, "event_type": kind, "payload": payload}
+                for seq, (kind, payload) in sorted(state.rows.items()) if seq > last
+            ]
+
+        def encode(message_id, seq, kind, payload):
+            limit(f"encode {seq}")
+            return (seq, payload)
+
+        def publish_all(wires):
+            limit("publish")
+            state.published.extend(wires)
+
+        def publish(wire):
+            limit(f"publish {wire[0]}")
+            state.published.append(wire)
+
+        repository = SimpleNamespace(
+            bulk_record=bulk_record, record=record, read_after=read_after,
+            latest_sequence_no=lambda message_id: max(state.rows, default=None),
+        )
+        for session in ("db_session", "db_readonly"):
+            manager = MagicMock()
+            manager.return_value.__exit__.return_value = False
+            monkeypatch.setattr(f"{module}.{session}", manager)
+        monkeypatch.setattr(f"{module}.MessageEventsRepository", lambda conn: repository)
+        monkeypatch.setattr(f"{module}.encode_pubsub_message", encode)
+        monkeypatch.setattr(
+            f"{module}.Topic", lambda name: SimpleNamespace(publish=publish, publish_all=publish_all)
+        )
+        return state
+
+    def _interrupted_write(self, journal, step):
+        journal.interrupt = step
+        writer = BatchedJournalWriter("msg-1", background=False)
+        for seq, text in enumerate(("a", "b")):
+            # A tuple is stored as a list, and still is the same event.
+            writer.record(seq, "answer", {"answer": text, "parts": (seq,)})
+        with pytest.raises(SoftTimeLimitExceeded):
+            writer.flush()
         assert not writer._writing
+        return writer
+
+    @pytest.mark.parametrize("step", ["bulk insert", "bulk commit", "encode 1", "publish"])
+    def test_the_batch_is_written_and_published_once_more(self, journal, step):
+        writer = self._interrupted_write(journal, step)
+        writer.close()
+        assert [payload["answer"] for _, payload in journal.rows.values()] == ["a", "b"]
+        assert [seq for seq, _ in journal.published] == [0, 1]
+
+    @pytest.mark.parametrize("step", [
+        "insert 0", "insert 1", "commit 1", "insert 2", "commit 2", "encode 1", "publish 1",
+    ])
+    def test_a_renumbered_batch_goes_on_where_it_stopped(self, journal, step):
+        """Another run's event holds number 0, so the batch is written row by row from 1."""
+        journal.rows[0] = ("answer", {"answer": "earlier"})
+        writer = self._interrupted_write(journal, step)
+        writer.close()
+        assert [payload["answer"] for _, payload in journal.rows.values()] == ["earlier", "a", "b"]
+        assert {payload["answer"] for _, payload in journal.published} == {"a", "b"}
+
+    def test_a_batch_that_cannot_be_checked_is_dropped_not_repeated(self, journal):
+        writer = self._interrupted_write(journal, "bulk commit")
+        journal.read_error = RuntimeError("database down")
+        writer.close()
+        assert sorted(journal.rows) == [0, 1]

@@ -53,6 +53,30 @@ class TestMemo:
         assert "changed" not in second["tools"]
         assert load.calls == 1
 
+    def test_reads_every_time_once_stopped(self, memo):
+        load = _Loader({"id": 1})
+        request_memo.memoized("agents", "k", load)
+        request_memo.stop()
+        for _ in range(2):
+            request_memo.memoized("agents", "k", load)
+        assert load.calls == 3
+
+    @pytest.mark.parametrize("step", ["check_pause", "execute"])
+    def test_a_tool_call_is_checked_against_the_database(self, memo, step):
+        """A grant withdrawn while a paused turn resumes must be seen before its tool runs."""
+        from types import SimpleNamespace
+
+        from docsgpt.agents.tool_executor import ToolExecutor
+
+        load = _Loader({"id": 1})
+        request_memo.memoized("agents", "k", load)
+        call = SimpleNamespace(id="c1", name="missing", arguments={})
+        ran = getattr(ToolExecutor(), step)({}, call, "OpenAILLM")
+        if step == "execute":
+            next(ran)
+        request_memo.memoized("agents", "k", load)
+        assert load.calls == 2
+
     def test_a_missing_row_is_read_again(self, memo):
         load = _Loader(None)
         for _ in range(2):
