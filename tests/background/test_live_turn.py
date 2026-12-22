@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 from docsgpt.background import continuation, live_turn, wake
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -348,6 +348,35 @@ def test_repositories_ignore_ids_that_are_not_uuids(pg_conn):
 
 
 class TestBudgetContinuation:
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_interrupted_answer_is_saved_as_failed(
+        self, bg_db: Engine, conversation: tuple, quiet: dict, monkeypatch: pytest.MonkeyPatch, reserve: bool
+    ) -> None:
+        """Keep progress without announcing a successful turn, even when the live row could not be reserved."""
+
+        def body(message_id: str, live: live_turn.LiveTurn | None) -> dict:
+            if live is not None:
+                live.event({"answer": "Partial"})
+            return _outcome("Partial", error_type="stream_error", error="private provider detail")
+
+        if not reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+        seen = _install(monkeypatch, body)
+        _queue(conversation[0])
+        result = continuation.continue_conversation_body(conversation[0], 0)
+        assert result["state"] == "failed"
+        assert result["error"] == "stream_error"
+        assert quiet["notified"] == []
+        message_id = seen["message_id"]
+        row = _row(bg_db, message_id)
+        assert row["status"] == "failed" and row["response"] == "Partial"
+        assert row["message_metadata"]["error_code"] == "stream_error"
+        assert "private provider detail" not in row["message_metadata"]["error"]
+        if reserve:
+            terminal, event = _journal(bg_db, message_id)[-1]
+            assert terminal == "error" and event["code"] == "stream_error"
+            assert event["error"] == row["message_metadata"]["error"]
+
     def test_time_limit_saves_failed_partial_answer(self, bg_db, conversation, quiet, monkeypatch):
         def body(message_id, live):
             live.event({"answer": "Saved progress"})

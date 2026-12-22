@@ -41,6 +41,23 @@ STOP_POLL_SECONDS = 1.0
 WORKFLOW_EVENT_TYPES = frozenset({"workflow_run", "workflow_step", "workflow_loop_item", "person_request"})
 
 
+def turn_failure(outcome: Dict[str, Any], *, stopped: bool) -> Dict[str, str]:
+    """Return public error metadata for an interrupted turn whose progress is saved.
+
+    Args:
+        outcome: The headless runner's result.
+        stopped: Whether the user explicitly ended the turn.
+
+    Returns:
+        A safe message and code for a failed turn, or an empty mapping.
+    """
+    if outcome.get("error_type") == "TimeLimit":
+        return {"error": "Stopped: time limit.", "error_code": "time_limit"}
+    if not stopped and outcome.get("error_type") == "stream_error":
+        return {"error": "The response was interrupted.", "error_code": "stream_error"}
+    return {}
+
+
 def _could_be_silent(text: str) -> bool:
     """Whether answer text seen so far could still be the whole of a ``NO_REPLY``."""
     from docsgpt.background.wake import NO_REPLY
@@ -189,10 +206,11 @@ class LiveTurn:
         if outcome.get("model_id"):
             fields["model_id"] = outcome["model_id"]
         terminal: Dict[str, Any] = {"type": "end"}
-        if outcome.get("error_type") == "TimeLimit":
+        failure = turn_failure(outcome, stopped=stopped)
+        if failure:
             fields["status"] = "failed"
-            fields["metadata"].update({"error": "Stopped: time limit.", "error_code": "time_limit"})
-            terminal = {"type": "error", "error": "Stopped: time limit.", "code": "time_limit"}
+            fields["metadata"].update(failure)
+            terminal = {"type": "error", "error": failure["error"], "code": failure["error_code"]}
         elif stopped and not answer.strip():
             fields["status"] = "failed"
             fields["response"] = TERMINATED_RESPONSE_PLACEHOLDER

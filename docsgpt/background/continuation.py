@@ -40,7 +40,7 @@ from sqlalchemy import Connection, text
 from docsgpt.background import jobs, wake
 from docsgpt.background.context import BackgroundContext, auto_resume_allowed
 from docsgpt.background.events import publish_conversation_continued
-from docsgpt.background.live_turn import LiveTurn
+from docsgpt.background.live_turn import LiveTurn, turn_failure
 from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import context_window_limit_of
 from docsgpt.quotas.payer import published_access_payer
@@ -435,8 +435,9 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         wake.schedule_pending(conversation_id)
         return {"state": "suppressed", "events": len(wakes)}
 
+    failure = turn_failure(outcome, stopped=stopped)
     if live is None:
-        message_id = str(_append(conversation, wakes, outcome, message_id=message_id)["id"])
+        message_id = str(_append(conversation, wakes, outcome, message_id=message_id, failure=failure)["id"])
     else:
         metadata = {**_responses_metadata(outcome), **_wake_metadata(wakes)}
         saved = live.finish(outcome, metadata=metadata, stopped=stopped)
@@ -448,9 +449,9 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
             _settle(wakes, "failed", job_state="pending", error="the continuation's message could not be saved")
             return {"state": "superseded_by_user" if saved is MessageUpdateOutcome.NOT_FOUND else "failed"}
     _link_turn(message_id, outcome)
-    if outcome.get("error_type") == "TimeLimit":
+    if failure:
         # A failed message is left out of replay, so the results stay deliverable to the user's next message.
-        _settle(wakes, "failed", job_state="pending", error="Stopped: time limit.")
+        _settle(wakes, "failed", job_state="pending", error=failure["error"])
     else:
         _settle(wakes, "delivered", message_id=message_id)
     publish_conversation_continued(user_id, conversation_id, message_id, wakes[0].get("source") or "job")
@@ -463,16 +464,16 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         except Exception:
             logger.exception("continuation %s: stopping its background jobs failed", message_id)
         return {"state": "stopped", "message_id": message_id, "events": len(wakes)}
+    if failure:
+        # Wakes that arrived during the run are still owed a turn.
+        wake.schedule_pending(conversation_id)
+        return {"state": "failed", "message_id": message_id, "error": outcome["error_type"]}
     if outcome.get("budget_deferred"):
         try:
             defer_round(conversation, message_id)
         except Exception:
             logger.exception("continuation %s: deferring the next round failed", message_id)
         return {"state": "deferred", "message_id": message_id, "events": len(wakes)}
-    if outcome.get("error_type") == "TimeLimit":
-        # Wakes that arrived during the run are still owed a turn.
-        wake.schedule_pending(conversation_id)
-        return {"state": "failed", "message_id": message_id, "error": "TimeLimit"}
     _notify(conversation, wakes, answer)
     wake.schedule_pending(conversation_id)
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}
@@ -707,7 +708,8 @@ def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _append(
-    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str
+    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *,
+    message_id: str, failure: Dict[str, str]
 ) -> Dict[str, Any]:
     """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's."""
     with db_session() as conn:
@@ -724,11 +726,9 @@ def _append(
                 # The turn's Responses state (response id, reasoning) beside
                 # the wake: without it the user's next turn cannot chain onto
                 # this one and resends the whole history.
-                "status": "failed" if outcome.get("error_type") == "TimeLimit" else "complete",
+                "status": "failed" if failure else "complete",
                 "metadata": {
-                    **_responses_metadata(outcome), **_wake_metadata(wakes),
-                    **({"error": "Stopped: time limit.", "error_code": "time_limit"}
-                       if outcome.get("error_type") == "TimeLimit" else {}),
+                    **_responses_metadata(outcome), **_wake_metadata(wakes), **failure,
                 },
             },
         )
