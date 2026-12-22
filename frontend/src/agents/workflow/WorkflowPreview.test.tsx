@@ -30,10 +30,14 @@ vi.mock('../../components/MessageInput', () => ({
     return null;
   },
 }));
+vi.mock('../../conversation/ConversationBubble', () => ({
+  default: ({ message }: { message: string }) => <div>{message}</div>,
+}));
 
 import WorkflowPreview, { ExecutionDetails } from './WorkflowPreview';
 import {
   addQuery,
+  selectWorkflowPreviewQueries,
   UNSAVED_DRAFT_ATTACHMENTS_MESSAGE,
 } from './workflowPreviewSlice';
 import type { WorkflowNode } from '../types/workflow';
@@ -242,6 +246,21 @@ describe('WorkflowPreview starters', () => {
       files.filter((f) => f.status === 'completed'),
     );
   };
+
+  it('translates the failed step and loop item in the preview error', async () => {
+    redux.values.set(selectWorkflowPreviewQueries, [
+      {
+        prompt: 'Review',
+        error: 'Choose another model for Review.',
+        errorCode: 'workflow_model_unavailable',
+        errorParams: { step: 'Review', loop: 'Orders', item: 3, total: 4 },
+      },
+    ]);
+    await renderPreview();
+    expect(container.textContent).toContain(
+      'conversation.errors.workflowLoopModelUnavailable',
+    );
+  });
 
   // As the agent preview: the starters under the empty chat, each sending
   // itself.

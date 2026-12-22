@@ -7,6 +7,7 @@ import reducer, {
   collectCompletedAttachmentIds,
   collectRunAttachmentIds,
   previewSendBlockReason,
+  raiseError,
   resetWorkflowPreview,
   setPersonRequest,
   setPreviewOpen,
@@ -17,6 +18,27 @@ import reducer, {
 } from './workflowPreviewSlice';
 
 const seedState = () => reducer(undefined, { type: '@@INIT' });
+
+it('keeps a translatable stream error for this run only', () => {
+  const state = reducer(seedState(), addQuery({ prompt: 'Review' }));
+  const failed = reducer(
+    state,
+    raiseError({
+      index: 0,
+      message: 'Choose another model for Review.',
+      code: 'workflow_model_unavailable',
+      params: { step: 'Review' },
+    }),
+  );
+  expect(failed.queries[0]).toMatchObject({
+    errorCode: 'workflow_model_unavailable',
+    errorParams: { step: 'Review' },
+  });
+  const retry = reducer(failed, clearQueryRun({ index: 0 }));
+  expect(retry.queries[0].error).toBeUndefined();
+  expect(retry.queries[0].errorCode).toBeUndefined();
+  expect(retry.queries[0].errorParams).toBeUndefined();
+});
 
 const att = (over: Partial<Attachment>): Attachment => ({
   id: 'a1',

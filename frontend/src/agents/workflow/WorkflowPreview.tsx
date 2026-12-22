@@ -37,6 +37,7 @@ import { getSendReadiness } from '../../components/message-input/armedSend';
 import { ChatCompanionContext } from '../../conversation/chatCompanion';
 import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
+import { curatedErrorText } from '../../conversation/curatedError';
 import AgentStarters from '../../hero/AgentStarters';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
@@ -924,7 +925,12 @@ export default function WorkflowPreview({
                                   {query.error && (
                                     <ConversationBubble
                                       className="mb-7"
-                                      message={query.error}
+                                      message={curatedErrorText(
+                                        t,
+                                        query.error,
+                                        query.errorCode,
+                                        query.errorParams,
+                                      )}
                                       type="ERROR"
                                     />
                                   )}

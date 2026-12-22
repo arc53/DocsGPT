@@ -312,6 +312,8 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
                         workflowPreviewSlice.actions.raiseError({
                           index: targetIndex,
                           message: data.error,
+                          code: data.code,
+                          params: data.params,
                         }),
                       );
                     } else if (data.type === 'structured_answer') {
@@ -569,10 +571,15 @@ export const workflowPreviewSlice = createSlice({
       action: PayloadAction<{
         index: number;
         message: string;
+        code?: string;
+        params?: Query['errorParams'];
       }>,
     ) {
-      const { index, message } = action.payload;
-      state.queries[index].error = message;
+      const { index, message, code, params } = action.payload;
+      const query = state.queries[index];
+      query.error = message;
+      query.errorCode = code;
+      query.errorParams = params;
     },
     resetWorkflowPreview: (state) => {
       state.queries = initialState.queries;
@@ -596,6 +603,9 @@ export const workflowPreviewSlice = createSlice({
       if (query) {
         query.executionSteps = [];
         delete query.personRequest;
+        delete query.error;
+        delete query.errorCode;
+        delete query.errorParams;
       }
       state.executionSteps = [];
       state.activeNodeId = null;
