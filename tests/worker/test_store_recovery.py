@@ -319,6 +319,47 @@ def test_refused_rebuild_does_not_repair_the_faiss_catalog_from_empty_pgvector(
     assert "writing" not in repo.get(source_id, OWNER)["metadata"]["documents_stamped"]
 
 
+def test_a_published_swap_can_repair_its_catalog_without_consuming_a_later_save(
+    uploaded, task_self, pg_conn, monkeypatch,
+):
+    """A settings save after the swap belongs to the new index, even if its catalog write fails."""
+    from qdrant_client import QdrantClient
+
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+    from tests.vectorstore.test_qdrant import _store_for
+
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    repo.update(source_id, OWNER, {"metadata": {"vector_store": "faiss"}})
+    monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
+    client = QdrantClient(location=":memory:")
+    monkeypatch.setattr(
+        VectorCreator, "create_vectorstore", lambda store, source_id, *a, **kw: _store_for(source_id, client),
+    )
+    task_self.request.id = "staged-publication"
+    token = _save_chunking(pg_conn, source_id, 820)["store_rebuild"]
+    saved = {}
+
+    def save_then_fail(*args):
+        saved.update(_save_chunking(pg_conn, source_id, 830))
+        raise RuntimeError("catalog unavailable")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(SourceDocumentsRepository, "replace_for_source", save_then_fail)
+        result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild={"token": token})
+    assert result["chunks_added"] == 3 == len(_store_for(source_id, client).get_chunks())
+    assert saved["requires_reingest"] and "store_rebuild" not in saved
+    catalog = SourceDocumentsRepository(pg_conn)
+    assert not catalog.list_for_source(source_id)
+    metadata = repo.get(source_id, OWNER)["metadata"]
+    assert metadata["vector_store"] == "qdrant" and metadata["documents_stamped"]["repair"]
+    report = worker.stamp_pending_sources()
+    assert report["stamped"] == 1, report
+    assert len(catalog.list_for_source(source_id)) == 3
+    metadata = repo.get(source_id, OWNER)["metadata"]
+    assert metadata["documents_stamped"]["done"] and metadata["rechunk_pending"]
+
+
 @pytest.mark.parametrize("marked", [True, False])
 def test_a_confirmed_rechunk_recovers_an_empty_faiss_directory_under_the_same_name(
     uploaded, task_self, pg_conn, monkeypatch, marked,
