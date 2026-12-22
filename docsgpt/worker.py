@@ -4814,7 +4814,16 @@ def _sync_remote_changes(
     # rewritten in place. A rewrite that fails leaves the manifest's old
     # ``meta_sha``, so the next sync tries again.
     incremental.rewrite_chunks_metadata(store, updates)
-    if not plan.empty:
+    refresh = list(plan.metadata_changed)
+    if loader == "s3":
+        # An OCR repair can return exactly the same text and stable metadata.
+        # Refresh the parse of files actually read, without touching their vectors.
+        written = {*plan.added, *plan.changed, *plan.metadata_changed}
+        refresh.extend(
+            path for path, group in content_files.items()
+            if path not in written and any(getattr(doc, "parse", None) is not None for doc in group["docs"])
+        )
+    if not plan.empty or refresh:
         # The catalog, after the chunks: rows for the files stored or rewritten
         # (an existing source's files gain theirs here, as a metadata change).
         # A rewritten file's text was not indexed again: its row keeps its
@@ -4826,17 +4835,21 @@ def _sync_remote_changes(
                 fetched_at=datetime.datetime.fromisoformat(fetched_at),
             )
 
-        _write_remote_document_changes(
-            source_id,
-            [
-                *(dataclasses.replace(record, indexed=False) for record in _records(plan.metadata_changed)),
-                *_records([*plan.added, *plan.changed]),
-            ],
-            {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
-            kept,
-        )
-        fields.update(store_totals(store))
-    elif row.get("chunk_count") is None or row.get("byte_size") is None:
+        refreshed = [dataclasses.replace(record, indexed=False) for record in _records(refresh)]
+        if plan.empty:
+            # Only file-level parses changed. Nothing to prune, and the chunks
+            # cannot restore a lost parse. Retry on error before saving validators.
+            with db_session() as conn:
+                SourceDocumentsRepository(conn).upsert(source_id, refreshed)
+        else:
+            _write_remote_document_changes(
+                source_id,
+                [*refreshed, *_records([*plan.added, *plan.changed])],
+                {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
+                kept,
+            )
+            fields.update(store_totals(store))
+    if plan.empty and (row.get("chunk_count") is None or row.get("byte_size") is None):
         # Nothing changed, but the totals were never counted (or were lost): count them now.
         try:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
