@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 import uuid
 from typing import TYPE_CHECKING
 
@@ -18,7 +20,14 @@ if TYPE_CHECKING:
 
     from docsgpt.storage.db.repositories.sources import SourcesRepository
 
+#: The baseline while the database could not be read: unmarked sources stay paused.
+UNKNOWN = "unknown"
+#: The least time between two tries to read an unknown baseline again.
+RETRY_SECONDS = 5.0
+
 _baseline: str | None = None
+_next_retry = 0.0
+_retry_lock = threading.Lock()
 
 
 def record_baseline() -> None:
@@ -26,22 +35,42 @@ def record_baseline() -> None:
 
     Every process reads the same winning value, including when API and worker
     start concurrently. If the database isn't ready, leave unmarked sources
-    paused until a successful boot instead of guessing they're safe to write.
+    paused until :func:`baseline` can read it, instead of guessing they're
+    safe to write.
     """
-    global _baseline
+    global _baseline, _next_retry
     try:
         with db_session() as conn:
             baseline = AppMetadataRepository(conn).setdefault("vector_store_baseline", settings.VECTOR_STORE)
         _baseline = baseline
     except Exception:
-        _baseline = "unknown"
+        _baseline = UNKNOWN
+        _next_retry = time.monotonic() + RETRY_SECONDS
         logging.getLogger(__name__).exception(
-            "Could not read the vector store baseline. Restart after database recovery to resume unmarked sources."
+            "Could not read the vector store baseline. Unmarked sources stay paused until a later try succeeds."
         )
 
 
+def _retry_unknown() -> None:
+    """Try a failed boot's read again, one thread at a time and at most once every ``RETRY_SECONDS``."""
+    global _next_retry
+    with _retry_lock:
+        now = time.monotonic()
+        if _baseline != UNKNOWN or now < _next_retry:
+            return
+        _next_retry = now + RETRY_SECONDS
+    record_baseline()
+
+
 def baseline(connection: Connection | None = None) -> str | None:
-    """Return the boot-time store, reading it without a write for standalone maintenance."""
+    """Return the boot-time store, reading it without a write for standalone maintenance.
+
+    A known store is kept for the life of the process. ``UNKNOWN`` (the
+    database didn't answer at boot) is tried again, so it heals without a
+    restart.
+    """
+    if _baseline == UNKNOWN:
+        _retry_unknown()
     if _baseline is None and connection is not None:
         return AppMetadataRepository(connection).get("vector_store_baseline")
     return _baseline

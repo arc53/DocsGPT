@@ -51,6 +51,38 @@ def test_a_failed_boot_does_not_assume_unmarked_sources_are_safe_to_overwrite(mo
     assert source_store.can_write({"metadata": {"vector_store": "qdrant"}})
 
 
+def test_a_failed_boot_heals_with_one_try_per_interval_and_the_value_sticks(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database outage at boot must not pause unmarked sources until someone restarts the process."""
+    from docsgpt.storage.db import source_store
+
+    clock = MagicMock(return_value=1000.0)
+    monkeypatch.setattr(source_store, "time", MagicMock(monotonic=clock))
+    monkeypatch.setattr(source_store, "record_baseline", record_baseline)
+    monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
+    session = MagicMock(side_effect=OSError("database offline"))
+    monkeypatch.setattr(source_store, "db_session", session)
+    record_baseline()
+    assert session.call_count == 1
+
+    clock.return_value += source_store.RETRY_SECONDS - 0.1
+    assert source_store.baseline() == "unknown"
+    assert session.call_count == 1
+
+    clock.return_value += 0.1
+    assert [source_store.baseline(), source_store.baseline()] == ["unknown", "unknown"]
+    assert session.call_count == 2
+
+    session.side_effect = lambda: nullcontext(pg_conn)
+    clock.return_value += source_store.RETRY_SECONDS
+    assert source_store.baseline() == "qdrant"
+    assert source_store.can_write({"metadata": None})
+    clock.return_value += 10 * source_store.RETRY_SECONDS
+    assert source_store.baseline() == "qdrant"
+    assert session.call_count == 3
+
+
 @pytest.fixture
 def callback(pg_conn, monkeypatch):
     """The real callback while the API and worker deliberately run different settings."""

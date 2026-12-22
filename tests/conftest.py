@@ -526,6 +526,7 @@ def _no_cached_app_engine(monkeypatch):
     # Boot tests call the real record_baseline on their own transaction.
     monkeypatch.setattr(source_store, "record_baseline", lambda: None)
     monkeypatch.setattr(source_store, "_baseline", None)
+    monkeypatch.setattr(source_store, "_next_retry", 0.0)
     monkeypatch.setattr(engine_module, "_engine", None)
     yield
     if engine_module._engine is not None:
