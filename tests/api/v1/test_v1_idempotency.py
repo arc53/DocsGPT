@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 from docsgpt.api.v1 import idempotency as v1_idem
 from docsgpt.api.v1.idempotency import (
@@ -324,6 +324,91 @@ class TestV1IdempotencyRoute:
             # One conversation, one terminal answer row (not two).
             assert _row_count(conn, user_id) == 1
 
+    def test_completed_retry_survives_setup_failure(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The same agent can replay its answer even when setup is now unavailable."""
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        other = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            _seed_agent(conn, user, key)
+            _seed_agent(conn, user, other)
+
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            with patch(
+                "docsgpt.api.v1.routes.StreamProcessor.build_agent", return_value=_CountingAnswerAgent()
+            ):
+                original = _post_chat(client, self.QUESTION, key, idem_key="retry")
+            assert original.status_code == 200
+            with patch(
+                "docsgpt.api.v1.routes.StreamProcessor.build_agent", side_effect=RuntimeError("setup unavailable")
+            ) as build:
+                replay = _post_chat(client, self.QUESTION, key, idem_key="retry")
+                assert replay.status_code == 200
+                assert replay.data == original.data
+                build.assert_not_called()
+                # Another agent, even with the same owner, must attempt its own turn.
+                assert _post_chat(client, self.QUESTION, other, idem_key="retry").status_code == 500
+                build.assert_called_once()
+
+    def test_completed_retry_still_checks_access(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A cache hit cannot bypass conversation ownership or a new usage refusal."""
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            agent_id = _seed_agent(conn, user, key)
+
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            scoped = scoped_key("retry", agent_id)
+            assert claim_or_replay(scoped)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            denied = _make_response(app, {"error": "limit"}, 429)
+            with (
+                patch("docsgpt.api.v1.routes._V1AnswerHelper.check_usage", return_value=denied) as check,
+                patch("docsgpt.api.v1.routes.StreamProcessor.build_agent") as build,
+            ):
+                response = client.post(
+                    "/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Idempotency-Key": "retry",
+                        "X-DocsGPT-Conversation-ID": str(uuid.uuid4()),
+                    },
+                    json=self.QUESTION,
+                )
+                assert response.status_code == 400
+                check.assert_not_called()
+                assert _post_chat(client, self.QUESTION, key, idem_key="retry").status_code == 429
+                check.assert_called_once()
+                build.assert_not_called()
+
+    def test_replay_skips_inline_file_processing(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A completed request must not store files or enqueue OCR a second time."""
+        from tests.api.v1.test_v1_file_attachments_route import BODY
+
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            agent_id = _seed_agent(conn, user, key)
+
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            scoped = scoped_key("file", agent_id)
+            assert claim_or_replay(scoped)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            with patch("docsgpt.api.v1.routes.start_inline_files") as ingest:
+                replay = _post_chat(client, BODY, key, idem_key="file")
+            assert replay.status_code == 200
+            assert replay.get_json() == {"cached": True}
+            ingest.assert_not_called()
+
     def test_no_key_runs_each_time(self, pg_engine, monkeypatch):
         """Opt-in: without a key, behavior is today's — each POST runs."""
         user_id = f"user-{uuid.uuid4().hex[:8]}"
@@ -475,7 +560,10 @@ class TestV1ReplayTrace:
         with _wire_v1_route_db(pg_engine, monkeypatch), patch(
             "docsgpt.api.answer.services.stream_processor.StreamProcessor.build_agent",
             _build_agent,
-        ), patch("docsgpt.tracing.sink._write", side_effect=written.append):
+        ), patch("docsgpt.tracing.sink._write", side_effect=written.append), patch.object(
+            # Simulate the first request completing during the retry's setup.
+            v1_idem, "replay_completed", return_value=None
+        ):
             _wire_idem_db(pg_engine, monkeypatch)
             with app.test_client() as c:
                 resp1 = _post_chat(c, self.QUESTION, api_key, idem_key=idem_key)

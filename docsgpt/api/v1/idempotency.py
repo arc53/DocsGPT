@@ -120,6 +120,29 @@ def _release_stale_pending(key: str) -> None:
         logger.exception("Failed to release stale v1 idempotency claim for key=%s", key)
 
 
+def replay_completed(key: str) -> Optional[Response]:
+    """Look up an already completed turn without starting a claim during setup.
+
+    Args:
+        key: The agent-scoped idempotency key.
+
+    Returns:
+        The cached response within its TTL, or None to use the normal claim path.
+        A miss cannot grant permission to run, since another request may finish
+        while this one is setting up.
+    """
+    try:
+        with db_readonly() as conn:
+            existing = IdempotencyRepository(conn).get_task(key)
+    except Exception:
+        # The authoritative claim before generation still handles lookup errors.
+        logger.warning("Failed to check for a completed v1 chat response", exc_info=True)
+        return None
+    if existing and existing["status"] == "completed" and existing["task_name"] == TASK_NAME:
+        return _replay_response(existing.get("result_json"))
+    return None
+
+
 def claim_or_replay(key: str) -> Tuple[bool, Optional[Response]]:
     """Claim ``key`` for this request, or return the prior outcome.
 

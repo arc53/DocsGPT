@@ -539,12 +539,19 @@ def chat_completions():
     if internal_data.get("tool_actions") and internal_data.get("conversation_id"):
         internal_data["persist"] = True
 
+    # A completed retry should not ingest its files or depend on a second
+    # agent build. Tool continuations still need the pause-specific checks
+    # in _serve. A miss takes the normal atomic claim immediately before use.
+    replay = None
+    if idem_key and not internal_data.get("tool_actions"):
+        replay = v1_idempotency.replay_completed(idem_key)
+
     # Storing inline files and queueing their parses costs storage and worker
     # time, so an exhausted quota refuses the request before either happens.
     # ``_serve`` checks again once the agent is built. The key holder is
     # outside traffic: a refusal says only that the agent is paused, never
     # the payer's numbers.
-    if internal_data.get("inline_files"):
+    if replay is not None or internal_data.get("inline_files"):
         usage_error = _V1AnswerHelper().check_usage(
             {"user_api_key": api_key, "external_api_caller": True},
             decoded_token,
@@ -553,6 +560,8 @@ def chat_completions():
         if usage_error:
             # Nothing is claimed or stored yet: the idempotency claim is taken in ``_serve``.
             return usage_error
+    if replay is not None:
+        return replay
 
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
