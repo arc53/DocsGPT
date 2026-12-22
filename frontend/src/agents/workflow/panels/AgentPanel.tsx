@@ -80,6 +80,7 @@ import {
   getToolDisplayName,
   isWorkflowNodeToolVisible,
 } from '../../../utils/toolUtils';
+import { isUuid } from '../../../utils/wireGuards';
 import type { RetryConfig } from '../../types/workflow';
 import NodeDocumentsControl from '../components/NodeDocumentsControl';
 import NodeRetryControl from '../components/NodeRetryControl';
@@ -374,13 +375,21 @@ export default function AgentPanel({
   };
 
   const modelGroups = groupModels(availableModels);
-  const modelUnavailable =
+  const modelMissing =
     !!config.model_id &&
     !availableModels.some((model) => model.id === config.model_id);
+  // The open workspace's list says nothing about the custom models of a
+  // workflow that lives in another one, unless the owner's came with it.
+  const modelUnlisted =
+    modelMissing &&
+    pickerScope.holderElsewhere &&
+    !modelsFromOwner &&
+    isUuid(config.model_id);
+  const modelUnavailable = modelMissing && !modelUnlisted;
   const modelSelection =
     config.model_id === null
       ? 'inherit'
-      : config.model_id && !modelUnavailable
+      : config.model_id && !modelMissing
         ? `model:${config.model_id}`
         : '';
   const builtinModels = modelGroups.builtin;
@@ -863,11 +872,13 @@ export default function AgentPanel({
               <SelectTrigger size="field" className="w-full">
                 <SelectValue
                   placeholder={
-                    modelUnavailable
-                      ? config.model_id === 'docsgpt-local'
-                        ? t('conversation.models.hostedDocsGPT')
-                        : t('agents.form.modelsPopup.unavailableLabel')
-                      : t('agents.workflow.builder.modelPlaceholder')
+                    modelUnlisted
+                      ? t('agents.form.refusedModels.unlisted', { count: 1 })
+                      : modelUnavailable
+                        ? config.model_id === 'docsgpt-local'
+                          ? t('conversation.models.hostedDocsGPT')
+                          : t('agents.form.modelsPopup.unavailableLabel')
+                        : t('agents.workflow.builder.modelPlaceholder')
                   }
                 />
               </SelectTrigger>
