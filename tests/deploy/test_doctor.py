@@ -3,6 +3,7 @@
 import argparse
 import re
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -281,6 +282,62 @@ class TestChecks:
         assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
         env["LLM_NAME"] = " None "
         assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
+    @pytest.mark.parametrize(
+        ("provider", "key_name"),
+        [("openai", "API_KEY"), ("openai_compatible", "OPENAI_API_KEY"), ("docsgpt", "API_KEY")],
+    )
+    def test_keyed_http_endpoint_uses_the_service_plaintext_policy(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str, key_name: str
+    ) -> None:
+        """A shell or process override cannot authorize the service's configured key."""
+        from docsgpt.core.settings import settings
+
+        env = {
+            "LLM_PROVIDER": provider, "LLM_NAME": "served", key_name: "service-key",
+            "OPENAI_BASE_URL": "http://account:secret@llm.example.com/v1",
+        }
+        monkeypatch.setenv("LLM_ALLOW_PLAINTEXT_ENDPOINTS", "true")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", True)
+        for check in (commands._check_provider(env), commands._check_model(env)):
+            assert check.level == "fail"
+            assert "HTTPS" in check.detail and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+            assert all(value not in check.detail for value in ("service-key", "account", "secret"))
+
+        monkeypatch.setenv("LLM_ALLOW_PLAINTEXT_ENDPOINTS", "false")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+        env["LLM_ALLOW_PLAINTEXT_ENDPOINTS"] = "on"
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+
+    def test_invalid_plaintext_override_is_reported(self) -> None:
+        """An invalid exception cannot authorize a key or make doctor raise."""
+        env = {
+            "LLM_PROVIDER": "openai", "LLM_NAME": "served", "API_KEY": "service-key",
+            "OPENAI_BASE_URL": "http://llm.example.com/v1", "LLM_ALLOW_PLAINTEXT_ENDPOINTS": "invalid",
+        }
+        for check in (commands._check_provider(env), commands._check_model(env)):
+            assert check.level == "fail" and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+
+    @pytest.mark.parametrize(
+        ("url", "key"), [("http://ollama:11434/v1", "sk-local"), ("http://llm.example.com/v1", " None ")]
+    )
+    def test_local_or_keyless_http_endpoint_is_allowed(self, url: str, key: str) -> None:
+        """The HTTP rule only restricts sending deployment keys to nonlocal hosts."""
+        env = {"LLM_PROVIDER": "openai", "API_KEY": key, "OPENAI_BASE_URL": url, "LLM_NAME": "served"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+
+    def test_model_proxy_checks_the_provider_key_and_selected_url(self, tmp_path: Path) -> None:
+        """A per-model proxy uses the provider key even when the catalog row has no key of its own."""
+        (tmp_path / "google.yaml").write_text(
+            "provider: google\nmodels:\n  - id: proxied\n    base_url: http://llm.example.com/gemini\n"
+        )
+        env = {
+            "LLM_PROVIDER": "google", "GOOGLE_API_KEY": "g", "MODELS_CONFIG_DIR": str(tmp_path), "LLM_NAME": "proxied"
+        }
+        check = commands._check_model(env)
+        assert check.level == "fail" and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+        env["LLM_ALLOW_PLAINTEXT_ENDPOINTS"] = "true"
+        assert commands._check_model(env).level == "ok"
 
     def test_a_provider_with_a_key_and_a_base_url(self):
         check = commands._check_provider(

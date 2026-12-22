@@ -74,6 +74,7 @@ def _deployment(monkeypatch):
     """No provider configured, no catalog key in the environment, an unloaded registry."""
     for name in _LLM_SETTINGS:
         monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     for catalog in load_model_yamls([BUILTIN_MODELS_DIR]):
         if catalog.api_key_env:
@@ -671,15 +672,25 @@ class TestPlaintextEndpoints:
         "base_url",
         ["http://llm.example.com/v1", "http://8.8.8.8:8000/v1", "http://api.deepseek.com/v1"],
     )
-    def test_plain_http_to_a_public_endpoint_is_refused(self, monkeypatch, base_url):
+    def test_plain_http_to_a_public_endpoint_is_refused(self, monkeypatch: pytest.MonkeyPatch, base_url: str) -> None:
+        """Block the model before selection and guard the credential even outside the registry."""
         configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-remote", OPENAI_BASE_URL=base_url, LLM_NAME="m")
-        with pytest.raises(CredentialScopeError, match="plain http") as excinfo:
-            chat()
+        assert ModelRegistry().default_model_id is None
+        assert ModelRegistry().get_enabled_models() == []
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            with pytest.raises(ModelNotAvailableError):
+                chat("m")
+            with pytest.raises(CredentialScopeError, match="plain http") as excinfo:
+                OpenAILLM(api_key="sk-remote", base_url=base_url)
+        client.assert_not_called()
         assert endpoint_origin(base_url) in str(excinfo.value)
         assert "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in str(excinfo.value)
         assert "sk-remote" not in str(excinfo.value)
 
-    def test_the_escape_hatch_allows_plain_http_to_a_configured_public_endpoint(self, monkeypatch):
+    def test_the_escape_hatch_allows_plain_http_to_a_configured_public_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cached registration cannot keep sending a key after the exception is revoked."""
         configure(
             monkeypatch,
             LLM_PROVIDER="openai",
@@ -689,6 +700,10 @@ class TestPlaintextEndpoints:
         )
         monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", True)
         assert target(chat()) == ("sk-remote", "http://llm.example.com/v1")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+        with patch("docsgpt.llm.openai.OpenAI") as client, pytest.raises(CredentialScopeError, match="plain http"):
+            chat("m")
+        client.assert_not_called()
 
     def test_the_escape_hatch_does_not_widen_where_a_key_may_go(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="sk-openai")
@@ -696,7 +711,10 @@ class TestPlaintextEndpoints:
         with pytest.raises(CredentialScopeError, match="is configured for https://api"):
             OpenAILLM(api_key="sk-openai", base_url="http://api.openai.com/v1")
 
-    def test_a_plaintext_catalog_endpoint_is_refused_for_a_public_host(self, monkeypatch, tmp_path):
+    def test_a_plaintext_catalog_endpoint_is_refused_for_a_public_host(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A hidden catalog key still belongs to the deployment and must stay protected."""
         (tmp_path / "plain.yaml").write_text(
             dedent(
                 """
@@ -708,9 +726,34 @@ class TestPlaintextEndpoints:
                 """
             )
         )
-        configure(monkeypatch, LLM_PROVIDER="openai", MODELS_CONFIG_DIR=str(tmp_path), PLAIN_API_KEY="sk-plain")
-        with pytest.raises(CredentialScopeError, match="plain http"):
-            chat("plain-model")
+        configure(
+            monkeypatch, LLM_PROVIDER="openai_compatible", MODELS_CONFIG_DIR=str(tmp_path), PLAIN_API_KEY="sk-plain",
+            ANTHROPIC_API_KEY="other-key",
+        )
+        registry = ModelRegistry()
+        assert registry.default_model_id is None
+        enabled = {model.id for model in registry.get_enabled_models()}
+        assert "plain-model" not in enabled and "claude-opus-4-7" in enabled
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            with pytest.raises(ModelNotAvailableError):
+                chat("plain-model")
+            with pytest.raises(CredentialScopeError, match="plain http"):
+                OpenAILLM(api_key="sk-plain", base_url="http://llm.example.com/v1")
+        client.assert_not_called()
+
+    def test_keyless_catalog_is_independent_of_other_provider_keys(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A keyless server has no deployment secret to send over HTTP."""
+        (tmp_path / "plain.yaml").write_text(
+            "provider: openai_compatible\nbase_url: http://llm.example.com/v1\nmodels:\n  - id: plain-model\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER="openai_compatible", MODELS_CONFIG_DIR=str(tmp_path), OPENAI_API_KEY="other"
+        )
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            assert chat().model_id == "plain-model"
+        client.assert_called_once_with(api_key=NO_API_KEY, base_url="http://llm.example.com/v1")
 
     def test_https_endpoints_are_unchanged(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", DEEPSEEK_API_KEY="sk-ds")

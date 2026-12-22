@@ -43,6 +43,11 @@ GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/"
 #: The Gemini API version the client is pinned to.
 GOOGLE_API_VERSION = "v1beta"
 
+PLAINTEXT_ENDPOINT_ERROR = (
+    "This endpoint would send the configured API key over plain HTTP. Use HTTPS, or set "
+    "LLM_ALLOW_PLAINTEXT_ENDPOINTS=true only for a host on your own network."
+)
+
 # Settings that hold an LLM provider credential. Every value set here is a
 # deployment credential, even when no endpoint claims it: such a key may not
 # be sent anywhere.
@@ -136,7 +141,7 @@ def endpoint_origin(url: Optional[str]) -> str:
     return f"{scheme}://{host}:{port}"
 
 
-def plaintext_allowed(url: Optional[str]) -> bool:
+def plaintext_allowed(url: Optional[str], *, allow_plaintext: Optional[bool] = None) -> bool:
     """Whether a configured key may be sent to ``url`` over plain http.
 
     Self-hosted model servers are commonly reached over http inside the
@@ -150,6 +155,8 @@ def plaintext_allowed(url: Optional[str]) -> bool:
 
     Args:
         url: The endpoint URL.
+        allow_plaintext: The deployment's LLM_ALLOW_PLAINTEXT_ENDPOINTS value. Defaults to the
+            process setting at dispatch. Catalog loading and doctor pass the value they are checking.
 
     Returns:
         True for https, and for http to a local host or with the setting on.
@@ -157,9 +164,11 @@ def plaintext_allowed(url: Optional[str]) -> bool:
     parts = urlsplit((url or "").strip())
     if parts.scheme.lower() != "http":
         return True
-    from docsgpt.core.settings import settings
+    if allow_plaintext is None:
+        from docsgpt.core.settings import settings
 
-    if getattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False) is True:
+        allow_plaintext = getattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+    if allow_plaintext is True:
         return True
     host = (parts.hostname or "").lower().rstrip(".")
     if not host:

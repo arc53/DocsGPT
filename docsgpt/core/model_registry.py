@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
@@ -547,6 +547,15 @@ def _load_catalogs(settings: "Settings") -> List[ProviderCatalog]:
     return load_model_yamls(directories)
 
 
+def _plaintext_blocked(model: AvailableModel, settings: "Settings") -> bool:
+    """Whether dispatch would refuse to send a deployment model's key to its configured URL."""
+    from docsgpt.llm.credential_scope import plaintext_allowed
+
+    if not model.base_url or model.keyless:
+        return False
+    return not plaintext_allowed(model.base_url, allow_plaintext=settings.LLM_ALLOW_PLAINTEXT_ENDPOINTS)
+
+
 def _catalog_definitions(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
     """Choose the last definition of each id before any provider or credential checks.
 
@@ -637,7 +646,7 @@ def _chat_models(
     Raises:
         ValueError: A YAML names a provider no plugin is registered under.
     """
-    from docsgpt.llm.credential_scope import model_endpoint_error
+    from docsgpt.llm.credential_scope import PLAINTEXT_ENDPOINT_ERROR, model_endpoint_error
     from docsgpt.llm.providers import ALL_PROVIDERS
 
     definitions = {only.id: only} if only else _catalog_definitions(settings, catalogs)
@@ -683,6 +692,10 @@ def _chat_models(
                 continue
             if model_destination_error(model, settings):
                 continue
+            if model.enabled and _plaintext_blocked(model, settings):
+                # Keep the key in credential_hosts even when the model cannot be offered or selected.
+                logger.error("Disabling model %s. %s", model.id, PLAINTEXT_ENDPOINT_ERROR)
+                model = replace(model, enabled=False)
             registered[model.id] = model
         models.update((key, model) for key, model in registered.items() if model is not None)
     return models
@@ -738,7 +751,7 @@ class ModelSetupProblem:
 
 def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableModel]) -> str:
     """Explain why the default is unavailable without printing endpoint credentials."""
-    from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
+    from docsgpt.llm.credential_scope import PLAINTEXT_ENDPOINT_ERROR, hosted_docsgpt_endpoint
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
     provider_name = settings.LLM_PROVIDER
@@ -750,15 +763,20 @@ def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableMode
             "OPENAI_BASE_URL and LLM_NAME."
         )
     hosted = PROVIDERS_BY_NAME["docsgpt"]
-    selected_hosted = "docsgpt-local" in _parse_model_names(settings.LLM_NAME)
+    names = _parse_model_names(settings.LLM_NAME)
+    selected_hosted = "docsgpt-local" in names
     if (selected_hosted or hosted_docsgpt_endpoint(settings.OPENAI_BASE_URL)) and not hosted.is_enabled(settings):
         return (
             "Hosted DocsGPT is disabled. Choose an enabled LLM_NAME or set ENABLE_HOSTED_DOCSGPT=true "
             "to allow prompts, chat history and retrieved text to be sent to https://oai.arc53.com."
         )
+    provider_models = [m for m in models.values() if m.provider.value == provider_name]
+    candidates = [models[name] for name in names if name in models] if names else provider_models
+    if not any(m.enabled for m in candidates) and any(_plaintext_blocked(m, settings) for m in candidates):
+        return PLAINTEXT_ENDPOINT_ERROR
     if settings.OPENAI_BASE_URL and provider_name in ("openai", "openai_compatible", "docsgpt"):
         return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
-    available = [m.id for m in models.values() if m.enabled and m.provider.value == provider_name]
+    available = [m.id for m in provider_models if m.enabled]
     if provider_name == "openai_compatible":
         return (
             "Set LLM_NAME to an enabled model id for the intended endpoint. Check that its catalog's "

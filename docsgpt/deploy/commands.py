@@ -1001,8 +1001,8 @@ class _NotABoolean(ValueError):
         super().__init__(f"{name} is not a boolean: {value!r}")
 
 
-def _setting_off(env: Mapping[str, str], name: str) -> bool:
-    """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
+def _setting_off(env: Mapping[str, str], name: str, *, default: bool = True) -> bool:
+    """Whether the service would load a boolean setting as false.
 
     The value is read by pydantic's own bool rules, and the name matched without regard to case, as the
     backend's settings read and match them.
@@ -1010,9 +1010,10 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
     Args:
         env: The stack's settings file.
         name: The setting, such as ``AUTO_MIGRATE``.
+        default: The value the service uses when the file leaves the setting unset.
 
     Returns:
-        True when the file sets it to a value pydantic reads as false.
+        True when the setting is off, including when it defaults to off.
 
     Raises:
         _NotABoolean: The file sets it to something pydantic rejects (empty, ``disabled``, `` false ``), so the
@@ -1023,7 +1024,7 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
     # The last one wins where the file spells the name more than one way, as a later line does in dotenv.
     value = next((env[key] for key in reversed(list(env)) if key.upper() == name.upper()), None)
     if value is None:
-        return False
+        return not default
     try:
         return not TypeAdapter(bool).validate_python(value)
     except ValidationError:
@@ -1345,7 +1346,7 @@ def _catalog_keys(env: Mapping[str, str]) -> tuple[list[str], bool]:
 
 def _check_provider(env: Mapping[str, str]) -> Check:
     """Whether a model provider is set up well enough to answer a question."""
-    from docsgpt.llm.credential_scope import valid_model_endpoint
+    from docsgpt.llm.credential_scope import PLAINTEXT_ENDPOINT_ERROR, plaintext_allowed, valid_model_endpoint
 
     def optional(name: str) -> Optional[str]:
         """Match Settings' optional strings even when unrelated settings prevent importing the service."""
@@ -1357,7 +1358,15 @@ def _check_provider(env: Mapping[str, str]) -> Check:
     if url and provider in ("openai", "openai_compatible", "docsgpt"):
         if not valid_model_endpoint(url):
             return Check("provider", "fail", "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint.")
-        if optional("LLM_NAME") or (provider == "openai" and (optional("API_KEY") or optional("OPENAI_API_KEY"))):
+        key = optional("OPENAI_API_KEY") or optional("API_KEY")
+        if key:
+            try:
+                allow_plaintext = not _setting_off(env, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", default=False)
+            except _NotABoolean:
+                return Check("provider", "fail", "Set LLM_ALLOW_PLAINTEXT_ENDPOINTS to true or false.")
+            if not plaintext_allowed(url, allow_plaintext=allow_plaintext):
+                return Check("provider", "fail", PLAINTEXT_ENDPOINT_ERROR)
+        if optional("LLM_NAME") or (provider == "openai" and key):
             # The model check reports a missing name. A local server may legitimately take no key.
             return Check("provider", "ok", f"{provider} at {_endpoint(url)}")
         return Check("provider", "fail", "Set LLM_NAME to a model served at OPENAI_BASE_URL.")
