@@ -63,7 +63,7 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
-from docsgpt.api.user.agents.import_models import replacement_models, resolve_workflow_models
+from docsgpt.api.user.agents.import_models import complete_custom_model, replacement_models, resolve_workflow_models
 from docsgpt.api.user.agents.import_review import (
     ImportRefused,
     ImportTarget,
@@ -2549,11 +2549,14 @@ def _apply_models(
                 models.append(str(match["id"]))
             if key not in ambiguous:
                 name_to_id[key] = str(match["id"])
+        can_create = not match and not add_refusal and complete_custom_model(entry)
         if not match and add_refusal:
             warnings.append(_model_left_off(display_name, add_refusal))
+        elif not match and not can_create:
+            warnings.append(f"Custom model '{display_name}' needs a name, upstream model ID and endpoint; skipped")
         if plan is not None:
             status = "reuse" if match else "create"
-            if key in ambiguous or changed_ref or (not match and (add_refusal or not entry.get("base_url"))):
+            if key in ambiguous or changed_ref or (not match and not can_create):
                 status = "unavailable"
             if match and not match.get("enabled"):
                 status = "unavailable"
@@ -2569,11 +2572,11 @@ def _apply_models(
                 report["reason"] = add_refusal
             plan.append(report)
             continue
-        if match or add_refusal or key in ambiguous:
+        if not can_create or key in ambiguous:
             continue
         decision = decisions.get(key)
         api_key = decision.get("api_key") if isinstance(decision, dict) else None
-        if not api_key:
+        if not isinstance(api_key, str) or not api_key.strip():
             warnings.append(f"Custom model '{display_name}' needs an API key; skipped")
             continue
         base_url = entry.get("base_url") or ""

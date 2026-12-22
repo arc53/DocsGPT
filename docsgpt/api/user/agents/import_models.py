@@ -14,13 +14,20 @@ from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 
 
+def complete_custom_model(entry: dict) -> bool:
+    """Check the fields required to configure a custom model before asking for its key."""
+    return valid_model_endpoint(entry.get("base_url")) and all(
+        isinstance(value, str) and value.strip()
+        for value in (entry.get("display_name"), entry.get("upstream_model_id"))
+    )
+
+
 def _enabled_custom(row: Optional[dict], owner: str) -> bool:
     """Check the destination policy and key on the same row that an import would use."""
-    if not row or not row.get("enabled") or not valid_model_endpoint(row.get("base_url")):
+    if not row or not row.get("enabled") or not complete_custom_model(row) or hosted_endpoint_disabled(row["base_url"]):
         return False
-    return not hosted_endpoint_disabled(row["base_url"]) and bool(
-        UserCustomModelsRepository._decrypt_api_key(row.get("api_key_encrypted") or "", owner)
-    )
+    key = UserCustomModelsRepository._decrypt_api_key(row.get("api_key_encrypted") or "", owner)
+    return isinstance(key, str) and bool(key.strip())
 
 
 def replacement_models(conn: Connection, owner: str) -> list[dict]:

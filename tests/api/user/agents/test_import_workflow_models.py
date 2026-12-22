@@ -385,6 +385,24 @@ def test_creating_a_custom_model_from_a_key_resolves_the_step(pg_conn: Connectio
     assert UserCustomModelsRepository(pg_conn).get(model_id, EDITOR)["display_name"] == "Portable"
 
 
+@pytest.mark.parametrize(("upstream", "key"), [("  ", "test-key"), ("llama", "  "), ("llama", 123)])
+def test_an_incomplete_model_cannot_resolve_an_imported_step(
+    pg_conn: Connection, upstream: str, key: object,
+) -> None:
+    """Require the same nonblank model id and key as a custom model created in Settings."""
+    source = _published(pg_conn, ADMIN, _model(pg_conn, ADMIN, name="Portable"))
+    doc = serialize_agent(pg_conn, source, ADMIN)
+    doc["spec"]["model"]["available"][0]["upstream_model_id"] = upstream
+    if not upstream.strip():
+        plan = plan_import(pg_conn, EDITOR, doc)
+        assert plan["models"][0]["status"] == "unavailable"
+        assert plan["model_choices"] == CHOICES
+    with patch("docsgpt.api.user.agents.portability.validate_user_base_url"), pytest.raises(ImportRefused) as exc:
+        apply_import(pg_conn, EDITOR, doc, {"models": {"Portable": {"api_key": key}}})
+    assert exc.value.body["error"] == "import_model_resolution_required"
+    assert not UserCustomModelsRepository(pg_conn).list_for_user(EDITOR)
+
+
 def test_removing_the_step_is_a_reviewed_loss(pg_conn: Connection) -> None:
     """Renaming a step id cannot turn the original model into inheritance without review."""
     agent = _published(pg_conn, EDITOR)
@@ -418,12 +436,15 @@ def test_a_replacement_removed_after_preview_is_rechecked_on_apply(pg_conn: Conn
     assert _node_config(pg_conn, agent["workflow_id"], EDITOR)["model_id"] == MISSING
 
 
-def test_a_custom_model_the_registry_cannot_unlock_is_never_an_offered_replacement(pg_conn: Connection) -> None:
-    """Match the registry's treatment of credentials after an encryption key rotation."""
+@pytest.mark.parametrize(("upstream", "key"), [("llama", None), ("llama", "   "), ("  ", "test-key")])
+def test_an_unusable_custom_model_is_never_an_offered_replacement(
+    pg_conn: Connection, upstream: str, key: str | None,
+) -> None:
+    """Reject incomplete legacy rows and credentials lost during key rotation."""
     agent = _published(pg_conn, EDITOR)
-    mid = _model(pg_conn, EDITOR)
+    mid = _model(pg_conn, EDITOR, upstream=upstream)
     doc = serialize_agent(pg_conn, agent, EDITOR)
-    with patch.object(UserCustomModelsRepository, "_decrypt_api_key", return_value=None):
+    with patch.object(UserCustomModelsRepository, "_decrypt_api_key", return_value=key):
         plan = plan_import(pg_conn, EDITOR, doc)
         assert mid not in json.dumps(plan["replacement_models"])
         with pytest.raises(ImportRefused):
