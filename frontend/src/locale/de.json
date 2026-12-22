@@ -1530,6 +1530,7 @@
   "auth": {
     "account": "Konto",
     "accountDisabled": "Dein Konto wurde deaktiviert. Kontaktiere deinen Administrator.",
+    "configLoadError": "Die Anmeldeeinstellungen konnten nicht geladen werden.",
     "notAuthorized": "Dein Konto ist für diesen Workspace nicht autorisiert. Melde dich mit einem anderen Konto an oder kontaktiere deinen Administrator.",
     "signInToContinue": "Melde dich an, um mit DocsGPT fortzufahren",
     "signInWith": "Mit {{provider}} anmelden",

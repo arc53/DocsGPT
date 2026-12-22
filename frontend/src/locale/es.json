@@ -1575,6 +1575,7 @@
   "auth": {
     "account": "Cuenta",
     "accountDisabled": "Tu cuenta ha sido deshabilitada. Contacta a tu administrador.",
+    "configLoadError": "No se pudo cargar la configuración de inicio de sesión.",
     "notAuthorized": "Tu cuenta no está autorizada para acceder a este espacio de trabajo. Inicia sesión con otra cuenta o contacta a tu administrador.",
     "signInToContinue": "Inicia sesión para continuar en DocsGPT",
     "signInWith": "Iniciar sesión con {{provider}}",

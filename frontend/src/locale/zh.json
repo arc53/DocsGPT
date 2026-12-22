@@ -1520,6 +1520,7 @@
   "auth": {
     "account": "账户",
     "accountDisabled": "您的账户已被禁用。请联系管理员。",
+    "configLoadError": "无法加载登录设置。",
     "notAuthorized": "您的账户无权访问此工作区。请使用其他账户登录或联系管理员。",
     "signInToContinue": "登录以继续使用 DocsGPT",
     "signInWith": "使用 {{provider}} 登录",

@@ -1575,6 +1575,7 @@
   "auth": {
     "account": "Compte",
     "accountDisabled": "Votre compte a été désactivé. Contactez votre administrateur.",
+    "configLoadError": "Impossible de charger les paramètres de connexion.",
     "notAuthorized": "Votre compte n’est pas autorisé à accéder à cet espace de travail. Connectez-vous avec un autre compte ou contactez votre administrateur.",
     "signInToContinue": "Connectez-vous pour accéder à DocsGPT",
     "signInWith": "Se connecter avec {{provider}}",

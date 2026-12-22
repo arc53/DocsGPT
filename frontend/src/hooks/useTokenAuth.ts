@@ -22,6 +22,8 @@ import {
 
 const OIDC_RETURN_TO_KEY = 'oidc_return_to';
 const OIDC_CALLBACK_HASH = /^#oidc_(code|error)=/;
+// /api/config sends null for a local install without authentication.
+const AUTH_MODES = [null, 'none', 'simple_jwt', 'session_jwt', 'oidc'];
 
 // Module-level so the two hook instances (AuthWrapper + Navigation) and
 // StrictMode's double-invoked effects share one exchange/redirect — the
@@ -127,6 +129,7 @@ export default function useAuth() {
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
   const [authType, setAuthType] = useState<string | null>(null);
+  const [authConfigFailed, setAuthConfigFailed] = useState(false);
   const [showTokenModal, setShowTokenModal] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [oidcFailed, setOidcFailed] = useState(false);
@@ -231,6 +234,9 @@ export default function useAuth() {
             throw new Error('Unable to load auth configuration');
           const config = await configRes.json();
           if (cancelled) return;
+          if (!AUTH_MODES.includes(config?.auth_type))
+            throw new Error('Unknown authentication mode');
+          setAuthConfigFailed(false);
           setAuthType(config.auth_type ?? 'none');
           setOidcProviderName(config.oidc?.provider_name ?? null);
           return; // the next effect owns the single-use callback
@@ -255,6 +261,10 @@ export default function useAuth() {
           stripUrlFragment();
           setOidcErrorCode('auth_unavailable');
           setOidcFailed(true);
+        } else if (authType === null) {
+          // Keep /me and application data gated until we know the auth mode.
+          setAuthConfigFailed(true);
+          return;
         }
         setIsAuthLoading(false);
       }
@@ -290,12 +300,12 @@ export default function useAuth() {
     // via LOCAL_MODE_ADMIN — so /me is fetched whenever we're authenticated (or
     // running token-less in no-auth mode), and cleared while a login is pending.
     if (isAuthLoading) return; // auth still resolving — leave roles unresolved
-    if (oidcFailed || showTokenModal) {
+    if (authType === null || oidcFailed || showTokenModal) {
       dispatch(clearRoles());
       return;
     }
     // Token-required modes that don't have a token yet: stay unresolved.
-    if (authType && authType !== 'none' && !token) {
+    if (authType !== 'none' && !token) {
       dispatch(clearRoles());
       return;
     }
@@ -343,6 +353,7 @@ export default function useAuth() {
 
   return {
     authType,
+    authConfigFailed,
     showTokenModal,
     isAuthLoading:
       isAuthLoading || (authType === 'oidc' && !token && !oidcFailed),

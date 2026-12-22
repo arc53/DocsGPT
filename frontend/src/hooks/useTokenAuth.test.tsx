@@ -7,6 +7,7 @@ import { BrowserRouter, useLocation } from 'react-router-dom';
 const service = vi.hoisted(() => ({
   getConfig: vi.fn(),
   getMe: vi.fn(),
+  getNewToken: vi.fn(),
   exchangeOidcCode: vi.fn(),
   refreshOidcSession: vi.fn(),
 }));
@@ -45,6 +46,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-21T12:00:00Z') });
   window.history.replaceState(null, '', '/');
   service.exchangeOidcCode.mockReset();
+  service.getNewToken.mockReset();
   service.getConfig.mockReset().mockResolvedValue({
     ok: true,
     json: async () => ({ auth_type: 'oidc' }),
@@ -137,6 +139,97 @@ describe('renewing a session another tab already replaced', () => {
       other,
       expect.any(AbortSignal),
     );
+  });
+});
+
+describe('loading the authentication mode', () => {
+  it.each(['503', 'offline', 'missing mode', 'unknown mode'])(
+    'keeps a deep link on a retry screen when config returns %s',
+    async (failure) => {
+      const redirect = replace();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const page = '/settings/access?tab=users#help';
+      window.history.replaceState(null, '', page);
+      if (failure === 'offline') {
+        service.getConfig.mockRejectedValue(new Error('offline'));
+      } else {
+        service.getConfig.mockResolvedValue({
+          ok: failure !== '503',
+          status: failure === '503' ? 503 : 200,
+          json: async () =>
+            failure === 'unknown mode' ? { auth_type: 'unknown' } : {},
+        });
+      }
+      const store = await start(null);
+      expect(service.getMe).not.toHaveBeenCalled();
+      expect(store.getState().preference.rolesResolved).toBe(false);
+      expect(auth.authType).toBeNull();
+      expect(auth.authConfigFailed).toBe(true);
+      expect(auth.isAuthLoading).toBe(true);
+      expect(auth.oidcFailed).toBe(false);
+      expect(redirect).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem('oidc_return_to')).toBeNull();
+
+      // Retry reloads the same page, including the query and fragment.
+      service.getConfig.mockResolvedValue({
+        ok: true,
+        json: async () => ({ auth_type: 'oidc' }),
+      });
+      await start(null);
+      expect(auth.authConfigFailed).toBe(false);
+      expect(redirect).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('oidc_return_to')).toBe(page);
+      expect(service.getMe).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves a stored token untouched while the auth mode is unknown', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    service.getConfig.mockResolvedValue({ ok: false, status: 503 });
+    const current = token('alice');
+    await start(current);
+    expect(auth.authConfigFailed).toBe(true);
+    expect(service.getMe).not.toHaveBeenCalled();
+    expect(service.refreshOidcSession).not.toHaveBeenCalled();
+    expect(localStorage.getItem('authToken')).toBe(current);
+  });
+
+  it.each([null, 'none'])(
+    'loads anonymous roles once the server confirms no auth with %s',
+    async (authType) => {
+      service.getConfig.mockResolvedValue({
+        ok: true,
+        json: async () => ({ auth_type: authType }),
+      });
+      await start(null);
+      expect(auth.authType).toBe('none');
+      expect(auth.authConfigFailed).toBe(false);
+      expect(auth.isAuthLoading).toBe(false);
+      expect(service.getMe).toHaveBeenCalledExactlyOnceWith(null);
+    },
+  );
+
+  it('waits for a shared token after config confirms simple JWT auth', async () => {
+    service.getConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({ auth_type: 'simple_jwt' }),
+    });
+    await start(null);
+    expect(auth.showTokenModal).toBe(true);
+    expect(service.getMe).not.toHaveBeenCalled();
+    await act(async () => auth.handleTokenSubmit('shared'));
+    expect(service.getMe).toHaveBeenCalledExactlyOnceWith('shared');
+  });
+
+  it('uses a generated token after config confirms session JWT auth', async () => {
+    service.getConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({ auth_type: 'session_jwt' }),
+    });
+    service.getNewToken.mockResolvedValue(renewedResponse('session'));
+    await start(null);
+    expect(service.getNewToken).toHaveBeenCalledTimes(1);
+    expect(service.getMe).toHaveBeenCalledExactlyOnceWith('session');
   });
 });
 

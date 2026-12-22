@@ -1520,6 +1520,7 @@
   "auth": {
     "account": "帳戶",
     "accountDisabled": "您的帳戶已被停用。請聯絡您的管理員。",
+    "configLoadError": "無法載入登入設定。",
     "notAuthorized": "您的帳戶未獲授權存取此工作區。請改用其他帳戶登入，或聯絡您的管理員。",
     "signInToContinue": "登入以繼續使用 DocsGPT",
     "signInWith": "使用 {{provider}} 登入",

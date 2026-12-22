@@ -1551,6 +1551,7 @@
   "auth": {
     "account": "Account",
     "accountDisabled": "Your account has been disabled. Contact your administrator.",
+    "configLoadError": "Couldn’t load the sign-in settings.",
     "notAuthorized": "Your account isn't authorized to access this workspace. Sign in with a different account or contact your administrator.",
     "signInToContinue": "Sign in to continue to DocsGPT",
     "signInWith": "Sign in with {{provider}}",

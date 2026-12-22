@@ -1520,6 +1520,7 @@
   "auth": {
     "account": "アカウント",
     "accountDisabled": "アカウントが無効化されています。管理者にお問い合わせください。",
+    "configLoadError": "サインイン設定を読み込めませんでした。",
     "notAuthorized": "このアカウントにはこのワークスペースへのアクセス権がありません。別のアカウントでサインインするか、管理者にお問い合わせください。",
     "signInToContinue": "続行するにはDocsGPTにサインインしてください",
     "signInWith": "{{provider}}でサインイン",
