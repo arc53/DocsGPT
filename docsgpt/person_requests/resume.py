@@ -261,6 +261,7 @@ def _end_run(
     output: Optional[dict],
     overwrite_finished: bool = True,
     sentence: Optional[str] = None,
+    error_code: Optional[str] = None,
 ) -> dict:
     """End a claimed run at its Ask a Person step: ``failed``, with ``failed_reason`` and the sentence.
 
@@ -277,6 +278,7 @@ def _end_run(
         overwrite_finished: False leaves a run the resume already finished alone (a crash after it).
         sentence: Why, in place of the reason's own sentence (``END_SENTENCES``): a ``resume_failed`` that
             knows its cause (:func:`agent_limit_sentence`).
+        error_code: A more specific public error code to keep with the run result.
     """
     from docsgpt.agents.workflow_agent import serialize_state, settle_ask_step
 
@@ -294,6 +296,8 @@ def _end_run(
             # What the step itself changed before the stop (its message read the documents) stays.
             steps[index]["state_delta"] = {**(steps[index].get("state_delta") or {}), **serialize_state(added)}
     result = {**state, "error": sentence, "failed_reason": reason}
+    if error_code:
+        result["error_code"] = error_code
     unwound = False
     with db_session() as conn:
         repo = WorkflowRunsRepository(conn)
@@ -455,8 +459,10 @@ def _run(
     on_event: Any = None,
     should_stop: Any = None,
 ) -> Optional[dict]:
-    """Run the rest through ``run_agent_headless``; None when the payer or the agent refused it (the run then ended)."""
+    """Run the rest headlessly, ending the run if its model, payer or agent is unavailable."""
     from docsgpt.agents.headless_runner import run_agent_headless
+    from docsgpt.error import user_facing_error
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.service import NoPayerError, QuotaExceededError
 
     trigger = checkpoint.get("trigger")
@@ -483,6 +489,19 @@ def _run(
             team_id=checkpoint.get("team_id"),
             workflow_resume=resume,
             local_timezone=checkpoint.get("timezone"),
+        )
+    except ModelNotAvailableError as exc:
+        # The run model failed before the engine could accept the answer. Step errors are engine events.
+        error = user_facing_error(exc)
+        _end_run(
+            claimed,
+            checkpoint,
+            request,
+            RESUME_FAILED,
+            output=resume["output"],
+            overwrite_finished=False,
+            sentence=error.message,
+            error_code=error.code,
         )
     except NoPayerError:
         _end_run(claimed, checkpoint, request, PAYER_LEFT, output=resume["output"])
@@ -802,7 +821,8 @@ def _agent_config(checkpoint: dict) -> Optional[dict]:
     config["agent_type"] = "workflow"
     config["workflow"] = graph
     config["workflow_id"] = checkpoint.get("workflow_id")
-    # Runs as the workflow's owner, who owns the graph; a shared agent's owner is the same.
+    # This account owns the graph, tools and explicit step models. The runner separately
+    # restores the preview's selected model account from the server-side checkpoint.
     config["user_id"] = checkpoint.get("workflow_owner_id") or config.get("user_id")
     return config
 

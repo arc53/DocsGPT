@@ -639,6 +639,7 @@
         "sources": "Connaissances"
       },
       "modelsPopup": {
+        "defaultRequired": "Choisissez un modèle par défaut pour cet agent.",
         "noOptionsMessage": "Aucun modèle disponible",
         "searchPlaceholder": "Rechercher des modèles…",
         "title": "Sélectionner des modèles",
@@ -2203,6 +2204,7 @@
         "missing": {
           "agentType": "de type d’agent",
           "contextLimit": "de limite de contexte valide",
+          "defaultModel": "de modèle par défaut",
           "description": "de description",
           "guardrails": "ses garde-fous configurés",
           "jsonSchema": "de schéma de réponse JSON valide",

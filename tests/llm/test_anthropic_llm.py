@@ -4,11 +4,9 @@ Narrower than test_anthropic.py: these pin the request shape and the
 streaming contract a caller sees, not the individual mapping rules.
 """
 
-import sys
 import types
 
 import pytest
-from anthropic import transform_schema as _real_transform_schema
 
 
 class _FakeUsage:
@@ -73,24 +71,10 @@ class _FakeAnthropic:
 
 
 @pytest.fixture(autouse=True)
-def patch_anthropic():
-    fake = types.ModuleType("anthropic")
-    fake.Anthropic = _FakeAnthropic
-    fake.DefaultHttpxClient = lambda **kwargs: kwargs
-    fake.transform_schema = _real_transform_schema
-
-    modules_to_remove = [key for key in sys.modules if key.startswith("anthropic")]
-    for key in modules_to_remove:
-        sys.modules.pop(key, None)
-    sys.modules["anthropic"] = fake
-
-    if "docsgpt.llm.anthropic" in sys.modules:
-        del sys.modules["docsgpt.llm.anthropic"]
-    yield
-
-    sys.modules.pop("anthropic", None)
-    if "docsgpt.llm.anthropic" in sys.modules:
-        del sys.modules["docsgpt.llm.anthropic"]
+def patch_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the SDK clients while keeping the registered provider and real schema transformer."""
+    monkeypatch.setattr("docsgpt.llm.anthropic.Anthropic", _FakeAnthropic)
+    monkeypatch.setattr("docsgpt.llm.anthropic.DefaultHttpxClient", lambda **kwargs: kwargs)
 
 
 def test_anthropic_raw_gen_uses_messages_api_and_returns_text():

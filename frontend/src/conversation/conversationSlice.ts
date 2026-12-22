@@ -24,6 +24,7 @@ import {
   receiveConversations,
   renameConversation,
   setSelectedAgent,
+  setSelectedModel,
 } from '../preferences/preferenceSlice';
 import type { RootState } from '../store';
 import {
@@ -52,6 +53,7 @@ import {
   type ErrorParams,
   readStreamError,
   setErrorDetail,
+  type StreamError,
 } from './curatedError';
 import {
   handleFetchAnswer,
@@ -552,6 +554,33 @@ async function answerQuestion(
     );
   }
 
+  // HTTP and streamed refusals belong to the same turn. A late response
+  // must not displace a newer choice or a different chat's answer.
+  const failTurn = (error: StreamError) => {
+    const { conversation, preference } = getState() as RootState;
+    if (
+      signal.aborted ||
+      conversation.conversationId !== currentConversationId ||
+      conversation.queries[targetIndexForKey]?.idempotencyKey !== idempotencyKey
+    )
+      return;
+    dispatch(conversationSlice.actions.setStatus('failed'));
+    dispatch(
+      conversationSlice.actions.raiseError({
+        conversationId: currentConversationId,
+        index: targetIndexForKey,
+        ...error,
+      }),
+    );
+    if (
+      error.code === 'model_unavailable' &&
+      !state.preference.selectedAgent &&
+      modelId &&
+      preference.selectedModel?.id === modelId
+    )
+      dispatch(setSelectedModel(null));
+  };
+
   let rejectedSkip: string | undefined;
   if (state.preference) {
     const agentKey = state.preference.selectedAgent?.key;
@@ -893,14 +922,7 @@ async function answerQuestion(
             ) {
               rejectedSkip = readStreamError(data).message;
             } else if (data.type === 'error') {
-              dispatch(conversationSlice.actions.setStatus('failed'));
-              dispatch(
-                conversationSlice.actions.raiseError({
-                  conversationId: currentConversationId,
-                  index: targetIndex,
-                  ...readStreamError(data),
-                }),
-              );
+              failTurn(readStreamError(data));
             } else if (data.type === 'structured_answer') {
               dispatch(
                 updateStreamingQuery({
@@ -949,9 +971,11 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
       ).catch((error: unknown) => {
-        if (!(error instanceof ApiError) || error.code !== NOT_PENDING_CODE)
-          throw error;
-        rejectedSkip = error.message;
+        if (!(error instanceof ApiError)) throw error;
+        if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
+        else if (error.code === 'model_unavailable')
+          failTurn({ message: error.message || error.code, code: error.code });
+        else throw error;
       });
       if (answer) {
         // A title is a name, not a path: shown whole (`API / Authentication`).

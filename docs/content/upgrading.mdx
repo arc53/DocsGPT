@@ -278,6 +278,11 @@ choice. Before enabling hosted DocsGPT again, review where prompts and retrieved
    contain alternatives. Pick an enabled model or [repair the default](/Models/local-inference#default-model-selection).
    For several compatible endpoints, set `LLM_NAME` to the model at the intended destination.
 
+New [one-time tasks set in a regular chat](/Agents/schedules#schedule-from-a-chat) save the model that
+scheduled them. Older tasks with no saved model still use the instance default. If their chat history
+should go to a different model, cancel them under **Activity → Schedules → Created in chat** and
+schedule them again with the intended model.
+
 #### A search whose query can't be embedded fails
 
 When the query can't be embedded, for example because no worker consumes the `embeddings` queue,

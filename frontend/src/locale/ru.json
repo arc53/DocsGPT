@@ -658,6 +658,7 @@
         "sources": "Знания"
       },
       "modelsPopup": {
+        "defaultRequired": "Выберите модель по умолчанию для этого агента.",
         "noOptionsMessage": "Нет доступных моделей",
         "searchPlaceholder": "Поиск моделей...",
         "title": "Выберите Модели",
@@ -2261,6 +2262,7 @@
         "missing": {
           "agentType": "типа агента",
           "contextLimit": "корректного лимита контекста",
+          "defaultModel": "модели по умолчанию",
           "description": "описания",
           "guardrails": "настроенных ограничителей",
           "jsonSchema": "корректной схемы ответа JSON",

@@ -19,6 +19,7 @@ vi.mock('react-redux', () => ({
 }));
 // The composer as the preview drives it: what it was handed, and its submit.
 type ComposerProps = {
+  attachmentModel?: Model | null;
   sendBlocked?: boolean;
   onSubmit: (text: string) => void;
   queuedQuestion?: string | null;
@@ -35,13 +36,20 @@ vi.mock('../../conversation/ConversationBubble', () => ({
   default: ({ message }: { message: string }) => <div>{message}</div>,
 }));
 
-vi.mock('../../Hero', () => ({
-  HeroModelSelect: () => <div data-testid="preview-model-picker" />,
+vi.mock('./workflowPreviewSlice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./workflowPreviewSlice')>()),
+  fetchWorkflowPreviewAnswer: vi.fn(),
 }));
-import { selectSelectedModel } from '../../preferences/preferenceSlice';
+import type { Model } from '../../models/types';
+import {
+  selectSelectedModel,
+  setAvailableModels,
+  setSelectedModel,
+} from '../../preferences/preferenceSlice';
 import WorkflowPreview, { ExecutionDetails } from './WorkflowPreview';
 import {
   addQuery,
+  fetchWorkflowPreviewAnswer,
   selectWorkflowPreviewQueries,
   UNSAVED_DRAFT_ATTACHMENTS_MESSAGE,
 } from './workflowPreviewSlice';
@@ -197,11 +205,17 @@ describe('WorkflowPreview execution sections', () => {
 describe('WorkflowPreview starters', () => {
   let container: HTMLDivElement;
   let root: Root;
+  const chat = { id: 'chat', display_name: 'Chat' } as Model;
+  const alternative = {
+    id: 'alternative',
+    display_name: 'Alternative',
+  } as Model;
 
   beforeEach(() => {
     redux.selected = [];
     redux.values = new Map();
     redux.dispatch.mockReset();
+    vi.mocked(fetchWorkflowPreviewAnswer).mockClear();
     composer.props = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -218,6 +232,7 @@ describe('WorkflowPreview starters', () => {
     starters?: string[],
     workflowId: string | null = null,
     chooseModel = false,
+    runModels = [chat, alternative],
   ) => {
     await act(async () => {
       root.render(
@@ -225,12 +240,32 @@ describe('WorkflowPreview starters', () => {
           workflowData={{ name: 'Renewal desk', nodes, edges: [] }}
           workflowId={workflowId}
           chooseModel={chooseModel}
+          runModels={runModels}
+          modelNames={{}}
           starters={starters}
         />,
       );
     });
   };
   const props = () => composer.props as ComposerProps;
+  const picker = () =>
+    container.querySelector<HTMLButtonElement>('[data-slot="select-trigger"]')!;
+  const pick = async (name: string) => {
+    await act(async () => {
+      picker().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const option = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((item) => item.textContent === name)!;
+    await act(async () => {
+      option.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }),
+      );
+      option.click();
+    });
+  };
   const clickStarter = () =>
     act(async () =>
       container
@@ -272,20 +307,78 @@ describe('WorkflowPreview starters', () => {
   it('asks for an available preview model without an instance default, including for starters', async () => {
     redux.values.set(selectSelectedModel, null);
     await renderPreview(['Start here'], null, true);
-    expect(
-      container.querySelector('[data-testid="preview-model-picker"]'),
-    ).not.toBeNull();
+    expect(picker()).not.toBeNull();
     expect(props().sendBlocked).toBe(true);
     await clickStarter();
     expect(redux.dispatch).not.toHaveBeenCalledWith(
       addQuery({ prompt: 'Start here' }),
     );
-    redux.values.set(selectSelectedModel, { id: 'alternative' });
-    await renderPreview(['Start here'], null, true);
+    await pick('Alternative');
     expect(props().sendBlocked).toBe(false);
     await clickStarter();
     expect(redux.dispatch).toHaveBeenCalledWith(
       addQuery({ prompt: 'Start here' }),
+    );
+  });
+
+  it('keeps a run choice through sends and retries without reading or writing the chat choice', async () => {
+    redux.values.set(selectSelectedModel, chat);
+    await renderPreview([], 'wf-1', true);
+    expect(props().sendBlocked).toBe(true);
+    await pick('Alternative');
+    expect(props().attachmentModel).toBe(alternative);
+    await act(async () => props().onSubmit('Summarise'));
+    redux.values.set(selectWorkflowPreviewQueries, [
+      { prompt: 'Summarise', error: 'Interrupted' },
+    ]);
+    await renderPreview([], 'wf-1', true);
+    await act(async () => props().onSubmit('Summarise'));
+    expect(
+      vi.mocked(fetchWorkflowPreviewAnswer).mock.calls.map(([arg]) => arg),
+    ).toMatchObject([
+      { question: 'Summarise', modelId: 'alternative', indx: undefined },
+      { question: 'Summarise', modelId: 'alternative', indx: 0 },
+    ]);
+    expect(
+      redux.dispatch.mock.calls.some(
+        ([action]) =>
+          setSelectedModel.match(action) || setAvailableModels.match(action),
+      ),
+    ).toBe(false);
+  });
+
+  it('stops using a run model refused by the server while the builder is still open', async () => {
+    await renderPreview([], 'wf-1', true);
+    await pick('Alternative');
+    await act(async () => props().onSubmit('Summarise'));
+    redux.values.set(selectWorkflowPreviewQueries, [
+      { prompt: 'Summarise', error: 'Removed', errorCode: 'model_unavailable' },
+    ]);
+    await renderPreview([], 'wf-1', true);
+    expect(props().sendBlocked).toBe(true);
+    expect(picker().textContent).toContain('conversation.selectModel');
+    await pick('Chat');
+    await act(async () => props().onSubmit('Summarise'));
+    expect(fetchWorkflowPreviewAnswer).toHaveBeenLastCalledWith(
+      expect.objectContaining({ modelId: 'chat', indx: 0 }),
+    );
+  });
+
+  it('requires a new choice when the selected run model disappears', async () => {
+    redux.values.set(selectSelectedModel, null);
+    await renderPreview([], 'wf-1', true);
+    await pick('Alternative');
+    await renderPreview([], 'wf-1', true, [chat]);
+    expect(props().sendBlocked).toBe(true);
+    expect(container.textContent).toContain('conversation.models.choose');
+    await act(async () => props().onSubmit('Must wait'));
+    expect(fetchWorkflowPreviewAnswer).not.toHaveBeenCalled();
+    await renderPreview([], 'wf-1', true);
+    expect(props().sendBlocked).toBe(true);
+    await pick('Chat');
+    await act(async () => props().onSubmit('Ready'));
+    expect(fetchWorkflowPreviewAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: 'chat' }),
     );
   });
 

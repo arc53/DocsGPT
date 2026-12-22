@@ -37,11 +37,16 @@ DOCSGPT_BASE_URL = "https://oai.arc53.com"
 #: Endpoint the Anthropic client is given when the model names none. Passed
 #: explicitly, so the SDK's own ``ANTHROPIC_BASE_URL`` variable never applies.
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
-#: The Gemini API endpoint the ``google-genai`` client is pinned to, so the
-#: SDK's ``GOOGLE_GEMINI_BASE_URL`` and Vertex AI switches never apply.
+#: The Gemini API endpoint used when a model names no proxy. The client is
+#: pinned explicitly so the SDK's base URL and Vertex AI switches never apply.
 GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/"
 #: The Gemini API version the client is pinned to.
 GOOGLE_API_VERSION = "v1beta"
+
+PLAINTEXT_ENDPOINT_ERROR = (
+    "This endpoint would send the configured API key over plain HTTP. Use HTTPS, or set "
+    "LLM_ALLOW_PLAINTEXT_ENDPOINTS=true only for a host on your own network."
+)
 
 # Settings that hold an LLM provider credential. Every value set here is a
 # deployment credential, even when no endpoint claims it: such a key may not
@@ -87,6 +92,17 @@ def valid_model_endpoint(url: Optional[str]) -> bool:
         return False
 
 
+def model_endpoint_error(provider: str, url: Optional[str]) -> Optional[str]:
+    """Explain why a model's endpoint override cannot be used, without exposing the URL."""
+    if url is None:
+        return None
+    if not valid_model_endpoint(url):
+        return "Set base_url to a complete HTTP(S) endpoint."
+    if provider == "docsgpt" and url.rstrip("/") != DOCSGPT_BASE_URL:
+        return "Hosted DocsGPT has a fixed endpoint. Remove the base_url override."
+    return None
+
+
 def hosted_docsgpt_endpoint(url: Optional[str]) -> bool:
     """Recognize the hosted service even under an OpenAI-compatible catalog or custom model alias."""
     if not valid_model_endpoint(url):
@@ -125,7 +141,7 @@ def endpoint_origin(url: Optional[str]) -> str:
     return f"{scheme}://{host}:{port}"
 
 
-def plaintext_allowed(url: Optional[str]) -> bool:
+def plaintext_allowed(url: Optional[str], *, allow_plaintext: Optional[bool] = None) -> bool:
     """Whether a configured key may be sent to ``url`` over plain http.
 
     Self-hosted model servers are commonly reached over http inside the
@@ -139,6 +155,8 @@ def plaintext_allowed(url: Optional[str]) -> bool:
 
     Args:
         url: The endpoint URL.
+        allow_plaintext: The deployment's LLM_ALLOW_PLAINTEXT_ENDPOINTS value. Defaults to the
+            process setting at dispatch. Catalog loading and doctor pass the value they are checking.
 
     Returns:
         True for https, and for http to a local host or with the setting on.
@@ -146,9 +164,11 @@ def plaintext_allowed(url: Optional[str]) -> bool:
     parts = urlsplit((url or "").strip())
     if parts.scheme.lower() != "http":
         return True
-    from docsgpt.core.settings import settings
+    if allow_plaintext is None:
+        from docsgpt.core.settings import settings
 
-    if getattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False) is True:
+        allow_plaintext = getattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+    if allow_plaintext is True:
         return True
     host = (parts.hostname or "").lower().rstrip(".")
     if not host:
@@ -201,8 +221,8 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
 
     A provider's own key (as its plugin resolves it: the provider key, or
     ``API_KEY`` when the provider is ``LLM_PROVIDER``) belongs to the
-    provider's endpoint. ``FALLBACK_LLM_API_KEY`` belongs to the endpoint of
-    ``FALLBACK_LLM_PROVIDER``. A catalog model that names a ``base_url`` binds
+    provider's endpoint. ``FALLBACK_LLM_API_KEY`` belongs to the configured
+    backup's endpoint. A catalog model that names a ``base_url`` binds
     its key (its own, or its provider's) to that URL. A credential setting
     that nothing claims maps to an empty set.
 
@@ -246,24 +266,30 @@ def credential_hosts(settings=None) -> Dict[str, Set[str]]:
 
     fallback_provider = (settings.FALLBACK_LLM_PROVIDER or "").lower()
     fallback_key = settings.FALLBACK_LLM_API_KEY
-    if fallback_key and fallback_provider:
+    if fallback_key and fallback_provider and not settings.FALLBACK_LLM_NAME:
         claim(fallback_key, provider_endpoint(fallback_provider, settings))
 
+    catalog = []
     try:
         from docsgpt.core.model_registry import ModelRegistry
 
-        catalog = list(ModelRegistry.get_instance().models.values())
+        registry = ModelRegistry.get_instance()
+        catalog = list(registry.models.values())
+        if fallback_key and fallback_provider and settings.FALLBACK_LLM_NAME:
+            backup = registry.get_global_fallback_model(settings)
+            if backup is not None:
+                endpoint = backup.base_url
+                if endpoint is None:
+                    endpoint = provider_endpoint(fallback_provider, settings)
+                claim(fallback_key, endpoint)
     except Exception as exc:  # noqa: BLE001 - fewer claims only refuses more
         logger.warning("Could not read the model catalog to scope API keys: %s", exc)
-        catalog = []
     for model in catalog:
         provider = getattr(getattr(model, "provider", None), "value", None)
         if model.api_key:
             claim(model.api_key, model.base_url)
         if model.base_url and not model.api_key and provider not in ("openai_compatible", "docsgpt"):
             claim(own_key(provider), model.base_url)
-        if fallback_key and model.base_url and model.id == settings.FALLBACK_LLM_NAME:
-            claim(fallback_key, model.base_url)
     return hosts
 
 

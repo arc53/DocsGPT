@@ -62,7 +62,14 @@ vi.mock('../components/MessageInput', () => ({
 vi.mock('../components/ArtifactPanel', () => ({ default: () => null }));
 vi.mock('./ArtifactsPanel', () => ({ default: () => null }));
 vi.mock('./SourcesPanel', () => ({ default: () => null }));
-vi.mock('../Hero', () => ({ default: () => null }));
+vi.mock('../Hero', () => ({
+  default: () => null,
+  HeroModelSelect: () => (
+    <button aria-label="conversation.selectModel">
+      conversation.models.choose
+    </button>
+  ),
+}));
 vi.mock('./conversationSlice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./conversationSlice')>()),
   fetchAnswer: (arg: unknown) => ({ type: 'fetchAnswer', payload: arg }),
@@ -148,33 +155,92 @@ describe('Conversation, a turn paused on questions', () => {
       'textarea[aria-label="conversation.edit.placeholder"]',
     );
 
-  it.each(['cancel', 'Escape', 'turn change'])(
+  const editQuestion = async (draft: string) => {
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="conversation.edit.label"]',
+        )!
+        .click(),
+    );
+    await act(async () => {
+      const input = editor()!;
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(input, draft);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('disables Retry and Edit until a model is chosen for a new run', async () => {
+    state.conversation.queries = [{ prompt: 'Try again', error: 'Failed' }];
+    state.preference.selectedModel = null;
+    await act(async () => root.render(<Conversation />));
+    const retry = container.querySelector<HTMLButtonElement>(
+      '[aria-label="conversation.retry"]',
+    )!;
+    const edit = container.querySelector<HTMLButtonElement>(
+      '[aria-label="conversation.edit.label"]',
+    )!;
+    expect(retry.disabled).toBe(true);
+    expect(edit.disabled).toBe(true);
+    expect(container.textContent).toContain('conversation.models.choose');
+    state.preference.selectedModel = { id: 'replacement' };
+    await act(async () => root.render(<Conversation />));
+    expect(retry.disabled).toBe(false);
+    expect(edit.disabled).toBe(false);
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    await act(async () => retry.click());
+    expect(sent('fetchAnswer')).toMatchObject([
+      { payload: { question: 'Try again', indx: 0 } },
+    ]);
+  });
+
+  it('keeps an open edit when the model disappears and a replacement is picked', async () => {
+    state.conversation.queries = [{ prompt: 'Original', response: 'Done' }];
+    await act(async () => root.render(<Conversation />));
+    await editQuestion('Revised');
+    state.preference.selectedModel = null;
+    await act(async () => root.render(<Conversation />));
+    expect(button('conversation.edit.update').disabled).toBe(true);
+    await act(async () => {
+      editor()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      button('conversation.models.choose').dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true }),
+      );
+    });
+    state.preference.selectedModel = { id: 'replacement' };
+    await act(async () => root.render(<Conversation />));
+    expect(editor()?.value).toBe('Revised');
+    expect(sent('fetchAnswer')).toHaveLength(0);
+    await act(async () => button('conversation.edit.update').click());
+    expect(sent('fetchAnswer')).toMatchObject([
+      { payload: { question: 'Revised', indx: 0 } },
+    ]);
+  });
+
+  it.each(['cancel', 'Escape', 'turn change', 'model removal'])(
     'keeps the edit draft when the skip confirmation closes on %s',
     async (dismiss) => {
       state.conversation.queries = [approval];
       await act(async () => root.render(<Conversation />));
-      await act(async () =>
-        container
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="conversation.edit.label"]',
-          )!
-          .click(),
-      );
       const draft = 'Schedule for Friday';
-      await act(async () => {
-        const input = editor()!;
-        Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          'value',
-        )!.set!.call(input, draft);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      await editQuestion(draft);
       await act(async () => button('conversation.edit.update').click());
       expect(document.body.textContent).toContain(
         'conversation.toolApproval.skipWarning',
       );
 
-      if (dismiss === 'turn change') {
+      if (dismiss === 'model removal') {
+        state.preference.selectedModel = null;
+        await act(async () => root.render(<Conversation />));
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        state.preference.selectedModel = { id: 'replacement' };
+        await act(async () => root.render(<Conversation />));
+      } else if (dismiss === 'turn change') {
         state.conversation.queries = [{ prompt: approval.prompt }];
         await act(async () => root.render(<Conversation />));
       } else if (dismiss === 'Escape') {

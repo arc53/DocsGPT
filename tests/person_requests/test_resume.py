@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import Connection, text
 
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from docsgpt.api.user import scheduler_worker
 from docsgpt.person_requests import resume
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
@@ -237,7 +238,7 @@ class TestWaysOut:
             repo.expire_overdue(now=datetime.now(timezone.utc) + timedelta(days=2))
         else:
             repo.cancel(str(request["id"]), OWNER)
-        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             assert _resume(pg_conn, run_id, request)["ended"] == reason
         assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
         assert finish.call_args.kwargs["error_type"] == reason
@@ -495,9 +496,9 @@ class TestPayer:
             schedule_run_id="11111111-1111-1111-1111-111111111111",
         )
         _approve(pg_conn, request)
-        with patch(
-            "docsgpt.api.user.scheduler_worker.budget_spent", return_value="used 15 tokens exceeds budget 10"
-        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(
+            scheduler_worker, "budget_spent", return_value="used 15 tokens exceeds budget 10"
+        ), patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             result = _resume(pg_conn, run_id, request)
         assert result["ended"] == "budget_exceeded"
         assert headless.calls == []
@@ -836,7 +837,7 @@ class TestChat:
         _approve(pg_conn, request)
         hit = AgentLimitExceeded(agent_id=None, dimension="tokens", usage=12000, limit=10000)
         with patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=AgentLimitExceededError(hit)), \
-                patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+                patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             assert _resume(pg_conn, run_id, request)["ended"] == resume.RESUME_FAILED
         assert finish.call_args.kwargs["error_type"] == "agent_error"
         assert finish.call_args.kwargs["error_text"] == (
@@ -1121,7 +1122,7 @@ class TestRunWithoutItsRequest:
 
     def test_a_scheduled_run_is_recorded_as_its_trigger_records_any_ending(self, pg_conn, headless):
         run_id = self._orphan(pg_conn, schedule_run_id="11111111-1111-1111-1111-111111111111")
-        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             self._sweep(pg_conn, datetime.now(timezone.utc) + timedelta(hours=2))
         assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
         assert finish.call_args.kwargs["error_type"] == "agent_error"
@@ -1178,8 +1179,8 @@ class TestTimeLimits:
             next(events)
             events.throw(SoftTimeLimitExceeded())
 
-        with patch("docsgpt.agents.headless_runner.run_agent_headless", out_of_time), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", out_of_time), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             result = _resume(pg_conn, run_id, request)
 
@@ -1203,8 +1204,8 @@ class TestTimeLimits:
                 raise SoftTimeLimitExceeded()
             return real(self, node)
 
-        with patch.object(WorkflowEngine, "_execute_node", slow), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch.object(WorkflowEngine, "_execute_node", slow), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             result = _resume(pg_conn, run_id, request)
 
@@ -1227,8 +1228,8 @@ class TestTimeLimits:
             WorkflowRunsRepository(pg_conn).mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
             return real(agent_config, query, **kw)
 
-        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             _resume(pg_conn, run_id, request)
 
@@ -1252,8 +1253,8 @@ class TestTimeLimits:
             repo.mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
             return row
 
-        with routed(pg_conn), patch.object(WorkflowRunsRepository, "get", read_then_swept), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with routed(pg_conn), patch.object(WorkflowRunsRepository, "get", read_then_swept), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             resume._end_run(
                 claimed, claimed["checkpoint"], settled, resume.RESUME_FAILED, output=None, overwrite_finished=False

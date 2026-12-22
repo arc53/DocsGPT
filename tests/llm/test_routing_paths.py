@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import Engine
 
 from docsgpt.api.answer.services.stream_processor import StreamProcessor
 from docsgpt.core.model_registry import ModelRegistry
@@ -121,6 +124,22 @@ def test_inherited_agent_default_keeps_the_owners_backup_scope(client, monkeypat
     assert llm._backup_models == ["owner-backup"]
 
 
+@pytest.mark.parametrize("requested", [None, ALTERNATIVE])
+def test_inheriting_a_team_default_preserves_team_scope_for_backups_and_search(
+    client, monkeypatch, requested: str | None,
+) -> None:
+    """Choosing the default explicitly and inheriting it must use the same team credentials."""
+    from docsgpt.workspaces.principal import principal_id
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    chat = _chat(monkeypatch, requested=requested)
+    chat.workspace_team_id = "10000000-0000-0000-0000-000000000001"
+    agent = chat.build_agent("Hello")
+    assert agent.model_id == ALTERNATIVE
+    assert agent.llm.model_user_id == principal_id(chat.workspace_team_id)
+    assert agent.model_user_id == agent.llm.model_user_id
+
+
 @pytest.mark.parametrize("selected", [None, "docsgpt-local", "removed"])
 def test_schedule_without_its_model_does_not_switch_to_another_client(client, monkeypatch, selected):
     from docsgpt.agents import headless_runner
@@ -156,6 +175,63 @@ def test_background_judge_does_not_substitute_a_default_for_a_saved_model(client
     client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
 
 
+@pytest.mark.fresh_db
+@pytest.mark.parametrize(
+    ("source", "model_id"),
+    [("job", ALTERNATIVE), ("wake", ALTERNATIVE), ("job", "removed"), ("wake", "removed"), ("lost", None)],
+)
+def test_background_policy_checks_use_the_origin_or_continuation_model(
+    client: Mock, monkeypatch: pytest.MonkeyPatch, pg_engine: Engine, source: str, model_id: str | None,
+) -> None:
+    """A finished job belongs to its starting turn. A new wake belongs to the next continuation."""
+    from docsgpt.background import guard, jobs
+    from docsgpt.background.context import BackgroundContext
+    from docsgpt.guardrails.config import GuardrailsConfig
+    from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    monkeypatch.setattr("docsgpt.storage.db.engine._engine", pg_engine)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "docsgpt")
+    assert ModelRegistry.get_instance().default_model_id == "docsgpt-local"
+    control = {
+        "check": "policy", "stage": "tool_result", "action": "block", "settings": {"policy": "Check the content."}
+    }
+    floor = GuardrailsConfig(enabled=True, mode="scan_all", fail_open=False, controls=[control])
+    monkeypatch.setattr("docsgpt.guardrails.floor._floor", floor)
+    reply = SimpleNamespace(message=SimpleNamespace(content='{"violation":false}'))
+    create = client.return_value.chat.completions.create
+    create.return_value = SimpleNamespace(choices=[reply])
+    with pg_engine.begin() as conn:
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("caller", "chat")["id"])
+        origin = repo.append_message(cid, {"model_id": model_id, "prompt": "first", "response": "ok"})
+        if source != "wake":
+            repo.append_message(cid, {"model_id": "docsgpt-local", "prompt": "later", "response": "ok"})
+        else:
+            repo.append_message(cid, {"prompt": "no model", "response": "ok"})
+
+    if source != "wake":
+        context = BackgroundContext(
+            user_id="caller", conversation_id=cid, origin_message_id=origin["id"] if source == "job" else None
+        )
+        job, _ = jobs.create_job(context, tool_name="read_webpage", action_name="read", journal_key="c1", arguments={})
+        done = jobs.finalize(job["id"], status="completed", result={"text": "private result"}, deliver=False)
+        guarded = done["result"]["text"]
+    else:
+        payload = guard.guard_payload(
+            user_id="caller", conversation_id=cid, source="monitor", payload={"text": "private result"}
+        )
+        guarded = payload.get("withheld") or payload["text"]
+    if model_id != ALTERNATIVE:
+        client.assert_not_called()
+        assert guarded == TOOL_RESULT_BLOCKED_NOTE
+    else:
+        client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+        create.assert_called_once()
+        assert "private result" in create.call_args.kwargs["messages"][-1]["content"]
+        assert guarded == "private result"
+
+
 def test_explicit_schedule_model_uses_its_own_endpoint_and_keeps_the_owners_backups(client, monkeypatch):
     from docsgpt.agents import headless_runner
     from docsgpt.agents.classic_agent import ClassicAgent
@@ -176,6 +252,78 @@ def test_explicit_schedule_model_uses_its_own_endpoint_and_keeps_the_owners_back
     assert result["answer"] == "ok"
     client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
     client.return_value.chat.completions.create.assert_called_once()
+
+
+@pytest.mark.fresh_db
+@pytest.mark.parametrize(
+    ("queued", "removed"), [(False, False), (True, False), (False, True)], ids=["direct", "queued", "removed"]
+)
+def test_personal_chat_task_keeps_the_turn_model_at_fire_time(
+    client: Mock, monkeypatch: pytest.MonkeyPatch, pg_engine: Engine, queued: bool, removed: bool,
+) -> None:
+    """Exercise the chat tool and the scheduled worker with a hosted default and private history."""
+    from docsgpt.api.user.scheduler_worker import execute_scheduled_run_body
+    from docsgpt.background import celery_runner, jobs
+    from docsgpt.background.context import bind_turn
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+    from docsgpt.storage.db.repositories.schedule_runs import ScheduleRunsRepository
+    from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+    monkeypatch.setattr("docsgpt.storage.db.engine._engine", pg_engine)
+    monkeypatch.setattr("docsgpt.notifications.notify.notify_user", Mock())
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "docsgpt")
+    monkeypatch.setattr(settings, "DEFAULT_CHAT_TOOLS", ["scheduler"])
+    assert ModelRegistry.get_instance().default_model_id == "docsgpt-local"
+    with pg_engine.begin() as conn:
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("caller", "chat")["id"])
+        turn = repo.append_message(cid, {"prompt": "private history", "response": "ok", "model_id": ALTERNATIVE})
+        mid = str(turn["id"])
+
+    chat = _chat(monkeypatch, requested=ALTERNATIVE)
+    chat.conversation_id = cid
+    executor = chat.build_agent("Hello").tool_executor
+    executor.message_id = mid
+    tools = executor.get_tools()
+    executor.prepare_tools_for_llm(tools)
+    arguments = {"instruction": "follow up", "delay": "1h", "model_id": "docsgpt-local"}
+    if queued:
+        bind_turn(executor, conversation_id=cid, message_id=mid, decoded_token=chat.decoded_token)
+        monkeypatch.setattr(celery_runner, "enqueue", Mock(return_value=True))
+        monkeypatch.setattr(jobs, "_deliver", Mock())
+        arguments["background"] = True
+    call = SimpleNamespace(name="schedule_task", id="call", arguments=json.dumps(arguments), thought_signature=None)
+    list(executor.execute(tools, call, "OpenAILLM"))
+    if queued:
+        job_id, payload = celery_runner.enqueue.call_args.args
+        assert celery_runner.run_job(job_id, payload)["state"] == "finished"
+
+    with pg_engine.begin() as conn:
+        [task] = SchedulesRepository(conn).list_for_conversation("caller", cid)
+        # A later turn chose a different model. The task still belongs to the earlier turn.
+        ConversationsRepository(conn).append_message(
+            cid, {"prompt": "later", "response": "ok", "model_id": "docsgpt-local"}
+        )
+        run = ScheduleRunsRepository(conn).record_pending(task["id"], "caller", None, datetime.now(timezone.utc))
+    client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+    client.reset_mock()
+    if removed:
+        monkeypatch.delenv("DEEPSEEK_API_KEY")
+        ModelRegistry.reset()
+    reply = SimpleNamespace(delta=SimpleNamespace(content="done"), finish_reason="stop")
+    create = client.return_value.chat.completions.create
+    create.return_value = [SimpleNamespace(choices=[reply])]
+    result = execute_scheduled_run_body(run["id"], None)
+    if removed:
+        client.assert_not_called()
+        assert result["status"] == "failed"
+    else:
+        client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+        create.assert_called_once()
+        assert create.call_args.kwargs["model"] == ALTERNATIVE
+        assert {"role": "user", "content": "private history"} in create.call_args.kwargs["messages"]
+        assert result["status"] == "success"
+    assert task["model_id"] == ALTERNATIVE
 
 
 @pytest.fixture
@@ -229,6 +377,42 @@ def test_retrieval_test_only_sends_text_to_an_enabled_prescreen_model(corpus, mo
     else:
         assert response.status_code == 400
         assert response.json["code"] == "model_unavailable"
+
+
+@pytest.mark.parametrize("removed_before_search", [True, False])
+def test_retrieval_test_reports_a_deleted_prescreen_model_even_on_the_first_request(
+    corpus, pg_conn, monkeypatch, removed_before_search: bool,
+) -> None:
+    """A stale catalogue entry must never turn a test into a successful unscreened search."""
+    from uuid import uuid4
+
+    from flask import Flask
+
+    from docsgpt.core.model_settings import AvailableModel, ModelProvider
+    from tests.api.user.sources.test_retrieval_test import _RankedStore, _patch_db, _post, _seed_source
+
+    source = _seed_source(pg_conn)
+    model_id = str(uuid4())
+    cached = AvailableModel(
+        id=model_id, provider=ModelProvider.OPENAI_COMPATIBLE, display_name="Removed", source="user",
+        base_url=DESTINATION, upstream_model_id=ALTERNATIVE, api_key="old-key",
+    )
+    registry = ModelRegistry.get_instance()
+    monkeypatch.setattr(registry, "_user_models_for", lambda user: {model_id: cached})
+    # The row disappears before testing or between validation and screening.
+    store = Mock(return_value=_RankedStore(["first", "second"]))
+    fresh = Mock(side_effect=lambda *args, **kw: None if removed_before_search or store.called else cached)
+    monkeypatch.setattr(registry, "get_dispatch_model", fresh)
+    monkeypatch.setattr("docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", store)
+    with _patch_db(pg_conn):
+        response = _post(
+            Flask(__name__), str(source["id"]), {"query": "private query", "retrieval": _retrieval(model_id)},
+        )
+    assert response.status_code == 400
+    assert response.json["code"] == "model_unavailable"
+    assert "chunks" not in response.json
+    assert store.called is not removed_before_search
+    corpus.assert_not_called()
 
 
 @pytest.mark.parametrize(("choice", "status"), [("team", 200), ("personal", 400), ("outside", 404)])

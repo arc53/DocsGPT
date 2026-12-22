@@ -620,6 +620,7 @@
         "sources": "Wissen"
       },
       "modelsPopup": {
+        "defaultRequired": "Wähle ein Standardmodell für diesen Agenten.",
         "noOptionsMessage": "Keine Modelle verfügbar",
         "searchPlaceholder": "Modelle suchen...",
         "title": "Modelle auswählen",
@@ -2145,6 +2146,7 @@
         "missing": {
           "agentType": "einen Agententyp",
           "contextLimit": "ein gültiges Kontextlimit",
+          "defaultModel": "ein Standardmodell",
           "description": "eine Beschreibung",
           "guardrails": "eingerichtete Guardrail-Prüfungen",
           "jsonSchema": "ein gültiges JSON-Antwortschema",

@@ -113,6 +113,8 @@ export default function Conversation() {
   const selectedAgent = useSelector(selectSelectedAgent);
   const selectedModel = useSelector(selectSelectedModel);
   const needsModel = !selectedAgent && !selectedModel;
+  const modelRefused =
+    queries[lastShownIndex(queries)]?.errorCode === 'model_unavailable';
   const agents = useSelector(selectAgents);
   const draftKey = composerDraftKey({
     token,
@@ -130,8 +132,8 @@ export default function Conversation() {
     () => toSendableAttachments(attachments),
     [attachments],
   );
-  // A direct send (hero card) that must wait for pending attachments is
-  // parked here; MessageInput consumes it into an armed composer send.
+  // MessageInput treats a suggestion as a draft while model selection
+  // blocks sending. With a model it can queue the send behind an upload.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] =
@@ -285,7 +287,10 @@ export default function Conversation() {
   // including a message with files, needs a current selection.
   const answeringQuestion = !!waitingQuestion && !sendableAttachments.length;
   const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
-    useConfirmSkip(queries, status === 'loading' || isLoadingUrlChat);
+    useConfirmSkip(
+      queries,
+      status === 'loading' || isLoadingUrlChat || needsModel,
+    );
   // Text by itself answers a waiting question. Files start a new turn.
   const confirmSend = answeringQuestion ? undefined : confirmSkip;
 
@@ -677,6 +682,7 @@ export default function Conversation() {
                 }
                 handleQuestionSubmission={handleQuestionSubmission}
                 editConfirmation={editConfirmation}
+                needsModel={needsModel}
                 handleFeedback={handleFeedback}
                 // Not the last chat's turns under the URL of the one loading.
                 queries={isLoadingUrlChat ? [] : queries}
@@ -739,10 +745,9 @@ export default function Conversation() {
               !isLoadingUrlChat &&
               !selectedAgent &&
               !answeringQuestion &&
-              (needsModel ||
-                queries.at(-1)?.errorCode === 'model_unavailable') && (
+              (needsModel || modelRefused) && (
                 <div className="mb-2 w-72 max-w-full self-center">
-                  <HeroModelSelect />
+                  <HeroModelSelect requireChoice={modelRefused} />
                 </div>
               )}
             <div className="flex w-full items-center rounded-full px-2">

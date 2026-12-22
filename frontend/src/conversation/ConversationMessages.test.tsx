@@ -713,6 +713,20 @@ describe('ConversationMessages', () => {
     expect(retry.querySelector('svg.lucide-rotate-ccw')).not.toBeNull();
   });
 
+  it('localizes a refused model and directs the user to choose a replacement', () => {
+    render([
+      {
+        prompt: 'Next',
+        error: 'Choose another model.',
+        errorCode: 'model_unavailable',
+      },
+    ]);
+    expect(container.textContent).toContain(
+      'conversation.errors.modelUnavailable',
+    );
+    expect(container.textContent).not.toContain('Choose another model.');
+  });
+
   describe('a woken turn', () => {
     const woken: Query = {
       prompt:

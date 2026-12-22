@@ -62,7 +62,15 @@ The `OPENAI_BASE_URL` examples above use `http://localhost`.  If you are running
 
 ### Plain http and your API key
 
-DocsGPT sends a configured API key (`API_KEY`, `OPENAI_API_KEY`, a model YAML's key) over plain `http` only when the server is on your own network: `localhost` and other loopback addresses, private addresses (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`), link-local addresses, a single-label host such as a Docker Compose service (`http://ollama:11434/v1`, `http://litellm:4000`), `host.docker.internal`, and names ending in `.local`, `.svc`, `.internal` or `.localhost` (for example `http://ollama.llm.svc.cluster.local:11434/v1`). Any other host needs `https`. Otherwise the request fails with `Refusing to send a ... request to http://...: the endpoint uses plain http`, and nothing is sent.
+When you set a key through `API_KEY`, `OPENAI_API_KEY` or a model catalog’s `api_key_env`, DocsGPT
+allows plain HTTP for `localhost` and other loopback addresses,
+private addresses (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`), link-local addresses, single-label
+hosts such as `http://ollama:11434/v1`, and names ending in `.local`, `.svc`, `.internal` or `.localhost`.
+These include `host.docker.internal` and `http://ollama.llm.svc.cluster.local:11434/v1`.
+
+Use HTTPS for other hosts. DocsGPT disables models that would send a configured key to those hosts
+over HTTP. They disappear from the picker, and `docsgpt doctor` reports a missing default if your
+selected model is unavailable. A server configured without a key can still use HTTP.
 
 If your server sits on your own network under another name, such as `http://llm.corp.example`, set `LLM_ALLOW_PLAINTEXT_ENDPOINTS=true`. The key still goes only to the endpoint you configured.
 

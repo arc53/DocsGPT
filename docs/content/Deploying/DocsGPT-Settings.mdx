@@ -170,8 +170,13 @@ request that sends a stored thought back as `reasoning_content`. A working templ
 - Extend an existing provider's catalog by dropping a YAML with the
   same `provider:` value as the built-in (e.g. `provider: anthropic`
   with extra models).
-- Override a built-in model's capabilities by re-declaring the same
-  `id` — later wins, override is logged at `WARNING`.
+- Replace a built-in model by reusing its `id`, even when you change providers.
+  DocsGPT reads operator files in filename order and logs a warning for each override.
+  The last definition wins. If it is disabled, lacks a required key or has an
+  invalid endpoint, that ID stays unavailable.
+
+Names you register with `OPENAI_BASE_URL` and `LLM_NAME` take precedence over built-in
+chat models. An operator YAML for the same ID takes precedence over both.
 
 **What you cannot do via `MODELS_CONFIG_DIR`:** add a brand-new
 non-OpenAI provider. That requires a Python plugin under

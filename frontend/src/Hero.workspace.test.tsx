@@ -33,6 +33,7 @@ import { HeroModelSelect } from './Hero';
 import type { Model } from './models/types';
 import preferenceReducer, {
   prefListenerMiddleware,
+  setAvailableModels,
   setSelectedModel,
 } from './preferences/preferenceSlice';
 import { setRequestWorkspace } from './workspace/requestWorkspace';
@@ -110,6 +111,28 @@ describe('HeroModelSelect across a switch', () => {
     expect(store.getState().preference.selectedModel).toBeNull();
     expect(store.getState().preference.availableModels).toEqual([builtin]);
     expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it('waits for an explicit replacement after a refusal even when the default changes', async () => {
+    const store = configureStore({
+      reducer: { preference: preferenceReducer, workspace: workspaceReducer },
+    });
+    store.dispatch(setAvailableModels([builtin as Model], null));
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <HeroModelSelect requireChoice />
+        </Provider>,
+      );
+    });
+    const picker = container.querySelector<HTMLButtonElement>(
+      '[data-slot="select-trigger"]',
+    )!;
+    expect(picker.disabled).toBe(true);
+    await act(async () => calls[0].resolve([byom], byom.id));
+    expect(picker.disabled).toBe(false);
+    expect(store.getState().preference.selectedModel).toBeNull();
+    expect(container.textContent).toContain('conversation.models.choose');
   });
 
   it('shows the administrator remedy on an empty catalogue without reloading in a loop', async () => {
