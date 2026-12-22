@@ -31,6 +31,7 @@ from docsgpt.retriever.labels import (
     document_path,
     file_label,
     location_text,
+    web_link,
 )
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
@@ -182,23 +183,6 @@ def client_sources(docs: Any) -> Any:
             client_doc["text"] = matched
         client_docs.append(client_doc)
     return client_docs
-
-
-def web_link(value: Any) -> Optional[str]:
-    """Recognize HTTP(S) addresses regardless of scheme case, like the app and widget.
-
-    Args:
-        value: A chunk metadata field.
-
-    Returns:
-        The address with its original case, or None for a non-web value.
-    """
-    if isinstance(value, str):
-        # NULs disappear from the wire and from persisted messages.
-        address = value.replace("\x00", "").strip()
-        if address.lower().startswith(("https://", "http://")):
-            return address
-    return None
 
 
 def chunk_link(metadata: Optional[dict]) -> Optional[str]:

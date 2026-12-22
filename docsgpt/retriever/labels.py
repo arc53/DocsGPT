@@ -11,6 +11,8 @@ source shows links.
 from __future__ import annotations
 
 import email.utils
+import hashlib
+import json
 import math
 import os
 import re
@@ -61,6 +63,42 @@ def source_label(metadata: Dict[str, Any], fallback_source: str) -> str:
     return value if isinstance(value, str) and value else fallback_source
 
 
+def web_link(value: Any) -> Optional[str]:
+    """Recognize HTTP(S) addresses regardless of scheme case, like the app and widget.
+
+    Args:
+        value: A chunk metadata field.
+
+    Returns:
+        The address with its original case, or None for a non-web value.
+    """
+    if isinstance(value, str):
+        # NULs disappear from the wire and from persisted messages.
+        address = value.replace("\x00", "").strip()
+        if address.lower().startswith(("https://", "http://")):
+            return address
+    return None
+
+
+def legacy_document_key(metadata: Dict[str, Any], source_id: str) -> Optional[str]:
+    """Identify a legacy document before its address can be hidden by attribution.
+
+    Args:
+        metadata: Original chunk metadata or an older citation that kept its address.
+        source_id: The normalized id of the source searched.
+
+    Returns:
+        An opaque key for an address-bearing document, or None for ordinary labels.
+    """
+    source = source_label(metadata, source_id)
+    title = display_title(metadata)
+    address = web_link(metadata.get("url")) or web_link(source) or web_link(metadata.get("link"))
+    if not address and not web_link(title):
+        return None
+    identity = (source_id, source, title, address)
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def labels_from_metadata(
     metadata: Dict[str, Any], text: str, fallback_source: str
 ) -> Dict[str, Any]:
@@ -77,6 +115,9 @@ def labels_from_metadata(
     it belongs to: the store it was retrieved from, the metadata's only when no
     store id is given), ``doc_id`` (its document, D26; absent on a chunk
     stamped before document identity) and ``chunk_key`` (see :func:`chunk_key`).
+    A legacy document with an address also gets a ``legacy_doc_key`` before
+    attribution can replace its labels. A pause preserves this opaque key
+    even when the original address must stay out of the saved citation.
     The allowlisted facts the model and the citation see (D27) follow when the
     chunk knows them: ``date`` (origin date, ``YYYY-MM-DD``), ``author`` and
     ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``), with
@@ -95,7 +136,7 @@ def labels_from_metadata(
 
     Returns:
         dict: ``title``, ``source``, ``filename``, ``source_id``, ``chunk_key``,
-        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
+        and ``doc_id`` or ``legacy_doc_key``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
 
@@ -112,6 +153,8 @@ def labels_from_metadata(
     doc_id = document_id_of(metadata)
     if doc_id:
         labels["doc_id"] = doc_id
+    elif legacy_key := legacy_document_key(metadata, labels["source_id"]):
+        labels["legacy_doc_key"] = legacy_key
     locator = locator_of(metadata)
     for key, value in (
         ("path", document_path(metadata)),

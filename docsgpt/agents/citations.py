@@ -11,12 +11,51 @@ sources in registry order.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from docsgpt.retriever.labels import chunk_key, normalize_source_id
+from docsgpt.retriever.labels import chunk_key, legacy_document_key, normalize_source_id
 
 
-def citation_key(doc: Any) -> Tuple[Any, ...]:
+class DocumentKey(NamedTuple):
+    """The document a citation belongs to, including the labels older pauses kept."""
+
+    source_id: str
+    doc_id: Optional[str]
+    legacy_doc_key: Optional[str]
+    source: Optional[str]
+    title: Optional[str]
+
+    def matches(self, other: DocumentKey) -> bool:
+        """Match within one source using the strongest identity both copies carry.
+
+        A link toggle can change both display labels. Only fall back to those
+        labels when the copies have no common identifier, as when a pause
+        predates document ids and the next search finds the passage with one.
+        """
+        if self.source_id != other.source_id:
+            return False
+        if self.doc_id and other.doc_id:
+            return self.doc_id == other.doc_id
+        if self.legacy_doc_key and other.legacy_doc_key:
+            return self.legacy_doc_key == other.legacy_doc_key
+        return self.source == other.source and self.title == other.title
+
+
+def document_key(doc: Dict) -> DocumentKey:
+    """Get the document identity shared by all its passages, independent of their text."""
+    source_id = normalize_source_id(doc.get("source_id"))
+    doc_id = doc.get("doc_id")
+    legacy_key = doc.get("legacy_doc_key")
+    if not doc_id and not legacy_key:
+        # An older pause can still carry the original labels. Leave the saved copy untouched.
+        legacy_key = legacy_document_key(doc, source_id)
+    return DocumentKey(source_id, doc_id, legacy_key, doc.get("source"), doc.get("title"))
+
+
+CitationKey = Tuple[DocumentKey, str | int]
+
+
+def citation_key(doc: Any) -> CitationKey:
     """Identity of a retrieved chunk across retrievers and tools.
 
     The same chunk reached through the vector store and through the graph
@@ -26,54 +65,20 @@ def citation_key(doc: Any) -> Tuple[Any, ...]:
     since: a retrieval guardrail redacts it, and a paused turn's sources come
     back trimmed. A document without a key (saved before keys) hashes its text.
 
-    Every retriever and tool labels a chunk with ``labels_from_metadata``, so
-    the source it came from (``source_id``) and its document (``doc_id``, D26)
-    are part of the identity: the same passage in two documents, or in two
-    sources, is two citations even when title and ``source`` agree, and each
-    opens its own document. A legacy chunk has no ``doc_id`` and is told apart
-    by the rest.
-
     Args:
         doc: A retrieved document dict.
 
     Returns:
-        tuple: ``(source_id, doc_id, source, title, chunk_key)``, a missing id
-        as ``None``; ``(None, None, None, None, id(doc))`` for anything but a dict.
+        The document and passage keys. A non-dict is matched by object identity.
     """
     if isinstance(doc, dict):
-        return (
-            normalize_source_id(doc.get("source_id")) or None,
-            doc.get("doc_id") or None,
-            doc.get("source"),
-            doc.get("title"),
-            doc.get("chunk_key") or chunk_key(doc.get("text")),
-        )
-    return (None, None, None, None, id(doc))
+        return document_key(doc), doc.get("chunk_key") or chunk_key(doc.get("text"))
+    return document_key({}), id(doc)
 
 
-def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
-    """Whether two :func:`citation_key` values name one citation.
-
-    Equal keys do. So do two that differ only in that one has a ``doc_id``
-    and the other none: a source stored before documents had ids (a turn
-    paused before the upgrade and resumed after it) is the passage a search
-    now finds with its id, and keeps its number. When both copies have a
-    document id, the source id, document id and chunk key identify the
-    passage. Its display labels can change during a pause: hiding links
-    replaces a web ``source`` and can also replace a URL title.
-
-    Args:
-        key: A citation key.
-        other: Another.
-
-    Returns:
-        bool: True when they are one citation.
-    """
-    if key == other:
-        return True
-    if key[1] is not None and key[1] == other[1]:
-        return key[0] == other[0] and key[4] == other[4]
-    return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
+def same_citation(key: CitationKey, other: CitationKey) -> bool:
+    """Whether two citation keys name the same passage of the same document."""
+    return key[1] == other[1] and key[0].matches(other[0])
 
 
 def _withheld(doc: Any) -> bool:
