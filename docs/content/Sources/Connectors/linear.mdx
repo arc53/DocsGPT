@@ -63,9 +63,10 @@ An admin can change these settings. Each must be at least 1.
 - **Issues** — up to 500 per source (`LINEAR_MAX_ISSUES`).
 - **Project documents** — up to 100 per source (`LINEAR_MAX_DOCUMENTS`).
 - **Comments** — up to 100 per issue when included (`LINEAR_MAX_COMMENTS`).
+- **Pages per listing** — up to 250 pages of 100 items (`LINEAR_MAX_PAGES`).
 
-DocsGPT checks every page of issues and project documents for each team or project, up to 50 pages of
-100 items per listing. A later page can contain newer items even when the source is already full. If a
-listing exceeds the page limit or a broken cursor interrupts it, the sync fails and the previous index
-stays searchable. It may be out of date. Retry the sync or choose smaller teams or projects. Raising the
-item limits leaves the page limit unchanged.
+DocsGPT checks every page of issues and project documents for each team or project. A later page can
+contain newer items even when the source is already full. If a listing exceeds the page limit or a
+broken cursor interrupts it, the sync fails and the previous index stays searchable. It may be out of
+date. Retry the sync, choose smaller teams or projects, or ask an admin to raise `LINEAR_MAX_PAGES`.
+Raising the item limits leaves the page limit unchanged.
