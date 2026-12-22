@@ -9,7 +9,7 @@ from flask_restx import Namespace, Resource, fields
 from sqlalchemy import Connection
 
 from docsgpt.agents.tool_pins import carry_pins_between
-from docsgpt.agents.tools.mcp_tool import MCPOAuthManager, MCPTool
+from docsgpt.agents.tools.mcp_tool import MCPOAuthManager, MCPTool, hint_fields
 from docsgpt.api import api
 from docsgpt.api.user.folders.service import FolderError, filing_folder, filing_owner
 from docsgpt.api.user.resource_access import AccessDenied, require
@@ -824,6 +824,8 @@ class TestMCPServerConfig(Resource):
         description=(
             "Test MCP server connection with provided configuration. A matching personal OAuth server returns "
             "409 mcp_server_exists before sign-in. Send the same choice to test and save. "
+            "A failed test carries `hint: try_sse_transport` when transport_type is auto and the address "
+            "ends in /sse: the server may need transport_type sse. Saving returns the same hint. "
             "With owner=team on a sign-in server "
             "(Admins of the header's team), always starts a fresh sign-in for the team: "
             "{requires_oauth, task_id}; 409 account_already_connected {connection_id} when the team is "
@@ -920,6 +922,7 @@ class TestMCPServerConfig(Resource):
                             "success": False,
                             "message": "Connection test failed",
                             "tools_count": 0,
+                            **({"hint": result["hint"]} if result.get("hint") else {}),
                         }
                     ),
                     200,
@@ -1087,12 +1090,13 @@ class MCPServerSave(Resource):
                     mcp_tool = MCPTool(config=mcp_config, user_id=owner_id)
                     mcp_tool.discover_tools()
                     actions_metadata = mcp_tool.get_actions_metadata()
-                except Exception:
+                except Exception as e:
                     return make_response(
                         jsonify(
                             {
                                 "success": False,
                                 "error": "Connection not authorized. Please complete the OAuth authorization first.",
+                                **hint_fields(e),
                             }
                         ),
                         400,
@@ -1327,7 +1331,7 @@ class MCPServerSave(Resource):
         except Exception as e:
             current_app.logger.error(f"Error saving MCP server: {e}", exc_info=True)
             return make_response(
-                jsonify({"success": False, "error": "Failed to save MCP server"}),
+                jsonify({"success": False, "error": "Failed to save MCP server", **hint_fields(e)}),
                 500,
             )
 

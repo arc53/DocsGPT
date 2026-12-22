@@ -520,6 +520,27 @@ class TestMCPServerSave:
         assert response.status_code == 200
         signed_in.discover_tools.assert_called_once()
 
+    def test_a_stored_sign_in_that_cannot_connect_keeps_the_hint(self, app, pg_conn):
+        """The error still asks to sign in; the hint names the other likely cause."""
+        from flask import request
+
+        from docsgpt.agents.tools.mcp_tool import MCPDiscoveryError
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        signed_in = MagicMock()
+        signed_in.discover_tools.side_effect = MCPDiscoveryError("secret", "try_sse_transport")
+        config = {"server_url": "https://example.com/sse", "auth_type": "oauth"}
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.tools.mcp.MCPTool", return_value=signed_in,
+        ), app.test_request_context(
+            "/api/mcp_server/save", method="POST", json={"displayName": "Old", "config": config},
+        ):
+            request.decoded_token = {"sub": "u-signed-in"}
+            response = MCPServerSave().post()
+        assert response.status_code == 400
+        assert response.json["hint"] == "try_sse_transport"
+        assert "secret" not in response.get_data(as_text=True)
+
     def test_creates_mcp_tool_successfully(self, app, pg_conn):
         from docsgpt.api.user.tools.mcp import MCPServerSave
 

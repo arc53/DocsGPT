@@ -1006,6 +1006,20 @@ class TestCustomServerMemberTool:
         assert "access_token" not in str(row["config"])
         assert row["created_by"] == "eddie"
 
+    @pytest.mark.parametrize("hint", ["try_sse_transport", None])
+    def test_a_server_that_cannot_connect_passes_its_hint_on(self, app, pg_conn, team, hint):
+        from docsgpt.agents.tools.mcp_tool import MCPDiscoveryError
+
+        tid, _ = team
+        _mcp_row(pg_conn, "eddie")
+        failure = MCPDiscoveryError("secret", hint)
+        with patch("docsgpt.connectors.mcp.discover_server_actions", side_effect=failure):
+            resp = _post_member(app, pg_conn, "eddie", {"connector_key": "custom_mcp", "server_url": URL}, tid)
+        assert resp.status_code == 502
+        assert resp.json == {
+            "success": False, "message": "Could not read the service's actions", **({"hint": hint} if hint else {}),
+        }
+
     def test_the_teams_sign_in_does_not_count(self, app, pg_conn, team):
         tid, principal = team
         _mcp_row(pg_conn, principal, connected_by="adam")

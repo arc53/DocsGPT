@@ -715,3 +715,119 @@ def test_unbounded_handshake_error_is_not_downgrade_evidence(server: Server, cho
     else:
         assert reads == 0
     assert "/events GET" not in server.methods
+
+
+def _saved_server(pg_conn: Any, monkeypatch: pytest.MonkeyPatch, config: dict) -> tuple[dict, str]:
+    """A saved server on a connection of its own, read and written through the test's transaction."""
+    from contextlib import nullcontext
+
+    from docsgpt.api.connector import connections
+    from docsgpt.api.user.tools import mcp as mcp_routes
+    from docsgpt.connectors import mcp
+    from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+    from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+    for module in (connections, mcp_routes, mcp):
+        monkeypatch.setattr(module, "db_session", lambda: nullcontext(pg_conn))
+        monkeypatch.setattr(module, "db_readonly", lambda: nullcontext(pg_conn))
+    monkeypatch.setattr(mcp_routes, "_mcp_policy_error", lambda config: None)
+    monkeypatch.setattr(mcp_routes, "validate_url", lambda url: url)
+    connection = ConnectorSessionsRepository(pg_conn).create(
+        "alice", "custom_mcp", connector_key="custom_mcp", auth_kind="none", server_url="https://mcp.example.com"
+    )
+    row = UserToolsRepository(pg_conn).create(
+        "alice", "mcp_tool", connection_id=str(connection["id"]), config=config, display_name="Issues"
+    )
+    return connection, str(row["id"])
+
+
+@pytest.mark.parametrize("route", ["test", "save", "refresh"])
+@pytest.mark.parametrize(
+    "path,transport,works,hinted",
+    [
+        ("/sse", "auto", False, True),
+        ("/v1/sse/?workspace=alpha", "auto", False, True),
+        ("/sse", "sse", False, False),
+        ("/sse", "http", False, False),
+        ("/mcp", "auto", False, False),
+        ("/assets?next=/sse", "auto", False, False),
+        ("/sse", "auto", True, False),
+    ],
+)
+def test_routes_suggest_sse_when_a_saved_auto_server_fails(
+    server: Server, pg_conn: Any, monkeypatch: pytest.MonkeyPatch,
+    route: str, path: str, transport: str, works: bool, hinted: bool,
+) -> None:
+    """The saved transport decides, even when the request omits it. The cause never reaches the response."""
+    from flask import Flask, request
+
+    from docsgpt.api.connector.connections import ConnectionRefreshTools
+    from docsgpt.api.user.tools.mcp import MCPServerSave, TestMCPServerConfig
+
+    config = {"server_url": "https://mcp.example.com" + path, "auth_type": "none", "timeout": 1}
+    connection, tool_id = _saved_server(pg_conn, monkeypatch, {**config, "transport_type": transport})
+    if not works:
+        server.sse_status = 501
+        server.discover.side_effect = server.initialize.side_effect = lambda payload: httpx2.Response(
+            501, text="secret upstream detail"
+        )
+    app = Flask(__name__)
+    body = {"id": tool_id, "displayName": "Issues", "config": config}
+    with app.test_request_context("/", method="POST", json=body):
+        request.decoded_token = {"sub": "alice"}
+        if route == "refresh":
+            response = ConnectionRefreshTools().post(str(connection["id"]))
+        else:
+            response = (TestMCPServerConfig if route == "test" else MCPServerSave)().post()
+
+    assert response.json["success"] is works
+    assert response.json.get("hint") == ("try_sse_transport" if hinted else None)
+    if not works:
+        generic = {
+            "test": {"message": "Connection test failed", "tools_count": 0},
+            "save": {"error": "Failed to save MCP server"},
+            "refresh": {"error": "Failed to refresh tools"},
+        }[route]
+        assert {k: v for k, v in response.json.items() if k != "hint"} == {"success": False, **generic}
+    # Advice only: Auto still never tries SSE after this failure.
+    if transport == "auto":
+        assert "GET" not in {r.method for r in server.requests}
+
+
+def test_a_failure_after_connecting_does_not_blame_the_transport(server: Server) -> None:
+    """The handshake succeeded over HTTP, so choosing SSE could not fix the listing."""
+    server.list_tools.side_effect = lambda payload: _error(payload, "Listing broke")
+    tool = MCPTool({"server_url": "https://mcp.example.com/sse", "timeout": 1})
+    result = tool.test_connection()
+    assert not result["success"]
+    assert "hint" not in result
+    with pytest.raises(mcp_tool.MCPDiscoveryError) as failed:
+        tool.discover_tools()
+    assert failed.value.hint is None
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_oauth_hint_needs_a_connection_failure_not_an_unfinished_sign_in(
+    server: Server, monkeypatch: pytest.MonkeyPatch, signed_in: bool
+) -> None:
+    """Cancelling a sign-in is no evidence about the transport. A refusal after signing in is."""
+    server.legacy_only(501)
+    redis = Mock()
+    redis.get.side_effect = lambda key: {
+        "mcp_oauth:code:state": b"code" if signed_in else None,
+        "mcp_oauth:error:state": b"access_denied",
+    }.get(key)
+
+    async def sign_in(provider: mcp_tool.DocsGPTOAuth, request: httpx2.Request) -> AsyncIterator[httpx2.Request]:
+        if provider.auth_url is None:
+            await provider.redirect_handler("https://auth.example.com/authorize?state=state")
+            await provider.callback_handler()
+        yield request
+
+    monkeypatch.setattr(mcp_tool, "get_redis_instance", lambda: redis)
+    monkeypatch.setattr(mcp_tool.DocsGPTOAuth, "async_auth_flow", sign_in)
+    config = {"server_url": "https://mcp.example.com/sse", "auth_type": "oauth", "oauth_task_id": "task", "timeout": 1}
+    tool = MCPTool(config)
+    with pytest.raises(mcp_tool.MCPDiscoveryError):
+        tool.discover_tools()
+    assert tool.connection_hint == ("try_sse_transport" if signed_in else None)

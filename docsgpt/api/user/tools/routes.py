@@ -1675,9 +1675,14 @@ class CreateMemberTool(Resource):
             except connection_service.ConnectionUnavailable:
                 return _connect_personal_first(definition.key)
             except Exception as err:
+                from docsgpt.agents.tools.mcp_tool import hint_fields
+
                 current_app.logger.warning(f"Could not read {definition.key} actions: {err}", exc_info=True)
                 return make_response(
-                    jsonify({"success": False, "message": "Could not read the service's actions"}), 502,
+                    jsonify({
+                        "success": False, "message": "Could not read the service's actions", **hint_fields(err),
+                    }),
+                    502,
                 )
             actions = transform_actions(copy.deepcopy(discovered))
             if definition.publisher == "preset" or custom_server:

@@ -59,6 +59,8 @@ Auto inspects up to 1 MiB of an HTTP rejection or the start of an SSE stream. It
 
 Choose **SSE (legacy)** if an older server rejects HTTP POST in a different way. Choose **Streamable HTTP** to use only that transport. DocsGPT keeps your choice when you reconnect. Auto remembers a successful SSE connection temporarily for that account without changing your saved settings.
 
+Before 1.4.0, Auto chose SSE for an address that contained `sse`. Servers saved then are still on Auto and now try Streamable HTTP first. If one whose URL ends in `/sse` stops connecting, choose **SSE (legacy)** to fix it. DocsGPT suggests this when a test, a save or a tools refresh can't connect to such a server on Auto; it never changes the transport for you.
+
 To change a saved custom server, open the account in **Settings** > **Connectors** and choose **Reconnect** from its menu. If the account already needs to sign in again, use the **Reconnect** button on the account. When changing only the transport, leave the API key and header name blank to keep their saved values. Select the transport under **Advanced settings**, then click **Test** and **Save**.
 
 ## Read and write actions
@@ -141,6 +143,8 @@ OAuth servers, including the OAuth presets, also need `ENABLE_SSE_PUSH=true` (th
 | `/api/mcp_server/auth_status` | GET | Batch check auth status for all MCP tools |
 
 For both test and save, set `config.transport_type` to `"auto"`, `"http"` (Streamable HTTP) or `"sse"` (legacy SSE). Omitting it keeps an existing server's choice and defaults to `"auto"` on a new server. For a custom MCP server added through `POST /api/tools/member`, send `transport_type` alongside `server_url`.
+
+When a server on `"auto"` can't connect and its URL path ends in `/sse`, the failed response also has `hint: "try_sse_transport"`. The `mcp.oauth.failed` event has it too. Send `"sse"` to use legacy SSE; the hint never changes which transport is tried.
 
 When you add a personal server at an address you already use, `/api/mcp_server/save` returns `409` with `code: "mcp_server_exists"`. Each entry in `matches` has an `id`, `display_name` and `server_url`. To add a separate configuration, send `on_duplicate: "create"` without an `id`. To change one of the matches, send `on_duplicate: "update"` with its `id`. An edit that already names a tool by `id` needs no extra field.
 

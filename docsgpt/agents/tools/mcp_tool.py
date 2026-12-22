@@ -91,6 +91,31 @@ UI_RESOURCE_TTL = 600
 UI_RESOURCE_CACHE_SIZE = 32
 
 
+# The hint code for an Auto server that failed to connect at a legacy-looking address.
+TRY_SSE_TRANSPORT = "try_sse_transport"
+
+
+class MCPDiscoveryError(Exception):
+    """A server's tools could not be read; ``hint`` is a code the client can word, if one applies."""
+
+    def __init__(self, message: str, hint: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.hint = hint
+
+
+def hint_fields(exc: BaseException) -> Dict[str, str]:
+    """The ``hint`` field an error response adds for a failed discovery.
+
+    Args:
+        exc: The error being answered.
+
+    Returns:
+        ``{"hint": code}``, or an empty dict when there is nothing to suggest.
+    """
+    hint = exc.hint if isinstance(exc, MCPDiscoveryError) else None
+    return {"hint": hint} if hint else {}
+
+
 def _is_http_401_error(error_msg: str) -> bool:
     """Return whether an error message explicitly reports HTTP 401."""
     return bool(
@@ -494,6 +519,8 @@ class MCPTool(Tool):
     oauth_connected_by: Optional[str] = None
     oauth_separate_account: bool = False
     _oauth_provider: Optional["DocsGPTOAuth"] = None
+    # Whether the last session finished its handshake: a later failure is not the transport's.
+    _session_opened: bool = False
 
     def __init__(self, config: Dict[str, Any], user_id: Optional[str] = None):
         """
@@ -728,6 +755,21 @@ class MCPTool(Tool):
         provider = self._oauth_provider
         return provider.token_storage.connection_id if provider is not None else self.connection_id
 
+    @property
+    def connection_hint(self) -> Optional[str]:
+        """What to suggest after a failed connection. Advice only: it never changes the transport tried.
+
+        Returns:
+            ``TRY_SSE_TRANSPORT`` when Auto could not open a session at an address whose path ends in
+            ``/sse``, else None. An unfinished sign-in says nothing about the transport.
+        """
+        if self._session_opened or self.transport_type != "auto":
+            return None
+        if self._oauth_provider is not None and getattr(self._oauth_provider, "awaiting_code", False):
+            return None
+        path = urlparse(self.server_url).path.rstrip("/").lower()
+        return TRY_SSE_TRANSPORT if path.endswith("/sse") else None
+
     def _create_transport(self, transport_type: str | None = None) -> StreamableHttpTransport | SSETransport:
         """Start Auto with Streamable HTTP regardless of the server's URL."""
         headers = {"Content-Type": "application/json", "User-Agent": "DocsGPT-MCP/1.0"}
@@ -835,6 +877,7 @@ class MCPTool(Tool):
     @asynccontextmanager
     async def _open_session(self, client: Client) -> AsyncIterator[Client]:
         """Negotiate once, before yielding to any operation or its teardown."""
+        self._session_opened = False
         cached = _mcp_clients_cache.get(self._cache_key)
         if not cached or cached["client"] is not client:
             cached = None
@@ -860,6 +903,7 @@ class MCPTool(Tool):
                 finally:
                     if sign_in is not None:
                         sign_in.opening_timeout = None
+            self._session_opened = True
             yield selected
 
     async def _execute_on(self, client: Client, operation: str, /, *args, **kwargs):
@@ -976,6 +1020,9 @@ class MCPTool(Tool):
 
         Returns:
             List of tool definitions from the server
+
+        Raises:
+            MCPDiscoveryError: The server could not be reached or listed.
         """
         if not self.server_url:
             return []
@@ -986,7 +1033,7 @@ class MCPTool(Tool):
             self.available_tools = tools
             return self.available_tools
         except Exception as e:
-            raise Exception(f"Failed to discover tools from MCP server: {str(e)}")
+            raise MCPDiscoveryError(f"Failed to discover tools from MCP server: {str(e)}", self.connection_hint)
 
     def execute_action(self, action_name: str, **kwargs: Any) -> Any:
         """Call an MCP tool, retrying once only on a proven pre-execution refusal.
@@ -1284,6 +1331,7 @@ class MCPTool(Tool):
                 "success": False,
                 "message": f"Connection failed: {e}",
                 "tools_count": 0,
+                **({"hint": self.connection_hint} if self.connection_hint else {}),
             }
 
         return {
@@ -1508,6 +1556,8 @@ class DocsGPTOAuth(OAuthClientProvider):
     """
 
     opening_timeout: asyncio.Timeout | None = None
+    # True from the redirect to the provider until its code comes back.
+    awaiting_code: bool = False
 
     def __init__(
         self,
@@ -1698,6 +1748,7 @@ class DocsGPTOAuth(OAuthClientProvider):
 
     async def redirect_handler(self, authorization_url: str) -> None:
         """Store auth URL and state in Redis for frontend to use."""
+        self.awaiting_code = True
         # A sign-in cancelled while queued never sends the user to the provider.
         if self._cancelled():
             raise Exception("OAuth cancelled")
@@ -1772,6 +1823,7 @@ class DocsGPTOAuth(OAuthClientProvider):
                     f"{self.redis_prefix}state:{self.extracted_state}"
                 )
                 self.token_storage.new_grant = True
+                self.awaiting_code = False
                 return AuthorizationCodeResult(
                     code=code,
                     state=returned_state,

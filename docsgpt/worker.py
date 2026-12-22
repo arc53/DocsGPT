@@ -10876,8 +10876,9 @@ def mcp_oauth(
             return {"success": True, "tools": tools, "tools_count": len(tools)}
         except Exception as e:
             error_msg = f"OAuth failed: {str(e)}"
+            hint = mcp_tool.connection_hint
             logging.error("MCP OAuth discovery failed: %s", error_msg, exc_info=True)
-            publish_oauth("mcp.oauth.failed", {"error": error_msg[:1024]})
+            publish_oauth("mcp.oauth.failed", {"error": error_msg[:1024], **({"hint": hint} if hint else {})})
             return {"success": False, "error": error_msg}
         finally:
             loop.close()
