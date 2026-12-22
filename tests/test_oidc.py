@@ -1023,7 +1023,7 @@ class TestCallbackGroups:
         assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=not_authorized"
         call = self.db.events.insert.call_args
         assert call.args == ("oidc-user-1", "oidc_login_denied")
-        assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": [], "groups_overage": True}
+        assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": None, "groups_overage": True}
         assert "overage" in caplog.text
         assert OVERAGE_GRAPH_ENDPOINT not in caplog.text
 
@@ -1039,6 +1039,39 @@ class TestCallbackGroups:
         assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=not_authorized"
         call = self.db.events.insert.call_args
         assert call.kwargs["metadata"] == {"reason": "not_authorized", "groups": ["qa"]}
+
+    def test_existing_account_does_not_prove_allowlist_membership(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
+        self.db.users.get.return_value = {"active": True, "user_id": "oidc-user-1"}
+        response = self._callback(client, fake_redis, id_token_claims(), userinfo={"sub": "oidc-user-1"})
+        assert response.headers["Location"].endswith("#oidc_error=not_authorized")
+        assert self.db.events.insert.call_args.kwargs["metadata"]["groups"] is None
+        assert not any(key.startswith("oidc:deny:") for key in fake_redis.store)
+
+    @pytest.mark.parametrize("overage", [GROUPS_OVERAGE_CLAIMS, {"hasgroups": True}])
+    def test_overage_is_audited_on_success_without_granting_admin(
+        self, client, fake_redis, monkeypatch, overage
+    ):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response = self._callback(
+                client, fake_redis, id_token_claims(**overage), userinfo={"sub": "oidc-user-1"}
+            )
+        assert "#oidc_code=" in response.headers["Location"]
+        roles.assert_not_called()
+        event = self.db.events.insert.call_args
+        assert event.args[1] == "oidc_login"
+        assert event.kwargs["metadata"]["groups_overage"] is True
+        assert OVERAGE_GRAPH_ENDPOINT not in str(event)
+
+    @pytest.mark.parametrize("groups", [None, {}, [False], [123], ""])
+    def test_malformed_group_data_cannot_grant_or_remove_access(self, client, fake_redis, monkeypatch, groups):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "False,123")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response = self._callback(client, fake_redis, id_token_claims(groups=groups))
+        assert response.headers["Location"].endswith("#oidc_error=auth_failed")
+        roles.assert_not_called()
+        assert not any(key.startswith("oidc:deny:") for key in fake_redis.store)
 
     def test_single_string_group_claim_coerced_to_list(self, client, fake_redis, monkeypatch):
         monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
@@ -1486,6 +1519,18 @@ class TestRefreshRoute:
     def _auth(self, token):
         return {"Authorization": f"Bearer {token}"}
 
+    def _login(self, client, fake_redis, *, userinfo=None, **claims):
+        """Obtain a real signed session and its server-side refresh token through the callback."""
+        state, nonce = _seed_state(client, fake_redis)
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo=userinfo)
+            http.post.return_value = _signed_token_response(
+                id_token_claims(nonce=nonce, **claims), refresh_token="rt-1"
+            )
+            response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
+        code = response.headers["Location"].split("#oidc_code=")[1]
+        return client.post("/api/auth/oidc/token", json={"code": code}).get_json()["token"]
+
     def _refresh(self, client, token, idp_response=None, idp_status=200, userinfo=None, userinfo_status=200):
         with patch("docsgpt.api.oidc.provider.requests") as mock_requests:
             mock_requests.get.side_effect = make_fake_get(
@@ -1644,7 +1689,7 @@ class TestRefreshRoute:
         assert call.kwargs["metadata"] == {
             "reason": "not_authorized",
             "via": "refresh",
-            "groups": [],
+            "groups": None,
             "groups_overage": True,
         }
         assert "overage" in caplog.text
@@ -1670,17 +1715,114 @@ class TestRefreshRoute:
 
         assert response.status_code == 200
 
-    def test_refresh_without_id_token_skips_group_check(
+    @pytest.mark.parametrize("rule", ["OIDC_ALLOWED_GROUPS", "OIDC_ADMIN_GROUPS"])
+    def test_no_id_token_without_a_session_decision_requires_sign_in(
+        self, client, fake_redis, monkeypatch, rule
+    ):
+        monkeypatch.setattr(settings, rule, "admins")
+        token = make_session_token(groups=["admins"], roles=["admin"])
+        fake_redis.store["oidc:refresh:jti-1"] = b"rt-old"
+        response, http = self._refresh(client, token, {"access_token": "at-2"}, userinfo={"groups": ["admins"]})
+
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "reauth_required"}
+        assert not any(key.startswith("oidc:refresh:") for key in fake_redis.store)
+        assert DISCOVERY["userinfo_endpoint"] not in [call.args[0] for call in http.get.call_args_list]
+        self.denylist.deny_user.assert_not_called()
+
+    @pytest.mark.parametrize("via_userinfo", [True, False])
+    def test_no_id_token_reuses_only_this_sessions_verified_decision_across_rotations(
+        self, client, fake_redis, monkeypatch, via_userinfo
+    ):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs, contributors")
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "email")
+        monkeypatch.setattr(settings, "OIDC_GROUPS_CLAIM", "roles")
+        groups = ["devs", "admins", "private-membership"]
+        claims = {"userinfo": {"sub": "oidc-user-1", "roles": groups}} if via_userinfo else {"roles": groups}
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            roles.return_value.reconcile_oidc_admin.return_value = "granted"
+            token = self._login(client, fake_redis, **claims)
+            monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "contributors,devs")
+            for i in range(2, 5):
+                decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+                assert "private-membership" not in str(decoded)
+                assert decoded["sub"] == "user@example.com" and decoded["oidc_sub"] == "oidc-user-1"
+                response, http = self._refresh(client, token, {"access_token": "at", "refresh_token": f"rt-{i}"})
+                assert response.status_code == 200
+                assert DISCOVERY["userinfo_endpoint"] not in [call.args[0] for call in http.get.call_args_list]
+                assert http.post.call_args.kwargs["data"]["refresh_token"] == f"rt-{i - 1}"
+                assert f"oidc:refresh:{decoded['jti']}" not in fake_redis.store
+                token = response.get_json()["token"]
+            # A stale group decision must never write a grant back over a later revocation.
+            roles.return_value.reconcile_oidc_admin.assert_called_once_with("user@example.com", True)
+
+    @pytest.mark.parametrize(
+        "setting, value",
+        [
+            ("OIDC_ALLOWED_GROUPS", "other"),
+            ("OIDC_ADMIN_GROUPS", "other"),
+            ("OIDC_GROUPS_CLAIM", "other"),
+            ("OIDC_USER_ID_CLAIM", "email"),
+            ("OIDC_CLIENT_ID", "new-client"),
+            ("OIDC_ISSUER", "https://new-idp.test"),
+        ],
+    )
+    def test_no_reuse_under_a_different_group_or_identity_configuration(
+        self, client, fake_redis, monkeypatch, setting, value
+    ):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        token = self._login(client, fake_redis, groups=["users"])
+        monkeypatch.setattr(settings, setting, value)
+        response, _ = self._refresh(client, token, {"access_token": "at"})
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "reauth_required"}
+
+    def test_fresh_membership_establishes_a_decision_for_an_older_session(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(
+                client, make_session_token(), {"id_token": sign_id_token(id_token_claims(groups=[]))}
+            )
+            assert response.status_code == 200
+            renewed, _ = self._refresh(client, response.get_json()["token"], {"access_token": "at"})
+            assert renewed.status_code == 200
+            roles.return_value.reconcile_oidc_admin.assert_called_once_with("oidc-user-1", False)
+
+    def test_missing_groups_cannot_create_a_prior_decision_for_an_admin_only_login(
         self, client, fake_redis, monkeypatch
     ):
-        # No fresh claims to evaluate — membership was checked at login and
-        # will be re-checked the next time the IdP returns an id_token.
-        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "admins")
-        token = make_session_token()
-        fake_redis.store["oidc:refresh:jti-1"] = b"rt-old"
-        response, _ = self._refresh(client, token, idp_response={"access_token": "at-2"})
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        token = self._login(client, fake_redis, userinfo={"sub": "oidc-user-1"})
+        response, _ = self._refresh(client, token, {"access_token": "at"})
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "reauth_required"}
 
-        assert response.status_code == 200
+    @pytest.mark.parametrize("missing", [{}, GROUPS_OVERAGE_CLAIMS, {"hasgroups": True}])
+    def test_missing_groups_after_userinfo_retain_existing_access_and_audit_overage(
+        self, client, fake_redis, monkeypatch, missing, caplog
+    ):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            token = self._login(client, fake_redis, groups=["admins", "users"])
+            response, http = self._refresh(
+                client,
+                token,
+                {"access_token": "at", "id_token": sign_id_token(id_token_claims(**missing))},
+                userinfo={"sub": "oidc-user-1"},
+            )
+            assert response.status_code == 200
+            assert DISCOVERY["userinfo_endpoint"] in [call.args[0] for call in http.get.call_args_list]
+            event = self.db.events.insert.call_args
+            assert event.args[1] == "oidc_refresh"
+            assert event.kwargs["metadata"].get("groups_overage", False) == bool(missing)
+            assert OVERAGE_GRAPH_ENDPOINT not in str(event) + caplog.text
+            renewed, _ = self._refresh(client, response.get_json()["token"], {"access_token": "at-2"})
+            assert renewed.status_code == 200
+            roles.return_value.reconcile_oidc_admin.assert_called_once_with("oidc-user-1", True)
+            self.denylist.deny_user.assert_not_called()
 
     def test_expired_session_rejected(self, client, fake_redis):
         token = make_session_token(exp=int(time.time()) - 120)

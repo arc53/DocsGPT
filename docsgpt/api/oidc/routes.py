@@ -24,6 +24,7 @@ from flask import Blueprint, Response, jsonify, make_response, redirect, request
 from redis import Redis
 
 from docsgpt.api.oidc import denylist, provider
+from docsgpt.api.oidc.groups import GroupDecision, decide_groups, rules_enabled
 from docsgpt.auth import handle_auth
 from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
@@ -99,35 +100,10 @@ def _no_store(payload, status: int = 200) -> Response:
     return response
 
 
-def _allowed_groups() -> list[str]:
-    """Parse the comma-separated group allowlist; empty/unset means everyone."""
-    raw = settings.OIDC_ALLOWED_GROUPS or ""
-    return [group.strip() for group in raw.split(",") if group.strip()]
-
-
-def _admin_groups() -> list[str]:
-    """Parse the comma-separated admin-group list; empty/unset disables OIDC admin mapping."""
-    raw = settings.OIDC_ADMIN_GROUPS or ""
-    return [group.strip() for group in raw.split(",") if group.strip()]
-
-
-def _reconcile_oidc_admin(user_id: str, groups: list[str] | None) -> None:
-    """Sync the OIDC-group-derived admin grant for ``user_id``; best-effort, never raises.
-
-    Empty/unset ``OIDC_ADMIN_GROUPS`` disables the mapping entirely (no-op), so a
-    blank env var never mass-revokes. ``groups`` is ``None`` when the IdP asserted
-    no groups claim at all (absent from both id_token and userinfo); admin-ness is
-    then unknowable, so we skip rather than revoke — otherwise a silent refresh
-    whose token omits groups would demote a still-eligible admin. Only the
-    ``oidc_group`` grant source is touched — manual grants are left intact. A
-    change is audited.
-    """
-    admin_groups = _admin_groups()
-    if not admin_groups:
+def _reconcile_oidc_admin(user_id: str, is_admin: bool | None) -> None:
+    """Sync and audit only the provider-derived grant when membership is explicit."""
+    if is_admin is None:
         return
-    if groups is None:
-        return
-    is_admin = bool(set(groups) & set(admin_groups))
     try:
         with db_session() as conn:
             change = UserRolesRepository(conn).reconcile_oidc_admin(user_id, is_admin)
@@ -146,63 +122,16 @@ def _reconcile_oidc_admin(user_id: str, groups: list[str] | None) -> None:
         logger.error("OIDC admin reconcile failed for %s", user_id, exc_info=True)
 
 
-def _claim_groups(claims: dict) -> list[str]:
-    """Read the groups claim as a list of strings; missing means no groups."""
-    value = claims.get(settings.OIDC_GROUPS_CLAIM)
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, (list, tuple)):
-        return [str(member) for member in value]
-    return [str(value)]
-
-
-def _groups_overage(claims: dict) -> bool:
-    """Whether the IdP left the groups claim out and pointed elsewhere for it (an Entra groups overage).
-
-    Entra drops the ``groups`` claim from an ID token for a user in more than 200 groups and names a
-    Microsoft Graph source in ``_claim_names`` / ``_claim_sources`` instead (OIDC Core 5.6.2,
-    distributed claims). DocsGPT doesn't follow that source, so the user's groups read as empty.
-
-    Args:
-        claims: The merged id_token and userinfo claims.
-
-    Returns:
-        True when the groups claim is absent and ``_claim_names`` names it.
-    """
-    if settings.OIDC_GROUPS_CLAIM in claims:
-        return False
-    claim_names = claims.get("_claim_names")
-    return isinstance(claim_names, dict) and settings.OIDC_GROUPS_CLAIM in claim_names
-
-
-def _deny_for_groups(user_id: str, groups: list[str], effective: dict, via: str | None = None) -> None:
-    """Log and audit a group-allowlist denial, naming a groups overage when that is the cause.
-
-    Args:
-        user_id: The id the denial is recorded against.
-        groups: The groups the claim held (empty in an overage).
-        effective: The merged claims the denial was decided on.
-        via: ``"refresh"`` for a denied silent renewal, None for a login.
-
-    The Graph endpoint in ``_claim_sources`` is never logged or audited.
-    """
-    stage = "refresh" if via == "refresh" else "login"
-    metadata: dict = {"reason": "not_authorized"}
+def _deny_for_groups(user_id: str, decision: GroupDecision, via: str | None = None) -> None:
+    """Audit an access denial, distinguishing missing information from explicit group loss."""
+    stage = via or "login"
+    metadata = {"reason": "not_authorized", "groups": decision.groups, **decision.audit_metadata()}
     if via:
         metadata["via"] = via
-    metadata["groups"] = groups
-    if _groups_overage(effective):
-        logger.info(
-            "OIDC %s denied for %s: groups overage, the IdP sent no groups claim (more than 200 groups on Entra), "
-            "so it can't match the allowlist",
-            stage,
-            user_id,
-        )
-        metadata["groups_overage"] = True
+    if decision.overage:
+        logger.info("OIDC %s denied for %s: groups overage", stage, user_id)
     else:
-        logger.info("OIDC %s denied for %s: groups %s not in allowlist", stage, user_id, groups)
+        logger.info("OIDC %s denied for %s: no matching group", stage, user_id)
     _record_login_denied(user_id, metadata)
 
 
@@ -213,9 +142,7 @@ def _effective_claims(tokens: dict, claims: dict) -> dict:
     # Fetch userinfo to backfill groups when EITHER a login allowlist or an admin
     # mapping is configured — many IdPs (Okta/Auth0/Azure AD) only expose groups
     # via userinfo, and without this the admin reconcile would see no groups.
-    need_groups = (
-        bool(_allowed_groups()) or bool(_admin_groups())
-    ) and settings.OIDC_GROUPS_CLAIM not in effective
+    need_groups = rules_enabled() and settings.OIDC_GROUPS_CLAIM not in effective
     if not (need_user_id or need_groups) or not tokens.get("access_token"):
         return effective
     userinfo = provider.fetch_userinfo(tokens["access_token"])
@@ -270,6 +197,8 @@ def _mint_session_token(identity: dict) -> tuple[str, str]:
         payload["oidc_sub"] = str(identity["oidc_sub"])
     if identity.get("oidc_sid"):
         payload["oidc_sid"] = str(identity["oidc_sid"])
+    if identity.get("oidc_group_policy"):
+        payload["oidc_group_policy"] = identity["oidc_group_policy"]
     for claim in ("email", "name"):
         if identity.get(claim):
             payload[claim] = identity[claim]
@@ -299,13 +228,13 @@ def _not_a_person(row: dict | None) -> bool:
     return row is not None and row.get("kind", "user") != "user"
 
 
-def _gate_and_audit_login(user_id: str, effective: dict, groups: list[str]) -> str | None:
+def _gate_and_audit_login(user_id: str, effective: dict, decision: GroupDecision) -> str | None:
     """Reject disabled users and rows that are not a person, provision new users, audit the login.
 
     Args:
         user_id: The id the user-id claim maps to.
         effective: The merged id_token and userinfo claims.
-        groups: The groups claim, for the audit row.
+        decision: The group evidence for the audit row.
 
     Returns:
         str | None: The ``oidc_error`` code that refuses the login
@@ -346,7 +275,11 @@ def _gate_and_audit_login(user_id: str, effective: dict, groups: list[str]) -> s
                     "oidc_login",
                     ip=request.remote_addr,
                     user_agent=request.headers.get("User-Agent"),
-                    metadata={"email": effective.get("email"), "groups": groups or None},
+                    metadata={
+                        "email": effective.get("email"),
+                        "groups": decision.groups,
+                        **decision.audit_metadata(),
+                    },
                 )
     except Exception:
         logger.error(
@@ -434,6 +367,7 @@ def oidc_callback():
         tokens = provider.exchange_code(code, stored["code_verifier"], _redirect_uri())
         claims = provider.validate_id_token(tokens["id_token"], stored["nonce"])
         effective = _effective_claims(tokens, claims)
+        decision = decide_groups(effective)
     except provider.OIDCTransientError:
         logger.warning("OIDC provider unavailable during login", exc_info=True)
         return _frontend_redirect("oidc_error=auth_unavailable")
@@ -454,21 +388,15 @@ def oidc_callback():
         _record_login_denied(user_id, {"reason": "account_not_a_person"})
         return _frontend_redirect("oidc_error=not_authorized")
 
-    allowed = _allowed_groups()
-    groups = _claim_groups(effective)
-    if allowed and not set(groups) & set(allowed):
-        _deny_for_groups(user_id, groups, effective)
+    if decision.refusal:
+        _deny_for_groups(user_id, decision)
         return _frontend_redirect("oidc_error=not_authorized")
 
-    refusal = _gate_and_audit_login(user_id, effective, groups)
+    refusal = _gate_and_audit_login(user_id, effective, decision)
     if refusal is not None:
         return _frontend_redirect(f"oidc_error={refusal}")
 
-    # Reconcile OIDC-group-derived admin against the fresh group claims so
-    # adds/removals take effect at login (manual grants are untouched). Pass
-    # None when the claim is absent entirely so a missing claim never revokes.
-    groups_present = settings.OIDC_GROUPS_CLAIM in effective
-    _reconcile_oidc_admin(user_id, groups if groups_present else None)
+    _reconcile_oidc_admin(user_id, decision.admin)
 
     # No need to lift prior revocations here: the denylist keys on a revocation
     # timestamp and the session minted below carries a newer ``iat``, so it is
@@ -482,6 +410,7 @@ def oidc_callback():
             "picture": effective.get("picture"),
             "oidc_sub": claims["sub"],
             "oidc_sid": claims.get("sid"),
+            "oidc_group_policy": decision.verified_policy,
         }
     )
 
@@ -592,6 +521,7 @@ def oidc_refresh() -> Response:
         tokens = provider.refresh_grant(refresh_token)
         refresh_token = tokens.get("refresh_token") or refresh_token
         effective = _refresh_claims(tokens, decoded)
+        decision = decide_groups(effective, decoded)
     except provider.OIDCTransientError:
         logger.warning("OIDC refresh temporarily unavailable", exc_info=True)
         return _retry_refresh(redis, decoded, refresh_token)
@@ -606,8 +536,14 @@ def oidc_refresh() -> Response:
     if decoded["exp"] <= time.time():
         return make_response(jsonify({"error": "token_expired"}), 401)
 
+    if decision.refusal:
+        if decision.refusal == "not_authorized":
+            _deny_for_groups(decoded["sub"], decision, via="refresh")
+        return make_response(jsonify({"error": decision.refusal}), 401)
+
     identity = {
         "sub": str(decoded["sub"]),
+        "oidc_group_policy": decision.verified_policy,
         "email": decoded.get("email"),
         "name": decoded.get("name"),
         "picture": decoded.get("picture"),
@@ -615,24 +551,12 @@ def oidc_refresh() -> Response:
         "oidc_sid": decoded.get("oidc_sid"),
     }
     if effective is not None:
-        # Re-gate group membership on every renewal that carries fresh
-        # claims — otherwise removal from the allowlist would never bite
-        # while silent renewal keeps extending the session.
-        allowed = _allowed_groups()
-        groups = _claim_groups(effective)
-        if allowed and not (set(groups) & set(allowed)):
-            _deny_for_groups(identity["sub"], groups, effective, via="refresh")
-            return make_response(jsonify({"error": "not_authorized"}), 401)
         for claim in ("email", "name", "picture"):
             if effective.get(claim):
                 identity[claim] = effective[claim]
         if effective.get("sid"):
             identity["oidc_sid"] = effective["sid"]
-        # Re-reconcile admin on every renewal carrying fresh group claims, so an
-        # OIDC group add/remove takes effect without waiting for a full re-login.
-        # None when the claim is absent so a missing claim never revokes admin.
-        groups_present = settings.OIDC_GROUPS_CLAIM in effective
-        _reconcile_oidc_admin(identity["sub"], groups if groups_present else None)
+    _reconcile_oidc_admin(identity["sub"], decision.admin)
 
     # Check against the original iat so revocations during the grant still apply.
     if denylist.is_denied(
@@ -656,6 +580,7 @@ def oidc_refresh() -> Response:
             AuthEventsRepository(conn).insert(
                 identity["sub"],
                 "oidc_refresh",
+                metadata=decision.audit_metadata(),
                 ip=request.remote_addr,
                 user_agent=request.headers.get("User-Agent"),
             )
