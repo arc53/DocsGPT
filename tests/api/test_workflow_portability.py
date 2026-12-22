@@ -31,6 +31,7 @@ from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflow_edges import WorkflowEdgesRepository
 from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from tests.api.test_agent_portability import _apply_confirmed
 
 
 pytestmark = pytest.mark.integration
@@ -476,7 +477,7 @@ def test_import_with_null_workflow_keeps_published_but_clears_draft(pg_conn):
     # workflow row — there is no workflow-list API independent of agents, so
     # an unlinked row would be unreachable forever.
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert updated["workflow_id"] is None
     assert WorkflowsRepository(pg_conn).get(str(wf["id"]), user) is None
@@ -493,7 +494,7 @@ def test_null_workflow_keeps_row_still_referenced_by_another_agent(pg_conn):
     doc["spec"]["workflow"] = None
 
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert updated["workflow_id"] is None
     # Still referenced — must not be deleted.
@@ -580,7 +581,7 @@ def test_null_workflow_deletion_is_warned_about(pg_conn):
     doc["spec"]["workflow"] = None
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
 
-    result = apply_import(pg_conn, user, doc)
+    result = _apply_confirmed(pg_conn, user, doc)
     assert WorkflowsRepository(pg_conn).get(str(wf["id"]), user) is None
     assert any("was deleted" in w and "run history" in w for w in result["warnings"])
 
@@ -615,7 +616,7 @@ def test_duplicate_source_names_warn_and_dedupe(pg_conn):
     doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
     assert [s["name"] for s in doc["spec"]["sources"]] == ["KB", "KB"]
 
-    result = apply_import(pg_conn, user, doc)
+    result = _apply_confirmed(pg_conn, user, doc)
     assert any("share the name 'KB'" in w for w in result["warnings"])
 
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
@@ -731,7 +732,7 @@ def test_an_ask_person_step_imported_into_personal_asks_whoever_started_the_run(
     assert _stored_ask(pg_conn, user, created["agent_id"])["people"] == []
 
     published, _ = _seed_workflow_agent(pg_conn, user)
-    updated = apply_import(pg_conn, user, _ask_doc(dict(ask), id=str(published["id"])))
+    updated = _apply_confirmed(pg_conn, user, _ask_doc(dict(ask), id=str(published["id"])))
     assert updated["action"] == "updated"
     assert _stored_ask(pg_conn, user, str(published["id"]))["mode"] == "starter"
 

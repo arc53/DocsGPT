@@ -62,6 +62,7 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
+from docsgpt.api.user.agents.import_review import ImportRefused, ImportTarget, require_confirmation, stale_review
 from docsgpt.api.user.agents.starters import StartersError, normalize_starters, stored_starters
 from docsgpt.api.user.resource_access import (
     AccessDenied,
@@ -161,20 +162,6 @@ class ImportWorkspaceMismatch(Exception):
         super().__init__(body.get("message") or "workspace_mismatch")
         self.refs = refs
         self.body = body
-
-
-class ImportRefused(Exception):
-    """An import over an existing agent breaks a rule its save would keep; nothing is written.
-
-    Attributes:
-        body: The JSON body to answer with, as the agent save answers it.
-        status: Its HTTP status.
-    """
-
-    def __init__(self, body: dict, status: int) -> None:
-        super().__init__(body.get("message") or body.get("error") or "import_refused")
-        self.body = body
-        self.status = status
 
 
 def _personal_workspace(user: str) -> Workspace:
@@ -1542,7 +1529,7 @@ def _workflow_will_run(conn: Connection, agent: dict | None, existing: dict | No
     """
     from docsgpt.api.user.agents.graph_checks import runs_outside_builder, workflow_runs_elsewhere
 
-    return agent is not None and (
+    return bool(agent) and (
         runs_outside_builder(conn, agent)
         or (existing is not None and workflow_runs_elsewhere(conn, existing["id"], str(agent["id"])))
     )
@@ -1581,7 +1568,10 @@ def _import_path_problem(workflow: dict) -> dict | None:
     return problem
 
 
-def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = None) -> dict:
+def plan_import(
+    conn: Connection, user: str, doc: dict, resolution: Optional[dict] = None, *,
+    workspace: Optional[Workspace] = None, document: Optional[str] = None,
+) -> dict:
     """Resolve every reference without writing; returns a resolution report.
 
     References resolve inside the workspace only: its owner's sources, tools,
@@ -1594,19 +1584,26 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
         conn: Open database connection.
         user: The person importing.
         doc: The parsed document.
+        resolution: Optional mappings to preview along with automatic matches.
         workspace: Where the import lands; Personal when None.
+        document: The original YAML text, so even whitespace changes require a fresh review.
 
     Returns:
         dict: ``target``, ``sources`` (folder entries also carry ``key``,
         ``path``, ``path_key`` and ``target_path``), ``tools``, ``prompt``,
         ``prompts`` (a workflow's step prompts: ``[{key, name, status}]``,
-        ``reuse`` or ``create``), ``models``, ``workflow``, ``warnings`` and ``workspace``.
+        ``reuse`` or ``create``), ``models``, ``workflow``, ``warnings``, ``workspace`` and ``review``.
     """
     ws = workspace or _personal_workspace(user)
     owner = ws.owner_id
     team = ws.is_team
     spec = doc["spec"]
-    target = _resolve_target(conn, owner, doc.get("metadata") or {})
+    metadata = doc.get("metadata") or {}
+    target = _resolve_target(conn, owner, metadata)
+    if has_request_context() and (reason := _restricted_token_denial(conn, user, doc, owner, target=target)):
+        raise ImportRefused({"success": False, "error": "resource_not_allowed", "message": reason}, 403)
+    live = ImportTarget.read(conn, owner, target, metadata)
+    resolution = resolution if isinstance(resolution, dict) else {}
 
     sources_repo = SourcesRepository(conn)
     sources = []
@@ -1688,25 +1685,32 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
         tools.append(entry)
 
     prompt_spec = spec.get("prompt")
+    prompt_id = None
     stored = _prompt_spec(spec)
     if stored is not None:
         name, content = stored
-        if PromptsRepository(conn).find(owner, name, content):
+        if match := PromptsRepository(conn).find(owner, name, content):
             status = "reuse"
-        elif _editable_prompt(conn, owner, target.get("agent_id"), name):
+            prompt_id = str(match["id"])
+        elif match := _editable_prompt(conn, owner, target.get("agent_id"), name):
             status = "update"
+            prompt_id = str(match["id"])
         else:
             status = "create"
         prompt = {"status": status, "name": name}
     elif prompt_spec in STORED_PROMPT_PRESETS:
+        prompt_id = prompt_spec
         prompt = {"status": "preset", "name": prompt_spec}
     else:
         prompt = {"status": "default"}
     prompts_repo = PromptsRepository(conn)
-    node_prompts = [
-        {"key": key, "name": name, "status": "reuse" if prompts_repo.find(owner, name, content) else "create"}
-        for key, name, content in _node_prompt_entries(spec)
-    ]
+    node_prompts = []
+    prompt_ids = {}
+    for key, name, content in _node_prompt_entries(spec):
+        match = prompts_repo.find(owner, name, content)
+        if match:
+            prompt_ids[key] = str(match["id"])
+        node_prompts.append({"key": key, "name": name, "status": "reuse" if match else "create"})
 
     customs = UserCustomModelsRepository(conn).list_for_user(owner)
     available_models = (spec.get("model") or {}).get("available") or []
@@ -1739,18 +1743,12 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
     wf_spec = spec.get("workflow")
     if spec.get("agent_type") == "workflow":
         if isinstance(wf_spec, dict):
-            agent_row = existing = None
-            if target.get("action") == "update" and target.get("agent_id"):
-                agent_row = AgentsRepository(conn).get(str(target["agent_id"]), owner)
-                existing_wf = (agent_row or {}).get("workflow_id")
-                if existing_wf:
-                    existing = WorkflowsRepository(conn).get(str(existing_wf), owner)
             workflow_plan = {
                 "nodes": len(wf_spec.get("nodes") or []),
                 "edges": len(wf_spec.get("edges") or []),
-                "action": "update" if existing else "create",
+                "action": "update" if live.workflow else "create",
             }
-            if workflow_plan["nodes"] > WORKFLOW_MAX_VISITS and _workflow_will_run(conn, agent_row, existing):
+            if workflow_plan["nodes"] > WORKFLOW_MAX_VISITS and _workflow_will_run(conn, live.agent, live.workflow):
                 if problem := _import_path_problem(wf_spec):
                     workflow_plan["overlong_path"] = problem
         elif "workflow" in spec:
@@ -1760,7 +1758,24 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
             # its artifacts — the dry-run has to say so before the user commits.
             workflow_plan = _plan_workflow_removal(conn, owner, target)
 
+    # Use the same resolvers as apply, without creating missing rows or collecting secrets.
+    # New ids can never preserve an existing dependency.
+    source_ids, source_map = _apply_sources(conn, owner, spec, resolution, [])
+    folder_ids, folder_map = _apply_folders(conn, owner, spec, resolution, [])
+    tool_ids, tool_map = _apply_tools(conn, owner, spec, resolution, [], dry_run=True)
+    model_ids, default_id, model_map = _apply_models(conn, owner, spec, resolution, [], dry_run=True)
+    fields = _reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, model_ids, default_id)
+    # Named people are never installed from a file, even a hand-edited one.
+    fields["config"] = {}
+    nodes = _import_nodes(
+        conn, owner, spec, live, tool_map, source_map, model_map, folder_map, prompt_ids, [], personal=not team,
+    )
+    if spec.get("agent_type") == "workflow" and "workflow" in spec and wf_spec is None:
+        if target["status"] != "published":
+            fields["workflow_id"] = None
+    review = live.review(user, owner, document or agent_to_yaml(doc), metadata, fields, nodes)
     return {
+        "review": review,
         "target": target,
         "sources": sources,
         "tools": tools,
@@ -2242,8 +2257,9 @@ def _create_tool_from_spec(
 
 
 def _apply_tools(
-    conn, user: str, spec: dict, resolution: dict, warnings: list, created_by: Optional[str] = None
-):
+    conn: Connection, user: str, spec: dict, resolution: dict, warnings: list, created_by: Optional[str] = None,
+    *, dry_run: bool = False,
+) -> tuple[list[str], dict[str, Optional[str]]]:
     """Resolve spec tools among ``user``'s (the workspace's owner's); returns ``(ids, id_by_key)``.
 
     A tool the file needs and the workspace lacks is created for its owner,
@@ -2301,6 +2317,9 @@ def _apply_tools(
             _resolve(key, str(match["id"]))
             continue
 
+        if dry_run:
+            _resolve(key, None)
+            continue
         created_id = _create_tool_from_spec(
             conn, user, tool, decision.get("secrets") or {}, warnings, created_by=created_by
         )
@@ -2312,7 +2331,7 @@ def _apply_tools(
 
 
 def _apply_models(
-    conn,
+    conn: Connection,
     user: str,
     spec: dict,
     resolution: dict,
@@ -2320,7 +2339,8 @@ def _apply_models(
     *,
     created_by: Optional[str] = None,
     add_refusal: Optional[str] = None,
-):
+    dry_run: bool = False,
+) -> tuple[Optional[list[str]], Optional[str], dict[str, str]]:
     """Resolve the file's models for ``user`` (the workspace's owner); returns ``(models, default, name_to_id)``.
 
     A model id that names a custom model ``user`` doesn't own is dropped. In a team a described custom model
@@ -2335,6 +2355,7 @@ def _apply_models(
         warnings: Collects what was left off.
         created_by: The person importing, recorded on a model added for a team.
         add_refusal: Why no custom model may be added (from :func:`_model_add_refusal`), or None.
+        dry_run: Resolve existing models only, without creating any rows.
 
     Returns:
         ``(models or None, default model id or None, display name -> id)``.
@@ -2385,6 +2406,8 @@ def _apply_models(
             continue
         if add_refusal:
             warnings.append(_model_left_off(display_name, add_refusal))
+            continue
+        if dry_run:
             continue
         decision = decisions.get(display_name)
         api_key = decision.get("api_key") if isinstance(decision, dict) else None
@@ -2563,58 +2586,30 @@ def _rewrite_node_refs(
             cfg["model_id"] = None
 
 
-def _apply_workflow(
-    conn,
+def _import_nodes(
+    conn: Connection,
     user: str,
     spec: dict,
-    target: dict,
+    live: ImportTarget,
     tool_ids_by_key: dict,
     source_ids_by_name: dict,
     model_ids_by_name: dict,
+    folder_ids_by_name: dict,
+    prompt_ids_by_key: dict,
     warnings: list,
-    folder_ids_by_name: Optional[dict] = None,
-    created_by: Optional[str] = None,
-    personal: bool = False,
-    prompt_ids_by_key: Optional[dict] = None,
-):
-    """Write the imported graph for ``user`` (the workspace's owner); returns the workflow id, None, or the sentinel.
+    *,
+    personal: bool,
+) -> list[dict]:
+    """Resolve the exact graph shape used by both the loss review and the graph write.
 
-    The graph goes through the same validation gate as an agent save with an
-    inline graph, so a hand-edited YAML can't install a graph the write path
-    would have rejected: the shape and the retry defaults always, and the full
-    ``validate_workflow_structure`` when the graph will run outside a builder.
-    A new agent lands as a draft and an update keeps the target's status, so
-    that is when the matched agent, or another agent on its workflow, already
-    runs outside its builder (``runs_outside_builder``). When the matched
-    agent already owns a workflow the graph lands as a new version of it,
-    read holding its row lock (mirroring ``PUT /api/workflows/<id>``);
-    otherwise a new workflow is created, naming ``created_by``. A node that
-    would still name an item from outside the workspace refuses the whole
-    import (:class:`ImportWorkspaceMismatch`) before anything is written.
-
-    An Ask a Person step forgets the people it names, as on export (a
-    hand-edited file could name anyone), before the graph is checked: in a
-    team specific people become Admins, and in Personal (``personal``) every
-    step asks whoever started the run, as the save would refuse roles or
-    people there (``forget_ask_people``, the rule the tool approvals setting
-    follows in :func:`_import_config`).
+    Omitted graphs and explicit null on published targets keep the existing graph.
+    A hand-edited file can never set Ask a Person recipients by id.
     """
-    if "workflow" not in spec:
-        return _WORKFLOW_UNCHANGED
+    if spec.get("agent_type") != "workflow":
+        return []
     wf_spec = spec.get("workflow")
     if not isinstance(wf_spec, dict):
-        return None
-    from docsgpt.api.user.workflows.routes import (
-        _node_folder_refs,
-        _node_refs,
-        _write_graph,
-        get_workflow_graph_version,
-        normalize_agent_node_json_schemas,
-        retry_config_error,
-        validate_workflow_structure,
-        workflow_graph_shape_errors,
-    )
-
+        return live.nodes if "workflow" not in spec or live.agent.get("status") == "published" else []
     nodes_data = []
     for node in wf_spec.get("nodes") or []:
         config = copy.deepcopy(node.get("config") or {})
@@ -2635,6 +2630,8 @@ def _apply_workflow(
             _strip_shadowed_ref_keys(config)
         elif node.get("type") == "ask_person":
             forget_ask_people(_effective_node_config(config).get("ask"), personal=personal)
+            if isinstance(config.get("config"), dict):
+                config.pop("ask", None)
         position = node.get("position")
         nodes_data.append(
             {
@@ -2646,6 +2643,43 @@ def _apply_workflow(
                 "data": config,
             }
         )
+    return nodes_data
+
+
+def _apply_workflow(
+    conn: Connection, user: str, spec: dict, live: ImportTarget, nodes_data: list[dict], created_by: str,
+) -> object:
+    """Write the imported graph for ``user`` (the workspace's owner); returns the workflow id, None, or the sentinel.
+
+    The graph goes through the same validation gate as an agent save with an
+    inline graph, so a hand-edited YAML can't install a graph the write path
+    would have rejected: the shape and the retry defaults always, and the full
+    ``validate_workflow_structure`` when the graph will run outside a builder.
+    A new agent lands as a draft and an update keeps the target's status, so
+    that is when the matched agent, or another agent on its workflow, already
+    runs outside its builder (``runs_outside_builder``). When the matched
+    agent already owns a workflow the graph lands as a new version of it,
+    read holding its row lock (mirroring ``PUT /api/workflows/<id>``);
+    otherwise a new workflow is created, naming ``created_by``. A node that
+    would still name an item from outside the workspace refuses the whole
+    import (:class:`ImportWorkspaceMismatch`) before anything is written.
+    """
+    if "workflow" not in spec:
+        return _WORKFLOW_UNCHANGED
+    wf_spec = spec.get("workflow")
+    if not isinstance(wf_spec, dict):
+        return None
+    from docsgpt.api.user.workflows.routes import (
+        _node_folder_refs,
+        _node_refs,
+        _write_graph,
+        get_workflow_graph_version,
+        normalize_agent_node_json_schemas,
+        retry_config_error,
+        validate_workflow_structure,
+        workflow_graph_shape_errors,
+    )
+
     edges_data = [
         {
             "id": str(edge.get("id")),
@@ -2658,15 +2692,8 @@ def _apply_workflow(
     ]
 
     wf_repo = WorkflowsRepository(conn)
-    agent_row = None
-    existing = None
-    if target.get("action") == "update" and target.get("agent_id"):
-        agent_row = AgentsRepository(conn).get(str(target["agent_id"]), user)
-        existing_id = (agent_row or {}).get("workflow_id")
-        if existing_id:
-            locked = wf_repo.get_for_update(str(existing_id))
-            existing = locked if locked is not None and locked.get("user_id") == user else None
-    runs = _workflow_will_run(conn, agent_row, existing)
+    existing = live.workflow
+    runs = _workflow_will_run(conn, live.agent, existing)
 
     errors = workflow_graph_shape_errors(nodes_data, edges_data)
     if not errors and runs:
@@ -2717,34 +2744,15 @@ def _apply_workflow(
     return str(created["id"])
 
 
-def _items_before_import(conn, owner: str, target: dict) -> Optional[tuple[dict, dict, set]]:
-    """What the agent an import updates uses before it: another team's items and tools on a team's account.
-
-    Takes ``lock_owner_items`` for the owner before reading the agent, so a publish, share or move made at the
-    same time is either seen by :func:`_refuse_import_over` or sees the import. It is taken before the workflow row
-    lock the graph write takes, which a move updates too. Read before the graph is written, since the import
-    writes it into the agent's own workflow.
-
-    Args:
-        conn: Open database connection.
-        owner: The workspace's owner.
-        target: From :func:`_resolve_target`.
-
-    Returns:
-        ``(agent row, its team refs, ids of its tools on a team's account)``, or None for a new agent.
-    """
-    if target.get("action") != "update" or not target.get("agent_id"):
+def _items_before_import(conn: Connection, live: ImportTarget) -> Optional[tuple[dict, dict, set]]:
+    """The locked agent's outside items and tools on a team account, before replacing its graph."""
+    if not live.agent:
         return None
-    # Lock, then read: a publish or share holding the lock commits first, and the checks see its key or share.
-    lock_owner_items(conn, owner)
-    agent = AgentsRepository(conn).get(str(target["agent_id"]), owner)
-    if agent is None:
-        return None
-    from docsgpt.api.user.agents.graph_checks import WorkflowReads, agent_team_connection_tools, agent_team_refs
+    from docsgpt.api.user.agents.graph_checks import agent_team_connection_tools, agent_team_refs
 
-    reads = WorkflowReads(conn)
-    refs = agent_team_refs(conn, agent, reads=reads)
-    return agent, refs, {t["id"] for t in agent_team_connection_tools(conn, agent, reads=reads)}
+    refs = agent_team_refs(conn, live.agent, live.nodes)
+    tools = agent_team_connection_tools(conn, live.agent, live.nodes)
+    return live.agent, refs, {t["id"] for t in tools}
 
 
 def _refuse_import_over(conn, before: Optional[tuple[dict, dict, set]], fields: dict, actor: str) -> None:
@@ -2755,7 +2763,7 @@ def _refuse_import_over(conn, before: Optional[tuple[dict, dict, set]], fields: 
     one shared with a team or person who can't reach it. Items already on the agent stay.
 
     Args:
-        conn: Open database connection, holding ``lock_owner_items`` (see :func:`_items_before_import`).
+        conn: Open database connection, holding ``lock_owner_items`` (see :func:`apply_import`).
         before: From :func:`_items_before_import`; None for a new agent, which reaches no one yet.
         fields: The columns the import writes; the graph it wrote is read from the agent's workflow.
         actor: The person importing.
@@ -2808,8 +2816,33 @@ def _prune_agent_sponsors(agents_repo: AgentsRepository, agent_id: str, user: st
         agents_repo.update(agent_id, user, {"resource_sponsors": pruned})
 
 
+def _reference_fields(
+    live: ImportTarget, spec: dict, prompt_id: Optional[str], source_ids: list[str],
+    folder_ids: list[str], tool_ids: list[str], models: Optional[list[str]], default_id: Optional[str],
+) -> dict:
+    """The proposed agent dependencies, shared between plan and apply.
+
+    A workflow stores references on its steps alone. Keep a classic primary source only if
+    the resolved list still contains it, so explicitly clearing all sources also clears the primary.
+    """
+    kind = spec.get("agent_type") or "classic"
+    workflow = kind == "workflow"
+    primary = str(live.agent.get("source_id") or "")
+    return {
+        "agent_type": kind,
+        "prompt_id": None if workflow else prompt_id,
+        "tools": [] if workflow else tool_ids,
+        "models": None if workflow else models,
+        "default_model_id": None if workflow else default_id,
+        "source_id": primary if not workflow and primary in source_ids else None,
+        "extra_source_ids": [] if workflow else source_ids,
+        "knowledge_folder_ids": [] if workflow else folder_ids,
+    }
+
+
 def apply_import(
-    conn, user: str, doc: dict, resolution: Optional[dict] = None, *, workspace: Optional[Workspace] = None
+    conn: Connection, user: str, doc: dict, resolution: Optional[dict] = None, *,
+    workspace: Optional[Workspace] = None, document: Optional[str] = None,
 ) -> dict:
     """Create or update an agent from a parsed YAML doc, in ``workspace``.
 
@@ -2818,10 +2851,9 @@ def apply_import(
     re-importing over a published agent keeps it live — its API key and any
     active users are unaffected — rather than silently reverting it to draft.
 
-    On update the YAML is authoritative: fields it specifies are written even
-    when that clears a value (e.g. removing all models, dropping ``json_schema``,
-    or switching ``prompt`` back to default), so re-importing an edited file is
-    a true sync rather than an additive merge.
+    Removing a dependency or updating a different agent matched only by slug
+    requires an explicit confirmation of the reviewed changes. A savepoint
+    rolls back child resources too, even for a caller that catches the refusal.
 
     Everything resolves and lands in the workspace: in a team the agent and
     any prompt, tool or workflow made for it are owned by the team's
@@ -2834,8 +2866,9 @@ def apply_import(
         conn: Open database connection.
         user: The person importing.
         doc: The parsed document.
-        resolution: The client's picks (sources, folders, tools, models).
+        resolution: The client's picks and optional review confirmation.
         workspace: Where the import lands; Personal when None.
+        document: The original YAML text submitted to the HTTP route.
 
     Returns:
         dict: ``agent_id``, ``action``, ``status``, ``agent_type``, ``slug``,
@@ -2844,11 +2877,19 @@ def apply_import(
     Raises:
         AgentImportError: The document fails a write-path check.
         ImportWorkspaceMismatch: It would bind an item from another workspace.
-        ImportRefused: An update adds what the agent's save would refuse for an agent reaching outside its team.
+        ImportRefused: A change needs confirmation, the review is stale or the save would refuse an addition.
     """
-    if not isinstance(resolution, dict):
-        resolution = {}
     ws = workspace or _personal_workspace(user)
+    picks = resolution if isinstance(resolution, dict) else {}
+    with conn.begin_nested():
+        lock_owner_items(conn, ws.owner_id)
+        return _apply_locked(conn, user, doc, picks, ws, document or agent_to_yaml(doc))
+
+
+def _apply_locked(
+    conn: Connection, user: str, doc: dict, resolution: dict, ws: Workspace, document: str,
+) -> dict:
+    """Resolve the target and compare its actual changes under the destination owner's lock."""
     owner, created_by = ws.owner_for_create(user)
     spec = doc["spec"]
     _check_file_counts(spec)
@@ -2856,7 +2897,10 @@ def apply_import(
     warnings: list[str] = []
 
     target = _resolve_target(conn, owner, metadata)
-    before = _items_before_import(conn, owner, target)
+    if has_request_context() and (reason := _restricted_token_denial(conn, user, doc, owner, target=target)):
+        raise ImportRefused({"success": False, "error": "resource_not_allowed", "message": reason}, 403)
+    live = ImportTarget.read(conn, owner, target, metadata, lock=True)
+    before = _items_before_import(conn, live)
 
     prompt_id = _apply_prompt(conn, owner, spec, created_by, target.get("agent_id"))
     source_ids, source_ids_by_name = _apply_sources(conn, owner, spec, resolution, warnings)
@@ -2899,61 +2943,31 @@ def apply_import(
     authoritative: dict[str, Any] = {
         "description": spec.get("description") or "",
         "starters": normalize_starters(spec.get("starters")),
-        "agent_type": spec.get("agent_type") or "classic",
+        **_reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, models, default_model_id),
         "chunks": chunks_value,
-        "prompt_id": prompt_id,
-        "tools": tool_ids,
         "json_schema": spec.get("json_schema"),
-        "models": models,
-        "default_model_id": default_model_id,
-        "extra_source_ids": source_ids,
-        "knowledge_folder_ids": folder_ids,
         "limited_token_mode": bool(_limit(spec, "limited_token_mode")),
         "limited_request_mode": bool(_limit(spec, "limited_request_mode")),
         "allow_system_prompt_override": bool(spec.get("allow_system_prompt_override")),
         "config": _import_config(
-            spec, (agents_repo.get(exclude_id, owner) or {}).get("config") if is_update else None, warnings,
+            spec, live.agent.get("config"), warnings,
             personal=not ws.is_team,
         ),
         "slug": slug,
     }
     orphaned_workflow_id: Optional[str] = None
+    nodes = []
     if is_workflow:
-        # A workflow agent's behavior lives in its graph — the agent-level
-        # prompt/tool/model/source slots in the file exist only to carry the
-        # graph's references through resolution, so they never land on the row.
-        authoritative.update(
-            {
-                "prompt_id": None,
-                "tools": [],
-                "models": None,
-                "default_model_id": None,
-                "extra_source_ids": [],
-                "knowledge_folder_ids": [],
-            }
-        )
-        prior_workflow_id = None
-        if is_update:
-            prior_workflow_id = (
-                agents_repo.get(str(target["agent_id"]), owner) or {}
-            ).get("workflow_id")
+        prior_workflow_id = live.agent.get("workflow_id")
         published = (target.get("status") or "") == "published"
-        workflow_result = _apply_workflow(
-            conn,
-            owner,
-            spec,
-            target,
-            tool_ids_by_key,
-            source_ids_by_name,
-            model_ids_by_name,
-            warnings,
-            folder_ids_by_name,
-            created_by=created_by,
-            personal=not ws.is_team,
-            prompt_ids_by_key=(
-                _apply_node_prompts(conn, owner, spec, created_by) if isinstance(spec.get("workflow"), dict) else {}
-            ),
+        prompt_ids = (
+            _apply_node_prompts(conn, owner, spec, created_by) if isinstance(spec.get("workflow"), dict) else {}
         )
+        nodes = _import_nodes(
+            conn, owner, spec, live, tool_ids_by_key, source_ids_by_name, model_ids_by_name,
+            folder_ids_by_name, prompt_ids, warnings, personal=not ws.is_team,
+        )
+        workflow_result = _apply_workflow(conn, owner, spec, live, nodes, created_by)
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
         # through the back door (e.g. a file that flips ``agent_type`` to
@@ -2979,6 +2993,9 @@ def apply_import(
                 # no workflow-list API independent of agents, so an
                 # unlinked workflow would be unreachable forever.
                 orphaned_workflow_id = str(prior_workflow_id)
+
+    review = live.review(user, owner, document, metadata, authoritative, nodes)
+    require_confirmation(review, resolution)
 
     # Optional fields — applied only when present so a partial file doesn't wipe them.
     optional = {
@@ -3018,7 +3035,7 @@ def apply_import(
                 "warnings": warnings,
                 "workspace": ws.payload(),
             }
-        # Row vanished between resolve and write — fall through to create.
+        raise stale_review()
 
     # A new agent starts from the admin's default guardrails, under the file's
     # own. Of a file config that failed validation, only the settings that
@@ -3109,7 +3126,9 @@ def _read_import_payload(req) -> tuple[str, dict]:
     return raw.decode("utf-8", "replace"), {}
 
 
-def _restricted_token_denial(conn, user: str, doc: dict, owner: Optional[str] = None) -> Optional[str]:
+def _restricted_token_denial(
+    conn: Connection, user: str, doc: dict, owner: Optional[str] = None, *, target: Optional[dict] = None,
+) -> Optional[str]:
     """Why a resource-restricted personal access token may not import ``doc``, if it may not.
 
     An import resolves sources, prompts and tools by name and may create them,
@@ -3124,16 +3143,10 @@ def _restricted_token_denial(conn, user: str, doc: dict, owner: Optional[str] = 
     allowed_agents = allowed_ids(request, "agents")
     if allowed_agents is None:
         return None
-    target = _resolve_target(conn, owner or user, doc.get("metadata") or {})
+    target = target or _resolve_target(conn, owner or user, doc.get("metadata") or {})
     if target["action"] != "update" or target["agent_id"] not in allowed_agents:
         return "This token is restricted to specific agents and may only update those"
     return None
-
-
-def _token_denied_response(reason: str):
-    return make_response(
-        jsonify({"success": False, "error": "resource_not_allowed", "message": reason}), 403
-    )
 
 
 def _export_access_refusal() -> Response:
@@ -3239,7 +3252,8 @@ class ImportAgentPlan(Resource):
             "Dry-run an agent YAML import into the request's workspace (X-DocsGPT-Workspace) and return "
             "the resolution plan. A team needs the editor role. Knowledge-folder entries carry key, path, "
             "path_key and target_path; a team's plan marks a custom model or a personal-only tool "
-            "unavailable with a reason"
+            "unavailable with a reason. The review includes changes requiring confirmation and a token "
+            "bound to this file, caller, workspace, target and revision."
         )
     )
     def post(self):
@@ -3247,7 +3261,7 @@ class ImportAgentPlan(Resource):
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
         try:
-            yaml_text, _ = _read_import_payload(request)
+            yaml_text, resolution = _read_import_payload(request)
             doc = parse_agent_yaml(yaml_text)
         except AgentImportError as exc:
             return exc.response()
@@ -3257,9 +3271,11 @@ class ImportAgentPlan(Resource):
                     workspace = _import_workspace(conn)
                 except WorkspaceError as err:
                     return err.response()
-                if reason := _restricted_token_denial(conn, user, doc, workspace.owner_id):
-                    return _token_denied_response(reason)
-                plan = plan_import(conn, user, doc, workspace=workspace)
+                plan = plan_import(conn, user, doc, resolution, workspace=workspace, document=yaml_text)
+        except ImportRefused as exc:
+            return make_response(jsonify(exc.body), exc.status)
+        except AgentImportError as exc:
+            return make_response(jsonify({"success": False, "message": str(exc)}), 400)
         except Exception:
             current_app.logger.error("Agent import plan failed", exc_info=True)
             return make_response(
@@ -3275,7 +3291,9 @@ class ImportAgent(Resource):
             "Import an agent from YAML into the request's workspace (X-DocsGPT-Workspace): create a draft, "
             "or update the workspace's agent matched by id or slug. A team needs the editor role; the "
             "agent and what the import creates are the team's. resolution.folders is keyed by a folder "
-            "entry's key, its path_key, or its name when no other folder entry shares it"
+            "entry's key, its path_key, or its name when no other folder entry shares it. Resolve dependencies "
+            "or send the reviewed token as resolution.confirm_removals before removing references or updating "
+            "a different agent by slug. An unconfirmed or stale destructive update returns 409."
         )
     )
     def post(self):
@@ -3293,9 +3311,7 @@ class ImportAgent(Resource):
                     workspace = _import_workspace(conn)
                 except WorkspaceError as err:
                     return err.response()
-                if reason := _restricted_token_denial(conn, user, doc, workspace.owner_id):
-                    return _token_denied_response(reason)
-                result = apply_import(conn, user, doc, resolution, workspace=workspace)
+                result = apply_import(conn, user, doc, resolution, workspace=workspace, document=yaml_text)
         except ImportWorkspaceMismatch as exc:
             # Raised before the transaction commits, so nothing of the import stays.
             return make_response(jsonify(exc.body), 400)

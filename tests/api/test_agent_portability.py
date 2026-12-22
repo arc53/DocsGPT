@@ -52,6 +52,13 @@ def _doc(**spec):
     }
 
 
+def _apply_confirmed(conn: Connection, user: str, doc: dict) -> dict:
+    """Explicitly accept the dependency changes in tests of an intentional clear or replacement."""
+    review = plan_import(conn, user, doc)["review"]
+    assert review["removals"]
+    return apply_import(conn, user, doc, {"confirm_removals": review["token"]})
+
+
 def test_serialize_redacts_tool_secret(pg_conn):
     user = "u_redact"
     src = SourcesRepository(pg_conn).create("Docs", user_id=user, type="file")
@@ -591,7 +598,7 @@ def test_update_clears_models_and_resets_prompt(pg_conn):
         },
     }
 
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
 
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert not updated["models"]
@@ -635,7 +642,7 @@ def test_a_prompt_another_agent_uses_is_left_alone(pg_conn):
     other = AgentsRepository(pg_conn).create(user, "Other", "published", prompt_id=str(prompt["id"]))
 
     assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
-    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
 
     repo = PromptsRepository(pg_conn)
     assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
@@ -657,7 +664,7 @@ def test_a_prompt_a_workflow_step_uses_is_left_alone(pg_conn):
     )
 
     assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
-    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
 
     repo = PromptsRepository(pg_conn)
     assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
@@ -671,7 +678,7 @@ def test_a_renamed_prompt_is_a_different_prompt(pg_conn):
     user = "u_prompt_rename"
     agent, prompt, slug = _agent_with_prompt(pg_conn, user)
 
-    apply_import(pg_conn, user, _prompt_doc(slug, "Other name", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Other name", "Be brief"))
 
     assert PromptsRepository(pg_conn).get(str(prompt["id"]), user)["content"] == "Be terse"
     assert str(AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]) != str(prompt["id"])
