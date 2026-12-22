@@ -271,8 +271,9 @@ def _scalars(schema: Mapping[str, Any]) -> Dict[str, Any]:
 class _Builder:
     """One pass over a schema: each ref resolved once, every node counted against one budget."""
 
-    def __init__(self, root: Any, budget: int, max_depth: int) -> None:
+    def __init__(self, root: Any, budget: int, max_depth: int, *, input_schema: bool = False) -> None:
         self.root = root
+        self.input_schema = input_schema
         self.budget = budget
         self.max_depth = max_depth
         self.memo: Dict[str, Tuple[Dict[str, Any], int]] = {}
@@ -335,7 +336,17 @@ class _Builder:
                 wanted = {r for r in required[:MAX_REQUIRED] if isinstance(r, str)}
                 out["required"] = [name for name in kept if name in wanted]
         extra = schema.get("additionalProperties")
-        if isinstance(extra, dict):
+        if self.input_schema and isinstance(extra, bool):
+            # A closed partial object would forbid the fields we trimmed.
+            # Check names too: the per-key length limit may have changed one.
+            kept = out.get("properties", {})
+            complete = not isinstance(properties, dict) or properties.keys() == kept.keys()
+            required = schema.get("required")
+            if isinstance(required, list) and len(required) != len(out.get("required", [])):
+                complete = False
+            if extra or complete:
+                out["additionalProperties"] = extra
+        elif isinstance(extra, dict):
             found = self.node(extra, depth + 1)
             if found is not None and found[0]:
                 out["additionalProperties"] = found[0]
@@ -372,6 +383,8 @@ def _trim(schema: Dict[str, Any], depth: int) -> Dict[str, Any]:
     for key in ("items", "additionalProperties"):
         if isinstance(schema.get(key), dict):
             out[key] = _trim(schema[key], depth - 1)
+    if isinstance(schema.get("additionalProperties"), bool):
+        out["additionalProperties"] = schema["additionalProperties"]
     for key in _VARIANT_KEYWORDS:
         if isinstance(schema.get(key), list):
             out[key] = [_trim(sub, depth - 1) for sub in schema[key]]
@@ -385,6 +398,7 @@ def bounded_schema(
     max_depth: int = MAX_SCHEMA_DEPTH,
     max_bytes: int = MAX_SCHEMA_BYTES,
     budget: Optional[List[int]] = None,  # A one-item node allowance shared across calls (a spec's operations).
+    input_schema: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """A schema from outside made safe to keep, refs into ``root`` inlined and nodes charged to ``budget``; or None."""
     if not isinstance(schema, dict):
@@ -392,7 +406,7 @@ def bounded_schema(
     allowance = MAX_SCHEMA_NODES if budget is None else min(MAX_SCHEMA_NODES, budget[0])
     if allowance <= 0:
         return None
-    builder = _Builder(schema if root is None else root, allowance, max(max_depth, 0))
+    builder = _Builder(schema if root is None else root, allowance, max(max_depth, 0), input_schema=input_schema)
     built = builder.node(schema, 0)
     if budget is not None:
         budget[0] -= allowance - max(builder.budget, 0)

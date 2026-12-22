@@ -2018,6 +2018,81 @@ describe('ToolConfig', () => {
       });
     });
 
+    it('keeps locked body values byte-for-byte when an editor changes the schema', async () => {
+      const tool = structuredClone(apiTool);
+      const field = { description: '', filled_by_llm: false };
+      tool.config.actions.list.body.properties = {
+        count: { ...field, type: 'integer', value: '7' },
+        profile: { ...field, type: 'object', value: 'legacy' },
+        ids: { ...field, type: 'array', value: [1] },
+      };
+      const shared = {
+        ...tool,
+        origin: 'shared',
+        access: 'editor' as const,
+        allowed_actions: ['edit'],
+      };
+      await renderOpen(shared);
+      const rows = Array.from(container.querySelectorAll('table'))
+        .at(-1)!
+        .querySelectorAll('tbody tr');
+      expect(rows[0].querySelectorAll('input')[1].disabled).toBe(true);
+      await selectOption(
+        rows[0].querySelector('[data-slot="select-trigger"]')!,
+        'settings.tools.parameterTypes.number',
+      );
+      await selectOption(
+        rows[2].querySelector('[data-slot="select-trigger"]')!,
+        'settings.tools.parameterTypes.string',
+      );
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(
+        updateTool.mock.calls[0][0].config.actions.list.body.properties,
+      ).toMatchObject({
+        count: { type: 'number', value: '7' },
+        profile: { value: 'legacy' },
+        ids: { type: 'string', value: [1] },
+      });
+    });
+
+    it.each([
+      ['string', 'hello', 'boolean', ''],
+      ['string', 'false', 'boolean', false],
+      ['number', 7, 'integer', 7],
+    ] as const)(
+      'changes a model-filled %s with default %s into a %s',
+      async (type, initial, target, expected) => {
+        const tool = structuredClone(apiTool);
+        tool.config.actions.list.body.properties = {
+          enabled: {
+            description: '',
+            type,
+            value: initial,
+            filled_by_llm: true,
+          },
+        };
+        await renderOpen(tool);
+        const row = Array.from(container.querySelectorAll('table'))
+          .at(-1)!
+          .querySelector('tbody tr')!;
+        await selectOption(
+          row.querySelector('[data-slot="select-trigger"]')!,
+          `settings.tools.parameterTypes.${target}`,
+        );
+        updateTool.mockResolvedValue({ ok: true });
+        await act(async () => buttonByText('settings.tools.save')!.click());
+        expect(
+          updateTool.mock.calls[0][0].config.actions.list.body.properties
+            .enabled,
+        ).toMatchObject({
+          type: target,
+          value: expected,
+          filled_by_llm: true,
+        });
+      },
+    );
+
     it('rejects a mismatched fixed value and clears stale schema on a type change', async () => {
       const tool = structuredClone(apiTool);
       tool.config.actions.list.body.properties = {

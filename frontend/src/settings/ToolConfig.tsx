@@ -196,6 +196,8 @@ export default function ToolConfig({
 
   const buildConfigToSave = () => {
     if (tool.name === 'api_tool') {
+      // Locked values must round-trip exactly, including legacy JSON text.
+      if (!canFixValues) return tool.config;
       const config = structuredClone((tool as APIToolType).config);
       for (const action of Object.values(config.actions ?? {})) {
         for (const [name, field] of Object.entries(

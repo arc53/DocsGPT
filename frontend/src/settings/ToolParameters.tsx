@@ -396,7 +396,14 @@ export function ApiParameters({
       delete next.additionalProperties;
       if (type === 'array') next.items = {};
       if (Array.isArray(next.required)) next.required = next.filled_by_llm;
-      next.value = valueText(next.value);
+      if (canFixValues && section === 'body') {
+        if (type !== 'integer' || !Number.isInteger(next.value))
+          next.value = valueText(next.value);
+        // The default is disabled while the model fills the field. Discard
+        // only defaults that cannot be submitted with the new type.
+        if (next.filled_by_llm && bodyValue(next) === undefined)
+          next.value = '';
+      }
       return { ...fields, [key]: next };
     });
   const submit = () => {
@@ -505,7 +512,9 @@ export function ApiParameters({
                   (param.value === '' || param.value == null)));
             const secret = section !== 'body' && param.has_value;
             const invalid =
-              section === 'body' && bodyValue(param) === undefined;
+              section === 'body' &&
+              canFixValues &&
+              bodyValue(param) === undefined;
             const value = (
               <FieldCell layout={layout} label={columns.value}>
                 <Input

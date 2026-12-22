@@ -8,6 +8,11 @@ from urllib.parse import quote, urlencode
 logger = logging.getLogger(__name__)
 
 
+def _form_text(value: Any) -> str:
+    """Use lowercase form tokens for booleans without changing literal strings."""
+    return json.dumps(value) if isinstance(value, bool) else str(value)
+
+
 class ContentType(str, Enum):
     """Supported content types for request bodies."""
 
@@ -141,20 +146,20 @@ class RequestBodySerializer:
                 return RequestBodySerializer._dict_to_xml(value)
             else:
                 if style == "deepObject" and explode:
-                    return [(f"{key}[{k}]", str(v)) for k, v in value.items()]
+                    return [(f"{key}[{k}]", _form_text(v)) for k, v in value.items()]
                 elif explode:
-                    return [(str(k), str(v)) for k, v in value.items()]
+                    return [(str(k), _form_text(v)) for k, v in value.items()]
                 else:
-                    return ",".join(f"{k},{v}" for k, v in value.items())
+                    return ",".join(f"{k},{_form_text(v)}" for k, v in value.items())
 
         elif isinstance(value, (list, tuple)):
             if explode:
-                return [(key, str(item)) for item in value]
+                return [(key, _form_text(item)) for item in value]
             else:
-                return ",".join(str(v) for v in value)
+                return ",".join(_form_text(v) for v in value)
 
         else:
-            return str(value)
+            return _form_text(value)
 
     @staticmethod
     def _serialize_multipart_form_data(
@@ -237,7 +242,7 @@ class RequestBodySerializer:
                 value_encoded = str(value)
             headers.append(f"Content-Type: {content_type}")
         else:
-            value_encoded = str(value)
+            value_encoded = _form_text(value)
             if content_type != "text/plain":
                 headers.append(f"Content-Type: {content_type}")
 

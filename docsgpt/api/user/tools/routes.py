@@ -306,6 +306,10 @@ _MOVE_THROUGH_MCP_SAVE = (
 )
 
 
+class InvalidBodyValue(ValueError):
+    """A text-only editor submitted an invalid replacement for a structured value."""
+
+
 class CredentialsRequired(Exception):
     """A save requested a stored secret that cannot be carried forward."""
 
@@ -804,8 +808,40 @@ def check_api_tool_fixed_values(
         raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY)
 
 
+def _restore_structured_values(config: dict, existing: dict) -> None:
+    """Keep native arrays and objects intact when an older client edits them as text.
+
+    Only a replacement for a previously structured field of the same type
+    needs decoding. Leave legacy strings, explicit clears and type changes alone.
+    """
+    old_actions = existing.get("actions") or {}
+    for name, action in (config.get("actions") or {}).items():
+        old = old_actions.get(name) if isinstance(old_actions, dict) else None
+        if not isinstance(action, dict) or not isinstance(old, dict):
+            continue
+        prior = {key: field for section, key, field in iter_parameters(old) if section == "body"}
+        for section, key, field in iter_parameters(action):
+            value = field.get("value")
+            if section != "body" or not isinstance(value, str) or not value:
+                continue
+            before = prior.get(key, {})
+            kind = field.get("type")
+            if kind not in ("object", "array") or before.get("type") != kind:
+                continue
+            expected = dict if kind == "object" else list
+            if not isinstance(before.get("value"), expected):
+                continue
+            try:
+                parsed = json.loads(value)
+            except ValueError as exc:
+                raise InvalidBodyValue(f"Expected a JSON {kind} for {key}") from exc
+            if not isinstance(parsed, expected):
+                raise InvalidBodyValue(f"Expected a JSON {kind} for {key}")
+            field["value"] = parsed
+
+
 def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: dict) -> dict:
-    """Validate-free merge of an incoming config with the stored one, as the owner.
+    """Merge an incoming config with the stored one, as the owner.
 
     Handles the three secret stores: ``config_requirements`` secrets
     (``encrypted_credentials``), api_tool header/query values, and the MCP
@@ -821,7 +857,9 @@ def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: 
     # The note that its connection was removed is the server's to keep.
     new_config = carry_removed_connection(new_config, existing_config)
     if tool_doc.get("name") == "api_tool":
-        return _seal_api_tool_secrets(new_config, existing_config, owner_id)
+        config = _seal_api_tool_secrets(new_config, existing_config, owner_id)
+        _restore_structured_values(config, existing_config)
+        return config
     moved = tool_doc.get("name") == "mcp_tool" and _mcp_origin_changed(new_config, existing_config)
     if moved:
         existing_config = {k: v for k, v in existing_config.items() if k != "encrypted_credentials"}
@@ -2047,7 +2085,7 @@ class UpdateTool(Resource):
             return denied_response(err)
         except FolderError as err:
             return err.response()
-        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection, InvalidBodyValue) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(f"Error updating tool: {err}", exc_info=True)
@@ -2174,7 +2212,7 @@ class UpdateToolConfig(Resource):
                     record_tool_event(conn, TOOL_CONFIG_CHANGED, actor=user, tool=current, fields=changed)
         except AccessDenied as err:
             return denied_response(err)
-        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection, InvalidBodyValue) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(

@@ -14,7 +14,12 @@ from docsgpt.agents.tools.spec_parser import parse_spec
 
 def _import(schema: dict, *, swagger: bool = False) -> dict:
     """Import a single action, including a referenced record and typed HTTP parameters."""
-    record = {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}
+    record = {
+        "type": "object",
+        "required": ["id"],
+        "properties": {"id": {"type": "integer"}},
+        "additionalProperties": False,
+    }
     parameters = []
     for name, location, kind in [
         ("live", "path", "boolean"),
@@ -73,6 +78,7 @@ def test_import_to_request(swagger: bool) -> None:
     assert set(model["required"]) == set(props)
     assert props["record"]["required"] == props["rows"]["items"]["required"] == ["id"]
     assert props["record"]["properties"]["id"]["type"] == "integer"
+    assert props["rows"]["items"]["additionalProperties"] is False
     assert action["body"]["properties"]["optional"]["filled_by_llm"] is False
     payload = {"weight": 1.5, "enabled": False, "rows": [{"id": 0}], "record": {"id": 7}}
     sections = resolve_arguments(action, {**payload, "live": False, "min": 0.25, "X-Test": True})
@@ -143,3 +149,39 @@ def test_nested_inputs_share_a_budget_without_consuming_response_nodes(monkeypat
     assert fields["second"]["type"] == "array"
     assert fields["second"]["items"] == {}
     assert actions[0]["returns"] == array
+
+
+def test_nested_object_rules_are_local_to_inputs() -> None:
+    """Preserve open and closed objects through nested properties and local item references."""
+    from docsgpt.agents.tools.action_contracts import bounded_schema
+
+    nested = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "free": {"type": "object", "additionalProperties": True},
+            "entry": {"$ref": "#/components/schemas/Record"},
+        },
+    }
+    action = _import({"properties": {"options": nested}, "required": ["options"]})
+    options = ToolExecutor()._build_tool_parameters(action)["properties"]["options"]
+    assert options["additionalProperties"] is False
+    assert options["properties"]["free"]["additionalProperties"] is True
+    assert options["properties"]["entry"]["additionalProperties"] is False
+    assert "additionalProperties" not in bounded_schema(nested)
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+def test_truncated_objects_allow_omitted_required_fields(budget: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The schema must not forbid an input just because the node allowance ran out."""
+    monkeypatch.setattr("docsgpt.agents.tools.spec_parser.SPEC_SCHEMA_NODES", budget)
+    closed = {
+        "type": "object",
+        "properties": {"first": {"type": "boolean"}, "last": {"type": "string"}},
+        "required": ["last"],
+        "additionalProperties": False,
+    }
+    action = _import({"properties": {"data": closed}, "required": ["data"]})
+    data = ToolExecutor()._build_tool_parameters(action)["properties"]["data"]
+    assert "last" not in data["properties"]
+    assert "additionalProperties" not in data

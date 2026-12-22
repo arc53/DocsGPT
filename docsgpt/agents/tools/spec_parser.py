@@ -566,14 +566,12 @@ def _body_parameters(schema: dict, spec: dict, budget: list[int]) -> dict:
         }
         kind = prop["type"]
         if kind in ("array", "object"):
-            nested = bounded_schema(field, root=spec, budget=budget) or {}
+            nested = bounded_schema(field, root=spec, budget=budget, input_schema=True) or {}
             if kind == "array":
                 prop["items"] = nested.get("items", {})
             else:
                 prop["properties"] = nested.get("properties", {})
-                if isinstance(field.get("additionalProperties"), bool):
-                    prop["additionalProperties"] = field["additionalProperties"]
-                elif "additionalProperties" in nested:
+                if "additionalProperties" in nested:
                     prop["additionalProperties"] = nested["additionalProperties"]
                 if nested.get("required"):
                     prop["required"] = nested["required"]

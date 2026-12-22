@@ -109,6 +109,16 @@ class TestSerializeJson:
 
 @pytest.mark.unit
 class TestSerializeFormUrlencoded:
+    def test_booleans_use_json_spelling_for_form_fields(self) -> None:
+        """Encode native booleans consistently in scalar, list and object fields."""
+        data, _ = RequestBodySerializer.serialize(
+            {"off": False, "flags": [True, False], "filter": {"live": True}, "literal": "False"},
+            ContentType.FORM_URLENCODED,
+            {"filter": {"style": "deepObject", "explode": True}},
+        )
+        assert parse_qs(data) == {
+            "off": ["false"], "flags": ["true", "false"], "filter[live]": ["true"], "literal": ["False"]
+        }
 
     def test_basic_form(self):
         body, headers = RequestBodySerializer.serialize(
@@ -329,6 +339,11 @@ class TestSerializeOctetStream:
 
 @pytest.mark.unit
 class TestSerializeMultipartFormData:
+    def test_native_boolean_parts_have_lowercase_tokens(self) -> None:
+        """Keep boolean wire values consistent across form encoders."""
+        data, _ = RequestBodySerializer.serialize({"off": False, "on": True}, ContentType.MULTIPART_FORM_DATA)
+        assert b'name="off"\r\n\r\nfalse\r\n' in data
+        assert b'name="on"\r\n\r\ntrue\r\n' in data
 
     def test_basic_multipart(self):
         body, headers = RequestBodySerializer.serialize(
