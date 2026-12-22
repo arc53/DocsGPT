@@ -40,6 +40,7 @@ from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import RetrievalConfig, SourceConfig, validation_message
 from docsgpt.utils import num_tokens_from_string
+from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,11 @@ class SourceSearch(Resource):
             # the other source read endpoints (wiki pages, graph).
             with db_readonly() as conn:
                 doc, _ra = load_source(conn, source_id, user, "use")
+                # Match /api/models. Permission to read a shared source does not
+                # grant access to its owner's personal models or credentials.
+                model_owner = current_workspace(conn).owner_id
+        except WorkspaceError as err:
+            return err.response()
         except AccessDenied as err:
             return denied_response(err)
         except Exception as e:
@@ -239,7 +245,7 @@ class SourceSearch(Resource):
         # the deployment has no default. Plain retrieval needs neither.
         default_model_id = get_default_model_id()
         prescreen = retrieval.prescreen_config()
-        if prescreen and not model_is_usable(prescreen.model or default_model_id, user_id=user):
+        if prescreen and not model_is_usable(prescreen.model or default_model_id, user_id=model_owner):
             return make_response(
                 jsonify({
                     "success": False,
@@ -272,7 +278,7 @@ class SourceSearch(Resource):
                 apply_rollout=False,
                 record_candidates=compare,
                 model_id=default_model_id,
-                model_user_id=user,
+                model_user_id=model_owner,
             )
             if document_filter.active:
                 retriever.document_filter = document_filter

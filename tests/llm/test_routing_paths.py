@@ -215,6 +215,47 @@ def test_retrieval_test_only_sends_text_to_an_enabled_prescreen_model(corpus, mo
         assert response.json["code"] == "model_unavailable"
 
 
+@pytest.mark.parametrize(("choice", "status"), [("team", 200), ("personal", 400), ("outside", 404)])
+def test_retrieval_test_resolves_models_in_the_selected_workspace(corpus, pg_conn, monkeypatch, choice, status):
+    """A team test can send text only to a model the caller can use in that workspace."""
+    from uuid import uuid4
+
+    from flask import Flask, request
+
+    from docsgpt.api.user.sources.retrieval_test import SourceSearch
+    from docsgpt.core.model_settings import AvailableModel, ModelProvider
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+    from docsgpt.workspaces.context import WORKSPACE_HEADER
+    from docsgpt.workspaces.principal import principal_id
+    from tests.api.user.sources.test_retrieval_test import _patch_db, _seed_source
+
+    source = _seed_source(pg_conn, user="caller")
+    tid = str(TeamsRepository(pg_conn).create("Ops", f"ops-{uuid4().hex[:6]}", "caller")["id"])
+    model_id = str(uuid4())
+    owner = principal_id(tid) if choice == "team" else "caller"
+    model = AvailableModel(
+        id=model_id, provider=ModelProvider.OPENAI_COMPATIBLE, display_name="Private model",
+        base_url=DESTINATION, upstream_model_id=ALTERNATIVE, api_key="workspace-key",
+        source="team" if choice == "team" else "user",
+    )
+    monkeypatch.setattr(ModelRegistry, "_user_models_for", lambda self, user: {model_id: model} if user == owner else {})
+    monkeypatch.setattr("docsgpt.security.safe_url.validate_user_base_url", lambda url: None)
+    monkeypatch.setattr("docsgpt.security.safe_url.pinned_httpx_client", lambda url: Mock())
+    with _patch_db(pg_conn), Flask(__name__).test_request_context(
+        "/api/sources/test/search", method="POST",
+        headers={WORKSPACE_HEADER: tid if choice != "outside" else str(uuid4())},
+        json={"query": "private query", "retrieval": _retrieval(model_id)},
+    ):
+        request.decoded_token = {"sub": "caller"}
+        response = SourceSearch().post(str(source["id"]))
+    if choice == "team":
+        corpus.return_value.chat.completions.create.assert_called_once()
+        assert corpus.call_args.kwargs["api_key"] == "workspace-key"
+    else:
+        corpus.assert_not_called()
+    assert response.status_code == status
+
+
 @pytest.mark.parametrize(
     ("request_model", "prescreen_model"),
     [(None, None), (None, "docsgpt-local"), ("docsgpt-local", None), (None, ALTERNATIVE), (ALTERNATIVE, None)],
