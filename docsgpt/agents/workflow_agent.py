@@ -462,6 +462,8 @@ class WorkflowAgent(BaseAgent):
             "query": engine.state.get("query"),
             "passthrough": self.passthrough,
             "model_id": getattr(self, "model_id", None),
+            # Preview can use an editor's run model while pinned steps use the graph owner's.
+            "model_user_id": getattr(self, "model_user_id", None),
             # The zone the run's steps read ``system.local_*`` in, so the rest reads the same one.
             "timezone": self.local_timezone,
             "caller": {

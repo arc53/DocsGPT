@@ -9,17 +9,24 @@ a team agent does too. Real repositories and the real model registry on ``pg_con
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask, request
+from sqlalchemy import Connection
 
+from docsgpt.person_requests.resume import resume_run
+from docsgpt.quotas.payer import billed_to
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.team_item_shares import TeamItemSharesRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
+from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from docsgpt.workspaces.context import WORKSPACE_HEADER
-from tests.workspaces.move_support import team
+from tests.person_requests.flow import graph, routed, run, saved_workflow
+from tests.workspaces.move_support import agent, grant, team
 
 
 @pytest.fixture(autouse=True)
@@ -180,3 +187,101 @@ class TestAgentChats:
         assert created["model_id"] == world[model_key]
         assert created["model_user_id"] == world["ops_p"]
         assert created["decoded_token"] == {"sub": world["ops_p"]}
+
+
+class TestWorkflowPreviewResume:
+    """An editor previews Alice's graph with their own or their workspace's run model."""
+
+    @pytest.fixture
+    def clients(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        """Exercise real model resolution and client construction without calling a provider."""
+        clients = MagicMock()
+        monkeypatch.setattr("docsgpt.security.safe_url.validate_user_base_url", lambda url: None)
+        monkeypatch.setattr("docsgpt.security.safe_url.pinned_httpx_client", lambda url: None)
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", clients)
+        monkeypatch.setattr("docsgpt.quotas.service.QuotaService.check", lambda *args, **kwargs: None)
+        return clients
+
+    @staticmethod
+    def _preview(conn: Connection, world: dict, *, in_team: bool) -> str:
+        """Pause an authorized editor's preview before an inherited and a pinned model step."""
+        workflow_id = saved_workflow(conn, "alice")
+        agent_id = agent(conn, "alice", agent_type="workflow", workflow_id=workflow_id)
+        grant(conn, world["ops"], "agent", agent_id, "alice", level="editor")
+        pinned = _model(conn, "alice", "Alice")
+        model = world["ops_model"] if in_team else _model(conn, "eddie", "Eddie")
+        built = graph(second_ask=True)
+        next(edge for edge in built["edges"] if edge["target"] == "ok")["target"] = "inherit"
+        built["nodes"].extend(
+            [
+                {"id": "inherit", "type": "agent", "data": {"model_user_id": "vera"}},
+                {"id": "pinned", "type": "agent", "data": {"model_id": pinned, "model_user_id": "vera"}},
+            ]
+        )
+        built["edges"].extend(
+            [
+                {"id": "a", "source": "inherit", "target": "pinned"},
+                {"id": "b", "source": "pinned", "target": "ok"},
+            ]
+        )
+        processor = _chat(
+            caller="eddie",
+            workspace=world["ops"] if in_team else None,
+            workflow_id=workflow_id,
+            workflow=built,
+            model_id=model,
+            model_user_id="vera",
+            passthrough={"model_user_id": "vera"},
+        )
+        assert processor.builder_preview
+        preview = processor.create_agent()
+        with billed_to("eddie", kind="chat", team_id=processor.workspace_team_id):
+            run(preview)
+        return preview._engine.workflow_run_id
+
+    @staticmethod
+    def _approve(conn: Connection, run_id: str) -> dict:
+        """Settle the current request and run the real headless continuation."""
+        requests = PersonRequestsRepository(conn)
+        request_id = str(requests.open_for_run(run_id)["id"])
+        assert requests.claim_answer(request_id, "eddie", answer="approve").won
+        return resume_run(run_id, request_id)
+
+    @pytest.mark.parametrize("in_team", [False, True], ids=["personal", "team"])
+    def test_editor_and_author_models_survive_two_pauses(
+        self, use_conn: Connection, world: dict, clients: MagicMock, in_team: bool
+    ) -> None:
+        """Only inherited steps use the preview model. Explicit steps and tools keep the graph owner."""
+        from docsgpt.agents.workflows.node_agent import WorkflowNodeClassicAgent
+
+        conn = use_conn
+        runs = WorkflowRunsRepository(conn)
+        model_owner = world["ops_p"] if in_team else "eddie"
+        seen = []
+
+        def reply(step: WorkflowNodeClassicAgent, query: str) -> Iterator[dict]:
+            """Record the step's real dispatch and tool accounts before standing in for the provider."""
+            seen.append((step.llm.model_user_id, step.llm.api_key, step.tool_executor.tool_owner))
+            yield {"answer": "ok"}
+
+        with routed(conn), patch.object(WorkflowNodeClassicAgent, "gen", reply):
+            run_id = self._preview(conn, world, in_team=in_team)
+            first = runs.get(run_id)["checkpoint"]
+            assert first["model_user_id"] == model_owner
+            assert self._approve(conn, run_id)["status"] == "waiting"
+            checkpoint = runs.get(run_id)["checkpoint"]
+            assert checkpoint["model_user_id"] == model_owner
+            assert checkpoint["workflow_owner_id"] == "alice"
+            assert checkpoint["run_user_id"] == checkpoint["payer"] == "eddie"
+            assert checkpoint["step_count"] == 4
+            # A worker can still have the old key cached when someone edits the model during a pause.
+            assert UserCustomModelsRepository(conn).update(
+                first["model_id"],
+                model_owner,
+                {"api_key_plaintext": "sk-current", "base_url": "https://new.example/v1"},
+            )
+            clients.reset_mock()
+            assert self._approve(conn, run_id)["status"] == "completed"
+
+        assert clients.call_args_list[0].kwargs == {"api_key": "sk-current", "base_url": "https://new.example/v1"}
+        assert seen == [(model_owner, "sk-current", "alice"), ("alice", "sk-Alice", "alice")]

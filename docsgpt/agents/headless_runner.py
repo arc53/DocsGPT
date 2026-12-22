@@ -50,7 +50,7 @@ from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.templates.namespaces import local_zone_name
-from docsgpt.workspaces.principal import is_principal_id, team_of_principal
+from docsgpt.workspaces.principal import is_principal_id, principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
 
@@ -455,13 +455,23 @@ def _run_agent_headless(
     # A saved selection stays binding across schedules and continuations. Only a run
     # with no selection can inherit the deployment default, including for prefetch.
     model_id = model_id_override or agent_config.get("default_model_id") or get_default_model_id()
-    provider = get_provider_from_model_id(model_id, user_id=owner) if model_id else None
+    model_user_id = owner
+    if agent_type == "workflow" and workflow_resume is not None:
+        checkpoint = workflow_resume["checkpoint"]
+        # Only an agentless Preview can select a model in the runner's workspace.
+        # Check the saved scope against the claimed run. Older checkpoints used the graph owner.
+        if checkpoint.get("model_user_id") is not None:
+            if not is_agent_run and checkpoint.get("trigger") == "app":
+                model_user_id = principal_id(team_id) if team_id else workflow_resume["run_user_id"]
+            if checkpoint["model_user_id"] != model_user_id:
+                raise ModelNotAvailableError(model_id, "The original model account is unavailable.")
+    provider = get_provider_from_model_id(model_id, user_id=model_user_id) if model_id else None
     if not provider:
         raise ModelNotAvailableError(model_id, "Select an enabled model for this run or configure a default.")
     system_api_key = get_api_key_for_provider(provider)
     doc_token_limit = calculate_doc_token_budget(
         model_id=model_id,
-        user_id=owner,
+        user_id=model_user_id,
         context_window_limit=context_window_limit_of(agent_config.get("config")),
     )
 
@@ -486,7 +496,7 @@ def _run_agent_headless(
             chunks=chunks,
             doc_token_limit=doc_token_limit,
             model_id=model_id,
-            model_user_id=owner,
+            model_user_id=model_user_id,
             user_api_key=user_api_key,
             agent_id=agent_id,
             decoded_token=decoded_token,
@@ -566,7 +576,7 @@ def _run_agent_headless(
         "endpoint": endpoint,
         "llm_name": provider,
         "model_id": model_id,
-        "model_user_id": owner,
+        "model_user_id": model_user_id,
         "backup_models": [m for m in agent_config.get("models") or [] if m != model_id],
         "api_key": system_api_key,
         "agent_id": agent_id,
