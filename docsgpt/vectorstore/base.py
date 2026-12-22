@@ -977,6 +977,14 @@ class BaseVectorStore(ABC):
             lambda metadata: None if is_manual_chunk(metadata) else metadata.get("source"), paths,
         )
 
+    def count_chunks(self) -> int:
+        """Count this index's stored rows, raising if the store cannot be read."""
+        return len(self._scan_chunks())
+
+    def has_expected_rows(self, texts: List[str]) -> bool:
+        """Check the destination itself, accounting for stores that split long texts across rows."""
+        return self.count_chunks() == self.rows_for(texts)
+
     def rows_for(self, texts: List[str]) -> int:
         """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.
 

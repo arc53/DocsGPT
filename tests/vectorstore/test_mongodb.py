@@ -197,6 +197,12 @@ class TestMongoDBVectorStoreInsertTexts:
 
 @pytest.mark.unit
 class TestMongoDBVectorStoreDeleteIndex:
+    def test_verify_count_in_this_source(self):
+        store, collection, _ = _make_mongodb_store()
+        collection.count_documents.return_value = 1
+        assert not store.has_expected_rows(["a", "b"])
+        collection.count_documents.assert_called_once_with({"source_id": "test-source"})
+
     def test_delete_index_calls_delete_many(self):
         store, mock_collection, _ = _make_mongodb_store(source_id="src1")
 

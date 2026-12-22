@@ -3245,6 +3245,13 @@ class PGVectorStore(BaseVectorStore):
             for doc_id, text, metadata in rows
         ]
 
+    def count_chunks(self) -> int:
+        """Count a live or staged index without fetching the chunk text."""
+        rows = self._run_statement(
+            f"SELECT COUNT(*) FROM {self._table_name} WHERE source_id = %s;", (self._source_id,), fetch=True,
+        )
+        return int(rows[0][0])
+
     def index_totals(self) -> Tuple[int, int]:
         """This source's chunk count and text bytes, counted in the database; a database error is raised.
 

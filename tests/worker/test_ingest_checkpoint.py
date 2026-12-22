@@ -8,15 +8,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Iterator
 from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import Connection, text
+
+from docsgpt.parser import embedding_pipeline as ep
+from docsgpt.storage.db.repositories.ingest_chunk_progress import IngestChunkProgressRepository
+from docsgpt.vectorstore.base import BaseVectorStore
 
 
 @dataclass
@@ -123,145 +129,37 @@ class TestEmbedCheckpoint:
         assert m["embedded_chunks"] == 5
         assert m["last_index"] == 4
 
-    def test_resume_skips_already_embedded_chunks(
-        self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path
+    @pytest.mark.parametrize("attempt_id", [None, "task-A"])
+    def test_faiss_starts_with_a_new_seed_even_on_the_same_task(
+        self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path, monkeypatch, attempt_id
     ):
-        """Pre-seed progress at ``last_index=2`` and assert chunks 0..2 are not re-embedded."""
-        import docsgpt.parser.embedding_pipeline as ep_mod
+        """The prior task's temporary FAISS index was never published."""
+        from docsgpt.parser import embedding_pipeline as ep
 
         source_id = str(uuid.uuid4())
-        docs = _make_docs(6)
-        # Seed: last_index=2 means chunks at original indices 0..2 are done;
-        # resume should pick up at idx=3 (chunks 3, 4, 5).
-        _seed_progress_row(pg_conn, source_id, total=6, last_index=2)
+        docs = _make_docs(3)
+        _seed_progress_row(pg_conn, source_id, total=3, last_index=1, attempt_id=attempt_id)
+        create = MagicMock(return_value=faiss_settings)
+        monkeypatch.setattr(ep.VectorCreator, "create_vectorstore", create)
 
-        captured_chunks: list[str] = []
+        ep.embed_and_store_documents(docs, str(tmp_path), source_id, MagicMock(), attempt_id=attempt_id)
 
-        def _fake_add(store, batch, sid):
-            captured_chunks.extend(d.page_content for d in batch)
+        assert create.call_args.kwargs["docs_init"] == [docs[0]]
+        assert faiss_settings.add_texts.call_args.args[0] == ["chunk-1", "chunk-2"]
+        ep.assert_index_complete(source_id)
 
-        original = ep_mod.add_texts_to_store_with_retry
-        ep_mod.add_texts_to_store_with_retry = _fake_add
-        try:
-            ep_mod.embed_and_store_documents(
-                docs, str(tmp_path), source_id, MagicMock()
-            )
-        finally:
-            ep_mod.add_texts_to_store_with_retry = original
-
-        # On resume the FAISS store is loaded from storage (no docs_init);
-        # the loop iterates the un-popped docs list starting at resume_index.
-        assert captured_chunks == ["chunk-3", "chunk-4", "chunk-5"]
-
-        row = pg_conn.execute(
-            text(
-                "SELECT embedded_chunks, last_index "
-                "FROM ingest_chunk_progress WHERE source_id = CAST(:sid AS uuid)"
-            ),
-            {"sid": source_id},
-        ).fetchone()
-        m = dict(row._mapping)
-        assert m["last_index"] == 5
-        assert m["embedded_chunks"] == 6
-
-    def test_faiss_resume_loads_existing_index_without_docs_init(
-        self, pg_conn, patch_pipeline_db, monkeypatch, tmp_path
+    @pytest.mark.parametrize("attempt_id", [None, "task-A"])
+    def test_a_legacy_checkpoint_never_skips_chunks(
+        self, pg_conn, patch_pipeline_db, qdrant_store, tmp_path, attempt_id
     ):
-        """Resuming a FAISS run must NOT pass ``docs_init`` (which would
-        overwrite the previously-saved index with a partial reset).
-        """
-        import docsgpt.parser.embedding_pipeline as ep_mod
-
-        monkeypatch.setattr(ep_mod.settings, "VECTOR_STORE", "faiss", raising=False)
-
-        captured_kwargs: list[dict] = []
-
-        def _capture_create(*args, **kwargs):
-            captured_kwargs.append(kwargs)
-            return MagicMock(name="vector_store")
-
-        monkeypatch.setattr(
-            ep_mod.VectorCreator, "create_vectorstore", _capture_create,
-        )
-
+        """A task id alone cannot tell which store received the first chunks."""
         source_id = str(uuid.uuid4())
-        docs = _make_docs(6)
-        _seed_progress_row(pg_conn, source_id, total=6, last_index=2)
+        _seed_progress_row(pg_conn, source_id, total=3, last_index=1, attempt_id=attempt_id)
 
-        original = ep_mod.add_texts_to_store_with_retry
-        ep_mod.add_texts_to_store_with_retry = lambda store, batch, sid: None
-        try:
-            ep_mod.embed_and_store_documents(
-                docs, str(tmp_path), source_id, MagicMock()
-            )
-        finally:
-            ep_mod.add_texts_to_store_with_retry = original
+        captured = _embed_capturing(_make_docs(3), source_id, tmp_path, MagicMock(), attempt_id)
 
-        assert len(captured_kwargs) == 1
-        # No ``docs_init`` on resume — this is what triggers FaissStore to
-        # load the existing index from storage rather than minting a new
-        # single-doc store.
-        assert "docs_init" not in captured_kwargs[0]
-
-    def test_resume_keeps_existing_index_for_non_faiss(
-        self, pg_conn, patch_pipeline_db, monkeypatch, tmp_path
-    ):
-        """Non-faiss stores must NOT have ``delete_index`` called on resume."""
-        import docsgpt.parser.embedding_pipeline as ep_mod
-
-        monkeypatch.setattr(ep_mod.settings, "VECTOR_STORE", "qdrant", raising=False)
-
-        fake_store = MagicMock(name="vector_store")
-        monkeypatch.setattr(
-            ep_mod.VectorCreator, "create_vectorstore", lambda *a, **kw: fake_store
-        )
-
-        source_id = str(uuid.uuid4())
-        docs = _make_docs(4)
-        _seed_progress_row(pg_conn, source_id, total=4, last_index=1)
-
-        original = ep_mod.add_texts_to_store_with_retry
-        ep_mod.add_texts_to_store_with_retry = lambda store, batch, sid: None
-        try:
-            ep_mod.embed_and_store_documents(
-                docs, str(tmp_path), source_id, MagicMock()
-            )
-        finally:
-            ep_mod.add_texts_to_store_with_retry = original
-
-        fake_store.delete_index.assert_not_called()
-
-    def test_same_attempt_id_resumes_from_checkpoint(
-        self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path
-    ):
-        """A Celery autoretry passes the same ``self.request.id`` and
-        must resume from the persisted ``last_index``.
-        """
-        import docsgpt.parser.embedding_pipeline as ep_mod
-
-        source_id = str(uuid.uuid4())
-        docs = _make_docs(6)
-        _seed_progress_row(
-            pg_conn, source_id, total=6, last_index=2, attempt_id="att-A",
-        )
-
-        captured: list[str] = []
-        original = ep_mod.add_texts_to_store_with_retry
-        ep_mod.add_texts_to_store_with_retry = (
-            lambda store, batch, sid: captured.extend(
-                d.page_content for d in batch
-            )
-        )
-        try:
-            ep_mod.embed_and_store_documents(
-                docs, str(tmp_path), source_id, MagicMock(),
-                attempt_id="att-A",
-            )
-        finally:
-            ep_mod.add_texts_to_store_with_retry = original
-
-        # Same attempt → resume past the last persisted index.
-        assert captured == ["chunk-3", "chunk-4", "chunk-5"]
+        assert captured == ["chunk-0", "chunk-1", "chunk-2"]
+        qdrant_store.delete_index.assert_called_once()
 
     def test_different_attempt_id_resets_checkpoint(
         self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path
@@ -349,37 +247,34 @@ class TestEmbedCheckpoint:
         # All non-seed chunks re-embedded under the new attempt.
         assert captured == ["chunk-1", "chunk-2", "chunk-3", "chunk-4"]
 
-    def test_legacy_null_attempt_id_resumes_against_null_caller(
-        self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path
+    def test_a_real_faiss_retry_builds_all_chunks_without_publishing(
+        self, pg_conn, patch_pipeline_db, monkeypatch, tmp_path,
     ):
-        """Pre-migration rows have ``attempt_id=NULL``; legacy callers
-        (or tests) that pass no ``attempt_id`` must still resume against
-        them — IS NOT DISTINCT FROM treats NULL/NULL as equal.
-        """
-        import docsgpt.parser.embedding_pipeline as ep_mod
+        """An empty destination needs no old files and a retry leaves publication to the API."""
+        from docsgpt.storage.local import LocalStorage
+        from docsgpt.vectorstore.faiss import FaissStore
+        from tests.vectorstore.test_faiss import _FakeEmbeddings, _seed_docs
 
+        storage = LocalStorage(base_dir=str(tmp_path))
+        monkeypatch.setattr(ep.settings, "VECTOR_STORE", "faiss")
+        monkeypatch.setattr(ep.settings, "EMBEDDINGS_BATCH_SIZE", 1)
+        monkeypatch.setattr(BaseVectorStore, "_get_embeddings", lambda *args: _FakeEmbeddings())
+        monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
         source_id = str(uuid.uuid4())
-        _seed_progress_row(
-            pg_conn, source_id, total=4, last_index=1, attempt_id=None,
-        )
-        docs = _make_docs(4)
+        task = MagicMock()
+        task.update_state.side_effect = [None, KeyboardInterrupt]
+        with pytest.raises(KeyboardInterrupt):
+            ep.embed_and_store_documents(_seed_docs(), str(tmp_path / "lost"), source_id, task, attempt_id="job")
+        assert IngestChunkProgressRepository(pg_conn).get_progress(source_id)["embedded_chunks"] == 2
 
-        captured: list[str] = []
-        original = ep_mod.add_texts_to_store_with_retry
-        ep_mod.add_texts_to_store_with_retry = (
-            lambda store, batch, sid: captured.extend(
-                d.page_content for d in batch
-            )
-        )
-        try:
-            ep_mod.embed_and_store_documents(
-                docs, str(tmp_path), source_id, MagicMock(),
-            )
-        finally:
-            ep_mod.add_texts_to_store_with_retry = original
-
-        # Resumed past last_index=1.
-        assert captured == ["chunk-2", "chunk-3"]
+        scratch = str(tmp_path / "restart")
+        ep.embed_and_store_documents(_seed_docs(), scratch, source_id, MagicMock(), attempt_id="job")
+        assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
+        files = FaissStore.index_files(scratch)
+        FaissStore.store_index_files(storage, source_id, {k: Path(v).read_bytes() for k, v in files.items()})
+        store = FaissStore(source_id, "key")
+        assert [c["text"] for c in store.get_chunks()] == [d.page_content for d in _seed_docs()]
+        assert store.search("Paris", k=1)[0].page_content == _seed_docs()[0].page_content
 
     def test_single_chunk_faiss_records_seeded_doc(
         self, pg_conn, patch_pipeline_db, faiss_settings, tmp_path
@@ -489,8 +384,9 @@ def _seed_checkpoint(pg_conn, source_id: str, docs: list, *, last_index: int, at
     from docsgpt.storage.db.repositories.ingest_chunk_progress import IngestChunkProgressRepository
 
     repo = IngestChunkProgressRepository(pg_conn)
-    repo.init_progress(source_id, len(docs), attempt_id, fingerprint=chunk_fingerprint(docs))
-    repo.record_chunk(source_id, last_index=last_index, embedded_chunks=last_index + 1)
+    fingerprint = chunk_fingerprint(docs, index_id=source_id)
+    repo.init_progress(source_id, len(docs), attempt_id, fingerprint=fingerprint)
+    repo.record_chunk(source_id, last_index=last_index, embedded_chunks=last_index + 1, fingerprint=fingerprint)
 
 
 def _ingest_task(**kwargs):
@@ -599,6 +495,139 @@ class TestResumeAcrossTasks:
         assert dispatch_of(task, "s-1") is None
         assert dispatch_of(MagicMock(), "s-1") is None
 
+
+
+class _Destination(BaseVectorStore):
+    """Keep the actual rows independently of the progress reported to PostgreSQL."""
+
+    def __init__(self) -> None:
+        self.rows: list[str] = []
+        self.written: list[str] = []
+        self.drop_last = False
+
+    def delete_index(self) -> None:
+        self.rows.clear()
+
+    def add_texts(self, texts: list[str], metadatas: list[dict]) -> list[str]:
+        accepted = texts[:-1] if self.drop_last else texts
+        self.rows.extend(accepted)
+        self.written.extend(accepted)
+        return list(accepted)
+
+    def _scan_chunks(self) -> list[dict]:
+        return [{"text": text} for text in self.rows]
+
+
+@pytest.fixture
+def destinations(monkeypatch, patch_pipeline_db):
+    """Give each store and index its own persistent rows, with a two-chunk first batch."""
+    stores = {}
+
+    def create(backend, *, source_id, **kwargs):
+        return stores.setdefault((backend, ep.settings.QDRANT_COLLECTION_NAME, source_id), _Destination())
+
+    monkeypatch.setattr(ep.VectorCreator, "create_vectorstore", create)
+    monkeypatch.setattr(ep.settings, "EMBEDDINGS_BATCH_SIZE", 2)
+    monkeypatch.setattr(ep.settings, "VECTOR_STORE", "qdrant")
+    monkeypatch.setattr(ep.settings, "QDRANT_COLLECTION_NAME", "first")
+    return stores
+
+
+@pytest.mark.unit
+class TestDestinationCheckpoints:
+    """A restart must leave all three texts in the actual destination."""
+
+    texts = ["chunk-0", "chunk-1", "chunk-2"]
+
+    @staticmethod
+    def _interrupt(source_id, tmp_path, pg_conn, index_id=None):
+        task = MagicMock()
+        task.update_state.side_effect = [None, KeyboardInterrupt]
+        with pytest.raises(KeyboardInterrupt):
+            ep.embed_and_store_documents(
+                _make_docs(3), str(tmp_path), source_id, task, attempt_id="job", index_id=index_id,
+            )
+        assert IngestChunkProgressRepository(pg_conn).get_progress(source_id)["embedded_chunks"] == 2
+
+    @pytest.mark.parametrize("retry", ["job", "new-job"])
+    @pytest.mark.parametrize("switch", ["backend", "collection", "staging", "nothing", "lost-prefix", "extra-row"])
+    def test_interrupt_and_resume(self, pg_conn, tmp_path, destinations, monkeypatch, retry, switch):
+        source_id = str(uuid.uuid4())
+        self._interrupt(source_id, tmp_path, pg_conn)
+        first = destinations["qdrant", "first", source_id]
+        assert first.rows == self.texts[:2]
+        first.written.clear()
+        index_id = source_id
+        if switch == "backend":
+            monkeypatch.setattr(ep.settings, "VECTOR_STORE", "pgvector")
+        elif switch == "collection":
+            monkeypatch.setattr(ep.settings, "QDRANT_COLLECTION_NAME", "second")
+        elif switch == "staging":
+            index_id = f"{source_id}:staging"
+        elif switch == "lost-prefix":
+            first.rows.clear()
+        elif switch == "extra-row":
+            first.rows.append("written just before a crash")
+
+        ep.embed_and_store_documents(
+            _make_docs(3), str(tmp_path), source_id, MagicMock(), attempt_id=retry, index_id=index_id,
+        )
+        ep.assert_index_complete(source_id)
+        destination = destinations[ep.settings.VECTOR_STORE, ep.settings.QDRANT_COLLECTION_NAME, index_id]
+        assert destination.rows == self.texts
+        assert destination.written == (self.texts[2:] if switch == "nothing" else self.texts)
+        if destination is not first:
+            assert first.rows == self.texts[:2]
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_a_pre_upgrade_digest_cannot_justify_resuming_even_with_the_right_count(
+        self, pg_conn, tmp_path, destinations, staged,
+    ):
+        source_id = str(uuid.uuid4())
+        index_id = f"{source_id}:staging" if staged else source_id
+        old = hashlib.sha256(str(ep.settings.EMBEDDINGS_NAME or "").encode())
+        for chunk in self.texts:
+            old.update(len(chunk).to_bytes(8, "big"))
+            old.update(chunk.encode())
+        digest = old.hexdigest()
+        if staged:
+            digest = hashlib.sha256(f"{index_id}\n{digest}".encode()).hexdigest()
+        repo = IngestChunkProgressRepository(pg_conn)
+        repo.init_progress(source_id, 3, "job", fingerprint=digest)
+        repo.record_chunk(source_id, last_index=1, embedded_chunks=2, fingerprint=digest)
+        store = destinations["qdrant", "first", index_id] = _Destination()
+        store.rows = ["left over", "from an older build"]
+
+        ep.embed_and_store_documents(
+            _make_docs(3), str(tmp_path), source_id, MagicMock(), attempt_id="job", index_id=index_id,
+        )
+        assert store.rows == store.written == self.texts
+
+    def test_switch_back_after_an_interruption_in_both_stores(self, pg_conn, tmp_path, destinations, monkeypatch):
+        source_id = str(uuid.uuid4())
+        staging = f"{source_id}:staging"
+        self._interrupt(source_id, tmp_path, pg_conn, staging)
+        first = destinations["qdrant", "first", staging]
+        first.written.clear()
+        monkeypatch.setattr(ep.settings, "VECTOR_STORE", "pgvector")
+        self._interrupt(source_id, tmp_path, pg_conn, staging)
+        assert destinations["pgvector", "first", staging].rows == self.texts[:2]
+        monkeypatch.setattr(ep.settings, "VECTOR_STORE", "qdrant")
+        ep.embed_and_store_documents(
+            _make_docs(3), str(tmp_path), source_id, MagicMock(), attempt_id="job", index_id=staging,
+        )
+        assert first.rows == first.written == self.texts
+
+    def test_a_short_write_cannot_finish_even_when_the_store_reports_success(self, pg_conn, tmp_path, destinations):
+        source_id = str(uuid.uuid4())
+        store = destinations["qdrant", "first", source_id] = _Destination()
+        store.drop_last = True
+        with pytest.raises(ep.EmbeddingPipelineError, match="partial index"):
+            ep.embed_and_store_documents(_make_docs(3), str(tmp_path), source_id, MagicMock(), attempt_id="job")
+        assert IngestChunkProgressRepository(pg_conn).get_progress(source_id)["embedded_chunks"] < 3
+        store.drop_last = False
+        ep.embed_and_store_documents(_make_docs(3), str(tmp_path), source_id, MagicMock(), attempt_id="job")
+        assert store.rows == self.texts
 
 
 @pytest.mark.unit

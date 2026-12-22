@@ -1118,11 +1118,18 @@ class FaissStore(BaseVectorStore):
             with open(os.path.join(directory, name), "wb") as f:
                 f.write(payload)
 
-    def save_local(self, path: Optional[str] = None) -> bool:
-        """Store the index, and when ``path`` is given also write its files into that local folder."""
+    def save_local(self, path: Optional[str] = None, *, publish: bool = True) -> bool:
+        """Save the index files.
+
+        Args:
+            path: Local folder for the worker's copy, when requested.
+            publish: Also replace the live index. An ingest leaves that to
+                the API, after it accepts the worker's upload.
+        """
         if path:
             self._write_index_files(path)
-        self._save_to_storage()
+        if publish:
+            self._save_to_storage()
         return True
 
     # -- Introspection ---------------------------------------------------
@@ -1151,6 +1158,10 @@ class FaissStore(BaseVectorStore):
                 f"`python -m docsgpt.scripts.reembed` or point "
                 f"EMBEDDINGS_NAME back at the original model."
             )
+
+    def count_chunks(self) -> int:
+        """Count vectors in the index that will be saved."""
+        return int(self.index.ntotal) if self.index is not None else 0
 
     def get_chunks(self) -> List[Dict[str, Any]]:
         """Return every chunk held in the index."""
