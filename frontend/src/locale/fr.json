@@ -4063,6 +4063,7 @@
         "mcp_atlassian": "Recherchez et modifiez des tickets Jira et des pages Confluence.",
         "mcp_calcom": "Consultez et gérez vos réservations, types d’événements, disponibilités et horaires Cal.com.",
         "mcp_canva": "Travaillez avec des designs Canva, exportez-les et utilisez des modèles de marque.",
+        "mcp_claude-mem": "Mémoire persistante inter-sessions et recherche d'observations pour les agents d'IA.",
         "mcp_clickup": "Recherchez, lisez et modifiez les tâches, documents et listes ClickUp, et ajoutez des commentaires.",
         "mcp_cloudflare": "Gérez Workers, DNS, R2 et plus encore via l’API Cloudflare.",
         "mcp_coingecko": "Consultez en direct les cours des cryptos, capitalisations, volumes, tendances et historiques de prix.",
