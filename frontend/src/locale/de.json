@@ -4147,7 +4147,8 @@
         "projectsHint": "Die Issues dieser Projekte synchronisieren.",
         "search": "Teams und Projekte durchsuchen",
         "teams": "Teams",
-        "teamsHint": "Die Issues dieser Teams synchronisieren."
+        "teamsHint": "Die Issues dieser Teams synchronisieren.",
+        "unconfirmed": "Linear hat für {{picks}} keine Inhalte zurückgegeben, und DocsGPT konnte den Zugriff des verbundenen Kontos nicht bestätigen. Der Index bleibt unverändert. Prüfe den Zugriff in Linear und starte die Synchronisierung erneut. Wenn ein Team oder Projekt in Linear gelöscht wurde, entferne diese Quelle und füge sie ohne das gelöschte Element neu hinzu."
       },
       "loadFailed": "Konnektoren konnten nicht geladen werden.",
       "noMatches": "Keine Konnektoren passen zu deiner Suche.",

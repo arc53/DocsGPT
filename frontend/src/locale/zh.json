@@ -4104,7 +4104,8 @@
         "projectsHint": "同步这些项目的问题。",
         "search": "搜索团队和项目",
         "teams": "团队",
-        "teamsHint": "同步这些团队的问题。"
+        "teamsHint": "同步这些团队的问题。",
+        "unconfirmed": "Linear 未返回 {{picks}} 的任何内容，DocsGPT 也无法确认已连接账户的访问权限。索引未更改。请在 Linear 中检查访问权限，然后重新同步。如果团队或项目已在 Linear 中删除，请移除此来源，并在重新添加时不选择该团队或项目。"
       },
       "loadFailed": "无法加载连接器。",
       "noMatches": "没有与搜索匹配的连接器。",

@@ -29,7 +29,7 @@ from sqlalchemy import Connection
 from docsgpt import tracing
 from docsgpt.activity.flags import mark_ingest_running
 from docsgpt.attachment_full_text import copy_full_text, store_full_text
-from docsgpt.connectors.linear import IncompleteListing, LinearSyncError
+from docsgpt.connectors.linear import IncompleteListing, LinearSyncError, UnconfirmedPicks
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
 from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
@@ -3143,6 +3143,48 @@ def _remote_coverage(remote_loader: Any) -> Dict[str, Any]:
     return {"limited": remote_loader.limited, **({"partial": True, "files_failed": failed} if failed else {})}
 
 
+def _linear_failure_fields(error: BaseException) -> Dict[str, Any]:
+    """Why a Linear listing failed, for the UI to explain, with the picks whose access is unconfirmed."""
+    if not isinstance(error, LinearSyncError):
+        return {}
+    return {"reason": error.reason, **({"picks": error.picks} if isinstance(error, UnconfirmedPicks) else {})}
+
+
+def _linear_indexed(source_id: str, user: str, *, read_store: bool = True) -> List[Dict[str, Any]]:
+    """The metadata of what a Linear source has indexed, so the loader can tell which picks it came from.
+
+    The chunks say most: they carry each issue's team and project. Without a
+    readable index, or while the source moves to another store, the catalog
+    rows and then the file tree still give every document's path.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        read_store: Whether the configured vector store holds the source's index.
+
+    Returns:
+        One mapping per chunk or document; chunks added by hand are left out.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if read_store:
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            try:
+                chunks = [incremental._metadata_of(chunk) for chunk in incremental._list_chunks(store)]
+            finally:
+                close = getattr(store, "close", None)
+                if callable(close):
+                    close()
+            return [metadata for metadata in chunks if not is_manual_chunk(metadata)]
+        except Exception as err:  # noqa: BLE001 - the catalog answers instead
+            logging.warning(f"Could not read the index of Linear source {source_id}; using its catalog: {err}")
+    with db_readonly() as conn:
+        rows = SourceDocumentsRepository(conn).list_for_source(source_id)
+        source = SourcesRepository(conn).get_any(source_id, user) or {}
+    return rows or [{"path": path} for path in incremental.structure_files(source.get("directory_structure"))]
+
+
 def _linear_index_chunks(
     store: Any, row: dict, indexed: Iterable[str],
 ) -> Tuple[Dict[str, List[str]], List[Any]]:
@@ -3310,6 +3352,8 @@ def remote_worker(
         self.update_state(state="PROGRESS", meta={"current": 1})
         logging.info("Initializing remote loader with type: %s", loader)
         remote_loader = RemoteCreator.create_loader(loader)
+        if loader == "linear" and operation_mode == "sync" and doc_id:
+            remote_loader.indexed = partial(_linear_indexed, source_id_for_events, user, read_store=not store_rebuild)
         loader_input = source_data
         if connection_id:
             loader_input = _with_connection_credentials(source_data, connection_id, owner=user)
@@ -3791,7 +3835,7 @@ def remote_worker(
                 "operation": operation_mode,
                 "error": str(e)[:1024],
                 **_source_failure_fields(e),
-                **({"reason": "linear_incomplete"} if isinstance(e, LinearSyncError) else {}),
+                **_linear_failure_fields(e),
                 **_task_id_field(self),
             },
             scope={"kind": "source", "id": source_id_for_events},
@@ -5431,7 +5475,7 @@ def sync(
         # A redelivered copy of this sync: it records no result of its own.
         raise
     except LinearSyncError as e:
-        return {"status": "error", "reason": "linear_incomplete", "error": str(e)}
+        return {"status": "error", "reason": e.reason, "error": str(e)}
     except OcrLanguageError as e:
         return {"status": "error", "error": str(e), **_source_failure_fields(e)}
     except Exception as e:

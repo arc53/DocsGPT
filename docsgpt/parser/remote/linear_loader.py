@@ -15,7 +15,7 @@ content, whether the worker applies a diff or rebuilds the whole index.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError, run_connection_session
@@ -97,9 +97,33 @@ def _distinct_paths(documents: list[Document]) -> None:
         paths.add(path)
 
 
+def _is_document(metadata: dict) -> bool:
+    """Whether indexed metadata is a project document's; one without a key is told by its path."""
+    key = str(metadata.get("doc_key") or "")
+    if key:
+        return key.startswith("linear:doc:")
+    return str(metadata.get("file_path") or metadata.get("path") or "").split("/")[1:2] == ["Documents"]
+
+
+def _came_from(metadata: dict, kind: str, pick: dict) -> bool:
+    """Whether an indexed record names the pick in its facts, or in its path when it was indexed without them."""
+    origin = metadata.get("origin") if isinstance(metadata.get("origin"), dict) else {}
+    folder = str(metadata.get("file_path") or metadata.get("path") or "").split("/")[0]
+    named = {origin.get(f"{kind}_id"), origin.get(kind)}
+    if kind == "team":
+        named |= {folder, str(origin.get("identifier") or "").rpartition("-")[0]}
+    elif _is_document(metadata):
+        named.add(folder)
+    names = {pick["id"], pick.get("key"), pick.get("name")}
+    names |= {tree_segment(name, "") for name in names if name}
+    return bool((named & names) - {None, ""})
+
+
 class LinearLoader(BaseRemote):
     """Read a Linear source's issues and documents with its connection's sign-in."""
 
+    # Set by a sync: reads the metadata of what the source has indexed. Unset for a new source.
+    indexed: Optional[Callable[[], list[dict]]] = None
     listing_complete = False
     limited = False
     files_failed = 0
@@ -130,18 +154,24 @@ class LinearLoader(BaseRemote):
         """Select across all picks before fetching any issue details or comments.
 
         An incomplete listing raises before the worker can apply even a
-        partial diff. A confirmed empty selection, by contrast, authorizes
-        removing the last item.
+        partial diff. A complete selection, by contrast, authorizes removing
+        everything it leaves out, once ``_confirm_empty`` accepts the picks
+        that listed empty.
         """
         self.listing_complete = False
         self.limited = False
         self.files_failed = 0
         filters = [(("team", "teamId"), team) for team in selection["teams"]]
         filters += [(("project", "projectId"), project) for project in selection["projects"]]
-        issues, self.limited = await newest(session, "issues", filters, int(settings.LINEAR_MAX_ISSUES))
+        no_issues: list[dict] = []
+        no_documents: list[dict] = []
+        issues, self.limited = await newest(
+            session, "issues", filters, int(settings.LINEAR_MAX_ISSUES), empty=no_issues,
+        )
         project_docs = []
         if selection["include_documents"] and selection["projects"]:
-            project_docs = await self._project_documents(session, selection["projects"])
+            project_docs = await self._project_documents(session, selection["projects"], no_documents)
+        await self._confirm_empty(session, selection, no_issues, no_documents)
         documents = []
         for item in issues:
             issue, key = item.record, item.key
@@ -167,6 +197,69 @@ class LinearLoader(BaseRemote):
         _distinct_paths(documents)
         self.listing_complete = True
         return documents
+
+    async def _confirm_empty(
+        self, session: Any, selection: dict, no_issues: list[dict], no_documents: list[dict],
+    ) -> None:
+        """Fail the sync unless the account still sees every pick that went from indexed records to none.
+
+        An empty listing can mean that everything was archived or deleted, or
+        that the account lost access. Linear's team and project lists,
+        archived ones included, are what tells them apart. This proves only
+        that the account can see the pick: whether Linear can list a team
+        whose issues it hides from the same account is unverified.
+
+        A record that names none of the source's picks (a renamed team, say)
+        may belong to any of them, so it counts for each empty one.
+
+        Args:
+            session: The open MCP session.
+            selection: What the source syncs.
+            no_issues: The picks whose issue listing was empty.
+            no_documents: The picked projects whose document listing was empty.
+
+        Raises:
+            linear.UnconfirmedPicks: A lookup did not list the pick, failed or was cut short.
+        """
+        if self.indexed is None or not (no_issues or no_documents):
+            return
+        picks = {kind: selection[f"{kind}s"] for kind in ("team", "project")}
+        records = self.indexed()
+        unconfirmed = []
+        for kind, group in picks.items():
+            doubtful: dict[str, dict] = {}
+            for metadata in records:
+                document = _is_document(metadata)
+                if document and kind == "team":
+                    continue
+                empty = [pick for pick in group if pick in (no_documents if document else no_issues)]
+                sources = picks if not document else {"project": picks["project"]}
+                known = any(_came_from(metadata, name, pick) for name, items in sources.items() for pick in items)
+                doubtful.update(
+                    {pick["id"]: pick for pick in empty if not known or _came_from(metadata, kind, pick)}
+                )
+            if doubtful:
+                unconfirmed += [(kind, pick) for pick in await self._not_visible(session, kind, doubtful)]
+        if unconfirmed:
+            raise linear.UnconfirmedPicks(unconfirmed)
+
+    @staticmethod
+    async def _not_visible(session: Any, kind: str, picks: dict[str, dict]) -> list[dict]:
+        """The picks Linear's list of teams or projects does not show, read until all are found or it breaks off."""
+        missing = dict(picks)
+        try:
+            async for page in linear.pages(
+                session, f"list_{kind}s", f"{kind}s", {}, extra={"includeArchived": True},
+            ):
+                for record in page.records:
+                    # A pick made through the API can be a key or a name, which Linear filters by too.
+                    for field in ("id", "key", "name"):
+                        missing.pop(linear.name_of(record.get(field)), None)
+                if not missing:
+                    break
+        except (MCPToolError, linear.LinearSyncError) as exc:
+            logger.warning("Linear sync could not look up its %ss: %s", kind, exc)
+        return list(missing.values())
 
     @staticmethod
     async def _detail(session: Any, kind: str, item: Candidate) -> dict:
@@ -254,8 +347,8 @@ class LinearLoader(BaseRemote):
             key = identifier.rsplit("-", 1)[0]
         return tree_segment(str(key or linear.name_of(team) or ""), "Issues")
 
-    async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
-        """Fill the document cap with the most recently updated readable project documents."""
+    async def _project_documents(self, session: Any, projects: list[dict], empty: list[dict]) -> list[Document]:
+        """Fill the document cap with the newest readable project documents, adding projects without any to ``empty``."""
         async def readable(item: Candidate) -> bool:
             """Check each distinct document once, skipping bodies Linear cannot read in full."""
             if linear.has_body(item.record, "content"):
@@ -269,7 +362,7 @@ class LinearLoader(BaseRemote):
 
         picks = [(("projectId", "project"), project) for project in projects]
         selected, limited = await newest(
-            session, "documents", picks, int(settings.LINEAR_MAX_DOCUMENTS), readable=readable,
+            session, "documents", picks, int(settings.LINEAR_MAX_DOCUMENTS), readable=readable, empty=empty,
         )
         self.limited |= limited
         return [self._linear_document(item.record, item.pick) for item in selected]

@@ -344,6 +344,9 @@ issue. No configuration change is required.
 If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
 index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
 
+If a selected team or project had indexed items and now lists none, the sync removes them only when the
+connected account can still see that team or project. Otherwise it fails, names it and keeps the index.
+
 #### S3 syncs now enforce the file size and type limits
 
 Review `INGEST_MAX_FILE_BYTES` (50 MiB by default, `0` for unlimited) and `INGEST_EXCLUDE_TYPES` before the

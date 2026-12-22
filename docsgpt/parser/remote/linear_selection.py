@@ -87,6 +87,7 @@ async def newest(
     limit: int,
     *,
     readable: Callable[[Candidate], Awaitable[bool]] | None = None,
+    empty: list[dict] | None = None,
 ) -> tuple[list[Candidate], bool]:
     """Find the top distinct records across picks, and whether the cap excluded more.
 
@@ -98,6 +99,8 @@ async def newest(
     Keep compact ranks for each listing key. Cache up to two previews per
     slot plus a page, with the second slot reserved for overlap or document
     backfill. Recover evicted records only if they become winners.
+
+    Picks whose complete listing held no record at all are added to ``empty``.
     """
     extra = {"orderBy": "updatedAt", "includeArchived": False}
     field = "description" if kind == "issues" else "content"
@@ -136,9 +139,13 @@ async def newest(
 
     try:
         for names, pick in sorted(picks, key=lambda pair: (pair[0][0] != "team", pair[1]["id"])):
+            listed = False
             async for page in linear.pages(session, f"list_{kind}", kind, {names: pick["id"]}, extra=extra):
                 for record in page.records:
+                    listed = True
                     add(record, pick, page)
+            if empty is not None and not listed:
+                empty.append(pick)
 
         aliases: dict[str, set[str]] = {}
         for identifier, owner in owners.items():

@@ -4168,7 +4168,8 @@
         "projectsHint": "Sync the issues of these projects.",
         "search": "Search teams and projects",
         "teams": "Teams",
-        "teamsHint": "Sync the issues of these teams."
+        "teamsHint": "Sync the issues of these teams.",
+        "unconfirmed": "Linear returned no items for {{picks}}, and DocsGPT couldn't confirm the connected account's access. The index is unchanged. Check the access in Linear and sync again. If a team or project was deleted in Linear, remove this source and add it again without it."
       },
       "loadFailed": "Could not load connectors.",
       "noMatches": "No connectors match your search.",

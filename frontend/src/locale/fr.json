@@ -4300,7 +4300,8 @@
         "projectsHint": "Synchroniser les tickets de ces projets.",
         "search": "Rechercher des équipes et des projets",
         "teams": "Équipes",
-        "teamsHint": "Synchroniser les tickets de ces équipes."
+        "teamsHint": "Synchroniser les tickets de ces équipes.",
+        "unconfirmed": "Linear n’a renvoyé aucun élément pour {{picks}} et DocsGPT n’a pas pu confirmer l’accès du compte connecté. L’index reste inchangé. Vérifiez l’accès dans Linear, puis relancez la synchronisation. Si une équipe ou un projet a été supprimé dans Linear, supprimez cette source et ajoutez-la de nouveau sans cet élément."
       },
       "loadFailed": "Impossible de charger les connecteurs.",
       "noMatches": "Aucun connecteur ne correspond à votre recherche.",

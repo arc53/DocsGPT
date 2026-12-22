@@ -172,6 +172,16 @@ describe('useReingestSseWaiter', () => {
       { loader: 'linear', limited: true },
       outcome({ warningKeys: ['settings.connectors.linear.limited'] }),
     ],
+    [
+      'the Linear picks a sync could not confirm',
+      'failed',
+      { reason: 'linear_unconfirmed', picks: ['Engineering', 'Acme'] },
+      outcome({
+        terminal: 'failed',
+        reason: 'linear_unconfirmed',
+        picks: 'Engineering, Acme',
+      }),
+    ],
   ] as const)('carries %s', async (_, type, payload, expected) => {
     mount();
     const wait = startChange('task-a');

@@ -245,6 +245,11 @@ describe('ConnectorTree and FileTree headers', () => {
       'destructive',
       'settings.connectors.linear.incomplete',
     ],
+    [
+      'linear_unconfirmed',
+      'destructive',
+      'settings.connectors.linear.unconfirmed',
+    ],
   ])(
     'a sync the worker did not run says why (reason %s)',
     async (reason, variant, message) => {

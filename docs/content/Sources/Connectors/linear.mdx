@@ -44,6 +44,12 @@ deletion also removes the item from Knowledge, even if it was the last one. If D
 document or can read only part of an issue or its comments, it reports a partial sync. Sync again to
 retry missing content. If nothing is readable, the sync fails and keeps the previous index.
 
+If a team or project had indexed items and Linear now returns none, DocsGPT looks it up among the teams
+and projects the connected account can see, archived ones included. If it's there, DocsGPT removes its
+items from Knowledge. If it isn't, or the lookup fails, the sync fails, names the team or project and
+keeps the previous index. Check the account's access in Linear and sync again. If the team or project was
+deleted in Linear, remove the source and add it again without it.
+
 ## Limits
 
 An admin can change these settings. Each must be at least 1.

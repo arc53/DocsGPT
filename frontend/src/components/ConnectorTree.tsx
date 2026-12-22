@@ -78,6 +78,7 @@ export { providerLabel };
  */
 const SYNC_FAILURE_KEYS: Record<string, string> = {
   linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   wiki: 'settings.connectors.detail.syncRefusedWiki',
   gone: 'settings.sources.website.sourceGone',
   reconnect: 'settings.connectors.detail.expired',
@@ -210,7 +211,13 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
           const failure = reason ? SYNC_FAILURE_KEYS[reason] : undefined;
           if (failure)
             dispatch(
-              showActionToast({ variant: 'destructive', message: t(failure) }),
+              showActionToast({
+                variant: 'destructive',
+                message: t(failure, {
+                  picks: outcome.picks,
+                  interpolation: { escapeValue: false },
+                }),
+              }),
             );
           else toastSyncFailed();
         }

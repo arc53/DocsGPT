@@ -4300,7 +4300,8 @@
         "projectsHint": "Sincroniza las incidencias de estos proyectos.",
         "search": "Buscar equipos y proyectos",
         "teams": "Equipos",
-        "teamsHint": "Sincroniza las incidencias de estos equipos."
+        "teamsHint": "Sincroniza las incidencias de estos equipos.",
+        "unconfirmed": "Linear no devolvió ningún elemento de {{picks}} y DocsGPT no pudo confirmar el acceso de la cuenta conectada. El índice no ha cambiado. Comprueba el acceso en Linear y vuelve a sincronizar. Si se eliminó un equipo o un proyecto en Linear, elimina esta fuente y vuelve a añadirla sin él."
       },
       "loadFailed": "No se pudieron cargar los conectores.",
       "noMatches": "Ningún conector coincide con tu búsqueda.",

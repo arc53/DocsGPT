@@ -518,6 +518,19 @@ describe('source.ingest.failed', () => {
     );
   });
 
+  it('names the Linear picks a sync could not confirm access to', () => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason: 'linear_unconfirmed',
+        picks: ['R&D', 'Acme'],
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toContain('R&D, Acme');
+    expect(state.tasks[0].errorMessage).not.toContain('{{');
+  });
+
   it('does not re-un-dismiss when a duplicate failed event arrives', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(state, ingest('source.ingest.failed', { error: 'oops' }));

@@ -406,6 +406,95 @@ class TestListingCoverage:
         assert loader.listing_complete is True
 
 
+class TestEmptyPicks:
+    """A pick that lists empty may only cost its indexed records once the account is seen to reach it."""
+
+    TEAMS = [{"id": "uuid-a", "key": "ENG", "name": "Engineering"}, {"id": "uuid-b", "key": "OPS", "name": "Ops/Infra"}]
+    PROJECTS = [{"id": "uuid-p", "name": "Acme"}, {"id": "uuid-q", "name": "Beta"}]
+
+    def _run(self, session: FakeLinear, indexed: list[dict], **selection: object) -> LinearLoader:
+        loader = LinearLoader()
+        loader.indexed = lambda: indexed
+        selection = linear.normalize_selection({"include_comments": False, **selection})
+        asyncio.run(loader.collect(session, selection))
+        return loader
+
+    @staticmethod
+    def _session(**handlers: object) -> FakeLinear:
+        return FakeLinear({
+            "list_issues": lambda args: [ISSUE] if args.get("team") == "uuid-a" else [],
+            "list_documents": lambda args: [], "list_teams": lambda args: [], "list_projects": lambda args: [],
+            **handlers,
+        })
+
+    @pytest.mark.parametrize("record", [
+        {"origin": {"team_id": "uuid-b"}},
+        {"origin": {"team": "Ops/Infra"}},
+        {"origin": {"identifier": "OPS-4"}},
+        {"path": "OPS/OPS-4.md"},
+        {"file_path": "Ops Infra/4.md", "linear_id": "4"},
+        # Nothing ties it to either team (a rename, say), so it may be the empty one's.
+        {"doc_key": "linear:issue:u", "origin": {"team": "Renamed"}},
+    ])
+    def test_a_record_of_the_empty_team_needs_a_lookup(self, record: dict) -> None:
+        with pytest.raises(linear.UnconfirmedPicks, match="team Ops/Infra") as exc:
+            self._run(self._session(), [record], teams=self.TEAMS)
+        assert exc.value.picks == ["Ops/Infra"]
+        assert exc.value.reason == "linear_unconfirmed"
+
+    @pytest.mark.parametrize("record", [
+        {"doc_key": "linear:issue:u", "origin": {"team_id": "uuid-a", "team": "Engineering"}},
+        {"path": "ENG/ENG-1.md"},
+        # A document can't have come from a team.
+        {"doc_key": "linear:doc:d", "path": "Acme/Documents/Plan.md"},
+        {"path": "Acme/Documents/Plan.md"},
+    ])
+    def test_another_picks_record_needs_none(self, record: dict) -> None:
+        session = self._session()
+        assert self._run(session, [record], teams=self.TEAMS).listing_complete
+        assert session.called("list_teams") == []
+
+    def test_an_empty_project_is_looked_up_by_its_documents_too(self) -> None:
+        """Issues that list fine do not vouch for a document listing that went empty."""
+        session = self._session(list_issues=lambda args: [ISSUE])
+        records = [{"doc_key": "linear:doc:d", "origin": {"project_id": "uuid-q"}}]
+        with pytest.raises(linear.UnconfirmedPicks, match="project Beta"):
+            self._run(session, records, projects=self.PROJECTS, include_documents=True)
+        assert session.called("list_teams") == []
+        assert len(session.called("list_projects")) == 1
+
+    def test_an_archived_project_is_still_accessible(self) -> None:
+        archived = {"projects": [{"id": "uuid-p", "archivedAt": "2026-10-01"}]}
+        session = self._session(list_projects=lambda args: archived if args.get("includeArchived") else [])
+        records = [{"path": "ENG/ENG-1.md", "origin": {"project": "Acme"}}]
+        assert self._run(session, records, projects=self.PROJECTS[:1]).listing_complete
+
+    def test_a_pick_found_before_the_lookup_breaks_is_confirmed(self) -> None:
+        """Pages already read are evidence for the picks on them, and for no other."""
+        def teams(args: dict) -> dict:
+            if args.get("cursor"):
+                raise MCPToolError("list_teams: refused")
+            return {"teams": [{"id": "uuid-a"}], "nextCursor": "more"}
+
+        session = self._session(list_issues=lambda args: [], list_teams=teams)
+        records = [{"path": "ENG/ENG-1.md"}, {"path": "OPS/OPS-1.md"}]
+        with pytest.raises(linear.UnconfirmedPicks) as exc:
+            self._run(session, records, teams=self.TEAMS)
+        assert exc.value.picks == ["Ops/Infra"]
+
+    def test_a_team_picked_by_its_key_is_recognised(self) -> None:
+        """The API takes bare values, and Linear filters by a key or a name as well as an ID."""
+        session = self._session(list_teams=lambda args: [{"id": "uuid-b", "key": "OPS", "name": "Ops/Infra"}])
+        assert self._run(session, [{"path": "OPS/OPS-1.md"}], teams=["OPS"]).listing_complete
+
+    def test_an_outage_during_the_lookup_is_reported_as_one(self) -> None:
+        def down(args: dict) -> dict:
+            raise TransientConnectionError("list_teams: rate limit")
+
+        with pytest.raises(TransientConnectionError):
+            self._run(self._session(list_teams=down), [{"path": "OPS/OPS-1.md"}], teams=self.TEAMS)
+
+
 class TestDocuments:
     def test_documents_of_the_picked_projects(self):
         session = FakeLinear({

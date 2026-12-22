@@ -1338,10 +1338,15 @@ def linear_workspace(monkeypatch):
     state = SimpleNamespace(
         issues=[dict(LINEAR_ISSUE)],
         documents=[{"id": "d1", "title": "Launch plan", "content": "We ship on Monday.", "url": LAUNCH_URL}],
+        # What the connected account can see: a pick that lists empty is looked up here.
+        teams=[{"id": "team-1", "key": "ENG", "name": "Engineering"}],
+        projects=[{"id": "project-1", "name": "Acme"}],
     )
     session = FakeLinear({
         "list_issues": lambda args: {"issues": list(state.issues)},
         "list_documents": lambda args: {"documents": list(state.documents)},
+        "list_teams": lambda args: {"teams": list(state.teams)},
+        "list_projects": lambda args: {"projects": list(state.projects)},
     })
     state.session = session
     monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
@@ -1503,11 +1508,16 @@ class TestLinearTracer:
     ) -> None:
         """The real embedding pipeline rejects empty batches. A confirmed deletion needs no embeddings."""
         world = remote_world
+        session = linear_workspace.session
         self._prepare(world, mode)
+        assert not session.called("list_teams") and not session.called("list_projects")
         linear_workspace.issues.clear()
         linear_workspace.documents.clear()
         monkeypatch.setattr(worker, "embed_and_store_documents", lambda *a, **k: pytest.fail("empty embedding"))
         result = world.sync("linear", LINEAR_DATA)
+        # The account still sees both picks, archived projects included: that is what allows the deletion.
+        assert len(session.called("list_teams")) == 1
+        assert [args["includeArchived"] for args in session.called("list_projects")] == [True]
         assert not result.get("partial") and not result["limited"]
         assert published[-1][0] == "source.ingest.completed"
         assert world.store().get_chunks() == []
@@ -1516,6 +1526,129 @@ class TestLinearTracer:
         linear_workspace.issues.append(dict(LINEAR_ISSUE))
         assert world.sync("linear", LINEAR_DATA)["files_added"] == 1
         assert set(world.rows()) == {"linear:issue:ENG-1310"}
+
+    @staticmethod
+    def _state(world: RemoteWorld) -> tuple:
+        """Everything a failed sync must leave as it was."""
+        return (
+            world.store().get_chunks(), world.rows(), world.tree(),
+            SourcesRepository(world.pg).get_remote_files(SOURCE_ID),
+        )
+
+    @staticmethod
+    def _refuse_lookup(workspace: SimpleNamespace, cause: str) -> None:
+        """Make both lookups unable to confirm any pick."""
+        def refused(args: dict) -> dict:
+            raise MCPToolError("access denied")
+
+        for kind in ("teams", "projects"):
+            workspace.session.handlers[f"list_{kind}"] = {
+                "not listed": lambda args, kind=kind: {kind: [{"id": "another", "name": "Another"}]},
+                "refused": refused,
+                "incomplete": lambda args, kind=kind: {kind: [], "hasNextPage": True},
+            }[cause]
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
+    @pytest.mark.parametrize("cause", ["not listed", "refused", "incomplete"])
+    def test_an_empty_listing_without_confirmed_access_keeps_the_index(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str, cause: str,
+    ) -> None:
+        """An empty answer can also mean the account lost the team, so it is no proof of a deletion on its own."""
+        world = remote_world
+        self._prepare(world, mode)
+        before = self._state(world)
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        self._refuse_lookup(linear_workspace, cause)
+        with pytest.raises(linear.UnconfirmedPicks, match="team Engineering, project Acme"):
+            world.sync("linear", LINEAR_DATA)
+        assert self._state(world) == before
+        assert world.store().delete_calls == 0 and world.embedded == []
+        kind, payload = published[-1]
+        assert kind == "source.ingest.failed"
+        assert payload["reason"] == "linear_unconfirmed" and payload["picks"] == ["Engineering", "Acme"]
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
+    @pytest.mark.parametrize("visible", [True, False])
+    def test_one_empty_pick_among_several_needs_its_own_confirmation(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch, mode: str, visible: bool,
+    ) -> None:
+        """The other team's issues say nothing about the team that went empty."""
+        world = remote_world
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 5)
+        ops = {**LINEAR_ISSUE, "id": "OPS-7", "team": "Operations"}
+        listed = {"team-1": [dict(LINEAR_ISSUE)], "team-2": [ops]}
+        linear_workspace.session.handlers["list_issues"] = lambda args: {"issues": listed[args["team"]]}
+        teams = [{"id": "team-1", "key": "ENG", "name": "Engineering"}, {"id": "team-2", "key": "OPS", "name": "Operations"}]
+        data = {**LINEAR_DATA, "teams": teams, "projects": [], "include_documents": False}
+        self._prepare(world, mode, data)
+        before = self._state(world)
+        listed["team-2"] = []
+        linear_workspace.teams[:] = teams if visible else teams[:1]
+        if visible:
+            world.sync("linear", data)
+            assert set(world.rows()) == {"linear:issue:ENG-1310"}
+            assert {chunk["metadata"]["doc_key"] for chunk in world.store().get_chunks()} == {"linear:issue:ENG-1310"}
+            return
+        with pytest.raises(linear.UnconfirmedPicks, match="team Operations"):
+            world.sync("linear", data)
+        assert self._state(world) == before
+        assert published[-1][1]["picks"] == ["Operations"]
+
+    def test_an_empty_pick_with_nothing_indexed_is_not_looked_up(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace,
+    ) -> None:
+        """A pick that never brought anything has nothing to lose, whatever the account can see."""
+        world = remote_world
+        teams = [*LINEAR_DATA["teams"], {"id": "team-2", "key": "OPS", "name": "Operations"}]
+        data = {**LINEAR_DATA, "teams": teams, "projects": [], "include_documents": False}
+        linear_workspace.session.handlers["list_issues"] = lambda args: {
+            "issues": linear_workspace.issues if args["team"] == "team-1" else [],
+        }
+        self._prepare(world, "incremental", data)
+        _hand_chunk(world, "A note about operations.", None, "OPS/notes.md")
+        self._refuse_lookup(linear_workspace, "not listed")
+        world.sync("linear", data)
+        assert set(world.rows()) == {"linear:issue:ENG-1310"}
+        assert linear_workspace.session.called("list_teams") == []
+
+    @pytest.mark.parametrize("catalog", [True, False])
+    def test_an_index_that_cannot_be_read_still_needs_confirmed_access(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+        catalog: bool,
+    ) -> None:
+        """The catalog, or the file tree of a source without one, says what was indexed when the store does not."""
+        world = remote_world
+        self._prepare(world, "incremental")
+        if not catalog:
+            SourceDocumentsRepository(world.pg).replace_for_source(SOURCE_ID, [], None)
+        before = self._state(world)
+        linear_workspace.issues.clear()
+        linear_workspace.documents.clear()
+        self._refuse_lookup(linear_workspace, "not listed")
+        with monkeypatch.context() as broken:
+            broken.setattr(world.store(), "get_chunks", lambda: None)
+            with pytest.raises(linear.UnconfirmedPicks, match="team Engineering, project Acme"):
+                world.sync("linear", LINEAR_DATA)
+        assert self._state(world) == before
+
+    def test_a_sync_reports_the_unconfirmed_pick(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace,
+    ) -> None:
+        world = remote_world
+        self._prepare(world, "incremental")
+        SourcesRepository(world.pg).update(SOURCE_ID, OWNER, {"remote_data": LINEAR_DATA})
+        linear_workspace.issues.clear()
+        self._refuse_lookup(linear_workspace, "not listed")
+        closed = []
+        world.store().close = lambda: closed.append(True)
+        result = worker.sync(world.task, LINEAR_DATA, "tracer", OWNER, "linear", "daily", doc_id=SOURCE_ID,
+                             directory=world.directory)
+        assert result["status"] == "error" and result["reason"] == "linear_unconfirmed"
+        assert "Engineering" in result["error"] and "remove this source" in result["error"]
+        assert closed  # the store read to find the picks' records is released
+        assert set(world.rows()) == {"linear:issue:ENG-1310", "linear:doc:d1"}
 
     @pytest.mark.parametrize("stale_manifest", [False, True])
     def test_final_deletion_checks_live_chunks_even_when_the_manifest_is_empty(

@@ -39,9 +39,32 @@ _PRIORITIES = {0: "No priority", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
 class LinearSyncError(ValueError):
     """Linear's MCP server cannot do what the sync needs (a tool or filter is gone)."""
 
+    # Tells the UI which explanation to show.
+    reason = "linear_incomplete"
+
 
 class IncompleteListing(LinearSyncError):
     """The records returned so far cannot establish which items belong in the index."""
+
+
+class UnconfirmedPicks(LinearSyncError):
+    """Picks with indexed records list empty, and the account could not be seen to reach them."""
+
+    reason = "linear_unconfirmed"
+
+    def __init__(self, picks: list[tuple[str, dict]]) -> None:
+        """Name the picks in the error.
+
+        Args:
+            picks: ``("team" | "project", pick)`` for each unconfirmed pick.
+        """
+        names = [(kind, pick.get("name") or pick.get("key") or pick["id"]) for kind, pick in picks]
+        self.picks = [name for _, name in names]
+        super().__init__(
+            f"Linear returned no items for {', '.join(f'{kind} {name}' for kind, name in names)}, and DocsGPT could "
+            "not confirm the connected account's access. The index is unchanged. Check the access in Linear and sync "
+            "again. If a team or project was deleted in Linear, remove this source and add it again without it."
+        )
 
 
 def _incomplete(tool: str, reason: str) -> IncompleteListing:

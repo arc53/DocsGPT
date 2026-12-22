@@ -220,8 +220,16 @@ export function attachmentFailureReason(
 /** Failures the UI can explain from the worker's reason alone. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
   linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   reconnect: 'settings.connectors.detail.expired',
 };
+
+/** The Linear teams and projects a failed sync could not confirm access to, by name. */
+export function unconfirmedPicks(
+  payload: Record<string, unknown>,
+): string | undefined {
+  return Array.isArray(payload.picks) ? payload.picks.join(', ') : undefined;
+}
 
 /**
  * The message a ``source.ingest.failed`` event shows on its upload row.
@@ -249,7 +257,11 @@ export function ingestFailureMessage(payload: Record<string, unknown>): string {
     typeof payload.reason === 'string'
       ? REASON_INGEST_MESSAGES[payload.reason]
       : undefined;
-  if (reasonKey) return i18n.t(reasonKey);
+  if (reasonKey)
+    return i18n.t(reasonKey, {
+      picks: unconfirmedPicks(payload),
+      interpolation: { escapeValue: false },
+    });
   return typeof payload.error === 'string'
     ? payload.error
     : i18n.t('modals.uploadDoc.progress.ingestionFailed');

@@ -4108,7 +4108,8 @@
         "projectsHint": "同步這些專案的議題。",
         "search": "搜尋團隊和專案",
         "teams": "團隊",
-        "teamsHint": "同步這些團隊的議題。"
+        "teamsHint": "同步這些團隊的議題。",
+        "unconfirmed": "Linear 未傳回 {{picks}} 的任何內容，DocsGPT 也無法確認已連接帳戶的存取權限。索引未變更。請在 Linear 中檢查存取權限，然後重新同步。如果團隊或專案已在 Linear 中刪除，請移除此來源，並在重新新增時不選擇該團隊或專案。"
       },
       "loadFailed": "無法載入連接器。",
       "noMatches": "沒有符合搜尋的連接器。",
