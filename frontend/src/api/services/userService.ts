@@ -106,8 +106,19 @@ const userService = {
     apiClient.delete(endpoints.USER.DELETE_AGENT(id), token),
   exportAgent: (id: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.EXPORT_AGENT(id), token),
-  planImportAgent: (yaml: string, token: string | null): Promise<Response> =>
-    apiClient.post(endpoints.USER.IMPORT_AGENT_PLAN, { yaml }, token),
+  planImportAgent: (
+    yaml: string,
+    token: string | null,
+    resolution?: {
+      sources: Record<string, string>;
+      folders: Record<string, string>;
+    },
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.IMPORT_AGENT_PLAN,
+      { yaml, resolution },
+      token,
+    ),
   importAgent: (
     payload: { yaml: string; resolution?: unknown },
     token: string | null,

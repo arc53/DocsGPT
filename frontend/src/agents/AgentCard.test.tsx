@@ -412,6 +412,24 @@ describe('AgentCard menu', () => {
     );
   });
 
+  it('explains the access needed for a complete export without disclosing a dependency', async () => {
+    mocks.exportAgent.mockResolvedValue({
+      ok: false,
+      json: async () => ({
+        error: 'export_access_required',
+        message: 'Server text',
+      }),
+    });
+    await render(agentWith('owner', OWNER_ACTIONS), 'user');
+    const items = await openMenu();
+    await act(async () =>
+      items.find((i) => i.textContent === 'agents.exportAgent')!.click(),
+    );
+    await act(async () => undefined);
+    expect(document.body.textContent).toContain('agents.exportAccessRequired');
+    expect(document.body.textContent).not.toContain('Server text');
+  });
+
   const exportWorkflow = async (nodes: number) => {
     mocks.getWorkflowNodeCount.mockResolvedValue({
       ok: true,

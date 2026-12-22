@@ -288,12 +288,13 @@ export default function AgentCard({
       if (!response.ok) {
         const message = await response
           .json()
-          .then((data) =>
-            // A locked team's agents stay in; say so in the app's words.
-            data?.error === 'team_locked'
-              ? t(TEAM_ERROR_KEYS.team_locked)
-              : (fileLimitRefusal(t, data) ?? data?.message),
-          )
+          .then((data) => {
+            if (data?.error === 'team_locked')
+              return t(TEAM_ERROR_KEYS.team_locked);
+            if (data?.error === 'export_access_required')
+              return t('agents.exportAccessRequired');
+            return fileLimitRefusal(t, data) ?? data?.message;
+          })
           .catch(() => null);
         // Server-side refusals (e.g. a workflow referencing too many
         // resources) carry an actionable message; flag it so the catch can
