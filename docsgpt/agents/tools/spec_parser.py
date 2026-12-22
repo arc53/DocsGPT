@@ -18,7 +18,8 @@ from docsgpt.agents.tools.api_url import iter_url_placeholders
 
 logger = logging.getLogger(__name__)
 
-# Schema nodes the response schemas of one spec may take together; past it, actions get no ``returns``.
+# Schema nodes the response schemas and the ``allOf`` parts of the request bodies of one spec may take
+# together; past it, actions get no ``returns`` and bodies only the fields a schema declares itself.
 SPEC_SCHEMA_NODES = 250_000
 # Response codes and media types looked at per operation.
 MAX_RESPONSE_CODES = 50
@@ -26,6 +27,10 @@ MAX_RESPONSE_CODES = 50
 MAX_REF_HOPS = 16
 # Security alternatives and schemes mapped per operation. Anonymous access is checked separately.
 MAX_SECURITY_ALTERNATIVES = 20
+# Content types a Swagger 2.0 ``formData`` field can be sent as, the default first.
+FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
+# Longest base URL that filling in a server's variables may produce.
+MAX_BASE_URL_LENGTH = 2048
 
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -81,8 +86,9 @@ def _validate_spec(spec: Dict[str, Any]) -> None:
     """Validate spec version and required fields."""
     if not isinstance(spec, dict):
         raise ValueError("Specification must be a valid object")
-    openapi_version = spec.get("openapi", "")
-    swagger_version = spec.get("swagger", "")
+    # An unquoted YAML version (``openapi: 3.0``) loads as a number.
+    openapi_version = str(spec.get("openapi", ""))
+    swagger_version = str(spec.get("swagger", ""))
 
     if not (openapi_version.startswith("3.") or swagger_version == "2.0"):
         raise ValueError(
@@ -106,7 +112,10 @@ def _extract_metadata(spec: Dict[str, Any], is_swagger: bool) -> Dict[str, Any]:
 
 
 def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
-    """Extract base URL from spec (handles both OpenAPI 3.x and Swagger 2.0)."""
+    """Extract base URL from spec (handles both OpenAPI 3.x and Swagger 2.0).
+
+    An OpenAPI server's ``{variables}`` are filled with their defaults (see :func:`_fill_server_variables`).
+    """
     if is_swagger:
         schemes = spec.get("schemes", ["https"])
         host = spec.get("host", "")
@@ -117,8 +126,37 @@ def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
         return ""
     servers = spec.get("servers", [])
     if servers and isinstance(servers, list) and servers[0].get("url"):
-        return servers[0]["url"].rstrip("/")
+        return _fill_server_variables(servers[0]["url"], servers[0].get("variables")).rstrip("/")
     return ""
+
+
+def _fill_server_variables(url: str, variables: Any) -> str:
+    """Replace each ``{name}`` in a server URL with that variable's default.
+
+    Defaults are not searched for further variables.
+
+    Args:
+        url: The server URL.
+        variables: The server's ``variables``; anything but a dict counts as none.
+
+    Returns:
+        The filled URL. A variable without a default is left in place, and the URL is unchanged when
+        filling it would exceed ``MAX_BASE_URL_LENGTH``, so a small spec can't build a huge one.
+    """
+    if not isinstance(variables, dict):
+        return url
+    defaults = {
+        str(name): str(variable["default"])
+        for name, variable in variables.items()
+        if isinstance(variable, dict) and isinstance(variable.get("default"), (str, int, float))
+    }
+    placeholder = re.compile(r"\{([^{}]+)\}")
+    filled_length = len(url) + sum(
+        len(defaults[match[1]]) - len(match[0]) for match in placeholder.finditer(url) if match[1] in defaults
+    )
+    if filled_length > MAX_BASE_URL_LENGTH:
+        return url
+    return placeholder.sub(lambda match: defaults.get(match[1], match[0]), url)
 
 
 def _extract_actions(
@@ -143,7 +181,7 @@ def _extract_actions(
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
             continue
-        path_params = path_item.get("parameters", [])
+        path_params = path_item.get("parameters") or []
 
         for method in SUPPORTED_METHODS:
             operation = path_item.get(method)
@@ -159,6 +197,7 @@ def _extract_actions(
                     spec=spec,
                     is_swagger=is_swagger,
                     anonymous_by_list=anonymous_by_list,
+                    schema_budget=schema_budget,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
                 if returns:
@@ -176,6 +215,30 @@ def _extract_actions(
     return actions
 
 
+def _merge_parameters(
+    path_params: List[Any], operation_params: List[Any], spec: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """The parameters that apply to an operation, refs resolved.
+
+    Args:
+        path_params: Parameters declared on the path item, shared by its operations.
+        operation_params: The operation's own parameters. One with the same name and location as a path
+            parameter replaces it, and so does a Swagger 2.0 body, which is unique whatever its name.
+        spec: The whole specification.
+
+    Returns:
+        The parameter objects; one that does not resolve is left out.
+    """
+    merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for param in [*path_params, *operation_params]:
+        resolved = _resolve_ref(param, spec)
+        if resolved is None:
+            continue
+        location = str(resolved.get("in"))
+        merged[(location, "" if location == "body" else str(resolved.get("name")))] = resolved
+    return list(merged.values())
+
+
 def _build_action(
     path: str,
     method: str,
@@ -185,6 +248,7 @@ def _build_action(
     spec: Dict[str, Any],
     is_swagger: bool,
     anonymous_by_list: Dict[int, bool],
+    schema_budget: List[int],
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
     """Build a single action from an API operation.
 
@@ -202,6 +266,7 @@ def _build_action(
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
+        schema_budget: The spec's remaining schema nodes, shared by its operations.
 
     Returns:
         The action definition and any conflict that prevented importing required credentials.
@@ -209,7 +274,7 @@ def _build_action(
     action_name = _generate_action_name(operation, method, path)
     full_url = f"{base_url}{path}" if base_url else path
 
-    all_params = path_params + operation.get("parameters", [])
+    all_params = _merge_parameters(path_params, operation.get("parameters") or [], spec)
     query_params, headers = _categorize_parameters(all_params, spec)
     reserved = set(iter_url_placeholders(full_url)) | _path_parameter_names(all_params, spec)
     auth_query, auth_headers, collision = _security_entries(operation, spec, is_swagger, reserved, anonymous_by_list)
@@ -219,7 +284,10 @@ def _build_action(
     headers.update(auth_headers)
     query_params.update({name: entry for name, entry in auth_query.items() if name not in reserved})
 
-    body, body_content_type = _extract_request_body(operation, spec, is_swagger)
+    if is_swagger:
+        body, body_content_type = _extract_swagger_body(operation, all_params, spec, schema_budget)
+    else:
+        body, body_content_type = _extract_request_body(operation, spec, schema_budget)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
@@ -471,12 +539,47 @@ def _scheme_entry(name: str, scheme: Optional[Dict[str, Any]]) -> Optional[Tuple
     return location, param, entry
 
 
-def _extract_request_body(
+def _extract_swagger_body(
     operation: Dict[str, Any],
+    parameters: List[Dict[str, Any]],
     spec: Dict[str, Any],
-    is_swagger: bool,
+    budget: List[int],
 ) -> Tuple[Dict, str]:
-    """Extract request body schema and content type."""
+    """Extract a Swagger 2.0 request body, declared as one ``body`` parameter or as ``formData`` fields.
+
+    Args:
+        operation: The operation object, whose ``consumes`` wins over the spec's.
+        parameters: The resolved parameters that apply to it (see :func:`_merge_parameters`).
+        spec: The whole specification.
+        budget: The spec's remaining schema nodes.
+
+    Returns:
+        Tuple of (body properties, content type). A JSON body is preferred when the operation takes one, as it
+        is for OpenAPI 3.x; form fields are always sent as a form, multipart when one of them is a file.
+    """
+    consumes = operation.get("consumes", spec.get("consumes"))
+    if not isinstance(consumes, list):
+        consumes = []
+    media_types = [str(content_type).split(";")[0].strip().lower() for content_type in consumes]
+    body_param = next((p for p in parameters if p.get("in") == "body"), None)
+    if body_param:
+        selected_type = "application/json"
+        if consumes and selected_type not in media_types:
+            selected_type = consumes[0]
+        return _schema_to_properties(body_param.get("schema", {}), spec, budget), selected_type
+
+    fields = {p["name"]: p for p in parameters if p.get("in") == "formData" and "name" in p}
+    if not fields:
+        return {}, "application/json"
+    if any(field.get("type") == "file" for field in fields.values()):
+        selected_type = "multipart/form-data"
+    else:
+        selected_type = next((ct for ct in media_types if ct in FORM_CONTENT_TYPES), FORM_CONTENT_TYPES[0])
+    return {name: _param_to_property(field) for name, field in fields.items()}, selected_type
+
+
+def _extract_request_body(operation: Dict[str, Any], spec: Dict[str, Any], budget: List[int]) -> Tuple[Dict, str]:
+    """Extract an OpenAPI 3.x request body's properties and content type."""
     content_types = [
         "application/json",
         "application/x-www-form-urlencoded",
@@ -485,64 +588,99 @@ def _extract_request_body(
         "application/xml",
     ]
 
-    if is_swagger:
-        consumes = operation.get("consumes", [])
-        params = (_resolve_ref(p, spec) for p in operation.get("parameters", []))
-        body_param = next((p for p in params if p and p.get("in") == "body"), None)
-        if not body_param:
-            return {}, "application/json"
-        selected_type = consumes[0] if consumes else "application/json"
-        schema = body_param.get("schema", {})
-    else:
-        request_body = operation.get("requestBody", {})
-        if not request_body:
-            return {}, "application/json"
-        request_body = _resolve_ref(request_body, spec) or {}
-        content = request_body.get("content", {})
+    request_body = operation.get("requestBody", {})
+    if not request_body:
+        return {}, "application/json"
+    request_body = _resolve_ref(request_body, spec) or {}
+    content = request_body.get("content", {})
 
-        selected_type = "application/json"
-        schema = {}
+    selected_type = "application/json"
+    schema = {}
 
-        for ct in content_types:
-            if ct in content:
-                selected_type = ct
-                schema = content[ct].get("schema", {})
-                break
-        if not schema and content:
-            first_type = next(iter(content))
-            selected_type = first_type
-            schema = content[first_type].get("schema", {})
-    properties = _schema_to_properties(schema, spec)
-    return properties, selected_type
+    for ct in content_types:
+        if ct in content:
+            selected_type = ct
+            schema = content[ct].get("schema", {})
+            break
+    if not schema and content:
+        first_type = next(iter(content))
+        selected_type = first_type
+        schema = content[first_type].get("schema", {})
+    return _schema_to_properties(schema, spec, budget), selected_type
 
 
-def _schema_to_properties(schema: Dict, spec: Dict[str, Any], depth: int = 0) -> Dict[str, Any]:
-    """Convert schema to action body properties (limited depth to prevent recursion)."""
-    if depth > 3:
-        return {}
-    schema = _resolve_ref(schema, spec)
-    if not schema or not isinstance(schema, dict):
-        return {}
+def _schema_to_properties(schema: Any, spec: Dict[str, Any], budget: List[int]) -> Dict[str, Any]:
+    """Convert an object schema, with the parts its ``allOf`` combines, to action body properties."""
+    fields, required = _collect_fields(schema, spec, budget)
     properties = {}
-    schema_type = schema.get("type", "object")
+    for prop_name, prop_schema in fields.items():
+        resolved = _resolve_ref(prop_schema, spec)
+        if resolved is None:
+            continue
+        prop_type = resolved.get("type", "string")
+        mapped_type = "integer" if prop_type in ("integer", "number") else "string"
 
-    if schema_type == "object":
-        required_fields = set(schema.get("required", []))
-        for prop_name, prop_schema in schema.get("properties", {}).items():
-            resolved = _resolve_ref(prop_schema, spec)
-            if not isinstance(resolved, dict):
-                continue
-            prop_type = resolved.get("type", "string")
-            mapped_type = "integer" if prop_type in ("integer", "number") else "string"
-
-            properties[prop_name] = {
-                "type": mapped_type,
-                "description": (resolved.get("description", "") or "")[:200],
-                "value": "",
-                "filled_by_llm": prop_name in required_fields,
-                "required": prop_name in required_fields,
-            }
+        properties[prop_name] = {
+            "type": mapped_type,
+            "description": str(resolved.get("description") or "")[:200],
+            "value": "",
+            "filled_by_llm": prop_name in required,
+            "required": prop_name in required,
+        }
     return properties
+
+
+def _collect_fields(schema: Any, spec: Dict[str, Any], budget: List[int]) -> Tuple[Dict[Any, Any], Set[Any]]:
+    """The property schemas and required names of an object schema and its ``allOf`` parts.
+
+    Parts are read before the schema that lists them, so its own properties win over the ones it extends.
+    Each schema is read once, which also ends one that includes itself. The walk keeps its own stack because
+    a spec can chain more ``allOf`` refs than Python can recurse into.
+
+    Args:
+        schema: The body's schema.
+        spec: The whole specification.
+        budget: The spec's remaining schema nodes. Each part is charged with the names it lists; once it runs
+            out no more parts are read. The schema's own fields are free, so they are never lost to it.
+
+    Returns:
+        ``(property schemas by name, required names)``.
+    """
+    root = _resolve_ref(schema, spec)
+    fields: Dict[Any, Any] = {}
+    required: Set[Any] = set()
+    if not root:
+        return fields, required
+    seen = {id(root)}
+    stack: List[Tuple[Dict[str, Any], bool]] = [(root, False)]
+    while stack:
+        current, parts_read = stack.pop()
+        if not parts_read:
+            stack.append((current, True))
+            parts = current.get("allOf")
+            pending = []
+            for part in parts if isinstance(parts, list) else []:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                resolved = _resolve_ref(part, spec)
+                if resolved and id(resolved) not in seen:
+                    seen.add(id(resolved))
+                    pending.append((resolved, False))
+            stack.extend(reversed(pending))
+            continue
+        if current.get("type", "object") != "object":
+            continue
+        properties, names = current.get("properties"), current.get("required")
+        properties = properties if isinstance(properties, dict) else {}
+        names = names if isinstance(names, list) else []
+        if current is not root:
+            if budget[0] <= 0:
+                continue
+            budget[0] -= len(properties) + len(names)
+        fields.update(properties)
+        required.update(name for name in names if isinstance(name, (str, int)))
+    return fields, required
 
 
 def _resolve_ref(obj: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
