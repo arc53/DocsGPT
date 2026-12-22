@@ -217,6 +217,56 @@ def test_a_real_header_refusal_is_retried_only_once(server: Server, app: bool) -
     assert server.list_tools.call_count == 1
 
 
+def _ping_during_the_call(server: Server, reply_status: int, code: int) -> list[dict]:
+    """Have the server ping DocsGPT mid-call, refuse or accept the reply, then fail the call with ``code``."""
+    replies: list[dict] = []
+
+    class Stream(httpx2.AsyncByteStream):
+        def __init__(self, payload: dict) -> None:
+            self.payload = payload
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            before = len(replies)
+            yield b'event: message\ndata: {"jsonrpc":"2.0","id":"server-1","method":"ping"}\n\n'
+            while len(replies) == before:
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.02)  # Let the client finish handling the reply's response.
+            yield b"event: message\ndata: " + _error(self.payload, "Failed", code=code).content + b"\n\n"
+
+    respond = server.respond
+
+    def handle(payload: dict, legacy: bool) -> httpx2.Response:
+        if "method" in payload:
+            return respond(payload, legacy)
+        replies.append(payload)
+        return httpx2.Response(reply_status)
+
+    server.respond = handle
+    server.call.side_effect = lambda payload: httpx2.Response(
+        200, headers={"Content-Type": "text/event-stream"}, stream=Stream(payload)
+    )
+    return replies
+
+
+def test_a_refused_reply_to_a_mid_call_ping_never_replays_the_call(server: Server) -> None:
+    """The 401 answers DocsGPT's own reply. The server accepted the call and may have run it."""
+    replies = _ping_during_the_call(server, 401, -32000)
+    tool = MCPTool({"server_url": URL, "auth_type": "bearer", "auth_credentials": {"bearer_token": "test"}})
+    with pytest.raises(Exception, match="Failed"):
+        tool.execute_action(ACTION)
+    assert len(server.calls) == 1
+    assert [reply["id"] for reply in replies] == ["server-1"]
+
+
+def test_a_mid_call_reply_keeps_the_calls_own_status(server: Server) -> None:
+    """A header refusal is retried once, as it is without a ping, whatever the reply was answered with."""
+    replies = _ping_during_the_call(server, 202, HEADER_MISMATCH)
+    with pytest.raises(Exception, match="Failed"):
+        MCPTool({"server_url": URL}).execute_action(ACTION)
+    assert len(replies) == 2
+    assert len(server.calls) == 2
+
+
 def test_do_not_reuse_challenge_status_after_a_disconnect(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
     """A second attempt abandoned after dispatch is ambiguous, even after a real challenge."""
 

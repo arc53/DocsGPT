@@ -161,7 +161,8 @@ async def _capture_mcp_http_status(response: httpx2.Response, *, detect_legacy: 
         return
     if not isinstance(payload, dict):
         return
-    if not isinstance(payload.get("id"), (str, int)):
+    # A reply to a server's mid-call request has an id but no method; its status is not the call's.
+    if "method" not in payload or not isinstance(payload.get("id"), (str, int)):
         return
 
     # An auth retry can produce a later response for this same RPC.
@@ -446,7 +447,7 @@ def _param_header_hook(header_maps: Dict[str, Dict[tuple, str]]) -> Callable:
             body = json.loads(request.content or b"null")
         except (ValueError, TypeError, RuntimeError):
             return
-        if not isinstance(body, dict) or not isinstance(body.get("id"), (str, int)):
+        if not isinstance(body, dict) or "method" not in body or not isinstance(body.get("id"), (str, int)):
             return
         # A challenge handler can send this request again. If it then
         # disconnects, the earlier 401 says nothing about the last attempt.
