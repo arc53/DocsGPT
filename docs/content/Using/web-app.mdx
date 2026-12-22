@@ -57,6 +57,11 @@ Through the API, agent folders are `/api/folders` with `type=agent`, and `POST /
 
 ## Import an agent from YAML
 
+For a workflow, **Import** and **Export as YAML** count nodes across all
+branches, including the contents of loops. The default is 50 nodes per file.
+The builder's node palette shows your instance's file limit and the separate
+[limit on visits during a run](/Agents/nodes#node-visits-and-file-size).
+
 To bring in an agent exported from another instance (**Export as YAML**):
 
 1. In **Manage Agents**, choose **Import**.

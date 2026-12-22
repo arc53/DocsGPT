@@ -714,7 +714,29 @@ Ids you pass must belong to you; any other id is ignored with a warning. Prompts
 
 ### Workflow agents
 
-A workflow agent exports its graph under `spec.workflow`, and import checks its shape (by default up to 200 nodes and 400 edges, set by `AGENT_IMPORT_MAX_WORKFLOW_NODES` and `AGENT_IMPORT_MAX_WORKFLOW_EDGES`) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A step's saved prompt travels in `spec.prompts` as `{key, name, content}`, and the step names it by its `key` (`prompt-0`, `prompt-1`, ...); a preset (`default`, `creative`, `strict`) travels by name, and a prompt the workflow's owner can't read is written as `default`, which is what the step ran. Import reuses your prompt with the same name and text, or creates one. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
+A workflow agent exports its graph under `spec.workflow`. Import and export allow
+**50 nodes and 400 edges per file** by default. The settings are
+`AGENT_IMPORT_MAX_WORKFLOW_NODES` and `AGENT_IMPORT_MAX_WORKFLOW_EDGES`. The
+node count includes every branch, Note and Loop body. An oversized graph
+returns HTTP 400 on review, import or export. For too many nodes the response
+includes `code: "workflow_file_node_limit"`, `nodes` and `limit`.
+For files with 51–200 nodes, see the [upgrade notes](/upgrading#workflow-files-default-to-50-nodes).
+
+`GET /api/config` reports the effective file limit in
+`agent_import_max_workflow_nodes` and the separate visit limit in
+`workflow_max_visits`. To check the current saved graph with view access,
+request `GET /api/workflows/<id>?node_count_only=true` and read `data.node_count`.
+
+Import checks the graph's shape and creates a workflow or adds a new version.
+A new agent starts as a draft, so an unfinished graph can be imported. An update
+to a published or otherwise runnable graph must also satisfy the
+[graph rules](/Agents/nodes#graph-rules). Each path can take up to 50 visits,
+including Start, End and repeats. Each Loop item gets its own 50 visits.
+If the file limit allows a larger graph and the review finds a path over the
+visit limit on a runnable update, `plan.workflow.overlong_path` gives the
+`visits`, `limit` and, for a Loop item, `loop`. Import checks again before writing.
+
+Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A step's saved prompt travels in `spec.prompts` as `{key, name, content}`, and the step names it by its `key` (`prompt-0`, `prompt-1`, ...); a preset (`default`, `creative`, `strict`) travels by name, and a prompt the workflow's owner can't read is written as `default`, which is what the step ran. Import reuses your prompt with the same name and text, or creates one. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
 
 Leaving `workflow` out of a file changes nothing. An explicit `workflow: null` imported over a draft workflow agent **deletes** its workflow, with its run history and artifacts; the plan's `workflow` block shows `"action": "delete"` first. A published workflow agent keeps its workflow.
 

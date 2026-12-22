@@ -601,7 +601,7 @@ inside it connect only to each other.
   node and writes nothing; items not yet started don't run and running ones stop
   at their next node. **Leave the item out** drops it from the results. **Keep
   the error in its place** puts `{"error": "..."}` in that item's slot. An item
-  whose body is still going after 50 node steps counts as failed too.
+  that needs a 51st node visit also counts as failed.
 - **Output variable**: an extra name for the results, which are always saved as
   `node_<node_id>_output`. The results are a list in the same order as the
   items.
@@ -622,8 +622,10 @@ need its branches to reach an End node.
 
 Inside a loop, AI Agent nodes don't stream their text to the chat, since items
 run at the same time. Code nodes in a loop take turns on the run's sandbox
-session. The 50-step limit applies to each item separately, and the loop counts
-as one step of the run.
+session. Each item gets its own 50 node visits, including repeat visits inside
+the loop. The Loop node itself uses one visit on the outer path each time the
+run reaches it. The number of items and the number running at once have
+separate limits.
 
 During a run, the chat and the Preview show how many items have finished. Each
 inner step's `workflow_step` stream event carries `parent_node_id` and
@@ -753,8 +755,30 @@ them or none.
   holds at least one node with exactly one first node. No connection crosses a
   loop's edge.
 
-A run that is still going after 50 node steps stops with an error and is recorded as failed,
-so a cycle in the graph needs an exit condition.
+### Node visits and file size
+
+The node palette shows both limits and the current number of nodes on the
+canvas. They count different things.
+
+- **A run can visit up to 50 nodes along its path.** Start, End and every
+  return to a node count. Start → 48 other nodes → End uses all 50 visits,
+  even though the step total in chat leaves out Start and End.
+  At a branch, only the path taken counts. Answering an Ask a Person step
+  resumes the same count. Each [Loop item](#loop-node) gets its own 50 visits.
+- **An agent file can contain up to 50 nodes by default.** Import and export
+  count each node once across all branches, including Notes, disconnected
+  nodes and the nodes inside loops.
+
+For example, two paths share Start, an AI Agent, If / Else and End. Each
+branch has another 46 nodes. Each run takes 50 visits and fits the limit.
+The file contains 96 nodes. To move it in one file, ask an admin to raise
+`AGENT_IMPORT_MAX_WORKFLOW_NODES` on the instances that export and import it.
+
+Before preview or publication, the builder and API flag a path that already
+needs more than 50 visits. You can still save an unfinished draft. How often a
+cycle repeats can depend on the input. If another node is waiting after visit
+50, the run stops with an error and its record shows a failure. Check the exit
+condition or shorten the path.
 
 ## Step details in the stream
 

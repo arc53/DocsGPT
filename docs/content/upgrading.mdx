@@ -352,6 +352,24 @@ longer and hold a sandbox session for that time. Scheduled and webhook runs are 
 (`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
 timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
 
+#### Workflow files default to 50 nodes
+
+Import and export now allow **50 nodes per agent file** by default, down from 200.
+The count includes every branch, Note and Loop body. Stored workflows stay in place.
+There is no database migration or change to the YAML format.
+
+To move workflows with **51–200 nodes**, including older exports, set
+`AGENT_IMPORT_MAX_WORKFLOW_NODES=200` on the API instances that export and import
+them and restart those instances. An explicit value you already set stays in effect.
+The builder shows the file limit and current node count in the node palette.
+
+The [execution limit](/Agents/nodes#node-visits-and-file-size) stays at 50 visits per path,
+including Start, End and repeats. Each Loop item has its own count. A large file with
+short branches can still run. You can import a longer path into a new draft with the
+higher file limit, then shorten the path before preview or publication. Updating
+a published or otherwise runnable agent also checks its paths and leaves the current
+graph in place if the update fails.
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.
