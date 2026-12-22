@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode
 
 import jwt
 from flask import Blueprint, Response, jsonify, make_response, redirect, request
+from redis import Redis
 
 from docsgpt.api.oidc import denylist, provider
 from docsgpt.auth import handle_auth
@@ -46,6 +47,10 @@ MAX_PICTURE_CLAIM_CHARS = 2048
 # only ever sent on the callback.
 STATE_COOKIE_NAME = "oidc_state"
 STATE_COOKIE_PATH = "/api/auth/oidc/"
+
+
+class _IdentityChanged(provider.OIDCError):
+    """The provider subject or the mapped DocsGPT account changed during authentication."""
 
 
 def _state_key(state: str) -> str:
@@ -213,15 +218,41 @@ def _effective_claims(tokens: dict, claims: dict) -> dict:
     ) and settings.OIDC_GROUPS_CLAIM not in effective
     if not (need_user_id or need_groups) or not tokens.get("access_token"):
         return effective
-    try:
-        userinfo = provider.fetch_userinfo(tokens["access_token"])
-    except provider.OIDCError:
-        logger.warning("OIDC userinfo fetch failed; continuing with id_token claims", exc_info=True)
+    userinfo = provider.fetch_userinfo(tokens["access_token"])
+    if userinfo is None:
         return effective
     if userinfo.get("sub") != claims.get("sub"):
-        raise provider.OIDCError("userinfo sub does not match id_token sub")
+        raise _IdentityChanged("UserInfo sub does not match ID token sub")
     for key, value in userinfo.items():
         effective.setdefault(key, value)
+    return effective
+
+
+def _refresh_claims(tokens: dict, session: dict) -> dict | None:
+    """Validate a refreshed ID token and bind its claims to the original login.
+
+    Args:
+        tokens: The refresh grant response.
+        session: The verified DocsGPT session. Its local sub may be an email or object ID.
+
+    Returns:
+        Claims for the same person, or None when the grant omits an ID token.
+
+    Raises:
+        _IdentityChanged: The provider subject or mapped account cannot be verified.
+        provider.OIDCError: The grant or a provider lookup failed.
+    """
+    if "id_token" not in tokens:
+        if not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]:
+            raise provider.OIDCError("Refresh grant returned no token")
+        return None
+    claims = provider.validate_id_token(tokens["id_token"], nonce=None)
+    if not session.get("oidc_sub") or claims["sub"] != session["oidc_sub"]:
+        raise _IdentityChanged("Refreshed subject does not match the original ID token")
+    effective = _effective_claims(tokens, claims)
+    user_id = effective.get(settings.OIDC_USER_ID_CLAIM)
+    if not user_id or str(user_id) != session["sub"]:
+        raise _IdentityChanged("Refreshed identity does not match the original DocsGPT account")
     return effective
 
 
@@ -403,6 +434,9 @@ def oidc_callback():
         tokens = provider.exchange_code(code, stored["code_verifier"], _redirect_uri())
         claims = provider.validate_id_token(tokens["id_token"], stored["nonce"])
         effective = _effective_claims(tokens, claims)
+    except provider.OIDCTransientError:
+        logger.warning("OIDC provider unavailable during login", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
     except (provider.OIDCError, KeyError):
         logger.error("OIDC callback failed", exc_info=True)
         return _frontend_redirect("oidc_error=auth_failed")
@@ -505,19 +539,38 @@ def _refresh_refusal(user_id: str) -> str | None:
     return None
 
 
-def oidc_refresh():
-    """Rotate the stored IdP refresh token and mint a fresh session JWT."""
+def _retry_refresh(redis: Redis, session: dict, refresh_token: str) -> Response:
+    """Put the latest provider token back under the original, still-live session.
+
+    The grant may have rotated the token before JWKS or UserInfo failed. Use
+    the session's absolute expiry so retries never extend the credential.
+    """
+    if session["exp"] <= time.time():
+        return make_response(jsonify({"error": "token_expired"}), 401)
+    try:
+        redis.set(_refresh_key(session["jti"]), refresh_token, exat=session["exp"], nx=True)
+    except Exception:
+        logger.warning("Failed to restore refresh token after transient error", exc_info=True)
+    return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+
+
+def oidc_refresh() -> Response:
+    """Rotate the provider token for an unexpired session without switching identities."""
     decoded = handle_auth(request)
     if (
         not isinstance(decoded, dict)
         or "error" in decoded
         or not decoded.get("sub")
         or not decoded.get("jti")
+        or not isinstance(decoded.get("exp"), int)
     ):
         error = "invalid_token"
         if isinstance(decoded, dict) and decoded.get("error") == "token_expired":
             error = "token_expired"
         return make_response(jsonify({"error": error}), 401)
+
+    if decoded["exp"] <= time.time():
+        return make_response(jsonify({"error": "token_expired"}), 401)
 
     if denylist.is_denied(decoded):
         return make_response(jsonify({"error": "token_revoked"}), 401)
@@ -537,25 +590,21 @@ def oidc_refresh():
 
     try:
         tokens = provider.refresh_grant(refresh_token)
+        refresh_token = tokens.get("refresh_token") or refresh_token
+        effective = _refresh_claims(tokens, decoded)
     except provider.OIDCTransientError:
-        # IdP unreachable / 5xx — the refresh token is still valid. Put it back
-        # and tell the client to retry instead of killing a live session over a
-        # transient blip (the frontend reschedules a renewal on 503).
-        try:
-            redis.set(
-                _refresh_key(str(decoded["jti"])),
-                refresh_token,
-                ex=settings.OIDC_SESSION_LIFETIME_SECONDS,
-            )
-        except Exception:
-            logger.warning("Failed to restore refresh token after transient error", exc_info=True)
-        logger.warning("OIDC refresh grant failed transiently", exc_info=True)
-        return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+        logger.warning("OIDC refresh temporarily unavailable", exc_info=True)
+        return _retry_refresh(redis, decoded, refresh_token)
+    except _IdentityChanged:
+        logger.warning("OIDC refresh identity changed, requiring a fresh login")
+        return make_response(jsonify({"error": "reauth_required"}), 401)
     except provider.OIDCError:
-        # invalid_grant / 4xx — the refresh token is spent or revoked; leave it
-        # consumed so the client falls back to a fresh login.
+        # Leave rejected grants and invalid ID tokens consumed.
         logger.warning("OIDC refresh grant rejected", exc_info=True)
         return make_response(jsonify({"error": "refresh_failed"}), 401)
+
+    if decoded["exp"] <= time.time():
+        return make_response(jsonify({"error": "token_expired"}), 401)
 
     identity = {
         "sub": str(decoded["sub"]),
@@ -565,39 +614,18 @@ def oidc_refresh():
         "oidc_sub": decoded.get("oidc_sub"),
         "oidc_sid": decoded.get("oidc_sid"),
     }
-    id_token = tokens.get("id_token")
-    if id_token:
-        try:
-            claims = provider.validate_id_token(id_token, nonce=None)
-            effective = _effective_claims(tokens, claims)
-        except provider.OIDCError:
-            logger.warning("Refresh-issued id_token failed validation", exc_info=True)
-            return make_response(jsonify({"error": "refresh_failed"}), 401)
+    if effective is not None:
         # Re-gate group membership on every renewal that carries fresh
         # claims — otherwise removal from the allowlist would never bite
         # while silent renewal keeps extending the session.
         allowed = _allowed_groups()
         groups = _claim_groups(effective)
         if allowed and not (set(groups) & set(allowed)):
-            denied_user = str(effective.get(settings.OIDC_USER_ID_CLAIM) or decoded["sub"])
-            _deny_for_groups(denied_user, groups, effective, via="refresh")
+            _deny_for_groups(identity["sub"], groups, effective, via="refresh")
             return make_response(jsonify({"error": "not_authorized"}), 401)
-        user_id = effective.get(settings.OIDC_USER_ID_CLAIM)
-        if user_id:
-            user_id = str(user_id)
-            # The pre-grant gate only saw the old sub. If the refreshed identity
-            # maps to a different user id, re-check that account is enabled
-            # (and is a person) before minting a session for it.
-            refusal = _refresh_refusal(user_id) if user_id != str(decoded["sub"]) else None
-            if refusal == "not_authorized":
-                _record_login_denied(user_id, {"reason": "account_not_a_person", "via": "refresh"})
-            if refusal is not None:
-                return make_response(jsonify({"error": refusal}), 401)
-            identity["sub"] = user_id
         for claim in ("email", "name", "picture"):
             if effective.get(claim):
                 identity[claim] = effective[claim]
-        identity["oidc_sub"] = effective.get("sub") or identity["oidc_sub"]
         if effective.get("sid"):
             identity["oidc_sid"] = effective["sid"]
         # Re-reconcile admin on every renewal carrying fresh group claims, so an
@@ -606,12 +634,7 @@ def oidc_refresh():
         groups_present = settings.OIDC_GROUPS_CLAIM in effective
         _reconcile_oidc_admin(identity["sub"], groups if groups_present else None)
 
-    # Re-check revocation right before minting, against the (possibly remapped)
-    # identity but with the ORIGINAL session's iat: a back-channel logout or
-    # SCIM deny that landed during the IdP grant — or one targeting the
-    # refreshed sub/sid — sets a watermark newer than this iat and must block
-    # renewal. The renewed token's own (fresh) iat would post-date the
-    # watermark and slip past the per-request check, so anchor on the old iat.
+    # Check against the original iat so revocations during the grant still apply.
     if denylist.is_denied(
         {
             "sub": identity["sub"],
@@ -623,9 +646,8 @@ def oidc_refresh():
         return make_response(jsonify({"error": "token_revoked"}), 401)
 
     new_token, new_jti = _mint_session_token(identity)
-    new_refresh = tokens.get("refresh_token") or refresh_token
     try:
-        redis.set(_refresh_key(new_jti), new_refresh, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
+        redis.set(_refresh_key(new_jti), refresh_token, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
     except Exception:
         logger.warning("Failed to store rotated OIDC refresh token", exc_info=True)
 

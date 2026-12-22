@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import jwt
 import pytest
+import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
@@ -119,15 +120,20 @@ class FakeRedis:
 
     def __init__(self):
         self.store = {}
+        self.expiries = {}
 
-    def set(self, key, value, ex=None, nx=False):
+    def set(self, key, value, ex=None, nx=False, exat=None):
         if nx and key in self.store:
             return None
         self.store[key] = value.encode("utf-8") if isinstance(value, str) else value
+        self.expiries[key] = exat if exat is not None else time.time() + ex if ex is not None else None
         return True
 
     def getdel(self, key):
         return self.store.pop(key, None)
+
+    def mget(self, keys):
+        return [self.store.get(key) for key in keys]
 
 
 def make_fake_get(jwks_keys, discovery=None, userinfo=None, userinfo_status=200):
@@ -164,6 +170,7 @@ def oidc_settings(monkeypatch):
     monkeypatch.setattr(settings, "OIDC_SESSION_LIFETIME_SECONDS", 28800)
     monkeypatch.setattr(settings, "OIDC_PROVIDER_NAME", None)
     monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", None)
+    monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", None)
     monkeypatch.setattr(settings, "OIDC_GROUPS_CLAIM", "groups")
     monkeypatch.setattr(settings, "JWT_SECRET_KEY", JWT_SECRET)
 
@@ -470,14 +477,48 @@ class TestFetchUserinfo:
         assert len(userinfo_calls) == 1
         assert userinfo_calls[0].kwargs["headers"]["Authorization"] == "Bearer at-123"
 
-    def test_missing_endpoint_raises(self):
+    def test_missing_endpoint_means_no_backfill(self):
         from docsgpt.api.oidc import provider
 
         discovery = {k: v for k, v in DISCOVERY.items() if k != "userinfo_endpoint"}
         with patch("docsgpt.api.oidc.provider.requests") as mock_requests:
             mock_requests.get.side_effect = make_fake_get([PUBLIC_JWK], discovery=discovery)
-            with pytest.raises(provider.OIDCError):
-                provider.fetch_userinfo("at-123")
+            assert provider.fetch_userinfo("at-123") is None
+
+    @pytest.mark.parametrize("status", [408, 429, 500, 503])
+    def test_temporary_userinfo_failure_is_retryable(self, status):
+        from docsgpt.api.oidc import provider
+
+        with patch.object(provider, "get_discovery", return_value=DISCOVERY), patch.object(
+            provider.requests, "get", return_value=Mock(status_code=status)
+        ), pytest.raises(provider.OIDCTransientError):
+            provider.fetch_userinfo("at-123")
+
+    @pytest.mark.parametrize("fetch", ["get_discovery", "get_jwks", "fetch_userinfo"])
+    def test_lookup_timeout_is_retryable(self, fetch):
+        from docsgpt.api.oidc import provider
+
+        with patch.object(provider.requests, "get", side_effect=requests.Timeout), pytest.raises(
+            provider.OIDCTransientError
+        ):
+            if fetch == "fetch_userinfo":
+                with patch.object(provider, "get_discovery", return_value=DISCOVERY):
+                    provider.fetch_userinfo("at-123")
+            elif fetch == "get_jwks":
+                with patch.object(provider, "get_discovery", return_value=DISCOVERY):
+                    provider.get_jwks()
+            else:
+                provider.get_discovery()
+
+    @pytest.mark.parametrize("body", [None, [], "invalid", ValueError("truncated JSON")])
+    def test_invalid_userinfo_response_is_not_missing_membership(self, body):
+        from docsgpt.api.oidc import provider
+
+        response = Mock(status_code=200, json=Mock(side_effect=[body]))
+        with patch.object(provider, "get_discovery", return_value=DISCOVERY), patch.object(
+            provider.requests, "get", return_value=response
+        ), pytest.raises(provider.OIDCTransientError):
+            provider.fetch_userinfo("at-123")
 
     def test_non_200_raises(self):
         from docsgpt.api.oidc import provider
@@ -658,7 +699,9 @@ def client(app):
 @pytest.fixture
 def fake_redis():
     redis = FakeRedis()
-    with patch("docsgpt.api.oidc.routes.get_redis_instance", return_value=redis):
+    with patch("docsgpt.api.oidc.routes.get_redis_instance", return_value=redis), patch(
+        "docsgpt.api.oidc.denylist.get_redis_instance", return_value=redis
+    ):
         yield redis
 
 
@@ -856,7 +899,7 @@ class TestCallbackRoute:
         monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "preferred_username")
         state, nonce = self._seed_state(client, fake_redis)
         with patch("docsgpt.api.oidc.provider.requests") as mock_requests:
-            mock_requests.get.side_effect = make_fake_get([PUBLIC_JWK])
+            mock_requests.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={"sub": "oidc-user-1"})
             mock_requests.post.return_value = _mint_id_token_response(nonce)
             response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
 
@@ -1037,7 +1080,7 @@ class TestCallbackGroups:
 
         assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=auth_failed"
 
-    def test_userinfo_failure_is_nonfatal_then_groups_denied(self, client, fake_redis, monkeypatch):
+    def test_userinfo_outage_is_not_a_group_denial(self, client, fake_redis, monkeypatch):
         monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
         response = self._callback(
             client,
@@ -1047,7 +1090,9 @@ class TestCallbackGroups:
             userinfo_status=500,
         )
 
-        assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=not_authorized"
+        assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=auth_unavailable"
+        self.db.events.insert.assert_not_called()
+        assert not any(key.startswith("oidc:handoff:") for key in fake_redis.store)
 
     def test_missing_user_id_claim_recovered_via_userinfo(self, client, fake_redis, monkeypatch):
         monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "preferred_username")
@@ -1441,9 +1486,11 @@ class TestRefreshRoute:
     def _auth(self, token):
         return {"Authorization": f"Bearer {token}"}
 
-    def _refresh(self, client, token, idp_response=None, idp_status=200):
+    def _refresh(self, client, token, idp_response=None, idp_status=200, userinfo=None, userinfo_status=200):
         with patch("docsgpt.api.oidc.provider.requests") as mock_requests:
-            mock_requests.get.side_effect = make_fake_get([PUBLIC_JWK])
+            mock_requests.get.side_effect = make_fake_get(
+                [PUBLIC_JWK], userinfo=userinfo, userinfo_status=userinfo_status
+            )
             mock_requests.post.return_value = Mock(
                 status_code=idp_status,
                 text="error",
@@ -1542,6 +1589,7 @@ class TestRefreshRoute:
             response, _ = self._refresh(
                 client,
                 token,
+                userinfo={"sub": "oidc-user-1"},
                 idp_response={
                     "access_token": "at-2",
                     "refresh_token": "rt-new",
@@ -1735,9 +1783,7 @@ class TestRefreshRoute:
         assert response.get_json() == {"error": "refresh_unavailable"}
         assert fake_redis.store["oidc:refresh:jti-1"] == b"rt-old"
 
-    def test_remapped_disabled_identity_rejected(self, client, fake_redis):
-        # The refreshed id_token maps to a different (disabled) user id than the
-        # session sub — the post-grant gate must refuse it.
+    def test_changed_subject_rejected_before_looking_up_the_other_account(self, client, fake_redis):
         token = make_session_token()
         fake_redis.store["oidc:refresh:jti-1"] = b"rt-old"
         self.db.users.get.side_effect = (
@@ -1756,7 +1802,139 @@ class TestRefreshRoute:
         )
 
         assert response.status_code == 401
-        assert response.get_json() == {"error": "account_disabled"}
+        assert response.get_json() == {"error": "reauth_required"}
+        self.db.users.get.assert_called_once_with("oidc-user-1")
+
+    def test_provider_subject_checked_before_userinfo_even_for_an_email_login(
+        self, client, fake_redis, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "email")
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        token = make_session_token(sub="user@example.com")
+        fake_redis.set("oidc:refresh:jti-1", "rt-old")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, http = self._refresh(
+                client,
+                token,
+                {"access_token": "at", "id_token": sign_id_token(id_token_claims(sub="other"))},
+                userinfo={"sub": "other", "groups": ["admins"]},
+            )
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "reauth_required"
+        assert DISCOVERY["userinfo_endpoint"] not in [call.args[0] for call in http.get.call_args_list]
+        roles.assert_not_called()
+        assert not any(key.startswith("oidc:refresh:") for key in fake_redis.store)
+
+    @pytest.mark.parametrize("via_userinfo", [True, False])
+    def test_remapped_local_identity_never_changes_account_or_roles(
+        self, client, fake_redis, monkeypatch, via_userinfo
+    ):
+        monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "oid")
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        token = make_session_token(sub="original")
+        fake_redis.set("oidc:refresh:jti-1", "rt-old")
+        claims = id_token_claims(groups=["admins"])
+        if not via_userinfo:
+            claims["oid"] = "other"
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(
+                client,
+                token,
+                {"access_token": "at", "id_token": sign_id_token(claims)},
+                userinfo={"sub": "oidc-user-1", "oid": "other"},
+            )
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "reauth_required"
+        roles.assert_not_called()
+        self.db.users.get.assert_called_once_with("original")
+
+    def test_same_provider_subject_backfills_user_id_and_groups(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_USER_ID_CLAIM", "oid")
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
+        token = make_session_token(sub="object-42")
+        fake_redis.set("oidc:refresh:jti-1", "rt-old")
+        response, _ = self._refresh(
+            client,
+            token,
+            {"access_token": "at", "id_token": sign_id_token(id_token_claims())},
+            userinfo={"sub": "oidc-user-1", "oid": "object-42", "groups": ["devs"]},
+        )
+        assert response.status_code == 200
+        renewed = jwt.decode(response.get_json()["token"], JWT_SECRET, algorithms=["HS256"])
+        assert renewed["sub"] == "object-42"
+        assert renewed["oidc_sub"] == "oidc-user-1"
+
+    def test_userinfo_subject_mismatch_never_falls_back(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        token = make_session_token()
+        fake_redis.set("oidc:refresh:jti-1", "rt-old")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(
+                client,
+                token,
+                {"access_token": "at", "id_token": sign_id_token(id_token_claims())},
+                userinfo={"sub": "other", "groups": ["admins"]},
+            )
+        assert response.status_code == 401
+        roles.assert_not_called()
+        assert not any(key.startswith("oidc:refresh:") for key in fake_redis.store)
+
+    @pytest.mark.parametrize("status", [408, 429, 503])
+    def test_temporary_grant_failure_restores_only_remaining_lifetime(self, client, fake_redis, status):
+        exp = int(time.time()) + 52
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        response, _ = self._refresh(client, make_session_token(exp=exp), idp_status=status)
+        assert response.status_code == 503
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-1"}
+        assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+
+    @pytest.mark.parametrize("rotated", [True, False])
+    def test_userinfo_outage_keeps_current_refresh_token_for_retry(
+        self, client, fake_redis, monkeypatch, rotated
+    ):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "devs")
+        exp = int(time.time()) + 95
+        token = make_session_token(exp=exp)
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        body = {"access_token": "at", "id_token": sign_id_token(id_token_claims())}
+        if rotated:
+            body["refresh_token"] = "rt-2"
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(client, token, body, userinfo={}, userinfo_status=503)
+            assert response.status_code == 503
+            assert response.get_json() == {"error": "refresh_unavailable"}
+            roles.assert_not_called()
+            self.db.events.insert.assert_not_called()
+            self.denylist.deny_user.assert_not_called()
+            expected = "rt-2" if rotated else "rt-1"
+            assert fake_redis.store == {"oidc:refresh:jti-1": expected.encode()}
+            assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+            response, http = self._refresh(client, token, body, userinfo={"sub": "oidc-user-1", "groups": ["devs"]})
+            assert http.post.call_args.kwargs["data"]["refresh_token"] == expected
+            assert response.status_code == 200
+
+    def test_temporary_jwks_failure_retains_rotated_token(self, client, fake_redis):
+        from docsgpt.api.oidc import provider
+
+        exp = int(time.time()) + 95
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch.object(provider, "get_jwks", side_effect=provider.OIDCTransientError("outage")):
+            response, _ = self._refresh(
+                client,
+                make_session_token(exp=exp),
+                {"refresh_token": "rt-2", "id_token": sign_id_token(id_token_claims())},
+            )
+        assert response.status_code == 503
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-2"}
+        assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+
+    def test_expired_session_within_jwt_leeway_cannot_refresh(self, client, fake_redis):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        response, http = self._refresh(client, make_session_token(exp=int(time.time()) - 2), {"access_token": "at"})
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "token_expired"
+        http.post.assert_not_called()
 
 
 PRINCIPAL = "__team__3f1f2bd6-8a87-4f7e-9c2b-2f76c1a4f0d3"
@@ -1830,10 +2008,9 @@ class TestTeamPrincipalIsNotALogin:
         response = self._refresh(client, "oidc-user-1", PRINCIPAL)
 
         assert response.status_code == 401
-        assert response.get_json() == {"error": "not_authorized"}
-        events = [(call.args, call.kwargs.get("metadata")) for call in self.db.events.insert.call_args_list]
-        assert ((PRINCIPAL, "oidc_login_denied"), {"reason": "account_not_a_person", "via": "refresh"}) in events
-        assert not any(args[1] == "oidc_refresh" for args, _ in events)
+        assert response.get_json() == {"error": "reauth_required"}
+        self.db.users.get.assert_called_once_with("oidc-user-1")
+        assert not any(call.args[1] == "oidc_refresh" for call in self.db.events.insert.call_args_list)
 
     def test_refresh_of_a_principal_session_is_refused(self, client, fake_redis):
         fake_redis.store["oidc:refresh:jti-1"] = b"rt-old"
