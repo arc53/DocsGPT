@@ -322,12 +322,16 @@ class TestGlobalFallbackCatalog:
         [
             "provider: openai\nmodels:\n  - id: backup-1\n    enabled: false",
             "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: http://proxy.example/v1",
             "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://oai.arc53.com/v1",
             "provider: anthropic\nmodels:\n  - id: backup-1",
             "provider: openai_compatible\napi_key_env: MISSING_KEY\nbase_url: https://proxy.example/v1\n"
             "models:\n  - id: backup-1",
         ],
-        ids=["disabled", "invalid-endpoint", "hosted-without-opt-in", "other-provider", "missing-compatible-key"],
+        ids=[
+            "disabled", "invalid-endpoint", "blocked-http", "hosted-without-opt-in",
+            "other-provider", "missing-compatible-key",
+        ],
     )
     def test_unavailable_definition_is_never_an_unlisted_name(
         self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, definition: str
