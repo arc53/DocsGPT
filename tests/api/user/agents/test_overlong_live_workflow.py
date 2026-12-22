@@ -225,3 +225,20 @@ class TestNewWaysToRunIt:
         self._assert_says_shorten(_call(
             app, pg_conn, ScheduleResource, "patch", f"/api/schedules/{sid}", json={"action": "resume"}, args=(sid,),
         ))
+
+    @pytest.mark.parametrize("live", [True, False])
+    def test_run_now_is_a_run_not_a_new_way(self, app: Flask, pg_conn: Connection, live: bool) -> None:
+        """Run now on a schedule the agent has goes ahead; a finished task on a draft doesn't make it live."""
+        from docsgpt.api.user.schedules.routes import ScheduleRunNow
+
+        agent_id, _ = _agent(app, pg_conn, status="draft")
+        sid = str(SchedulesRepository(pg_conn).create(
+            OWNER, agent_id, "recurring", "Run", cron="0 9 * * *", status="active" if live else "completed",
+        )["id"])
+        with patch("docsgpt.api.user.tasks.execute_scheduled_run") as task:
+            resp = _call(app, pg_conn, ScheduleRunNow, "post", f"/api/schedules/{sid}/run", args=(sid,))
+        if live:
+            assert _status(resp) == 202, _json(resp)
+        else:
+            self._assert_says_shorten(resp)
+        assert task.apply_async.called is live

@@ -53,7 +53,7 @@ def graph_validation_failed(errors: list, message: str = "Workflow validation fa
     return make_response(jsonify({"success": False, "message": message, "error": message, "errors": errors}), 400)
 
 
-def stored_graph_errors(conn, workflow_id, owner_id: str) -> list:
+def stored_graph_errors(conn, workflow_id, owner_id: str, *, path_limit: bool = True) -> list:
     """The full validation errors of a stored workflow graph, run as its owner.
 
     A draft save checks a graph's shape only, so a stored graph may be
@@ -64,6 +64,7 @@ def stored_graph_errors(conn, workflow_id, owner_id: str) -> list:
         conn: Open database connection.
         workflow_id: The workflow's id, or None.
         owner_id: The agent's owner, whose models the nodes run with.
+        path_limit: False to leave out the visit limit (``validate_workflow_structure``).
 
     Returns:
         list: The errors, empty when the graph may run.
@@ -74,7 +75,7 @@ def stored_graph_errors(conn, workflow_id, owner_id: str) -> list:
     nodes, edges = stored_graph(conn, workflow)
     # Everyone the stored steps name in Specific people mode was checked when named, a draft save included
     # (``workflow_graph_errors``); one who has left since is skipped at run time.
-    return validate_workflow_structure(nodes, edges, user_id=owner_id, stored_nodes=nodes)
+    return validate_workflow_structure(nodes, edges, user_id=owner_id, stored_nodes=nodes, path_limit=path_limit)
 
 
 def runs_outside_builder(conn, agent: dict) -> bool:
@@ -130,12 +131,13 @@ def workflow_runs_elsewhere(conn, workflow_id, agent_id: Optional[str] = None) -
     return any(runs_outside_builder(conn, dict(row)) for row in rows)
 
 
-def unfinished_graph_errors(conn, agent: dict) -> list:
+def unfinished_graph_errors(conn, agent: dict, *, path_limit: bool = True) -> list:
     """Why a workflow agent can't be given a way to run outside its builder.
 
     Args:
         conn: Open database connection.
         agent: The stored agent row.
+        path_limit: False to leave out the visit limit.
 
     Returns:
         list: The full validation errors of its stored graph (a workflow agent
@@ -146,11 +148,28 @@ def unfinished_graph_errors(conn, agent: dict) -> list:
     owner_id = agent.get("user_id")
     if not agent.get("workflow_id"):
         return validate_workflow_structure([], [], user_id=owner_id)
-    return stored_graph_errors(conn, agent["workflow_id"], owner_id)
+    return stored_graph_errors(conn, agent["workflow_id"], owner_id, path_limit=path_limit)
 
 
-def refuse_unfinished_graph(conn, agent: dict) -> Optional[object]:
-    """The 400 that refuses a new run path for a workflow agent with an unfinished graph.
+def run_graph_errors(conn, agent: dict) -> list:
+    """Why a run of a workflow agent can't start.
+
+    An agent that something can already run may hold a path over the visit
+    limit from before saves checked it. Its runs start, and the engine stops
+    them at the limit. A draft that nothing can run is checked in full.
+
+    Args:
+        conn: Open database connection.
+        agent: The stored agent row.
+
+    Returns:
+        list: The errors, empty when the run may start.
+    """
+    return unfinished_graph_errors(conn, agent, path_limit=not runs_outside_builder(conn, agent))
+
+
+def refuse_unfinished_graph(conn, agent: dict, *, new_path: bool = True) -> Optional[object]:
+    """The 400 that refuses a new run path, or a run, for a workflow agent with an unfinished graph.
 
     For a webhook URL, a schedule or a public link: each runs the agent's
     current graph without its builder. A path over the visit limit is refused
@@ -160,11 +179,12 @@ def refuse_unfinished_graph(conn, agent: dict) -> Optional[object]:
     Args:
         conn: Open database connection.
         agent: The stored agent row.
+        new_path: False for one run of a schedule the agent has (see :func:`run_graph_errors`).
 
     Returns:
         The error response, or None when the agent may get one.
     """
-    errors = unfinished_graph_errors(conn, agent)
+    errors = unfinished_graph_errors(conn, agent) if new_path else run_graph_errors(conn, agent)
     if not errors:
         return None
     workflow = WorkflowReads(conn).workflow(agent)

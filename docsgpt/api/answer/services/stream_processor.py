@@ -2341,9 +2341,9 @@ class StreamProcessor:
             else:
                 with db_readonly() as conn:
                     if draft_row.get("agent_type") == "workflow":
-                        from docsgpt.api.user.agents.graph_checks import unfinished_graph_errors
+                        from docsgpt.api.user.agents.graph_checks import run_graph_errors
 
-                        if unfinished_graph_errors(conn, draft_row):
+                        if run_graph_errors(conn, draft_row):
                             raise UnfinishedWorkflowError()
                     self._agent_data = self._agent_run_data(conn, draft_row)
             if self._agent_data.get("_id"):
