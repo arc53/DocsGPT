@@ -1345,13 +1345,20 @@ def _catalog_keys(env: Mapping[str, str]) -> tuple[list[str], bool]:
 
 def _check_provider(env: Mapping[str, str]) -> Check:
     """Whether a model provider is set up well enough to answer a question."""
-    provider = env.get("LLM_PROVIDER") or "docsgpt"
+    from docsgpt.llm.credential_scope import valid_model_endpoint
+
+    provider = env.get("LLM_PROVIDER", "docsgpt")
+    url = env.get("OPENAI_BASE_URL")
+    if url and provider in ("openai", "openai_compatible", "docsgpt"):
+        if not valid_model_endpoint(url):
+            return Check("provider", "fail", "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint.")
+        if env.get("LLM_NAME") or (provider == "openai" and (env.get("API_KEY") or env.get("OPENAI_API_KEY"))):
+            # The model check reports a missing name. A local server may legitimately take no key.
+            return Check("provider", "ok", f"{provider} at {_endpoint(url)}")
+        return Check("provider", "fail", "Set LLM_NAME to a model served at OPENAI_BASE_URL.")
     if provider == "docsgpt":
         return Check("provider", "ok", "the DocsGPT public API (no key needed)")
     if provider == "openai_compatible":
-        # OPENAI_BASE_URL plus LLM_NAME registers the server's own models (Ollama, vLLM, ...), no YAML needed.
-        if env.get("OPENAI_BASE_URL") and env.get("LLM_NAME"):
-            return Check("provider", "ok", f"{provider} at {_endpoint(env['OPENAI_BASE_URL'])}")
         # Otherwise its models carry their own keys, named by each model YAML's api_key_env; a YAML naming none
         # describes a keyless server, whose models load without a key.
         keys, keyless = _catalog_keys(env)
@@ -1359,20 +1366,21 @@ def _check_provider(env: Mapping[str, str]) -> Check:
             example = f" such as {keys[0]}" if keys else ""
             return Check("provider", "fail", f"openai_compatible is configured but no model YAML's key{example} is set")
         return Check("provider", "ok", provider)
-    keys = ["API_KEY", "OPENAI_API_KEY"]
+    keys = ["API_KEY"]
     try:
         with _service_environment(env):
             from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
             plugin = PROVIDERS_BY_NAME.get(provider)
+            if plugin is None:
+                return Check("provider", "fail", f"Unknown LLM_PROVIDER {provider!r}.")
     except Exception:  # noqa: BLE001 - settings that do not load are the model check's finding
         plugin = None
     if plugin is not None and plugin.api_key_setting:
         keys.append(plugin.api_key_setting)
     if not any(env.get(key) for key in keys):
         return Check("provider", "fail", f"{provider} is configured but no API_KEY is set")
-    endpoint = _endpoint(env["OPENAI_BASE_URL"]) if env.get("OPENAI_BASE_URL") else ""
-    return Check("provider", "ok", f"{provider}{' at ' + endpoint if endpoint else ''}")
+    return Check("provider", "ok", provider)
 
 
 def _first_error(exc: Exception) -> str:
@@ -1392,8 +1400,7 @@ def _first_error(exc: Exception) -> str:
 def _check_model(env: Mapping[str, str]) -> Check:
     """Which model answers by default, and whether that is the provider the settings name.
 
-    Fails when the settings do not load, when ``LLM_PROVIDER`` names a provider but the default model is served
-    by the hosted DocsGPT API (a missing key, an unknown provider), or when no model is registered at all.
+    Fails when the settings do not load or no usable default was selected, even with available alternatives.
     Warns when a hosted OCR endpoint's requests would be recorded at cost 0 (no rate in the model catalogs).
     """
     try:
@@ -1408,6 +1415,10 @@ def _check_model(env: Mapping[str, str]) -> Check:
             from docsgpt.core.settings import Settings
 
             _forget_shell_settings(env)
+            # A catalog's api_key_env can be any variable, including one outside Settings.
+            for name in _catalog_keys(env)[0]:
+                if name not in env:
+                    os.environ.pop(name, None)
             settings = Settings(_env_file=None)
             models = load_catalog_models(settings)
             default = resolve_default_model_id(settings, models)
@@ -1415,7 +1426,7 @@ def _check_model(env: Mapping[str, str]) -> Check:
             problems += diagnose_ocr_setup(settings, load_ocr_models(settings))
     except Exception as exc:  # noqa: BLE001 - doctor reports a broken setup rather than tracing back on it
         return Check("model", "fail", f"the settings do not load: {_first_error(exc)}")
-    failing = [p for p in problems if p.hosted_fallback or not models]
+    failing = [p for p in problems if p.level >= logging.ERROR]
     if failing:
         return Check("model", "fail", failing[0].message)
     if problems:

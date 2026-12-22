@@ -67,6 +67,25 @@ class CredentialScopeError(ValueError):
     """An API key was about to be sent to an endpoint it does not belong to."""
 
 
+def valid_model_endpoint(url: Optional[str]) -> bool:
+    """Whether a model endpoint has a complete HTTP(S) address, including a valid optional port.
+
+    This is a configuration check. User-supplied endpoints also go through DNS validation and pinning at dispatch.
+    """
+    if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme in ("https", "http")
+            and bool(parts.hostname)
+            and parts.port != 0
+            and not parts.netloc.endswith(":")
+        )
+    except ValueError:
+        return False
+
+
 def endpoint_origin(url: Optional[str]) -> str:
     """Return ``scheme://host:port`` for an http(s) ``url``, lowercased, with the default port.
 

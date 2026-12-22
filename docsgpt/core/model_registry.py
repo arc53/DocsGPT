@@ -23,8 +23,7 @@ TTL semantics, no regression.
 Thread safety: the catalog is loaded once per process, under a lock, and the
 singleton is published only once it is fully loaded. Concurrent first requests
 after a restart therefore all wait for the same load and all see the whole
-catalog; none can observe an empty registry, which would leave it without a
-default model and send it down the provider-fallback path with the wrong key.
+catalog, including the chosen default when one is available.
 """
 
 from __future__ import annotations
@@ -495,6 +494,7 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
     Raises:
         ValueError: A YAML names a provider no plugin is registered under.
     """
+    from docsgpt.llm.credential_scope import valid_model_endpoint
     from docsgpt.llm.providers import ALL_PROVIDERS
 
     # OCR models are not a plugin's to offer: an ``ocr`` catalog has no
@@ -531,6 +531,9 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
         for model in provider.get_models(
             settings, catalogs_by_provider.get(provider.name, [])
         ):
+            if model.base_url is not None and not valid_model_endpoint(model.base_url):
+                logger.error("Model %s has an invalid base_url. Set a complete HTTP(S) endpoint.", model.id)
+                continue
             models[model.id] = model
     return models
 
@@ -538,80 +541,82 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
 def resolve_default_model_id(
     settings: "Settings", models: Dict[str, AvailableModel]
 ) -> Optional[str]:
-    """Pick the model that answers when a request names none.
-
-    In order: the first ``LLM_NAME`` entry that is a registered id; the first
-    model ``LLM_PROVIDER`` registered; the first registered model.
-
-    ``LLM_PROVIDER`` alone decides step 2. It used to require the generic
-    ``API_KEY`` as well, so a deployment that set only a provider-specific key
-    (``OPENAI_API_KEY``, ``DEEPSEEK_API_KEY`` ...) defaulted to the first
-    registered model, ``docsgpt-local``, which answers through the hosted
-    DocsGPT API.
+    """Choose only an explicitly named model or one unambiguous provider destination.
 
     Args:
-        settings: Supplies ``LLM_NAME`` and ``LLM_PROVIDER``.
-        models: The catalog from :func:`load_catalog_models`.
+        settings: The deployment's model settings.
+        models: Registered chat models, each bound to its provider and endpoint.
 
     Returns:
-        The default model id, or ``None`` when no model is registered.
+        The default id, or None when the operator needs to make a choice or repair the configuration.
     """
-    if settings.LLM_NAME:
-        for name in _parse_model_names(settings.LLM_NAME):
-            if name in models:
-                return name
-        if settings.LLM_NAME in models:
-            return settings.LLM_NAME
+    from docsgpt.llm.credential_scope import valid_model_endpoint
 
-    if settings.LLM_PROVIDER:
-        for model_id, model in models.items():
-            if model.provider.value == settings.LLM_PROVIDER:
-                return model_id
+    names = _parse_model_names(settings.LLM_NAME)
+    provider = settings.LLM_PROVIDER
+    if settings.OPENAI_BASE_URL and provider in ("openai", "openai_compatible", "docsgpt"):
+        # A configured server needs a name even if another compatible catalog has a key.
+        if not names or not valid_model_endpoint(settings.OPENAI_BASE_URL):
+            return None
+        return next(
+            (
+                name for name in names if name in models and models[name].enabled
+                and models[name].base_url == settings.OPENAI_BASE_URL
+            ),
+            None,
+        )
 
-    if models:
-        return next(iter(models.keys()))
-    return None
+    # The old .env-template called the stock hosted model "docsgpt".
+    if names == ["docsgpt"] and provider == "docsgpt":
+        names = ["docsgpt-local"]
+    if names:
+        return next((name for name in names if name in models and models[name].enabled), None)
+
+    candidates = [m for m in models.values() if m.enabled and m.provider.value == provider]
+    if provider == "openai_compatible" and len({m.base_url for m in candidates}) != 1:
+        return None
+    return candidates[0].id if candidates else None
 
 
 @dataclass(frozen=True)
 class ModelSetupProblem:
-    """One finding about how the deployment's models are configured.
-
-    Attributes:
-        level: ``logging.ERROR`` or ``logging.WARNING``.
-        message: What is wrong and how to fix it, for operators.
-        hosted_fallback: True when chats will go to the hosted DocsGPT API
-            although ``LLM_PROVIDER`` names another provider.
-    """
+    """An operator-facing model configuration finding and its logging level."""
 
     level: int
     message: str
-    hosted_fallback: bool = False
 
 
-def _hosted_fallback_cause(settings: "Settings", models: Dict[str, AvailableModel]) -> str:
-    """Explain why ``LLM_PROVIDER`` registered no model, so the default fell through."""
+def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableModel]) -> str:
+    """Explain why the default is unavailable without printing endpoint credentials."""
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
     provider_name = settings.LLM_PROVIDER
     plugin = PROVIDERS_BY_NAME.get(provider_name)
     if plugin is None or plugin.llm_class is None:
-        known = sorted(name for name in PROVIDERS_BY_NAME if name != "openai_compatible")
         return (
-            f"{provider_name!r} is not a known provider (known: {', '.join(known)}). For a local or "
-            "self-hosted server (Ollama, vLLM, llama.cpp server ...) set LLM_PROVIDER=openai, "
+            f"{provider_name!r} is not a known provider (known: {', '.join(sorted(PROVIDERS_BY_NAME))}). "
+            "For a local or self-hosted server (Ollama, vLLM, llama.cpp server ...) set LLM_PROVIDER=openai, "
             "OPENAI_BASE_URL and LLM_NAME."
         )
+    if settings.OPENAI_BASE_URL and provider_name in ("openai", "openai_compatible", "docsgpt"):
+        return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
+    hosted = PROVIDERS_BY_NAME["docsgpt"]
+    if "docsgpt-local" in _parse_model_names(settings.LLM_NAME) and not hosted.is_enabled(settings):
+        return (
+            "Hosted DocsGPT is disabled. Choose an enabled LLM_NAME or set ENABLE_HOSTED_DOCSGPT=true "
+            "to allow prompts, chat history and retrieved text to be sent to https://oai.arc53.com."
+        )
+    available = [m.id for m in models.values() if m.enabled and m.provider.value == provider_name]
     if provider_name == "openai_compatible":
         return (
-            "openai_compatible registered no model. For your own OpenAI-compatible server set "
-            "LLM_PROVIDER=openai, OPENAI_BASE_URL and LLM_NAME; for a catalog provider set the key its model "
-            "YAML names in api_key_env (for example DEEPSEEK_API_KEY)."
+            "Set LLM_NAME to an enabled model id for the intended endpoint. Check that its catalog's "
+            "api_key_env is set (for example DEEPSEEK_API_KEY), or set OPENAI_BASE_URL and LLM_NAME "
+            "for your own server."
         )
-    if not any(m.provider.value == provider_name for m in models.values()):
-        keys = "API_KEY" + (f" or {plugin.api_key_setting}" if plugin.api_key_setting else "")
-        return f"{provider_name} registered no model because it has no API key: set {keys}."
-    return f"{provider_name} registered models, but none of them is the default."
+    if not available and plugin.api_key_setting:
+        return f"Check API_KEY or {plugin.api_key_setting} and enable a model for {provider_name}."
+    choices = f" Available ids include: {', '.join(available[:8])}." if available else ""
+    return f"Set LLM_NAME to an enabled model id.{choices}"
 
 
 def diagnose_model_setup(
@@ -619,85 +624,28 @@ def diagnose_model_setup(
     models: Dict[str, AvailableModel],
     default_model_id: Optional[str],
 ) -> List[ModelSetupProblem]:
-    """Find model settings that do not do what the operator most likely meant.
-
-    Reports, in order of severity:
-
-    * ``LLM_PROVIDER`` names a provider other than ``docsgpt`` but the default
-      model is served by the hosted DocsGPT API (an ERROR; prompts, retrieved
-      chunks and chat history leave the deployment). Naming ``docsgpt-local``
-      in ``LLM_NAME`` is taken as intentional and not reported.
-    * No model is registered at all, typically ``OPENAI_BASE_URL`` without
-      ``LLM_NAME`` (an ERROR; every chat fails).
-    * ``LLM_NAME`` is set but none of its entries is a registered id, so it is
-      ignored (a WARNING). The legacy ``.env-template`` value ``docsgpt`` is
-      not reported while the default is the hosted model it stands for.
+    """Report a missing default even if other providers are available to select explicitly.
 
     Args:
-        settings: The settings the catalog was built from.
-        models: The catalog from :func:`load_catalog_models`.
-        default_model_id: The id from :func:`resolve_default_model_id`.
+        settings: Settings used to build the catalog.
+        models: The deployment-wide chat catalog.
+        default_model_id: The result of resolve_default_model_id.
 
     Returns:
-        The problems found; empty when the setup is consistent.
+        An actionable startup and doctor finding, or no findings for a usable default.
     """
-    problems: List[ModelSetupProblem] = []
-    names = _parse_model_names(settings.LLM_NAME)
-    provider_name = settings.LLM_PROVIDER or "docsgpt"
-    default = models.get(default_model_id) if default_model_id else None
-
-    if (
-        default is not None
-        and default.provider.value == "docsgpt"
-        and provider_name != "docsgpt"
-        and default_model_id not in names
-    ):
-        problems.append(
-            ModelSetupProblem(
-                level=logging.ERROR,
-                message=(
-                    f"LLM_PROVIDER={provider_name}, but the default model is {default_model_id}, which sends "
-                    "prompts, retrieved document text and chat history to the hosted DocsGPT API "
-                    f"(https://oai.arc53.com). {_hosted_fallback_cause(settings, models)}"
-                ),
-                hosted_fallback=True,
-            )
+    if default_model_id and default_model_id in models and models[default_model_id].enabled:
+        return []
+    name = f", LLM_NAME={settings.LLM_NAME}" if settings.LLM_NAME else ""
+    return [
+        ModelSetupProblem(
+            level=logging.ERROR,
+            message=(
+                f"LLM_PROVIDER={settings.LLM_PROVIDER}{name}: no default model is available. "
+                f"{_missing_default_cause(settings, models)}"
+            ),
         )
-
-    if not models:
-        if settings.OPENAI_BASE_URL and not names:
-            detail = (
-                "OPENAI_BASE_URL is set, which hides the built-in catalogs, but LLM_NAME is empty. Set LLM_NAME "
-                "to the model your server serves (comma-separate several)."
-            )
-        else:
-            detail = "Set an API key for a provider, or OPENAI_BASE_URL and LLM_NAME for your own server."
-        problems.append(
-            ModelSetupProblem(
-                level=logging.ERROR,
-                message=f"No model is registered, so there is no default model and chats will fail. {detail}",
-            )
-        )
-    elif (
-        names
-        and not any(name in models for name in names)
-        # ``LLM_NAME=docsgpt`` is what .env-template has long shipped; it
-        # means the hosted model, which is the default it gets.
-        and not (names == ["docsgpt"] and default is not None and default.provider.value == "docsgpt")
-    ):
-        provider_ids = [m.id for m in models.values() if m.provider.value == provider_name]
-        registered = ", ".join((provider_ids or list(models))[:8])
-        problems.append(
-            ModelSetupProblem(
-                level=logging.WARNING,
-                message=(
-                    f"LLM_NAME={settings.LLM_NAME} is not a registered model id, so it is ignored and the default "
-                    f"model is {default_model_id}. Use an id from docsgpt/core/models/*.yaml or a "
-                    f"MODELS_CONFIG_DIR YAML; registered ids include: {registered}."
-                ),
-            )
-        )
-    return problems
+    ]
 
 
 def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableModel]) -> List[ModelSetupProblem]:

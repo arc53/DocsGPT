@@ -141,6 +141,7 @@ class TestConcurrentFirstAccess:
                 "m": AvailableModel(id="m", provider=ModelProvider.OPENAI, display_name="M"),
             }
 
+        monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
         monkeypatch.setattr(registry_module, "load_catalog_models", flaky)
 
         with pytest.raises(ValueError, match="bad yaml"):

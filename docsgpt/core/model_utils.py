@@ -121,8 +121,8 @@ def get_model_capabilities(
     return None
 
 
-def get_default_model_id() -> str:
-    """Get the system default model ID"""
+def get_default_model_id() -> Optional[str]:
+    """Return the configured default, or None when a model must be selected explicitly."""
     registry = ModelRegistry.get_instance()
     return registry.default_model_id
 
