@@ -823,14 +823,34 @@ def _serialize_models(
         if described is not None:
             available.append(described)
 
-    default_value = ""
-    raw_default = agent.get("default_model_id") or ""
-    if raw_default:
-        described = describe(raw_default)
-        if isinstance(described, dict):
-            default_value = described["display_name"]
-        elif isinstance(described, str):
-            default_value = described
+    raw_default = str(agent.get("default_model_id") or "")
+    default_value = raw_default
+    if looks_like_uuid(raw_default) and not any(
+        isinstance(m, dict) and m["ref"].lower() == raw_default.lower() for m in available
+    ):
+        # A default does not imply an allowlist. Carry its description so an
+        # importer cannot mistake its name for a catalog id or a different model.
+        default_only = describe(raw_default)
+        if not isinstance(default_only, dict):
+            raise ExportAccessDenied()
+        available.append({**default_only, "default_only": True})
+
+    names = Counter(entry["display_name"] if isinstance(entry, dict) else entry for entry in available)
+    if raw_default and not looks_like_uuid(raw_default):
+        names[raw_default] += 1
+    for index, entry in enumerate(available):
+        if not isinstance(entry, dict):
+            continue
+        name = entry["display_name"]
+        if not name or names[name] > 1:
+            # Shared display names, even a catalog id, must not collapse two
+            # steps or let a single API key silently serve two endpoints.
+            key = f"custom-model-{index}"
+            while key in names:
+                key += "-"
+            entry["key"] = key
+        if entry["ref"].lower() == raw_default.lower():
+            default_value = entry.get("key") or name
     return {"default": default_value, "available": available}
 
 
@@ -966,19 +986,9 @@ def _serialize_workflow(
         access, {"models": model_ids}, endpoints=model_endpoints, workflow=True
     )
     model_name_by_id: dict[str, str] = {}
-    names = Counter(
-        entry.get("display_name") if isinstance(entry, dict) else entry for entry in model["available"]
-    )
-    for index, entry in enumerate(model["available"]):
+    for entry in model["available"]:
         if isinstance(entry, dict):
-            name = entry.get("display_name") or ""
-            if not name or names[name] > 1:
-                # A custom model can even have a catalog id as its display name.
-                key = f"custom-model-{index}"
-                while key in names:
-                    key += "-"
-                entry["key"] = key
-            model_name_by_id[str(entry["ref"])] = entry.get("key") or name
+            model_name_by_id[str(entry["ref"])] = entry.get("key") or entry["display_name"]
         elif isinstance(entry, str):
             model_name_by_id[entry] = entry
     prompts, prompt_key_by_id = _serialize_node_prompts(access, prompt_ids)
@@ -2414,12 +2424,14 @@ def _apply_models(
             continue
         display_name = entry.get("display_name") or ""
         key = str(entry.get("key") or display_name)
+        default_only = entry.get("default_only") is True and key == model_spec.get("default")
         # Reserve even unresolvable names: never substitute a catalog model
         # or another custom model that happens to share the display name.
         name_to_id[key] = None
         match = _find_custom_model(customs, entry, by_endpoint=team)
         if match:
-            models.append(str(match["id"]))
+            if not default_only:
+                models.append(str(match["id"]))
             if key not in ambiguous:
                 name_to_id[key] = str(match["id"])
         if not match and add_refusal:
@@ -2476,7 +2488,8 @@ def _apply_models(
             )
         # A later entry for the same model reuses this one.
         customs.append(created)
-        models.append(str(created["id"]))
+        if not default_only:
+            models.append(str(created["id"]))
         name_to_id[key] = str(created["id"])
 
     default_id = ""

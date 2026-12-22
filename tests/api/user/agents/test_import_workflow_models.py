@@ -223,3 +223,36 @@ def test_a_custom_model_the_registry_cannot_unlock_is_never_an_offered_replaceme
         assert mid not in json.dumps(plan["replacement_models"])
         with pytest.raises(ImportRefused):
             apply_import(pg_conn, EDITOR, doc, _replace(mid))
+
+
+def test_a_default_only_custom_model_travels_without_narrowing_the_allowed_models(pg_conn: Connection) -> None:
+    """A classic agent can select a default without setting a model allowlist."""
+    mid = _model(pg_conn, EDITOR, "Default only")
+    agent = AgentsRepository(pg_conn).create(EDITOR, "Classic", "published", default_model_id=mid)
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    model = doc["spec"]["model"]
+    assert model["default"] == "Default only"
+    assert [m["ref"] for m in model["available"]] == [mid]
+    assert model["available"][0]["default_only"] is True
+    assert "sk-test" not in agent_to_yaml(doc)
+    result = apply_import(pg_conn, EDITOR, doc)
+    updated = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert updated["default_model_id"] == mid
+    assert not updated.get("models")
+    assert plan_import(pg_conn, ADMIN, doc)["models"][0]["status"] == "create"
+
+
+def test_same_display_names_do_not_change_the_default_or_collapse_steps(pg_conn: Connection) -> None:
+    """A model's display name alone is not a safe key, even for an unchanged file."""
+    mid = _model(pg_conn, EDITOR, "Portable", upstream="first")
+    other = _model(pg_conn, EDITOR, "Portable", upstream="second")
+    agent = AgentsRepository(pg_conn).create(
+        EDITOR, "Classic", "published", models=[mid, other], default_model_id=mid,
+    )
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    model = doc["spec"]["model"]
+    assert model["default"] == "custom-model-0"
+    assert [m["key"] for m in model["available"]] == ["custom-model-0", "custom-model-1"]
+    result = apply_import(pg_conn, EDITOR, doc)
+    updated = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert updated["default_model_id"] == mid and updated["models"] == [mid, other]
