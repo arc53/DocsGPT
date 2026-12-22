@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING
@@ -63,6 +64,20 @@ def mismatch(
     return {"indexed": indexed, "configured": current}
 
 
+def normalize_upload_metadata(repo: SourcesRepository, row: dict) -> None:
+    """Make a locked upload's legacy JSON text writable by the per-key ingest and catalog updates."""
+    if not isinstance(row.get("metadata"), str):
+        return
+    try:
+        metadata = json.loads(row["metadata"])
+    except ValueError:
+        return
+    if not isinstance(metadata, dict):
+        return
+    repo.update(str(row["id"]), row["user_id"], {"metadata": metadata})
+    row["metadata"] = metadata
+
+
 def offer_rebuild(repo: SourcesRepository, row: dict) -> dict:
     """Bind the chunk-setting confirmation to this save and to both store names.
 
@@ -73,6 +88,8 @@ def offer_rebuild(repo: SourcesRepository, row: dict) -> dict:
     state = SourceOperationalState.parse(row.get("metadata"))
     source_id, owner = str(row["id"]), row["user_id"]
     if not change:
+        if row.get("file_path") or state.store_rebuild:
+            normalize_upload_metadata(repo, row)
         if state.store_rebuild:
             repo.remove_metadata_key(source_id, owner, "store_rebuild")
         return {}

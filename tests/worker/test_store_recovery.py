@@ -234,6 +234,31 @@ def test_a_same_store_reingest_only_clears_the_chunking_change_it_applied(
     assert worker.reingest_source_worker(task_self, source_id, OWNER)["status"] == "no_changes"
 
 
+@pytest.mark.parametrize("save_again", [False, True])
+def test_legacy_upload_metadata_does_not_hide_a_pending_rechunk(
+    uploaded, task_self, pg_conn, save_again,
+):
+    """A pre-upgrade row can hold the metadata object as JSON text."""
+    import json
+
+    from sqlalchemy import text
+
+    source_id, _ = uploaded
+    task_self.request.id = "initial"
+    worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    metadata = {"vector_store": "faiss", "rechunk_pending": True, "other": 42}
+    pg_conn.execute(
+        text("UPDATE sources SET metadata = to_jsonb(CAST(:raw AS text)) WHERE id = CAST(:id AS uuid)"),
+        {"id": source_id, "raw": json.dumps(metadata)},
+    )
+    if save_again:
+        _save_chunking(pg_conn, source_id, 840)
+    result = worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert result["modified_files"] == ["Celery.txt", "Database.txt", "Paris.txt"]
+    after = SourcesRepository(pg_conn).get(source_id, OWNER)["metadata"]
+    assert after["other"] == 42 and "rechunk_pending" not in after
+
+
 def test_confirmed_upload_builds_all_files_in_empty_faiss_and_switching_back_pauses(
     uploaded, task_self, pg_conn, monkeypatch,
 ):

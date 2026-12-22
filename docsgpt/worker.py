@@ -1826,9 +1826,13 @@ def reingest_source_worker(
             held.enter_context(source_index_lock(source_id))
         except SourceBusy:
             return _not_run("busy", _SYNC_SKIP_MESSAGES["busy"])
-        # Read again under the lock: the source as it is now, or gone.
-        with db_readonly() as conn:
-            source = SourcesRepository(conn).get_any(source_id, user)
+        # The id is canonical now. Materialize legacy JSON text under the
+        # settings lock so a pending rechunk is visible to every write.
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            source = repo.get_for_update(source_id, user)
+            if source and isinstance(source.get("metadata"), str) and source_store.can_write(source, store_rebuild):
+                source_store.normalize_upload_metadata(repo, source)
         if not source:
             return _not_run("gone", _SYNC_SKIP_MESSAGES["gone"])
         if not source.get("file_path"):
