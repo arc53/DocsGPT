@@ -1555,7 +1555,7 @@ class TestAllOfChain:
         assert properties["own"]["type"] == "integer"
 
 
-    def test_parts_draw_from_the_budget_of_the_whole_spec(self, monkeypatch):
+    def test_parts_draw_from_the_budget_of_the_whole_spec(self, monkeypatch, caplog):
         """Operations sharing an ``allOf`` chain stop reading it once the budget is spent, and keep their own fields."""
         depth, operations = 20, 10
         monkeypatch.setattr(spec_parser, "SPEC_SCHEMA_NODES", depth * 3)
@@ -1573,6 +1573,11 @@ class TestAllOfChain:
         assert fields[0] == {"own", "deepest"}
         assert fields[-1] == {"own"}
         assert len(fields) == operations
+        assert caplog.text.count("used up its") == 1
+
+    def test_an_ordinary_spec_does_not_warn_about_the_budget(self, caplog):
+        _only_action(_openapi_body({"allOf": [{"properties": {"id": {"type": "integer"}}}]}))
+        assert "used up its" not in caplog.text
 
     @pytest.mark.parametrize(
         "part", [None, "x", {"properties": ["x"]}, {"required": True}, {"required": [{}]}, {"allOf": {"a": 1}}]

@@ -212,6 +212,11 @@ def _extract_actions(
                     f"Failed to parse operation {method.upper()} {path}: {e}"
                 )
                 continue
+    if schema_budget[0] <= 0:
+        logger.warning(
+            f"The spec used up its {SPEC_SCHEMA_NODES} schema nodes: "
+            "some actions may lack allOf body fields or a response schema"
+        )
     return actions
 
 
