@@ -283,6 +283,20 @@ scheduled them. Older tasks with no saved model still use the instance default. 
 should go to a different model, cancel them under **Activity → Schedules → Created in chat** and
 schedule them again with the intended model.
 
+#### An `LLM_NAME` outside the model catalog leaves no default
+
+An `LLM_NAME` that isn't in the model catalog no longer falls back to the provider's first model. The
+instance then has no default model: a chat that doesn't name a model fails with `model_unavailable`, and
+so does a scheduled run. Names served by your own `OPENAI_BASE_URL` server are not affected.
+
+The 0.21.0 `setup.sh` wrote three IDs that are no longer in the catalog: `gpt-4o` for OpenAI,
+`gemini-2.0-flash` for Google and `claude-3-5-sonnet-latest` for Anthropic. If your `.env` still has one
+of them, or another ID the catalog doesn't list:
+
+1. Run `docsgpt doctor`. While the default is missing, it lists model IDs you can use.
+2. Set `LLM_NAME` to one of them and restart the API and workers.
+3. Run `docsgpt doctor` again to confirm the default.
+
 #### A search whose query can't be embedded fails
 
 When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
