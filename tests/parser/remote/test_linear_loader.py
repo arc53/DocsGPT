@@ -102,7 +102,7 @@ class TestIssues:
         }
         session = FakeLinear({"list_issues": lambda args: pages[args.get("cursor")]})
         docs = _collect(session, teams=["team-1"], include_comments=False)
-        assert [d.extra_info["title"].split(":")[0] for d in docs] == ["ENG-2", "ENG-1"]
+        assert [d.extra_info["title"].split(":")[0] for d in docs] == ["ENG-1", "ENG-2"]
         first, second = session.called("list_issues")
         assert first == {"team": "team-1", "limit": 100, "orderBy": "updatedAt", "includeArchived": False}
         assert second == {**first, "cursor": "p2"}
@@ -180,7 +180,7 @@ class TestIssues:
             if cursor is None:
                 return {"issues": [{**ISSUE, "id": "ENG-1"}], "hasNextPage": True, "cursor": "page-2"}
             assert cursor == "page-2"
-            return {"issues": [{**ISSUE, "id": "ENG-3"}], "hasNextPage": True, "cursor": "page-3"}
+            return {"issues": [{**ISSUE, "id": "ENG-3"}]}
 
         session = FakeLinear({"list_issues": list_issues})
         docs = _collect(session, teams=["team-1"], projects=["project-1"], include_comments=False)
@@ -188,18 +188,22 @@ class TestIssues:
         assert [doc.extra_info["linear_id"] for doc in docs] == ["ENG-1", "ENG-2", "ENG-3"]
         assert [args.get("cursor") for args in session.called("list_issues")] == [None, None, "page-2"]
 
-    def test_stops_at_the_cap(self, monkeypatch):
-        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 3)
-        pages = iter(range(100))
+    def test_stops_once_all_ordered_lists_are_past_the_cutoff(self, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
 
-        def endless(args):
-            page = next(pages)
-            issues = [{**ISSUE, "id": f"ENG-{page}{n}"} for n in range(2)]
-            return {"issues": issues, "hasNextPage": True, "cursor": f"p{page + 1}"}
+        def issues(args):
+            assert "cursor" not in args
+            if args.get("team"):
+                return {"issues": [{"id": "old", "updatedAt": "2026-01-01"}], "cursor": "older"}
+            return {"issues": [
+                {"id": "new", "updatedAt": "2026-03-01"},
+                {"id": "second", "updatedAt": "2026-02-01"},
+                {"id": "out", "updatedAt": "2026-01-10"},
+            ], "cursor": "more"}
 
-        session = FakeLinear({"list_issues": endless})
+        session = FakeLinear({"list_issues": issues})
         docs = _collect(session, teams=["team-1"], projects=["project-1"], include_comments=False)
-        assert len(docs) == 3
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["new", "second"]
         assert len(session.called("list_issues")) == 2
 
     def test_a_repeated_cursor_is_not_the_end_of_a_listing(self):
@@ -432,197 +436,226 @@ class TestOneBadItemDoesNotStopTheSync:
         )
         assert [d.text.splitlines()[0] for d in docs] == ["# Plan"]
 
-    def test_skipped_documents_do_not_count_toward_the_sync_limit(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Skipped documents must not consume the import limit."""
+    def test_a_skipped_document_is_backfilled_from_a_later_page_and_project(self, monkeypatch):
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
 
-        def list_documents(args: dict) -> dict:
-            assert args["projectId"] == "project-1"
-            assert args["limit"] == linear.PAGE_SIZE
-
-            cursor = args.get("cursor")
-
-            if cursor is None:
-                return {
-                    "documents": [
-                        {"id": "d1", "title": "Gone"},
-                        {
-                            "id": "d2",
-                            "title": "Plan",
-                            "content": "We ship on Monday.",
-                        },
-                    ],
-                    "nextCursor": "page-2",
-                }
-
-            if cursor == "page-2":
-                return {
-                    "documents": [
-                        {
-                            "id": "d3",
-                            "title": "Notes",
-                            "content": "Follow up on Friday.",
-                        },
-                        {
-                            "id": "d4",
-                            "title": "Extra",
-                            "content": "Beyond the limit.",
-                        },
-                    ],
-                    "nextCursor": "page-3",
-                }
-
-            pytest.fail(f"Unexpected page requested: {cursor}")
+        def documents(args):
+            if args["projectId"] == "p1":
+                return [
+                    {"id": "gone", "updatedAt": "2026-05-01"},
+                    {"id": "plan", "updatedAt": "2026-04-01", "content": "We ship on Monday."},
+                ]
+            if not args.get("cursor"):
+                return {"documents": [{"id": "extra", "updatedAt": "2026-02-01"}], "nextCursor": "more"}
+            return [{"id": "next", "updatedAt": "2026-03-01", "content": "Follow up on Friday."}]
 
         session = FakeLinear({
-            "list_issues": lambda args: {"issues": []},
-            "list_documents": list_documents,
-            "get_document": self._refuse,
+            "list_issues": lambda args: [], "list_documents": documents, "get_document": self._refuse,
         })
+        docs = _collect(session, projects=["p1", "p2"], include_documents=True)
+        assert [d.extra_info["linear_id"] for d in docs] == ["plan", "next"]
+        assert session.called("get_document") == [{"id": "gone"}]
 
-        docs = _collect(
-            session,
-            projects=["project-1", "project-2"],
-            include_documents=True,
-        )
-
-        assert [d.text.splitlines()[0] for d in docs] == [
-            "# Plan",
-            "# Notes",
-        ]
-        assert len(docs) == settings.LINEAR_MAX_DOCUMENTS
-
-        assert session.called("list_documents") == [
-            {
-                "projectId": "project-1",
-                "limit": linear.PAGE_SIZE,
-            },
-            {
-                "projectId": "project-1",
-                "limit": linear.PAGE_SIZE,
-                "cursor": "page-2",
-            },
-        ]
-
-    def test_document_limit_counts_imports_across_projects(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The accepted-document cap applies across selected projects."""
-        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
-
-        def list_documents(args: dict) -> dict:
-            assert args.get("cursor") is None
-            assert args["limit"] == linear.PAGE_SIZE
-
-            if args["projectId"] == "project-1":
-                return {
-                    "documents": [
-                        {"id": "d1", "title": "Unavailable"},
-                        {
-                            "id": "d2",
-                            "title": "Project One",
-                            "content": "First accepted document.",
-                        },
-                    ],
-                }
-
-            if args["projectId"] == "project-2":
-                return {
-                    "documents": [
-                        {
-                            "id": "d3",
-                            "title": "Project Two",
-                            "content": "Second accepted document.",
-                        },
-                    ],
-                    "nextCursor": "unused-next-page",
-                }
-
-            pytest.fail(
-                f"Unexpected project: {args['projectId']}"
-            )
-
-        session = FakeLinear({
-            "list_issues": lambda args: {"issues": []},
-            "list_documents": list_documents,
-            "get_document": self._refuse,
-        })
-
-        docs = _collect(
-            session,
-            projects=["project-1", "project-2", "project-3"],
-            include_documents=True,
-        )
-
-        assert [d.text.splitlines()[0] for d in docs] == [
-            "# Project One",
-            "# Project Two",
-        ]
-        assert len(docs) == settings.LINEAR_MAX_DOCUMENTS
-
-        assert session.called("list_documents") == [
-            {
-                "projectId": "project-1",
-                "limit": linear.PAGE_SIZE,
-            },
-            {
-                "projectId": "project-2",
-                "limit": linear.PAGE_SIZE,
-            },
-        ]
-
-    def test_document_limit_stops_after_first_accepted_document(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Stop at the cap without fetching more pages or projects."""
+    @pytest.mark.parametrize("missing", [None, {}, {"document": {}}, {"content": "   "}, {"content": "(truncated)"}])
+    def test_missing_or_still_clipped_document_body_does_not_use_a_slot(self, monkeypatch, missing):
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            "list_documents": lambda args: [
+                {"id": "first", "content": "Part (truncated)", "updatedAt": "2026-05-01"},
+                {"id": "next", "content": "Readable.", "updatedAt": "2026-04-01"},
+            ],
+            "get_document": lambda args: missing,
+        })
+        [doc] = _collect(session, projects=["p"], include_documents=True)
+        assert doc.extra_info["linear_id"] == "next"
 
-        def list_documents(args: dict) -> dict:
-            assert args["projectId"] == "project-1"
-            assert args["limit"] == linear.PAGE_SIZE
-            assert args.get("cursor") is None
+    def test_a_missing_get_document_tool_uses_the_next_complete_body(self, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            "list_documents": lambda args: [{"id": "d1"}, {"id": "d2", "content": "Complete."}],
+        }, {k: v for k, v in SCHEMAS.items() if k != "get_document"})
+        [doc] = _collect(session, projects=["p"], include_documents=True)
+        assert doc.extra_info["linear_id"] == "d2"
 
+
+class TestNewestAcrossPicks:
+    """Rank all picks independently per kind, then read the selected records."""
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_reversing_picks_keeps_both_winners_and_only_hydrates_those(self, reverse, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        teams, projects = ["t1", "t2"], ["p1", "p2"]
+        if reverse:
+            teams.reverse()
+            projects.reverse()
+
+        def issues(args):
+            key = args.get("team") or args["project"]
+            return [{"id": key, "descriptionTruncated": True,
+                     "updatedAt": "2026-10-01T00:00:00Z" if key == "t2" else "2026-10-01T01:30:00+02:00"}]
+
+        session = FakeLinear({
+            "list_issues": issues,
+            "list_documents": lambda args: [
+                {"id": args["projectId"], "updatedAt": "2026-02-01" if args["projectId"] == "p2" else "2026-01-01"}
+            ],
+            "get_issue": lambda args: {"description": "Selected"},
+            "list_comments": lambda args: [{"body": "Discussion"}],
+            "get_document": lambda args: {"content": "Selected document"},
+        })
+        docs = _collect(session, teams=teams, projects=projects, include_documents=True)
+        assert [d.extra_info["doc_key"] for d in docs] == ["linear:issue:t2", "linear:doc:p2"]
+        assert session.called("get_issue") == [{"id": "t2"}]
+        assert session.called("list_comments") == [{"issueId": "t2"}]
+        assert session.called("get_document") == [{"id": "p2"}]
+        assert [tool for tool, _ in session.calls[:4]] == ["list_issues"] * 4
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_uuid_wins_over_identifier_and_overlap_does_not_spend_a_slot(self, reverse, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 3)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
+        picks = ["a", "b"] if not reverse else ["b", "a"]
+        issues = {
+            "a": [{"id": "uuid", "identifier": "PREV-1", "updatedAt": "2026-01-01"},
+                  {"identifier": "ONLY-3"}, {"id": "FALLBACK-2"}],
+            "b": [{"id": "uuid", "identifier": "NOW-1", "updatedAt": "2026-02-01"},
+                  {"id": "uuid-2", "identifier": "FALLBACK-2"}],
+        }
+        session = FakeLinear({
+            "list_issues": lambda args: issues[args["project"]],
+            "list_documents": lambda args: [
+                {"id": "uuid", "content": "shared", "updatedAt": "2026-05-01"},
+                {"identifier": "doc-" + args["projectId"], "content": "next"},
+            ],
+        })
+        docs = _collect(session, projects=picks, include_documents=True, include_comments=False)
+        assert [d.extra_info["doc_key"] for d in docs] == [
+            "linear:issue:uuid", "linear:issue:ONLY-3", "linear:issue:uuid-2", "linear:doc:uuid", "linear:doc:doc-a",
+        ]
+        assert "NOW-1" in docs[0].text
+
+    @pytest.mark.parametrize("schema", [{}, {"orderBy": {"enum": ["createdAt"]}}])
+    def test_unsupported_ordering_scans_for_a_later_winner(self, schema, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}, "cursor": {}, **schema}}}
+        pages = {
+            None: {"issues": [{"id": "a", "updatedAt": "2026-02-01"}, {"id": "b", "updatedAt": "2026-01-01"}],
+                   "nextCursor": "next"},
+            "next": [{"id": "z", "updatedAt": "2026-03-01"}],
+        }
+        session = FakeLinear({"list_issues": lambda args: pages[args.get("cursor")]}, schemas)
+        [doc] = _collect(session, teams=["t"], include_comments=False)
+        assert doc.extra_info["linear_id"] == "z"
+        assert all("orderBy" not in args for args in session.called("list_issues"))
+
+    def test_observed_out_of_order_results_disable_early_stopping(self, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        pages = {
+            None: {"issues": [{"id": "a", "updatedAt": "2026-01-01"}, {"id": "b", "updatedAt": "2026-02-01"},
+                              {"id": "c", "updatedAt": "2025-01-01"}], "nextCursor": "next"},
+            "next": [{"id": "z", "updatedAt": "2026-03-01"}],
+        }
+        session = FakeLinear({"list_issues": lambda args: pages[args.get("cursor")]})
+        [doc] = _collect(session, teams=["t"], include_comments=False)
+        assert doc.extra_info["linear_id"] == "z"
+
+    def test_ties_at_the_boundary_are_finished_on_the_next_page_for_both_kinds(self, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        schemas = {**SCHEMAS, "list_documents": {"properties": {"projectId": {}, "orderBy": {}, "cursor": {}}}}
+
+        def records(args):
+            assert args["orderBy"] == "updatedAt"
+            if args.get("cursor") == "next":
+                return {"nodes": [
+                    {"id": "a", "content": "Winner", "updatedAt": "2026-01-01T05:00:00+05:00"},
+                    {"id": "old", "content": "Previous", "updatedAt": "2025-12-01"},
+                ], "nextCursor": "older"}
+            assert not args.get("cursor")
+            return {"nodes": [{"id": "b", "content": "Tied", "updatedAt": "2026-01-01T00:00:00Z"}],
+                    "nextCursor": "next"}
+
+        session = FakeLinear({"list_issues": records, "list_documents": records}, schemas)
+        docs = _collect(session, projects=["p"], include_comments=False, include_documents=True)
+        assert [doc.extra_info["doc_key"] for doc in docs] == ["linear:issue:a", "linear:doc:a"]
+
+    def test_missing_or_bad_dates_are_last_and_tie_by_id(self):
+        session = FakeLinear({"list_issues": lambda args: [
+            {"id": "b"}, {"id": "a", "updatedAt": "invalid"}, {"id": "c", "updatedAt": "1969-01-01"},
+        ]})
+        docs = _collect(session, teams=["t"], include_comments=False)
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["c", "a", "b"]
+
+    def test_a_tie_cut_by_the_page_budget_is_incomplete(self, monkeypatch):
+        monkeypatch.setattr(linear, "_MAX_PAGES", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "tie"}})
+        with pytest.raises(linear.IncompleteListing):
+            _collect(session, teams=["t"], include_comments=False)
+
+    def test_overlap_prefers_a_complete_copy_before_requesting_details(self):
+        def records(args):
+            if args.get("projectId", args.get("project")) == "b":
+                body = {"content": "Complete", "description": "Complete"}
+            else:
+                body = {"contentTruncated": True, "descriptionTruncated": True}
+            return [{"id": "same", "updatedAt": "2026-09-11", **body}]
+
+        session = FakeLinear({"list_issues": records, "list_documents": records})
+        docs = _collect(session, projects=["a", "b"], include_comments=False, include_documents=True)
+        assert len(docs) == 2 and all("Complete" in doc.text for doc in docs)
+
+    def test_distinct_uuids_with_the_same_name_remain_distinct_files(self):
+        session = FakeLinear({
+            "list_issues": lambda args: [{"id": f"uuid-{n}", "identifier": "ENG-1"} for n in range(2)],
+            "list_documents": lambda args: [
+                {"id": f"12345678-{n}", "title": "Plan", "content": str(n)} for n in range(3)
+            ],
+        })
+        docs = _collect(session, projects=["p"], include_comments=False, include_documents=True)
+        assert len({doc.extra_info["file_path"] for doc in docs}) == 5
+        assert len({doc.extra_info["doc_key"] for doc in docs}) == 5
+
+    def test_an_ordered_document_listing_cannot_stop_on_an_unreadable_winner(self, monkeypatch):
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        schemas = {**SCHEMAS, "list_documents": {"properties": {"projectId": {}, "orderBy": {}, "cursor": {}}}}
+        pages = {
+            None: {"documents": [
+                {"id": "bad", "updatedAt": "2026-03-01"}, {"id": "also-bad", "updatedAt": "2026-02-01"},
+            ], "nextCursor": "next"},
+            "next": [{"id": "last", "content": "Readable.", "updatedAt": "2026-01-01"}],
+        }
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            "list_documents": lambda args: pages[args.get("cursor")],
+            "get_document": lambda args: {},
+        }, schemas)
+        [doc] = _collect(session, projects=["p"], include_documents=True)
+        assert doc.extra_info["linear_id"] == "last"
+        assert session.called("get_document") == [{"id": "bad"}, {"id": "also-bad"}]
+
+    def test_backfills_past_multiple_pages_without_retaining_every_body(self, monkeypatch):
+        monkeypatch.setattr(linear, "PAGE_SIZE", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
+
+        def documents(args):
+            start = int(args.get("cursor", 0))
             return {
-                "documents": [
-                    {
-                        "id": "d1",
-                        "title": "First",
-                        "content": "The first document.",
-                    },
-                    {
-                        "id": "d2",
-                        "title": "Second",
-                        "content": "Beyond the limit.",
-                    },
-                ],
-                "nextCursor": "page-2",
+                "documents": [{"id": str(n), "updatedAt": n} for n in range(start, start + 2)],
+                "nextCursor": str(start + 2) if start < 10 else None,
             }
 
         session = FakeLinear({
-            "list_issues": lambda args: {"issues": []},
-            "list_documents": list_documents,
-            "get_document": self._refuse,
+            "list_issues": lambda args: [],
+            "list_documents": documents,
+            "get_document": lambda args: {"content": "Readable."} if args["id"] in {"1", "4", "9"} else {},
         })
-
-        docs = _collect(
-            session,
-            projects=["project-1", "project-2"],
-            include_documents=True,
-        )
-
-        assert [d.text.splitlines()[0] for d in docs] == [
-            "# First",
-        ]
-        assert len(docs) == 1
-
-        assert session.called("list_documents") == [
-            {
-                "projectId": "project-1",
-                "limit": linear.PAGE_SIZE,
-            },
-        ]
+        docs = _collect(session, projects=["p"], include_documents=True)
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["9", "4"]
+        assert len(session.called("list_documents")) == 6
 
 
 @pytest.mark.unit

@@ -7,9 +7,9 @@ description and, optionally, its comments. With ``include_documents`` the
 picked projects' Linear documents come too. Every document carries its
 Linear URL as ``source``, so answers cite the issue.
 
-Each sync reads everything again (up to ``LINEAR_MAX_ISSUES`` issues and
-``LINEAR_MAX_DOCUMENTS`` documents): the index of a synced source is rebuilt
-whole, so there is nothing to merge an incremental read into.
+Each sync selects the newest issues and project documents independently
+across the source's picks. Only a proven selection can replace indexed
+content, whether the worker applies a diff or rebuilds the whole index.
 """
 
 from __future__ import annotations
@@ -21,11 +21,13 @@ from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError, run_connection_session
 from docsgpt.core.settings import settings
 from docsgpt.parser.remote.base import BaseRemote, tree_segment
+from docsgpt.parser.remote.linear_selection import Candidate, newest
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.document_identity import document_facts, linear_key
 
 logger = logging.getLogger(__name__)
+
 
 def _connection(connection_id: str) -> Optional[dict]:
     from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
@@ -78,8 +80,29 @@ def issue_facts(issue: dict) -> dict:
     )
 
 
+def _distinct_paths(documents: list[Document]) -> None:
+    """Keep different UUIDs in separate files even when their names or short IDs coincide."""
+    paths: set[str] = set()
+    for document in documents:
+        info = document.extra_info
+        path = info["file_path"]
+        if path in paths:
+            stem = f"{path[:-3]} ({tree_segment(info['linear_id'][:8], 'item')})"
+            path = f"{stem}.md"
+            number = 2
+            while path in paths:
+                path = f"{stem}-{number}.md"
+                number += 1
+            info["file_path"] = path
+        paths.add(path)
+
+
 class LinearLoader(BaseRemote):
     """Read a Linear source's issues and documents with its connection's sign-in."""
+
+    listing_complete = False
+    limited = False
+    files_failed = 0
 
     def load_data(self, inputs: dict) -> list[Document]:
         """Read what ``inputs`` picks, signed in with its ``connection_id``.
@@ -104,64 +127,80 @@ class LinearLoader(BaseRemote):
         )
 
     async def collect(self, session: Any, selection: dict) -> list[Document]:
-        """The documents for ``selection``, read over an open MCP session."""
+        """Select across all picks before fetching any issue details or comments.
+
+        An incomplete listing raises before the worker can apply even a
+        partial diff. A confirmed empty selection, by contrast, authorizes
+        removing the last item.
+        """
         self.listing_complete = False
-        issues: dict[str, dict] = {}
-        max_issues = int(settings.LINEAR_MAX_ISSUES)
-        filters = [(("team", "teamId"), team["id"]) for team in selection["teams"]]
-        filters += [(("project", "projectId"), project["id"]) for project in selection["projects"]]
-        for names, value in filters:
-            if len(issues) >= max_issues:
-                logger.info("Linear sync stopped at %d issues", max_issues)
-                break
-            async for issue in linear.paged(
-                session, "list_issues", "issues", {names: value}, limit=None, strict=True,
-                extra={"orderBy": "updatedAt", "includeArchived": False},
-            ):
-                key = linear.issue_identifier(issue) or str(issue.get("id") or "")
-                if key:
-                    issues.setdefault(key, issue)
-                    if len(issues) >= max_issues:
-                        break
+        self.limited = False
+        self.files_failed = 0
+        filters = [(("team", "teamId"), team) for team in selection["teams"]]
+        filters += [(("project", "projectId"), project) for project in selection["projects"]]
+        issues, self.limited = await newest(session, "issues", filters, int(settings.LINEAR_MAX_ISSUES))
+        project_docs = []
+        if selection["include_documents"] and selection["projects"]:
+            project_docs = await self._project_documents(session, selection["projects"])
         documents = []
-        for key, issue in issues.items():
-            # One issue Linear will not read (deleted since it was listed, or
-            # out of the token's reach) loses that detail, not the whole sync.
+        for item in issues:
+            issue, key = item.record, item.key
+            partial = False
             if linear.is_truncated(issue.get("description")) or issue.get("descriptionTruncated"):
-                try:
-                    issue = await self._full_issue(session, key, issue)
-                except MCPToolError as exc:
-                    logger.warning("Linear sync keeps %s as listed: %s", key, exc)
+                full = await self._detail(session, "issue", key)
+                if linear.has_body(full, "description"):
+                    issue = {**issue, **full}
+                else:
+                    partial = True
             comments = []
             if selection["include_comments"]:
-                try:
-                    comments = await self._comments(session, key)
-                except MCPToolError as exc:
-                    logger.warning("Linear sync leaves out the comments of %s: %s", key, exc)
+                comments, incomplete = await self._comments(session, key)
+                partial |= incomplete
+            if partial:
+                self.files_failed += 1
             documents.append(self._issue_document(issue, comments, selection))
-        if selection["include_documents"]:
-            documents.extend(await self._project_documents(session, selection["projects"]))
+        documents.extend(project_docs)
+        if not documents and self.files_failed:
+            raise linear.IncompleteListing(
+                "Incomplete Linear sync. No project documents could be read. Retry the sync."
+            )
+        _distinct_paths(documents)
         self.listing_complete = True
         return documents
 
-    async def _full_issue(self, session: Any, key: str, issue: dict) -> dict:
-        schema = await session.input_schema("get_issue")
-        if schema is None:
-            return issue
-        full = linear.unwrap(await session.call("get_issue", {linear.argument(schema, "id", "issueId"): key}), "issue")
-        return {**issue, **{k: v for k, v in full.items() if v not in (None, "")}}
+    @staticmethod
+    async def _detail(session: Any, kind: str, key: str) -> dict:
+        """Read one selected record, leaving out fields that cannot improve the listing."""
+        tool = f"get_{kind}"
+        schema = await session.input_schema(tool)
+        name = linear.argument(schema, "id", f"{kind}Id") if schema is not None else None
+        if not name:
+            return {}
+        try:
+            full = linear.unwrap(await session.call(tool, {name: key}), kind)
+        except MCPToolError:
+            logger.warning("Linear sync could not read %s %s", kind, key)
+            return {}
+        return {k: v for k, v in full.items() if v not in (None, "")}
 
-    async def _comments(self, session: Any, key: str) -> list[dict]:
-        """An issue's comments, oldest first as Linear lists them; none when Linear cannot list them."""
+    async def _comments(self, session: Any, key: str) -> tuple[list[dict], bool]:
+        """Keep the comments read so far if the issue's remaining comments are unavailable."""
         schema = await session.input_schema("list_comments")
         names = ("issueId", "id", "issue")
         if schema is None or linear.argument(schema, *names) is None:
-            return []
-        return [
-            comment async for comment in linear.paged(
-                session, "list_comments", "comments", {names: key}, limit=int(settings.LINEAR_MAX_COMMENTS),
-            )
-        ]
+            return [], True
+        comments = []
+        limit = int(settings.LINEAR_MAX_COMMENTS)
+        try:
+            async for page in linear.pages(session, "list_comments", "comments", {names: key}):
+                comments.extend(page.records)
+                if len(comments) >= limit:
+                    self.limited |= len(comments) > limit or page.has_more
+                    return comments[:limit], False
+        except (MCPToolError, linear.IncompleteListing):
+            logger.warning("Linear sync could not read all comments of %s", key)
+            return comments, True
+        return comments, False
 
     def _issue_document(self, issue: dict, comments: list[dict], selection: dict) -> Document:
         identifier = linear.issue_identifier(issue) or str(issue.get("id") or "")
@@ -191,12 +230,13 @@ class LinearLoader(BaseRemote):
                 author = linear.name_of(comment.get("user") or comment.get("author")) or "Someone"
                 when = _day(comment.get("createdAt"))
                 lines += ["", f"**{author}**" + (f" · {when}" if when else ""), str(comment["body"]).strip()]
+        folder = self._team_folder(issue, identifier, selection)
         return Document(
             text="\n".join(lines).strip() + "\n",
             extra_info={
                 "title": heading,
                 "source": str(issue.get("url") or ""),
-                "file_path": f"{self._team_folder(issue, identifier, selection)}/{tree_segment(identifier, 'issue')}.md",
+                "file_path": f"{folder}/{tree_segment(identifier, 'issue')}.md",
                 "linear_id": str(issue.get("id") or identifier),
                 "updated_at": str(issue.get("updatedAt") or ""),
                 **remote_identity(linear_key, "issue", issue.get("id") or identifier, url=issue.get("url")),
@@ -214,41 +254,30 @@ class LinearLoader(BaseRemote):
         return tree_segment(str(key or linear.name_of(team) or ""), "Issues")
 
     async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
-        """The Linear documents of ``projects``, each read in full, up to ``LINEAR_MAX_DOCUMENTS``."""
-        documents: list[Document] = []
-        max_documents = int(settings.LINEAR_MAX_DOCUMENTS)
-        paths: set[str] = set()
-        get_schema = await session.input_schema("get_document")
-        for project in projects:
-            if len(documents) >= max_documents:
-                break
-            # Skipped records must not consume the imported-document limit.
-            async for record in linear.paged(
-                session, "list_documents", "documents", {("projectId", "project"): project["id"]}, limit=None, strict=True,
-            ):
-                content = record.get("content")
-                if (not content or linear.is_truncated(content)) and get_schema is not None and record.get("id"):
-                    try:
-                        full = linear.unwrap(
-                            await session.call("get_document", {linear.argument(get_schema, "id", "documentId"):
-                                                                str(record["id"])}),
-                            "document",
-                        )
-                    except MCPToolError as exc:
-                        # A document that cannot be read is skipped, not the sync.
-                        logger.warning("Linear sync skips document %s: %s", record.get("id"), exc)
-                        continue
-                    record = {**record, **{k: v for k, v in full.items() if v not in (None, "")}}
-                document = self._linear_document(record, project)
-                path = document.extra_info["file_path"]
-                if path in paths:
-                    # Two documents with one title stay two files.
-                    document.extra_info["file_path"] = f"{path[:-3]} ({str(record.get('id') or len(paths))[:8]}).md"
-                paths.add(document.extra_info["file_path"])
-                documents.append(document)
-                if len(documents) >= max_documents:
-                    break
-        return documents
+        """Fill the document cap with the most recently updated readable project documents."""
+        unreadable: set[str] = set()
+
+        async def readable(item: Candidate) -> bool:
+            """Fetch missing bodies in rank order, skipping documents Linear cannot read in full."""
+            if linear.has_body(item.record, "content"):
+                unreadable.discard(item.key)
+                return True
+            if item.key in unreadable:
+                return False
+            full = await self._detail(session, "document", item.key)
+            if not linear.has_body(full, "content"):
+                unreadable.add(item.key)
+                return False
+            item.record = {**item.record, "contentTruncated": False, **full}
+            return True
+
+        picks = [(("projectId", "project"), project) for project in projects]
+        selected, limited = await newest(
+            session, "documents", picks, int(settings.LINEAR_MAX_DOCUMENTS), readable=readable,
+        )
+        self.limited |= limited
+        self.files_failed += len(unreadable)
+        return [self._linear_document(item.record, item.pick) for item in selected]
 
     @staticmethod
     def _linear_document(record: dict, project: dict) -> Document:
@@ -271,7 +300,6 @@ class LinearLoader(BaseRemote):
                 "file_path": f"{folder}/Documents/{tree_segment(title, 'Document')}.md",
                 "linear_id": str(record.get("id") or ""),
                 "updated_at": str(record.get("updatedAt") or ""),
-                # A document Linear gave no id stays without identity (legacy).
                 **remote_identity(linear_key, "doc", record.get("id"), url=record.get("url")),
                 **document_facts(
                     upstream_id=record.get("id"),

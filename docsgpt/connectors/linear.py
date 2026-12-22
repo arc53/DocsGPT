@@ -15,7 +15,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional
 
 from docsgpt.connectors import catalog
 
@@ -45,7 +45,9 @@ class IncompleteListing(LinearSyncError):
 
 def _incomplete(tool: str, reason: str) -> IncompleteListing:
     """Describe a broken listing without exposing cursor values or records."""
-    return IncompleteListing(f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects.")
+    return IncompleteListing(
+        f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects."
+    )
 
 
 def mcp_url() -> str:
@@ -124,7 +126,7 @@ def selection_name(selection: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _read_page(payload: Any, key: str, tool: str) -> tuple[list[dict], bool, Optional[str]]:
+def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool, Optional[str]]:
     """Read a bare list, a named list or a GraphQL connection, including its own page info.
 
     A missing or malformed list must never count as an empty one. A missing
@@ -157,7 +159,8 @@ def _read_page(payload: Any, key: str, tool: str) -> tuple[list[dict], bool, Opt
     cursor = info.get("nextCursor") or info.get("endCursor") or info.get("cursor") or None
     if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
         raise _incomplete(tool, "invalid cursor")
-    return records, more if more is not None else bool(cursor), cursor
+    # Paused listings need only the cursor after their records have been consumed.
+    return iter(records), more if more is not None else bool(cursor), cursor
 
 
 def unwrap(payload: Any, key: str) -> dict:
@@ -206,6 +209,15 @@ def is_truncated(text: Any) -> bool:
     return isinstance(text, str) and bool(_TRUNCATED.search(text))
 
 
+def has_body(record: dict, field: str) -> bool:
+    """Whether the field contains readable text rather than an empty or clipped preview."""
+    value = record.get(field)
+    return (
+        isinstance(value, str) and bool(value.strip()) and not is_truncated(value)
+        and not record.get(f"{field}Truncated")
+    )
+
+
 # ---------------------------------------------------------------------------
 # Calling the tools
 # ---------------------------------------------------------------------------
@@ -236,7 +248,7 @@ def _page_size(schema: dict, name: str) -> int:
 class Page:
     """One page and the ordering the tool actually accepted for it."""
 
-    records: list[dict]
+    records: Iterator[dict]
     has_more: bool
     ordered_by_update: bool
 
@@ -271,8 +283,9 @@ async def pages(
     cursor: Optional[str] = None
     seen: set[str] = set()
     for _ in range(_MAX_PAGES):
-        payload = await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})})
-        records, more, cursor = _read_page(payload, key, tool)
+        records, more, cursor = _read_page(
+            await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})}), key, tool,
+        )
         yield Page(records, more, arguments.get("orderBy") == "updatedAt")
         if not more:
             return
@@ -292,9 +305,8 @@ async def paged(
     *,
     limit: Optional[int],
     extra: Optional[dict] = None,
-    strict: bool = False,
 ) -> AsyncIterator[dict]:
-    """Yield up to ``limit`` records. The picker can use a partial list, a sync requires proof of coverage."""
+    """Yield up to ``limit`` picker records, warning if pagination stops early."""
     yielded = 0
     try:
         async for page in pages(session, tool, key, filters, extra=extra):
@@ -304,8 +316,6 @@ async def paged(
                 if limit is not None and yielded >= limit:
                     return
     except IncompleteListing as exc:
-        if strict:
-            raise
         logger.warning("%s", exc)
 
 
