@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 LINEAR_CONNECTOR = "mcp:linear"
 LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
-# What one sync reads is capped by LINEAR_MAX_ISSUES, LINEAR_MAX_DOCUMENTS and LINEAR_MAX_COMMENTS.
+# What one sync indexes is capped by LINEAR_MAX_ISSUES, LINEAR_MAX_DOCUMENTS and LINEAR_MAX_COMMENTS.
 # Teams and projects offered in the picker.
 MAX_PICKER_ITEMS = 250
 PAGE_SIZE = 100
@@ -244,6 +244,19 @@ def _page_size(schema: dict, name: str) -> int:
     return min(PAGE_SIZE, int(maximum)) if isinstance(maximum, (int, float)) and maximum > 0 else PAGE_SIZE
 
 
+def _accepts_option(spec: Any, value: str | bool) -> bool:
+    """Check the tool allows this option before relying on its sort order."""
+    if not isinstance(spec, dict) or any(k in spec for k in ("$ref", "oneOf", "anyOf", "allOf")):
+        return False
+    if "enum" in spec and (not isinstance(spec["enum"], list) or value not in spec["enum"]):
+        return False
+    if "const" in spec and spec["const"] != value:
+        return False
+    expected = "string" if isinstance(value, str) else "boolean"
+    allowed = spec.get("type", expected)
+    return expected in allowed if isinstance(allowed, list) else allowed == expected
+
+
 @dataclass(frozen=True)
 class Page:
     """One page and the ordering the tool actually accepted for it."""
@@ -274,10 +287,7 @@ async def pages(
         arguments[size_name] = _page_size(schema, size_name)
     properties = schema.get("properties") if isinstance(schema, dict) else None
     for name, value in (extra or {}).items():
-        if isinstance(properties, dict) and name in properties:
-            spec = properties[name]
-            if isinstance(spec, dict) and isinstance(spec.get("enum"), list) and value not in spec["enum"]:
-                continue
+        if isinstance(properties, dict) and _accepts_option(properties.get(name), value):
             arguments[name] = value
     cursor_name = argument(schema, "cursor", "after")
     cursor: Optional[str] = None

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from docsgpt.connectors import linear
+from docsgpt.connectors.mcp import MCPToolError
 from docsgpt.storage.db.document_identity import upstream_time
 
 _LATEST = datetime.max.replace(tzinfo=timezone.utc)
@@ -39,8 +40,8 @@ def _add(
     pool: dict[str, Candidate], aliases: dict[str, str], record: dict, pick: dict, updated: datetime | None,
 ) -> None:
     """Coalesce overlapping records by UUID, including copies with only the human-readable identifier."""
-    item_id = str(record.get("id") or "").strip()
-    identifier = str(record.get("identifier") or "").strip()
+    item_id = record["id"].strip() if isinstance(record.get("id"), str) else ""
+    identifier = record["identifier"].strip() if isinstance(record.get("identifier"), str) else ""
     if not (item_id or identifier):
         raise linear.IncompleteListing("Incomplete Linear listing (missing record ID). Retry the sync.")
     if item_id and identifier and item_id != identifier:
@@ -52,7 +53,10 @@ def _add(
             if item_id not in pool or fallback.rank() < pool[item_id].rank():
                 pool[item_id] = fallback
     key = aliases.get(item_id or identifier, item_id or identifier)
-    candidate = Candidate(key, {**record, "id": key}, pick, updated)
+    record = {**record, "id": key}
+    if identifier or key != item_id:
+        record["identifier"] = identifier or item_id
+    candidate = Candidate(key, record, pick, updated)
     previous = pool.get(key)
     if previous is None or candidate.rank() < previous.rank():
         pool[key] = candidate
@@ -116,7 +120,12 @@ async def newest(
             limited = True
             break
         pending.remove(listing)
-        page = await anext(listing.pages)
+        try:
+            page = await anext(listing.pages)
+        except MCPToolError as exc:
+            raise linear.IncompleteListing(
+                f"Incomplete Linear listing (list_{kind} failed). Check the selection and retry."
+            ) from exc
         ordered = ordered and page.ordered_by_update
         aliases = {
             str(item.record["identifier"]): item.key for item in pool.values() if item.record.get("identifier")

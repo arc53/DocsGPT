@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from docsgpt.connectors import linear
+from docsgpt.connectors.mcp import MCPToolError
+from docsgpt.connectors.service import TransientConnectionError
 from docsgpt.core.settings import settings
 from docsgpt.parser.remote.linear_loader import LinearLoader
 
@@ -267,6 +269,26 @@ class TestListingCoverage:
             _collect(session, teams=["team-1"], include_comments=False)
         assert len(session.calls) == 1
 
+    def test_a_refused_listing_fails_before_hydrating_the_other_picks(self) -> None:
+        """A provider's error text stays out of the failed event."""
+        def issues(args: dict) -> list[dict]:
+            if args["team"] == "b":
+                raise MCPToolError("Private workspace detail")
+            return [{**ISSUE, "descriptionTruncated": True}]
+
+        session = FakeLinear({"list_issues": issues})
+        with pytest.raises(linear.IncompleteListing, match="list_issues") as exc:
+            _collect(session, teams=["a", "b"])
+        assert "Private workspace detail" not in str(exc.value)
+        assert not session.called("get_issue") and not session.called("list_comments")
+
+    @pytest.mark.parametrize("field", ["id", "identifier"])
+    def test_an_invalid_identity_is_not_evidence_of_removal(self, field: str) -> None:
+        """Objects in place of IDs cannot supply stable document keys."""
+        session = FakeLinear({"list_issues": lambda args: [{field: {"id": "broken"}}]})
+        with pytest.raises(linear.IncompleteListing):
+            _collect(session, teams=["a"], include_comments=False)
+
     def test_nested_page_info_belongs_to_its_listing(self):
         session = FakeLinear({"list_issues": lambda args: {"issues": {
             "nodes": [ISSUE] if args.get("cursor") else [],
@@ -402,9 +424,30 @@ class TestOneBadItemDoesNotStopTheSync:
 
     @staticmethod
     def _refuse(args):
-        from docsgpt.connectors.mcp import MCPToolError
-
         raise MCPToolError("Entity not found")
+
+    def test_a_service_outage_is_not_an_unreadable_document(self) -> None:
+        """Leave a retryable service failure for the task's existing retry policy."""
+        def unavailable(args: dict) -> None:
+            raise TransientConnectionError("Try later")
+
+        session = FakeLinear({
+            "list_issues": lambda args: [ISSUE],
+            "list_documents": lambda args: [{"id": "doc"}],
+            "get_document": unavailable,
+        })
+        with pytest.raises(TransientConnectionError):
+            _collect(session, projects=["p"], include_documents=True)
+
+    def test_no_readable_document_does_not_authorize_an_empty_index(self) -> None:
+        """There were records to read even though no detail call worked."""
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            "list_documents": lambda args: [{"id": "doc"}],
+            "get_document": self._refuse,
+        })
+        with pytest.raises(linear.IncompleteListing):
+            _collect(session, projects=["p"], include_documents=True)
 
     def test_an_issue_that_cannot_be_read_in_full_keeps_what_was_listed(self):
         clipped = {**ISSUE, "description": "The spinner (truncated, use get_issue to read the full description)"}
@@ -537,7 +580,25 @@ class TestNewestAcrossPicks:
         ]
         assert "NOW-1" in docs[0].text
 
-    @pytest.mark.parametrize("schema", [{}, {"orderBy": {"enum": ["createdAt"]}}])
+    def test_a_newer_human_id_copy_keeps_the_uuid_and_the_issue_name(self) -> None:
+        """Some listings return the issue identifier as id, with no separate identifier field."""
+        session = FakeLinear({
+            "list_issues": lambda args: (
+                [{"id": "uuid", "identifier": "ENG-1", "updatedAt": "2026-01-01"}] if args["team"] == "a"
+                else [{"id": "ENG-1", "title": "Latest", "updatedAt": "2026-02-01"}]
+            ),
+            "list_comments": lambda args: [],
+        })
+        [doc] = _collect(session, teams=["a", "b", "c"])
+        assert doc.extra_info["doc_key"] == "linear:issue:uuid"
+        assert doc.extra_info["file_path"] == "ENG/ENG-1.md"
+        assert "# ENG-1: Latest" in doc.text
+        assert session.called("list_comments") == [{"issueId": "uuid"}]
+
+    @pytest.mark.parametrize("schema", [
+        {}, {"orderBy": {"enum": ["createdAt"]}}, {"orderBy": {"const": "createdAt"}},
+        {"orderBy": {"type": "object"}},
+    ])
     def test_unsupported_ordering_scans_for_a_later_winner(self, schema, monkeypatch):
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}, "cursor": {}, **schema}}}
