@@ -171,6 +171,7 @@ import {
   isWikiSource,
   SOURCE_KINDS,
   type SourceKindFilter,
+  storeUnchecked,
   syncNowIsPrimary,
 } from './sourceKinds';
 import UsedByAgents from './UsedByAgents';
@@ -1276,7 +1277,9 @@ export default function Sources({
     const { signIn, paused, canReconnect } = connectionAttention(connection);
     const ingest = ingestState(doc);
     const syncPaused = doc.vector_store_mismatch
-      ? t('settings.sources.storeChange.paused', doc.vector_store_mismatch)
+      ? storeUnchecked(doc.vector_store_mismatch)
+        ? t('settings.sources.storeChange.unchecked')
+        : t('settings.sources.storeChange.paused', doc.vector_store_mismatch)
       : syncPausedText(t, doc, pauseOptions) ||
         (paused ? connectionPauseText(t, connection, pauseOptions) : '');
     const status = sourceStatusLine(t, doc);

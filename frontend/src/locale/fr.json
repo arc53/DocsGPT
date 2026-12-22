@@ -4193,6 +4193,7 @@
         "syncRefusedNotSyncable": "Cette source ne peut pas être synchronisée.",
         "syncRefusedReconnect": "Le propriétaire doit reconnecter le compte de cette source avant qu’elle puisse être synchronisée.",
         "syncRefusedVectorStore": "Le stockage vectoriel a changé. Ouvrez les paramètres de la source pour consulter les instructions de reconstruction.",
+        "syncRefusedVectorStoreUnchecked": "Impossible de vérifier quel stockage vectoriel cette source utilise. Réessayez dans un instant.",
         "syncRefusedWiki": "Cette source est désormais un wiki : elle se modifie sur place et ne se synchronise plus.",
         "syncStarting": "Lancement de la synchronisation…",
         "toolOff": "Désactivé",
@@ -5569,7 +5570,9 @@
         "instructions": "Dans les paramètres de la source, modifiez un paramètre de découpage, enregistrez et confirmez « Réindexer ». Une réindexation ordinaire peut ignorer les fichiers inchangés.",
         "omitManual": "J’accepte de reconstruire l’index sans les fragments ajoutés à la main.",
         "paused": "Synchronisation suspendue. Cette source a été indexée dans {{indexed}}. DocsGPT utilise maintenant {{configured}}.",
-        "risks": "L’OCR et la création d’embeddings peuvent entraîner des frais. Sauvegardez d’abord vos modifications manuelles et le contenu S3 conservé. Ils risquent de n’être disponibles que dans {{indexed}}."
+        "risks": "L’OCR et la création d’embeddings peuvent entraîner des frais. Sauvegardez d’abord vos modifications manuelles et le contenu S3 conservé. Ils risquent de n’être disponibles que dans {{indexed}}.",
+        "unchecked": "Synchronisation suspendue. DocsGPT n’a pas pu vérifier quel stockage vectoriel contient l’index de cette source.",
+        "uncheckedHelp": "Rechargez la page dans un instant. Si ce message persiste, demandez à votre administrateur de vérifier la connexion à la base de données."
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",

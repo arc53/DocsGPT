@@ -4046,6 +4046,7 @@
         "syncRefusedNotSyncable": "Diese Quelle lässt sich nicht synchronisieren.",
         "syncRefusedReconnect": "Der Eigentümer muss das Konto dieser Quelle erneut verbinden, bevor sie synchronisiert werden kann.",
         "syncRefusedVectorStore": "Der Vektorspeicher hat sich geändert. Öffne die Einstellungen der Quelle für die Anleitung zum Neuaufbau.",
+        "syncRefusedVectorStoreUnchecked": "Es konnte nicht geprüft werden, welchen Vektorspeicher diese Quelle verwendet. Versuche es gleich noch einmal.",
         "syncRefusedWiki": "Diese Quelle ist jetzt ein Wiki: Sie wird direkt bearbeitet und nicht mehr synchronisiert.",
         "syncStarting": "Synchronisierung wird gestartet…",
         "toolOff": "Aus",
@@ -5358,7 +5359,9 @@
         "instructions": "Ändere in den Einstellungen der Quelle eine Chunking-Einstellung, speichere sie und bestätige „Erneut indexieren“. Beim normalen erneuten Indexieren können unveränderte Dateien übersprungen werden.",
         "omitManual": "Ich stimme dem Neuaufbau ohne manuell hinzugefügte Chunks zu.",
         "paused": "Synchronisierung pausiert. Diese Quelle wurde in {{indexed}} indexiert. DocsGPT verwendet jetzt {{configured}}.",
-        "risks": "Für OCR und Embeddings können Kosten anfallen. Sichere zuerst manuelle Änderungen und aufbewahrte S3-Inhalte. Sie sind möglicherweise nur in {{indexed}} verfügbar."
+        "risks": "Für OCR und Embeddings können Kosten anfallen. Sichere zuerst manuelle Änderungen und aufbewahrte S3-Inhalte. Sie sind möglicherweise nur in {{indexed}} verfügbar.",
+        "unchecked": "Synchronisierung pausiert. DocsGPT konnte nicht prüfen, in welchem Vektorspeicher der Index dieser Quelle liegt.",
+        "uncheckedHelp": "Lade die Seite gleich neu. Wenn diese Meldung bleibt, bitte deinen Administrator, die Datenbankverbindung zu prüfen."
       },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",

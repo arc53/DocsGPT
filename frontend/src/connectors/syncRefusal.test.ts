@@ -15,6 +15,7 @@ describe('syncRefusal', () => {
     ['reconnect_needed', 'syncRefusedReconnect'],
     ['connection_missing', 'syncRefusedConnectionMissing'],
     ['vector_store_mismatch', 'syncRefusedVectorStore'],
+    ['vector_store_unchecked', 'syncRefusedVectorStoreUnchecked'],
   ])('words the %s code', (code, name) => {
     expect(syncRefusal(t, { code, error: 'English' }, { status: 400 })).toBe(
       key(name),

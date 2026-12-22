@@ -4007,6 +4007,7 @@
         "syncRefusedNotSyncable": "此来源无法同步。",
         "syncRefusedReconnect": "所有者需要重新连接此来源的账户，才能进行同步。",
         "syncRefusedVectorStore": "向量存储已更改。请打开来源设置，查看重建说明。",
+        "syncRefusedVectorStoreUnchecked": "无法检查此来源使用的向量存储。请稍后重试。",
         "syncRefusedWiki": "此来源现在是 Wiki：直接在此编辑，不再同步。",
         "syncStarting": "正在开始同步…",
         "toolOff": "关闭",
@@ -5308,7 +5309,9 @@
         "instructions": "在来源设置中更改一项分块设置，保存并确认“重新索引”。常规的重新索引可能会跳过未更改的文件。",
         "omitManual": "我同意在重建索引时不包含手动添加的分块。",
         "paused": "同步已暂停。此来源的索引建在 {{indexed}} 中，DocsGPT 现在使用 {{configured}}。",
-        "risks": "OCR 和生成嵌入向量可能会产生费用。请先备份手动编辑的内容和保留的 S3 内容，它们可能仅存在于 {{indexed}} 中。"
+        "risks": "OCR 和生成嵌入向量可能会产生费用。请先备份手动编辑的内容和保留的 S3 内容，它们可能仅存在于 {{indexed}} 中。",
+        "unchecked": "同步已暂停。DocsGPT 无法检查此来源的索引位于哪个向量存储中。",
+        "uncheckedHelp": "请稍后重新加载页面。如果此消息仍然存在，请让管理员检查数据库连接。"
       },
       "subtitle": "DocsGPT 可以搜索和引用的内容：上传的文件、网站、Wiki，以及从连接同步的内容。",
       "syncConfirmation": "同步“{{sourceName}}”？",

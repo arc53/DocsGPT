@@ -222,6 +222,8 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
   linear_incomplete: 'settings.connectors.linear.incomplete',
   linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   reconnect: 'settings.connectors.detail.expired',
+  vector_store_unchecked:
+    'settings.connectors.detail.syncRefusedVectorStoreUnchecked',
 };
 
 /** The Linear teams and projects a failed sync could not confirm access to, by name. */

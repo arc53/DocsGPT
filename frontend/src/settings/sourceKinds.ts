@@ -29,6 +29,13 @@ const lostConnection = (doc: Doc): boolean =>
   doc.access === 'owner';
 
 /**
+ * Whether a source is paused because the server couldn't check which store
+ * holds its index. No rebuild is offered then: the index may be in place.
+ */
+export const storeUnchecked = (change: Doc['vector_store_mismatch']): boolean =>
+  change?.indexed === 'unknown';
+
+/**
  * Whether Sync now can run: the source reads from a connection, a connector,
  * or a remote loader (those store a schedule, `never` included). Never a
  * wiki: a sync would replace its pages; never a connector source of the

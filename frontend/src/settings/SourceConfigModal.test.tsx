@@ -326,6 +326,39 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
   });
 
+  it('offers no rebuild while the store could not be checked, and words the refused save', async () => {
+    const change = { indexed: 'unknown', configured: 'faiss' };
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'vector_store_unchecked',
+        message: 'English',
+        vector_store_mismatch: change,
+      }),
+    });
+    await render(doc({ type: 'local', vector_store_mismatch: change }));
+    expect(document.body.textContent).toContain(
+      'settings.sources.storeChange.uncheckedHelp',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.storeChange.instructions',
+    );
+    await act(async () =>
+      document.body
+        .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+        .click(),
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'settings.connectors.detail.syncRefusedVectorStoreUnchecked',
+    );
+    expect(document.body.textContent).not.toContain('English');
+    expect(button('settings.sources.reingest')).toBeFalsy();
+    expect(onReingest).not.toHaveBeenCalled();
+  });
+
   it.each([
     { hasManual: true, later: false },
     { hasManual: false, later: false },

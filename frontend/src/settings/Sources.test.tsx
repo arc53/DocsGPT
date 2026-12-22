@@ -1168,6 +1168,27 @@ describe('Sources access', () => {
     },
   );
 
+  it('shows a store that could not be checked as a paused sync, with no way to a rebuild', async () => {
+    translate.mockClear();
+    await openView(
+      doc({
+        type: 'connector:file',
+        isNested: true,
+        vector_store_mismatch: { indexed: 'unknown', configured: 'faiss' },
+      }),
+    );
+    expect(viewProps['connector-tree'].canSync).toBe(false);
+    const warning = container.querySelector('[data-store-change]')!;
+    expect(warning.textContent).toContain(
+      'settings.sources.storeChange.unchecked',
+    );
+    expect(warning.querySelector('button, a')).toBeNull();
+    expect(translate).not.toHaveBeenCalledWith(
+      'settings.sources.storeChange.paused',
+      expect.anything(),
+    );
+  });
+
   it('the opened source has the card menu, less View and Test retrieval, last', async () => {
     await openView(
       doc({

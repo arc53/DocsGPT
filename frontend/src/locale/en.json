@@ -4067,6 +4067,7 @@
         "syncRefusedNotSyncable": "This source can’t be synced.",
         "syncRefusedReconnect": "The owner needs to reconnect this source’s account before it can sync.",
         "syncRefusedVectorStore": "The vector store changed. Open the source settings to review the rebuild instructions.",
+        "syncRefusedVectorStoreUnchecked": "Couldn’t check which vector store this source uses. Try again in a moment.",
         "syncRefusedWiki": "This source is a wiki now: it’s edited in place and no longer syncs.",
         "syncStarting": "Starting the sync…",
         "toolOff": "Off",
@@ -5379,7 +5380,9 @@
         "instructions": "In source settings, change a chunking setting, save and confirm Reingest. Ordinary Reingest can skip unchanged files.",
         "omitManual": "I agree to rebuild without chunks added by hand.",
         "paused": "Sync paused. This source was indexed in {{indexed}}. DocsGPT now uses {{configured}}.",
-        "risks": "OCR and embedding may incur charges. Back up manual edits and retained S3 content first. They may be available only in {{indexed}}."
+        "risks": "OCR and embedding may incur charges. Back up manual edits and retained S3 content first. They may be available only in {{indexed}}.",
+        "unchecked": "Sync paused. DocsGPT couldn’t check which vector store holds this source’s index.",
+        "uncheckedHelp": "Reload the page in a moment. If this message stays, ask your administrator to check the database connection."
       },
       "subtitle": "Content DocsGPT can search and cite: uploads, websites, wikis and content synced from your connections.",
       "syncConfirmation": "Sync \"{{sourceName}}\"?",

@@ -112,6 +112,7 @@ export type Doc = {
   // its chunks can't be edited until a re-ingest.
   model_current?: boolean;
   // An existing index needs an operator-confirmed rebuild in another store.
+  // `indexed` is 'unknown' while the server can't check it (storeUnchecked).
   vector_store_mismatch?: { indexed: string; configured: string } | null;
   // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
   // API); null until the next ingest, sync or reingest counts them.

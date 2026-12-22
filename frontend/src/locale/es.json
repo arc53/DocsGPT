@@ -4193,6 +4193,7 @@
         "syncRefusedNotSyncable": "Esta fuente no se puede sincronizar.",
         "syncRefusedReconnect": "El propietario debe volver a conectar la cuenta de esta fuente antes de poder sincronizarla.",
         "syncRefusedVectorStore": "Ha cambiado el almacén vectorial. Abre la configuración de la fuente para ver las instrucciones de reconstrucción.",
+        "syncRefusedVectorStoreUnchecked": "No se pudo comprobar qué almacén vectorial usa esta fuente. Inténtalo de nuevo en un momento.",
         "syncRefusedWiki": "Esta fuente ahora es una wiki: se edita directamente y ya no se sincroniza.",
         "syncStarting": "Iniciando la sincronización…",
         "toolOff": "Desactivada",
@@ -5569,7 +5570,9 @@
         "instructions": "En la configuración de la fuente, cambia un ajuste de fragmentación, guarda y confirma «Reindexar». Al reindexar de la forma habitual, se pueden omitir los archivos sin cambios.",
         "omitManual": "Acepto reconstruir el índice sin los fragmentos añadidos a mano.",
         "paused": "Sincronización en pausa. Esta fuente se indexó en {{indexed}}. DocsGPT ahora usa {{configured}}.",
-        "risks": "El OCR y la generación de embeddings pueden tener un coste. Haz primero una copia de las ediciones manuales y del contenido conservado de S3. Puede que solo estén disponibles en {{indexed}}."
+        "risks": "El OCR y la generación de embeddings pueden tener un coste. Haz primero una copia de las ediciones manuales y del contenido conservado de S3. Puede que solo estén disponibles en {{indexed}}.",
+        "unchecked": "Sincronización en pausa. DocsGPT no pudo comprobar en qué almacén vectorial está el índice de esta fuente.",
+        "uncheckedHelp": "Recarga la página en un momento. Si el mensaje no desaparece, pide a tu administrador que compruebe la conexión con la base de datos."
       },
       "subtitle": "Contenido que DocsGPT puede buscar y citar: archivos subidos, sitios web, wikis y contenido sincronizado desde tus conexiones.",
       "syncConfirmation": "¿Sincronizar \"{{sourceName}}\"?",

@@ -434,6 +434,10 @@ export default function SourceConfigModal({
         if (!stillOpen()) return;
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
+        } else if (data?.code === 'vector_store_unchecked') {
+          setError(
+            t('settings.connectors.detail.syncRefusedVectorStoreUnchecked'),
+          );
         } else {
           setError(
             data?.message ||

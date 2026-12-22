@@ -531,6 +531,19 @@ describe('source.ingest.failed', () => {
     expect(state.tasks[0].errorMessage).not.toContain('{{');
   });
 
+  it('explains a rebuild refused over an unchecked store in the active language', () => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason: 'vector_store_unchecked',
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toBe(
+      i18n.t('settings.connectors.detail.syncRefusedVectorStoreUnchecked'),
+    );
+  });
+
   it('does not re-un-dismiss when a duplicate failed event arrives', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(state, ingest('source.ingest.failed', { error: 'oops' }));

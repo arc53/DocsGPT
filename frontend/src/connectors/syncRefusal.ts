@@ -49,6 +49,7 @@ export async function requestSync(
 const SYNC_REFUSAL_KEYS = new Map<unknown, string>([
   ['wiki', 'syncRefusedWiki'],
   ['vector_store_mismatch', 'syncRefusedVectorStore'],
+  ['vector_store_unchecked', 'syncRefusedVectorStoreUnchecked'],
   ['not_syncable', 'syncRefusedNotSyncable'],
   ['connector_source', 'syncRefusedConnector'],
   ['invalid_source', 'syncRefusedInvalid'],

@@ -7,6 +7,7 @@ import {
   AlertTitle,
 } from '../components/ui/alert';
 import type { Doc } from '../models/misc';
+import { storeUnchecked } from './sourceKinds';
 
 const guide =
   'https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores';
@@ -24,6 +25,20 @@ export default function SourceStoreWarning({
   className?: string;
 }) {
   const { t } = useTranslation();
+  if (storeUnchecked(change))
+    return (
+      <Alert
+        variant="warning"
+        role="note"
+        className={className}
+        data-store-change
+      >
+        <AlertTitle>{t('settings.sources.storeChange.unchecked')}</AlertTitle>
+        <AlertDescription>
+          <p>{t('settings.sources.storeChange.uncheckedHelp')}</p>
+        </AlertDescription>
+      </Alert>
+    );
   return (
     <Alert
       variant="warning"
