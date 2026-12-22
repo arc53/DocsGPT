@@ -16,6 +16,7 @@ from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import (
@@ -245,6 +246,33 @@ class TestSecurityNoCredLeakOnUndecryptableBYOM:
     the caller-passed api_key (settings.API_KEY for openai_compatible)
     and POST it to the user-supplied base_url — leaking the instance
     credential to the user's chosen endpoint."""
+
+    @pytest.mark.parametrize(("url", "upstream", "key"), [
+        ("https://", "chat", "custom-key"),
+        ("https://inference.example/v1", " ", "custom-key"),
+        ("https://inference.example/v1", "chat", "  "),
+        ("https://inference.example/v1", "chat", 123),
+    ])
+    def test_incomplete_custom_model_does_not_hide_other_choices(
+        self, pg_conn: Connection, url: str, upstream: str, key: object,
+    ) -> None:
+        """Only offer custom models that have a usable endpoint, upstream ID and key."""
+        repo = UserCustomModelsRepository(pg_conn)
+        valid = repo.create("u", "known", "Available", "https://working.example/v1", "usable-key")
+        broken = repo.create("u", upstream, "Incomplete", url, "incomplete-key")
+        with (
+            patch("docsgpt.core.settings.settings", _make_settings()),
+            patch("docsgpt.storage.db.session.db_readonly", lambda: _yield(pg_conn)),
+            patch.object(
+                UserCustomModelsRepository, "_decrypt_api_key",
+                side_effect=lambda value, _: key if value == broken["api_key_encrypted"] else "usable-key",
+            ),
+        ):
+            registry = ModelRegistry()
+            available = {m.id for m in registry.get_enabled_models(user_id="u")}
+            assert str(valid["id"]) in available
+            assert str(broken["id"]) not in available
+            assert registry.get_dispatch_model(str(broken["id"]), user_id="u") is None
 
     def test_undecryptable_record_skipped_in_registry(
         self, pg_conn, monkeypatch

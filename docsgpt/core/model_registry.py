@@ -282,6 +282,7 @@ class ModelRegistry:
 
         layer: Dict[str, AvailableModel] = {}
         try:
+            from docsgpt.llm.credential_scope import valid_model_endpoint
             from docsgpt.storage.db.repositories.user_custom_models import (
                 UserCustomModelsRepository,
             )
@@ -295,12 +296,22 @@ class ModelRegistry:
                 repo = UserCustomModelsRepository(conn)
                 rows = repo.list_for_user(user_id)
                 for row in rows:
+                    # Older imports could save incomplete models. Skip just that row so
+                    # other models in this workspace stay available.
+                    upstream = row.get("upstream_model_id")
+                    if (
+                        not valid_model_endpoint(row.get("base_url"))
+                        or not isinstance(upstream, str)
+                        or not upstream.strip()
+                    ):
+                        logger.warning("Skipping model %s with an incomplete endpoint or model ID", row.get("id"))
+                        continue
                     if hosted_endpoint_disabled(row["base_url"]):
                         continue
                     api_key = repo._decrypt_api_key(
                         row.get("api_key_encrypted", ""), user_id
                     )
-                    if not api_key:
+                    if not isinstance(api_key, str) or not api_key.strip():
                         # SECURITY: do NOT register an unroutable BYOM
                         # record. If we did, LLMCreator would fall back
                         # to the caller-passed api_key (settings.API_KEY
@@ -311,7 +322,7 @@ class ModelRegistry:
                         # having rotated; user must re-save the model.
                         logger.warning(
                             "user_custom_models: skipping model %s for "
-                            "user %s — api_key could not be decrypted "
+                            "user %s — api_key missing or unreadable "
                             "(rotated ENCRYPTION_SECRET_KEY?). Re-save "
                             "the model to recover.",
                             row.get("id"),
