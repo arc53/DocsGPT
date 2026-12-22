@@ -47,6 +47,21 @@ export type ModelDecision =
 
 export type ReplacementModel = { id: string; name: string };
 
+/** Append an id only when the same label refers to more than one step or model. */
+function distinctLabels(entries: [string, string][]) {
+  const names = new Map(entries);
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const name of names.values()) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  for (const [id, name] of names) {
+    if (repeated.has(name)) names.set(id, [name, id].join(' · '));
+  }
+  return names;
+}
+
 /** Only the server knows which items would be lost on a particular live target. */
 export function ImportChanges({
   review,
@@ -60,6 +75,11 @@ export function ImportChanges({
   const { t } = useTranslation();
   const consentId = useId();
   const target = { name: review.target_name, ...noEscape };
+  const steps = distinctLabels(
+    review.removals.flatMap(({ step_id, step_title }) =>
+      step_id ? [[step_id, step_title || step_id]] : [],
+    ),
+  );
   return (
     <div className="flex flex-col gap-3">
       <Alert variant="warning">
@@ -74,8 +94,10 @@ export function ImportChanges({
               <ul className="list-disc space-y-1 pl-5">
                 {review.removals.map((item) => (
                   <li key={`${item.step_id ?? ''}:${item.kind}`}>
-                    {item.step_title && (
-                      <span className="font-medium">{item.step_title} · </span>
+                    {item.step_id && (
+                      <span className="font-medium">
+                        {steps.get(item.step_id)} ·{' '}
+                      </span>
                     )}
                     {t(`modals.importAgent.removalKinds.${item.kind}`)} (
                     {item.count})
@@ -113,69 +135,80 @@ export function StepModelDecisions({
   onChoose: (step: string, decision?: ModelDecision) => void;
 }) {
   const { t } = useTranslation();
+  const steps = distinctLabels(choices.map((c) => [c.step_id, c.step_title]));
+  const models = distinctLabels(options.map((m) => [m.id, m.name]));
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-5">
       <Alert variant="warning">
         <AlertDescription>
           {t('modals.importAgent.resolveModels')}
         </AlertDescription>
       </Alert>
-      {choices.map(
-        ({ step_id: step, step_title: name, create_model: create }) => {
-          const picked = Object.hasOwn(decisions, step)
-            ? decisions[step]
-            : undefined;
-          const value =
-            picked?.decision === 'replace'
-              ? `model:${picked.model_id}`
-              : (picked?.decision ??
-                (create && suppliedKeys.has(create) ? 'file' : ''));
-          return (
-            <FormField
-              key={step}
-              label={t('modals.importAgent.stepModel', { name, ...noEscape })}
-              hint={
-                create ? t('modals.importAgent.modelKeyAlternative') : undefined
-              }
+      {choices.map(({ step_id: step, create_model: create }) => {
+        const picked = Object.hasOwn(decisions, step)
+          ? decisions[step]
+          : undefined;
+        const value =
+          picked?.decision === 'replace'
+            ? `model:${picked.model_id}`
+            : (picked?.decision ??
+              (create && suppliedKeys.has(create) ? 'file' : ''));
+        return (
+          <FormField
+            key={step}
+            label={t('modals.importAgent.stepModel', {
+              name: steps.get(step),
+              ...noEscape,
+            })}
+            hint={
+              create
+                ? t('modals.importAgent.modelKeyAlternative', {
+                    name: create,
+                    ...noEscape,
+                  })
+                : undefined
+            }
+          >
+            <Select
+              value={value}
+              onValueChange={(selection) => {
+                if (selection === 'file') onChoose(step);
+                else if (selection === 'inherit')
+                  onChoose(step, { decision: 'inherit' });
+                else
+                  onChoose(step, {
+                    decision: 'replace',
+                    model_id: selection.slice('model:'.length),
+                  });
+              }}
             >
-              <Select
-                value={value}
-                onValueChange={(selection) => {
-                  if (selection === 'file') onChoose(step);
-                  else if (selection === 'inherit')
-                    onChoose(step, { decision: 'inherit' });
-                  else
-                    onChoose(step, {
-                      decision: 'replace',
-                      model_id: selection.slice('model:'.length),
-                    });
-                }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue
-                    placeholder={t('modals.importAgent.chooseModel')}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {create && suppliedKeys.has(create) && (
-                    <SelectItem value="file">
-                      {t('modals.importAgent.useFileModel')}
-                    </SelectItem>
-                  )}
-                  <SelectItem value="inherit">
-                    {t('modals.importAgent.inheritModel')}
+              <SelectTrigger className="w-full">
+                <SelectValue
+                  placeholder={t('modals.importAgent.chooseModel')}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {create && suppliedKeys.has(create) && (
+                  <SelectItem value="file">
+                    {t('modals.importAgent.useFileModel', {
+                      name: create,
+                      ...noEscape,
+                    })}
                   </SelectItem>
-                  {options.map((model) => (
-                    <SelectItem key={model.id} value={`model:${model.id}`}>
-                      {model.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FormField>
-          );
-        },
-      )}
+                )}
+                <SelectItem value="inherit">
+                  {t('modals.importAgent.inheritModel')}
+                </SelectItem>
+                {options.map((model) => (
+                  <SelectItem key={model.id} value={`model:${model.id}`}>
+                    {models.get(model.id)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+        );
+      })}
     </div>
   );
 }

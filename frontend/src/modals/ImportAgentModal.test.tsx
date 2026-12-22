@@ -670,6 +670,50 @@ describe('ImportAgentModal', () => {
     },
   );
 
+  it('distinguishes steps, model choices and key fields with identical names', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { key: 'custom-model-0', display_name: 'Local', status: 'create' },
+        { key: 'custom-model-1', display_name: 'Local', status: 'create' },
+      ],
+      model_choices: [
+        { step_id: 'a', step_title: 'Answer', create_model: 'custom-model-0' },
+        { step_id: 'b', step_title: 'Answer', create_model: 'custom-model-1' },
+      ],
+      replacement_models: [
+        { id: 'team-1', name: 'Team model' },
+        { id: 'team-2', name: 'Team model' },
+      ],
+    });
+    const labels = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+      (input) => input.labels?.[0]?.textContent,
+    );
+    expect(labels).toEqual([
+      'modals.importAgent.modelCustom:Local · custom-model-0',
+      'modals.importAgent.modelCustom:Local · custom-model-1',
+    ]);
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.modelKeyAlternative:custom-model-0',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer · a',
+      'Team model · team-2',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer · b',
+      'Team model · team-1',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(
+      service.importAgent.mock.calls[0][0].resolution.workflow_models,
+    ).toEqual({
+      a: { decision: 'replace', model_id: 'team-2' },
+      b: { decision: 'replace', model_id: 'team-1' },
+    });
+  });
+
   it.each([
     'import_review_stale',
     'import_confirmation_required',

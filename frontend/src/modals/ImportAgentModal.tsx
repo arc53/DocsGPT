@@ -119,6 +119,10 @@ type PlanModel = {
   reason?: ImportModelRefusal;
 };
 
+// A file assigns distinct keys to custom models with the same display name.
+const modelLabel = (model: PlanModel) =>
+  [model.display_name, model.key].filter(Boolean).join(' · ');
+
 type ImportPlan = {
   target: {
     action: 'create' | 'update';
@@ -889,7 +893,7 @@ export default function ImportAgentModal({
                     <AlertDescription>
                       <p>
                         {t('modals.importAgent.modelLeftOff', {
-                          name: m.display_name,
+                          name: modelLabel(m),
                           ...noEscape,
                         })}
                       </p>
@@ -900,16 +904,14 @@ export default function ImportAgentModal({
                 {plan.models
                   .filter((m) => m.status === 'create')
                   .map((m) => (
-                    <div
+                    <FormField
                       key={m.key || m.display_name}
-                      className="flex flex-col gap-1"
+                      float={false}
+                      label={t('modals.importAgent.modelCustom', {
+                        name: modelLabel(m),
+                        ...noEscape,
+                      })}
                     >
-                      <p className="text-sm">
-                        {t('modals.importAgent.modelCustom', {
-                          name: m.display_name,
-                          ...noEscape,
-                        })}
-                      </p>
                       <Input
                         type="password"
                         placeholder={t('modals.importAgent.apiKeyPlaceholder')}
@@ -924,7 +926,7 @@ export default function ImportAgentModal({
                           }))
                         }
                       />
-                    </div>
+                    </FormField>
                   ))}
               </Section>
             )}
