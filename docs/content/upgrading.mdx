@@ -352,6 +352,8 @@ If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf`
 with a representative scan. Both native OCR and Docling now use only requested languages that
 load. If a pack is missing or damaged, DocsGPT keeps readable text and warns about incomplete
 extraction. Docling no longer switches engines or substitutes English when Tesseract fails.
+An empty `OCR_LANGS` no longer means English: Tesseract then reads nothing, so set `OCR_LANGS=eng`
+or remove the line to use the default.
 For local Docker builds, keep `INSTALL_TESSERACT=true` and set `TESSERACT_LANGS` to the packs
 you request at runtime in `OCR_LANGS`. See [repair steps](/Sources/ocr#missing-or-damaged-language-packs).
 

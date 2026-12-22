@@ -139,6 +139,14 @@ def test_checks_each_pack_and_rechecks_only_failures_after_repair(binary: Tesser
     assert binary.probes[-1] == "eng"
 
 
+def test_an_empty_setting_requests_no_language(binary: Tesseract, monkeypatch: pytest.MonkeyPatch) -> None:
+    """English is the setting's default, not a stand-in for an empty value; the warning names the setting."""
+    monkeypatch.setattr(settings, "OCR_LANGS", "")
+    with pytest.raises(op.OcrLanguageError, match="OCR_LANGS"):
+        op.TesseractEngine().ocr_image(Image.new("RGB", (40, 40), "white"))
+    assert not binary.probes and not binary.pages
+
+
 def test_native_partial_pdf_keeps_every_page_and_does_not_taint_the_next_file(
     binary: Tesseract,
     tmp_path: Path,
