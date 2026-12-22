@@ -226,7 +226,10 @@ export default function ImportAgentModal({
   } = resolutions;
   const review = plan?.review;
   const changes =
-    review && (review.slug_collision || review.removals.length > 0)
+    review &&
+    (review.slug_collision ||
+      review.deletes_workflow ||
+      review.removals.length > 0)
       ? review
       : null;
   const suppliedKeys = new Set(

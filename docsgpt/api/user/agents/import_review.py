@@ -248,7 +248,8 @@ def require_confirmation(review: dict, resolution: dict) -> None:
     if isinstance(confirmed, str) and len(confirmed) == 64:
         if not hmac.compare_digest(confirmed.encode(), review["token"].encode()):
             raise stale_review()
-    if (review["removals"] or review["slug_collision"]) and confirmed != review["token"]:
+    needs_confirmation = review["removals"] or review["slug_collision"] or review["deletes_workflow"]
+    if needs_confirmation and confirmed != review["token"]:
         raise ImportRefused({
             "success": False, "error": "import_confirmation_required", "review": review,
             "message": "Review the target and the items this import removes. Resolve them or confirm the changes.",

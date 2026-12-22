@@ -579,6 +579,29 @@ describe('ImportAgentModal', () => {
     expect(service.importAgent).toHaveBeenCalledTimes(1);
   });
 
+  it('requires confirmation to delete a workflow even with no other losses', async () => {
+    await reviewUpdate({
+      target: { ...updatePlan.target, matched_by: 'id', status: 'draft' },
+      workflow: { action: 'delete', nodes: 12, edges: 11 },
+      review: {
+        ...review,
+        slug_collision: false,
+        deletes_workflow: true,
+        removals: [],
+      },
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.workflowDelete',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    await confirmChanges();
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution).toMatchObject({
+      confirm_removals: 'reviewed',
+    });
+  });
+
   it('requires explicit confirmation of the matched live agent and per-step losses', async () => {
     await reviewUpdate();
     const body = document.body.textContent ?? '';

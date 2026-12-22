@@ -704,7 +704,7 @@ Team models match by base URL and upstream model ID. A team Editor's export omit
 
 1. Send the YAML to `/api/import_agent/plan` in the destination workspace. Check `plan.target` and `plan.review`. A removal reports a `kind` and `count`, plus the step ID and title for a workflow step. Private resource names and named approvers are omitted.
 2. Resolve missing items using the [resolution](#the-resolution) and plan again with those mappings. A `ref` in the file grants no access. A shared prompt, tool or source can stay attached only on an exact agent ID match, on the same steps, with current access for both the importer and the agent or workflow.
-3. For an update, send `plan.review.token` as `resolution.review_token` to guard against intervening edits. If you intend to accept the listed removals or a slug collision, also send that token as `resolution.confirm_removals`. Check each `model_choices` entry separately.
+3. For an update, send `plan.review.token` as `resolution.review_token` to guard against intervening edits. To accept resource removals, a slug collision or deletion of a workflow and its history, also send that token as `resolution.confirm_removals`. Check each `model_choices` entry separately.
 
 The server checks the live agent and workflow again under lock, even for old files or direct calls without a plan. A refused import leaves the agent, workflow and any resources it would create unchanged.
 

@@ -19,6 +19,7 @@ export type ImportReview = {
   token: string;
   target_name: string;
   slug_collision: boolean;
+  deletes_workflow: boolean;
   removals: {
     kind:
       | 'source'

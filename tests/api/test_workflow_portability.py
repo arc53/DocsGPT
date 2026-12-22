@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from docsgpt.agents.default_tools import default_tool_id
+from docsgpt.api.user.agents.import_review import ImportRefused
 from docsgpt.api.user.agents.portability import (
     AgentImportError,
     ExportAccessDenied,
@@ -485,6 +486,28 @@ def test_import_with_null_workflow_keeps_published_but_clears_draft(pg_conn):
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert updated["workflow_id"] is None
     assert WorkflowsRepository(pg_conn).get(str(wf["id"]), user) is None
+
+
+def test_deleting_a_dormant_workflow_needs_its_own_confirmation(pg_conn):
+    """A draft converted to classic can still own a graph with run history."""
+    user = "u_dormant_workflow"
+    agent, workflow = _seed_workflow_agent(pg_conn, user)
+    AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
+    doc["spec"].pop("workflow")
+    doc["spec"].update(agent_type="classic", tools=[])
+    _apply_confirmed(pg_conn, user, doc)
+
+    doc["spec"].update(agent_type="workflow", workflow=None)
+    review = plan_import(pg_conn, user, doc)["review"]
+    assert review["deletes_workflow"] and not review["removals"]
+    graphs = WorkflowsRepository(pg_conn)
+    with pytest.raises(ImportRefused) as refused:
+        apply_import(pg_conn, user, doc, {"review_token": review["token"]})
+    assert refused.value.body["error"] == "import_confirmation_required"
+    assert graphs.get(str(workflow["id"]), user) is not None
+    apply_import(pg_conn, user, doc, {"confirm_removals": review["token"]})
+    assert graphs.get(str(workflow["id"]), user) is None
 
 
 def test_null_workflow_keeps_row_still_referenced_by_another_agent(pg_conn):
