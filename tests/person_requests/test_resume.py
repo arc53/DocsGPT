@@ -14,7 +14,7 @@ from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user import scheduler_worker
 from docsgpt.person_requests import resume
 from docsgpt.storage.db.repositories.agents import AgentsRepository
-from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from tests.person_requests.flow import OWNER, graph, make_agent, of_type, routed, run, saved_workflow
@@ -758,6 +758,90 @@ class TestChat:
         assert card["id"] == str(request["id"])
         assert card["status"] == "answered"
         assert card["run_ended"]["failed_reason"] == "payer_out_of_allowance"
+
+    @pytest.mark.parametrize("streaming", [True, False])
+    def test_unavailable_run_model_reaches_the_open_and_reloaded_chat(
+        self, pg_conn: Connection, streaming: bool
+    ) -> None:
+        """A model disabled during the wait ends the run on the original card, before any new step."""
+        from docsgpt.background import live_turn
+        from docsgpt.person_requests.chat import outside_card, request_view
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        chats = ConversationsRepository(pg_conn)
+        with routed(pg_conn):
+            original = request_view(request, trigger="app", starter_id=OWNER)
+        chats.update_message_at(
+            chat["conversation_id"], 0, {"response": "First item", "metadata": {"person_request": original}}
+        )
+        _approve(pg_conn, request)
+        sent: dict = {}
+        with (
+            patch("docsgpt.quotas.service.QuotaService.check", return_value=None),
+            patch("docsgpt.core.model_registry.ModelRegistry.get_model") as resolve,
+            patch("docsgpt.agents.headless_runner.AgentCreator.create_agent") as create_agent,
+            nullcontext() if streaming else patch.object(live_turn.LiveTurn, "open", return_value=None),
+            patch.object(live_turn.LiveTurn, "_tick"),
+            patch.object(live_turn.LiveTurn, "_publish"),
+            patch.object(live_turn, "BatchedJournalWriter"),
+            patch.object(live_turn, "clear_stop"),
+        ):
+            resolve.return_value.enabled = False
+            result = _resume(pg_conn, run_id, request, sent)
+
+        resolve.assert_called_once_with("gpt-4o-mini", user_id=OWNER)
+        create_agent.assert_not_called()
+        assert result == {"resumed": False, "ended": resume.RESUME_FAILED, "run_id": run_id}
+        saved = _run(pg_conn, run_id)["result"]
+        assert saved["review"]["answer_id"] == "approve"
+        assert saved["error_code"] == "model_unavailable"
+        assert "gpt-4o-mini" not in saved["error"]
+        (message,) = chats.get_messages(chat["conversation_id"])
+        assert message["response"] == "First item"
+        card = message["metadata"]["person_request"]
+        assert card["you_are_asked"] == original["you_are_asked"]
+        assert card["answer"]["id"] == "approve"
+        assert "continued_in" not in card
+        assert "run_ended" not in outside_card(card)
+        assert card["run_ended"] == {
+            "failed_reason": resume.RESUME_FAILED,
+            "error": saved["error"],
+            "error_code": "model_unavailable",
+        }
+        (event,) = [event for event in sent["events"] if event[1] == resume.REQUEST_ENDED_EVENT]
+        assert event == (OWNER, resume.REQUEST_ENDED_EVENT, {**chat, "person_request": card})
+        assert [note["kind"] for note in sent["notes"]] == [resume.STOPPED_KIND]
+
+    @pytest.mark.parametrize("change", ["deleted", "edited", "different_request"])
+    def test_unavailable_run_model_leaves_a_superseded_chat_alone(self, pg_conn: Connection, change: str) -> None:
+        """The run can still tell its starter via Activity, without updating or marking a replacement chat unread."""
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        chats = ConversationsRepository(pg_conn)
+        conversation_id = chat["conversation_id"]
+        if change == "deleted":
+            pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": conversation_id})
+        else:
+            metadata = {} if change == "edited" else {"person_request": {"id": str(uuid.uuid4())}}
+            chats.update_message_at(conversation_id, 0, {"metadata": metadata})
+        before = chats.get_messages(conversation_id)
+        sent: dict = {}
+        with (
+            patch("docsgpt.background.live_turn.LiveTurn.open", return_value=None),
+            patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=ModelNotAvailableError("private")),
+        ):
+            result = _resume(pg_conn, run_id, request, sent)
+        assert result["ended"] == resume.RESUME_FAILED
+        assert chats.get_messages(conversation_id) == before
+        assert not any(kind == resume.REQUEST_ENDED_EVENT for _, kind, _ in sent["events"])
+        (note,) = sent["notes"]
+        assert note["conversation_id"] is None
+        assert note["url"] == f"/activity?request={request['id']}"
 
     def test_the_answerers_comment_reaches_the_chat_as_their_labelled_data_not_a_user_turn(self, pg_conn, headless):
         from docsgpt.background.wake import EVENT_HEADER

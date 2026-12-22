@@ -278,7 +278,7 @@ def _end_run(
         overwrite_finished: False leaves a run the resume already finished alone (a crash after it).
         sentence: Why, in place of the reason's own sentence (``END_SENTENCES``): a ``resume_failed`` that
             knows its cause (:func:`agent_limit_sentence`).
-        error_code: A more specific public error code to keep with the run result.
+        error_code: A more specific public error code to keep with the run result and chat card.
     """
     from docsgpt.agents.workflow_agent import serialize_state, settle_ask_step
 
@@ -329,12 +329,22 @@ def _end_run(
         )
         if only_running and not written:
             return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
-    _tell_ended(checkpoint, request, reason, sentence)
+    _tell_ended(checkpoint, request, reason, sentence, error_code=error_code)
     return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
 
 
-def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> None:
-    """Tell the run's starter and trigger that it ended at the step; never raises."""
+def _tell_ended(
+    checkpoint: dict, request: dict, reason: str, sentence: str, *, error_code: Optional[str] = None
+) -> None:
+    """Tell the run's starter and trigger that it ended at the step; never raises.
+
+    Args:
+        checkpoint: The run's saved trigger and chat identifiers.
+        request: The request that ended the run.
+        reason: The run's failed reason.
+        sentence: The public explanation for the ending.
+        error_code: Optional public code for translating the explanation on the chat card.
+    """
     trigger = checkpoint.get("trigger")
     starter = checkpoint.get("starter_id")
     conversation_id = checkpoint.get("conversation_id")
@@ -350,10 +360,15 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
             logger.exception("Reading whether run %s's starter is in its team failed", request.get("workflow_run_id"))
     try:
         if on_message:
-            card = _record_on_message(
-                checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
-            )
-            if card is not None and conversation_id and starter_told:
+            # A refusal before the engine starts has no continuation. Its public code belongs on the card.
+            ended = {"failed_reason": reason, "error": sentence}
+            if error_code:
+                ended["error_code"] = error_code
+            card = _record_on_message(checkpoint["message_id"], request, {"run_ended": ended})
+            if card is None:
+                # An edit or retry removed this request. Link to Activity without marking the new turn unread.
+                conversation_id = None
+            elif conversation_id and starter_told:
                 publish_user_event(
                     starter,
                     REQUEST_ENDED_EVENT,
@@ -745,15 +760,15 @@ def _record_on_message(
 
     try:
         with db_session() as conn:
-            row = conn.execute(
-                text("SELECT message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            # An edit can replace the card in place. Keep the check and update under the same row lock.
+            card = conn.execute(
+                text(
+                    "SELECT message_metadata->'person_request' FROM conversation_messages "
+                    "WHERE id = CAST(:id AS uuid) FOR UPDATE"
+                ),
                 {"id": str(message_id)},
-            ).fetchone()
-            if row is None:
-                return None
-            stored = (row[0] or {}).get("person_request")
-            card = dict(stored) if isinstance(stored, dict) else {"id": str(request["id"])}
-            if card.get("id") != str(request["id"]):
+            ).scalar()
+            if not isinstance(card, dict) or card.get("id") != str(request["id"]):
                 return None
             card.update(record)
             card.update(extra)
