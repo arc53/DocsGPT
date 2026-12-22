@@ -583,7 +583,9 @@ prefListenerMiddleware.startListening({
       localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(model));
       localStorage.removeItem(MODEL_SELECTION_REQUIRED_KEY);
     } else {
-      localStorage.removeItem(SELECTED_MODEL_KEY);
+      // The server refused the model: the next list must not replace it
+      // with the instance default.
+      requireModelSelection();
     }
   },
 });

@@ -13,6 +13,7 @@ const replacement = { id: 'replacement' } as Model;
 
 afterEach(() => {
   window.__DOCSGPT_ENV__ = initialEnv;
+  localStorage.clear();
   vi.resetAllMocks();
   vi.resetModules();
 });
@@ -29,12 +30,16 @@ async function openChat(streaming: boolean) {
   } = await import('./conversationSlice');
   const {
     default: preference,
+    prefListenerMiddleware,
+    setAvailableModels,
     setSelectedModel,
     setSelectedAgent,
   } = await import('../preferences/preferenceSlice');
   const { default: upload } = await import('../upload/uploadSlice');
   const store = configureStore({
     reducer: { conversation, preference, upload },
+    middleware: (getDefault) =>
+      getDefault().prepend(prefListenerMiddleware.middleware),
   });
   store.dispatch(setConversationId('chat'));
   store.dispatch(setSelectedModel(removed));
@@ -43,6 +48,7 @@ async function openChat(streaming: boolean) {
   return {
     store,
     send: () => store.dispatch(fetchAnswer({ question: 'Next' })),
+    setAvailableModels,
     setSelectedModel,
     setSelectedAgent,
     setConversationId,
@@ -81,6 +87,19 @@ it.each(['answer', 'stream', 'stream JSON'])(
     expect(store.getState().preference.selectedModel).toBeNull();
   },
 );
+
+it('asks for a new choice after a refusal instead of taking the default on the next load', async () => {
+  const { store, send, setAvailableModels, setSelectedModel } =
+    await openChat(false);
+  service.answer.mockResolvedValueOnce(Response.json(refusal, { status: 400 }));
+  await send();
+  store.dispatch(setAvailableModels([replacement], replacement.id));
+  expect(store.getState().preference.selectedModel).toBeNull();
+  // Picking a model settles it: later loads keep that choice.
+  store.dispatch(setSelectedModel(replacement));
+  store.dispatch(setAvailableModels([replacement], null));
+  expect(store.getState().preference.selectedModel).toEqual(replacement);
+});
 
 it('keeps a replacement selected while the failed request was in flight', async () => {
   const { store, send, setSelectedModel } = await openChat(false);
