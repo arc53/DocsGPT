@@ -388,6 +388,17 @@ nothing, and the job's result waits for the user's next message or `check_job`. 
 for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
 with. Fix the prompt: the prompt page shows the syntax faults it can find.
 
+#### Review agent exports and imports
+
+The person exporting now needs **Editor** access or higher on the agent and everything it uses,
+including shared items, folder contents and workflow steps. Check the permissions of any account
+that exports agents for deployment. An inaccessible item stops the entire export.
+
+Update clients that [apply agent YAML](/API/agent-api#review-an-update) to handle `409`. Review
+removals and mismatched agent IDs that resolve by slug before confirming. Choose a replacement
+or explicitly use the run's model for a workflow step whose model is missing. The checks also
+apply to older files and direct API requests. No database migration is needed for these changes.
+
 #### A webhook run that failed inside the agent reports `failed`
 
 A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that

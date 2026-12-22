@@ -57,22 +57,25 @@ Through the API, agent folders are `/api/folders` with `type=agent`, and `POST /
 
 ## Import an agent from YAML
 
+**Export as YAML** requires Editor access or higher on the agent and every item it uses. This includes shared items, folders and their sources, and resources used inside workflow steps. If any item is inaccessible or Viewer-only, no file is downloaded. Request Editor access or ask a colleague who can edit everything to export it. A locked team's items cannot be exported. The file leaves out credentials and named approvers. When the review flags omitted approvers, requests go to team Admins or to you in Personal. You can choose specific people again after importing.
+
 For a workflow, **Import** and **Export as YAML** count nodes across all
 branches, including the contents of loops. The default is 50 nodes per file.
 The builder's node palette shows your instance's file limit and the separate
 [limit on visits during a run](/Agents/nodes#node-visits-and-file-size).
 
-To bring in an agent exported from another instance (**Export as YAML**):
+To import an agent from another instance, follow these steps.
 
-1. In **Manage Agents**, choose **Import**.
-2. Drop a `.yaml` or `.yml` file on the dialog, or click to choose one, then choose **Review**.
-3. The dialog shows whether the file creates a new agent or updates one you already have, and how it will match **Sources**, **Tools** and **Models** to your account. For a source that isn't found, pick one of yours or **Leave unattached**. A Knowledge folder the agent used is listed under **Sources** and matched to one of your own folders by its path, then by its name (a file exported by someone other than the folder's owner has only its name): it reads, for example, **Carriers: using your folder**, or **Carriers: you have no folder with this name**. For a folder with no match, pick one of your folders or **Leave unattached**; the problems the import would leave are listed first, under **Check before you import:**. For a tool or custom model that needs a secret, enter it, or leave it blank to skip that item.
-4. Choose **Import**.
+1. In **Manage Agents**, choose **Import**. Choose a `.yaml` or `.yml` file and select **Review**.
+2. Check the destination. A new agent starts as a draft. An update keeps the agent's current status, so changes to a published agent take effect immediately. Check the name carefully when only the slug matches.
+3. Check **Sources**, **Tools** and **Models**. A Knowledge folder matches by path, then name. For a missing source or folder, choose one in the destination or **Leave unattached**. After changing a match on an update, select **Review** again.
+4. Enter any keys needed to create tools or models. If a workflow step's model is unavailable, choose a replacement or **Use the run’s model**. Even an old file with an empty choice cannot silently clear a step's existing model.
+5. Check any removals, including named approvers. Resolve them or check the box to confirm the changes to the named agent. Choose **Import**. If the agent changed during review, review it again.
 
-A new agent is imported as a draft. Re-importing a file updates the matching agent and keeps its current status, so a published agent stays live. If something was skipped, the dialog lists it before **Continue to agent** opens the agent.
+The dialog lists anything skipped before **Continue to agent** opens the agent.
 
 <Callout type="warning">
-Importing a file that has no workflow over an existing workflow agent permanently deletes that agent's workflow, its run history and its artifacts. The review step warns you when this will happen.
+On a draft workflow agent, confirming a file with `workflow: null` can permanently delete the workflow, its history and its artifacts. The review warns you first. Omitting the workflow keeps the existing graph.
 </Callout>
 
 For the same import over the API, see [Agent portability](/API/agent-api#agent-portability-export--import).

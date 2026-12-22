@@ -64,7 +64,7 @@ Whoever set the schedule can see who the run is waiting for under **Running** in
 
 For example, to ask the team's Admins and wait one hour, set `config.unattended_approvals` to `{"mode": "ask", "ask": {"mode": "roles"}, "wait": "1h"}`. The other choices for `ask.mode` are `"starter"` and `"people"` (list user IDs in `ask.people`). The other waits are `"1d"`, `"3d"`, `"7d"` and `"30d"`. Set `mode` to `"deny"` to stop asking.
 
-Exporting an agent or moving it to another workspace clears the named people. An agent set to **Specific people** then asks the team's Admins, or the owner in Personal.
+An exported file omits named people. The original agent keeps them. [Importing the file](/Using/web-app#import-an-agent-from-yaml) over an agent with named approvers requires confirmation before removing them. After import or a move to another workspace, **Specific people** falls back to the team's Admins or the owner in Personal.
 
 ## Understanding Agent Types
 
