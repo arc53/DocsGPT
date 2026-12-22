@@ -240,3 +240,59 @@ def test_a_short_read_with_no_text_is_still_a_failure(loader: S3Loader, data: by
 
     assert loader.load_data(INPUT) == []
     assert "a.txt" in loader.fetch_failed and not loader.skipped
+
+
+TYPED_BY_EXTENSION = [
+    ("app.ts", "video/mp2t"),
+    ("report.docx", "application/zip"),
+    ("figures.xlsx", "application/zip"),
+    ("slides.pptx", "Application/ZIP; charset=binary"),
+]
+
+
+@pytest.fixture
+def default_types(loader: S3Loader, monkeypatch: pytest.MonkeyPatch) -> S3Loader:
+    """The exclusions a deployment starts with, which name both MIME types."""
+    monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", type(settings).model_fields["INGEST_EXCLUDE_TYPES"].default)
+    _parses_to(monkeypatch, Document(text="content"))
+    return loader
+
+
+def _get(loader: S3Loader, key: str, mime: str, data: bytes = b"content") -> list[Document]:
+    """Load a bucket of one object stored with this content type."""
+    _list(loader, {"Key": key, "Size": len(data)})
+    loader.s3_client.get_object.return_value = {"Body": Body(data), "ContentLength": len(data), "ContentType": mime}
+    return loader.load_data(INPUT)
+
+
+@pytest.mark.parametrize("key, mime", TYPED_BY_EXTENSION)
+def test_a_readable_file_stored_with_a_misleading_type_is_read(default_types: S3Loader, key: str, mime: str) -> None:
+    assert [doc.text for doc in _get(default_types, key, mime)] == ["content"]
+    assert not default_types.skipped and not default_types.fetch_failed
+
+
+@pytest.mark.parametrize(
+    "key, mime",
+    [("app.ts", "video/mp4"), ("app.ts", "application/zip"), ("app.js", "video/mp2t"), ("report.docx", "video/mp2t"),
+     ("report.odt", "application/zip")],
+)
+def test_any_other_excluded_type_is_still_skipped(default_types: S3Loader, key: str, mime: str) -> None:
+    assert _get(default_types, key, mime) == []
+    assert default_types.skipped[key].reason == EXCLUDED_TYPE
+
+
+@pytest.mark.parametrize("key, mime", TYPED_BY_EXTENSION)
+def test_the_extension_and_size_rules_still_apply_to_them(
+    default_types: S3Loader, monkeypatch: pytest.MonkeyPatch, key: str, mime: str,
+) -> None:
+    assert _get(default_types, key, mime, b"x" * 11) == []
+    assert default_types.skipped[key].reason == FILE_TOO_BIG
+    monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", [key.rpartition(".")[2]])
+    assert _get(default_types, key, mime) == []
+    assert default_types.skipped[key].reason == EXCLUDED_TYPE
+
+
+def test_a_video_named_ts_is_a_skip_not_a_failure(default_types: S3Loader) -> None:
+    assert _get(default_types, "clip.ts", "video/mp2t", MPEG_TS) == []
+    assert default_types.skipped["clip.ts"].reason == UNDECODABLE
+    assert not default_types.fetch_failed

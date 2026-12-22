@@ -36,6 +36,14 @@ logger = logging.getLogger(__name__)
 _READER_KEYS = {"title", "source", "file_path", "filename", "file_name", "token_count"}
 # What S3 answers for an object stored without a content type: no type at all.
 _NO_CONTENT_TYPE = {"binary/octet-stream", "application/octet-stream"}
+# Content types that uploaders guess for files the loader reads: TypeScript has the extension of an MPEG
+# transport stream, and Office files are ZIP containers. For these pairs only, the type excludes nothing.
+_MISLEADING_TYPES = {
+    ".ts": "video/mp2t",
+    ".docx": "application/zip",
+    ".xlsx": "application/zip",
+    ".pptx": "application/zip",
+}
 
 
 def download_policy_key() -> str:
@@ -488,7 +496,9 @@ class S3Loader(BaseRemote):
             response = self.s3_client.get_object(Bucket=bucket, Key=key)
             with closing(response["Body"]) as body:
                 # ListObjectsV2 has no MIME type and an object can change between the list and GET.
-                mime = str(response.get("ContentType") or "").partition(";")[0]
+                mime = str(response.get("ContentType") or "").partition(";")[0].strip().lower()
+                if _MISLEADING_TYPES.get(os.path.splitext(key)[1].lower()) == mime:
+                    mime = ""
                 length = listed_size(response.get("ContentLength"))
                 listed = self.listed.get(key, {})
                 size = listed_size(listed.get("Size"))

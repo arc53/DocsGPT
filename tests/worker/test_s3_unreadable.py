@@ -187,3 +187,30 @@ def test_a_new_source_of_only_blank_objects_says_so(remote_world, bucket):
 
     with pytest.raises(DocumentParseError, match=f"{OLD}.*readable text"):
         remote_world.ingest("s3", S3_DATA)
+
+
+@pytest.mark.parametrize("key, mime", [
+    ("app.ts", "video/mp2t"), ("report.docx", "application/zip"), ("figures.xlsx", "application/zip"),
+    ("slides.pptx", "application/zip"),
+])
+def test_a_misleading_content_type_neither_retains_a_copy_nor_refuses_a_store_change(
+    remote_world, bucket, monkeypatch, key, mime,
+):
+    from docsgpt.parser.file.bulk import SimpleDirectoryReader
+    from docsgpt.parser.schema.base import Document
+
+    monkeypatch.setattr(
+        SimpleDirectoryReader, "load_data", lambda self: [Document(text=self.input_files[0].read_text())],
+    )
+    bucket.objects.update({key: NOTES, OTHER: NOTES_EDITED})
+    bucket.heads[key] = {"ContentType": mime}
+    remote_world.ingest("s3", S3_DATA)
+    assert _keys(remote_world) == {key, OTHER}
+    bucket.objects[key] = NOTES + b" More."
+    remote_world.sync("s3", S3_DATA)
+    assert _status(remote_world) is None
+
+    _confirm_store_change(remote_world, monkeypatch)
+
+    assert _keys(remote_world) == {key, OTHER}
+    assert _status(remote_world) is None

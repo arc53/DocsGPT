@@ -301,7 +301,10 @@ class IngestionSettings(SettingsGroup):
             "entries: a MIME family (video/*), a MIME type (application/zip) or an extension (.exe). The default "
             "covers video, audio, archives (a connector never unpacks one), executables and disk images. A "
             "matching file is counted under excluded_type. S3 checks the extension before downloading and the "
-            "MIME type on the response. A skipped replacement leaves its previous copy searchable. none (or "
+            "MIME type on the response, except for types S3 clients often guess wrongly: .ts stored as "
+            "video/mp2t, and .docx, .xlsx or .pptx stored as application/zip, are read even when the MIME type "
+            "is on the list. To leave those files out, list the extension. A skipped S3 replacement leaves its "
+            "previous copy searchable. none (or "
             "[]) leaves the choice to each connector's own list of readable types; an empty value keeps the "
             "default."
         ),
