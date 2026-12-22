@@ -21,6 +21,7 @@ const connectors = vi.hoisted(() => ({
   })),
   setup: vi.fn(),
   renameConnection: vi.fn(),
+  refreshTools: vi.fn(),
   setWrites: vi.fn(),
   setToolPermissions: vi.fn(),
   disconnect: vi.fn(),
@@ -604,6 +605,35 @@ describe('ConnectionDrawer', () => {
     await act(async () =>
       menuItem('settings.connectors.detail.syncNow').click(),
     );
+    const toast = selectActionToast(
+      store.getState() as Parameters<typeof selectActionToast>[0],
+    );
+    expect(toast?.variant).toBe('destructive');
+    expect(toast?.message).toBe(message);
+  });
+
+  it.each([
+    [
+      'the plain failure',
+      undefined,
+      'settings.connectors.detail.refreshFailed',
+    ],
+    [
+      'the failure with the SSE advice',
+      'try_sse_transport',
+      'settings.connectors.detail.refreshFailed settings.connectors.detail.refreshFailedSseHint',
+    ],
+  ])('toasts %s when tools cannot be refreshed', async (_, hint, message) => {
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: { ...DETAIL, auth_kind: 'mcp_oauth' },
+    });
+    connectors.refreshTools.mockResolvedValue({ success: false, hint });
+    await render();
+    const refresh = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('settings.connectors.detail.refreshTools'),
+    )!;
+    await act(async () => refresh.click());
     const toast = selectActionToast(
       store.getState() as Parameters<typeof selectActionToast>[0],
     );

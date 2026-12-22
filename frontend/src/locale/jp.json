@@ -3993,6 +3993,7 @@
         "noTools": "この接続のツールはまだありません。",
         "paused": "同期を一時停止中",
         "refreshFailed": "ツールを更新できませんでした。",
+        "refreshFailedSseHint": "古い SSE サーバーの場合は、「{{reconnect}}」を選び、「{{field}}」で「{{option}}」を選択してください。",
         "refreshTools": "ツールを更新",
         "refreshed": "ツールを更新しました: {{added}} 件追加、{{removed}} 件削除。",
         "remove": "削除",
@@ -6276,6 +6277,7 @@
         "sharedByEditor": "{{owner}} が共有 · あなたは編集者です",
         "sharedCredentialsNotice": "保存済みの認証情報は表示されません。入力した内容は、このツールを使うすべての人の認証情報を置き換えます。",
         "sharedOAuthOwnerOnly": "このサーバーの接続を変更したり、サインインを再接続したりできるのはオーナーだけです。名前の変更とアクションの編集は引き続き行えます。",
+        "sseHint": "古い SSE サーバーの場合は、「{{section}}」を開き、「{{field}}」で「{{option}}」を選択して、もう一度お試しください。",
         "team": {
           "eachPerson": "各自が自分のアカウントでサインイン",
           "eachPersonHint": "このサーバーを使う人は、それぞれ自分のアカウントでサインインします。まず個人で、このサーバーに自分でサインインしておく必要があります。",

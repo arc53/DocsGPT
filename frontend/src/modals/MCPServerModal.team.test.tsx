@@ -192,6 +192,18 @@ describe('MCP server form in a team', () => {
     });
   });
 
+  it('words the transport hint when a member server cannot be read', async () => {
+    api.createMemberTool.mockResolvedValue({
+      success: false,
+      message: "Could not read the service's actions",
+      hint: 'try_sse_transport',
+    });
+    await render();
+    await act(async () => button('settings.tools.mcp.save')!.click());
+    expect(text()).toContain("Could not read the service's actions");
+    expect(text()).toContain('settings.tools.mcp.sseHint');
+  });
+
   it('lets an Admin sign in once for the team, testing and saving with owner team', async () => {
     setRole('admin');
     api.testMCPConnection.mockReturnValue(

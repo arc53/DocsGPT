@@ -3993,6 +3993,7 @@
         "noTools": "此連線還沒有工具。",
         "paused": "同步已暫停",
         "refreshFailed": "無法重新整理工具。",
+        "refreshFailedSseHint": "如果這是舊版 SSE 伺服器，請選擇「{{reconnect}}」，並將「{{field}}」設為「{{option}}」。",
         "refreshTools": "重新整理工具",
         "refreshed": "工具已重新整理：新增 {{added}} 個，移除 {{removed}} 個。",
         "remove": "移除",
@@ -6276,6 +6277,7 @@
         "sharedByEditor": "由 {{owner}} 分享 · 你是編輯者",
         "sharedCredentialsNotice": "已儲存的憑證不會顯示。你輸入的內容將為所有使用此工具的人取代它們。",
         "sharedOAuthOwnerOnly": "只有擁有者可以變更此伺服器的連線或重新連結其登入。你仍然可以重新命名並編輯其動作。",
+        "sseHint": "如果這是舊版 SSE 伺服器，請開啟「{{section}}」，將「{{field}}」設為「{{option}}」，然後再試一次。",
         "team": {
           "eachPerson": "每個人用自己的帳號登入",
           "eachPersonHint": "使用此伺服器的每個人都用自己的帳號登入。你需要先在「個人」中自己登入此伺服器。",

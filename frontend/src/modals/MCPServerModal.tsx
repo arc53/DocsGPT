@@ -30,6 +30,7 @@ import McpTransportField from '../connectors/McpTransportField';
 import {
   connectionErrorCode,
   connectionErrorMessage,
+  suggestsSse,
 } from '../connectors/connectionErrors';
 import useMcpOAuth, { type McpOAuthRefusal } from '../connectors/useMcpOAuth';
 import useMcpServerChoice, {
@@ -55,6 +56,8 @@ type TestResult = {
   authorization_url?: string;
   tools?: { name: string; description?: string }[];
   tools_count?: number;
+  /** The server advises choosing the SSE transport. */
+  trySse?: boolean;
 };
 
 const NOTICE_VARIANT = { waiting: 'info', popupBlocked: 'warning' } as const;
@@ -185,6 +188,8 @@ export default function MCPServerModal({
   const teamMode =
     !!teamReconnectId ||
     (asksWhoSignsIn && teamSignIn === 'team' && isTeamAdmin);
+  // The failed save came with the server's advice to choose SSE.
+  const [saveTrySse, setSaveTrySse] = useState(false);
   const [saveActive, setSaveActive] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const advancedId = useId();
@@ -441,7 +446,7 @@ export default function MCPServerModal({
           setFormData((prev) => ({ ...prev, oauth_task_id: taskId ?? '' }));
           setSaveActive(true);
         },
-        onError: (message, refusal) => {
+        onError: (message, refusal, trySse) => {
           if (!current()) return;
           if (serverChoice.offer(refusal, config.server_url, signIn)) return;
           setTestResult({
@@ -449,6 +454,7 @@ export default function MCPServerModal({
             message: refusal
               ? refusalMessage(refusal)
               : message || t('settings.tools.mcp.errors.testFailed'),
+            trySse,
           });
           setSaveActive(false);
         },
@@ -488,7 +494,7 @@ export default function MCPServerModal({
                 status: response.status,
               }),
             }
-          : result,
+          : { ...result, trySse: suggestsSse(result) },
       );
       if (result.success && result.tools && Array.isArray(result.tools)) {
         setDiscoveredTools(result.tools);
@@ -525,6 +531,7 @@ export default function MCPServerModal({
       return;
     }
     setPersonalFirst(connectionErrorCode(result) === 'connect_personal_first');
+    setSaveTrySse(suggestsSse(result));
     setErrors({
       general: connectionErrorMessage(t, result, {
         fallback: t('settings.tools.mcp.errors.saveFailed'),
@@ -537,6 +544,7 @@ export default function MCPServerModal({
     const current = serverChoice.begin();
     setLoading(true);
     setPersonalFirst(false);
+    setSaveTrySse(false);
     try {
       if (memberMode) {
         await saveForEachPerson();
@@ -588,6 +596,7 @@ export default function MCPServerModal({
         setModalState('INACTIVE');
         resetForm();
       } else {
+        setSaveTrySse(suggestsSse(result));
         setErrors({
           general: connectionErrorMessage(t, result, {
             status: response.status,
@@ -622,6 +631,19 @@ export default function MCPServerModal({
           }
         : null;
   const shownResult = oauthNotice ?? testResult;
+
+  // Advice under a failed connection, naming the picker as it is labelled.
+  // Gone once another transport is picked.
+  const sseHint = formData.transport_type === 'auto' && (
+    <p>
+      {t('settings.tools.mcp.sseHint', {
+        interpolation: { escapeValue: false },
+        section: t('settings.tools.mcp.advanced'),
+        field: t('settings.tools.mcp.transport'),
+        option: t('settings.tools.mcp.transports.sse'),
+      })}
+    </p>
+  );
 
   const renderAuthFields = () => {
     switch (formData.auth_type) {
@@ -814,6 +836,7 @@ export default function MCPServerModal({
                   </>
                 ) : null}
               </p>
+              {saveTrySse && sseHint}
             </AlertDescription>
           </Alert>
         )}
@@ -1036,6 +1059,7 @@ export default function MCPServerModal({
                   </>
                 )}
               </p>
+              {shownResult.trySse && sseHint}
             </AlertDescription>
           </Alert>
         )}

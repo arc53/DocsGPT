@@ -72,6 +72,7 @@ import {
   connectorName,
   isKeyHint,
 } from './i18n';
+import { suggestsSse } from './connectionErrors';
 import { requestSync, syncRefusal } from './syncRefusal';
 import {
   connectedByText,
@@ -1562,7 +1563,19 @@ export default function ConnectionDrawer({
             }
           : {
               variant: 'destructive',
-              message: t('settings.connectors.detail.refreshFailed'),
+              message: [
+                t('settings.connectors.detail.refreshFailed'),
+                ...(suggestsSse(data)
+                  ? [
+                      t('settings.connectors.detail.refreshFailedSseHint', {
+                        interpolation: { escapeValue: false },
+                        reconnect: t('settings.connectors.status.reconnect'),
+                        field: t('settings.tools.mcp.transport'),
+                        option: t('settings.tools.mcp.transports.sse'),
+                      }),
+                    ]
+                  : []),
+              ].join(' '),
             },
       ),
     );

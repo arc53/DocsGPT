@@ -4177,6 +4177,7 @@
         "noTools": "Todavía no hay herramientas de esta conexión.",
         "paused": "Sincronización en pausa",
         "refreshFailed": "No se pudieron actualizar las herramientas.",
+        "refreshFailedSseHint": "Si es un servidor SSE antiguo, elige «{{reconnect}}» y selecciona «{{option}}» en «{{field}}».",
         "refreshTools": "Actualizar herramientas",
         "refreshed": "Herramientas actualizadas: {{added}} añadidas, {{removed}} eliminadas.",
         "remove": "Eliminar",
@@ -6574,6 +6575,7 @@
         "sharedByEditor": "Compartido por {{owner}} · eres editor",
         "sharedCredentialsNotice": "Las credenciales guardadas permanecen ocultas. Lo que introduzcas las reemplaza para todos los que usan esta herramienta.",
         "sharedOAuthOwnerOnly": "Solo el propietario puede cambiar la conexión de este servidor o volver a conectar su inicio de sesión. Aún puedes cambiarle el nombre y editar sus acciones.",
+        "sseHint": "Si es un servidor SSE antiguo, abre «{{section}}», elige «{{option}}» en «{{field}}» y vuelve a intentarlo.",
         "team": {
           "eachPerson": "Cada persona inicia sesión con su propia cuenta",
           "eachPersonHint": "Quien use este servidor inicia sesión en él con su propia cuenta. Primero necesitas tu propio inicio de sesión en él en Personal.",

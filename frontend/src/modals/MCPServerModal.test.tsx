@@ -586,6 +586,89 @@ describe('MCPServerModal', () => {
     }
   });
 
+  it.each([
+    ['a server that may need SSE', 'auto', 'try_sse_transport', true],
+    ['no advice from the server', 'auto', undefined, false],
+    ['an unknown hint', 'auto', 'something_else', false],
+  ])(
+    'words the hint of a failed test: %s',
+    async (_name, transport, hint, shown) => {
+      testMCPConnection.mockReturnValue(
+        json({ success: false, message: 'Connection test failed', hint }),
+      );
+      await render({ transport_type: transport });
+      await act(async () => button('settings.tools.mcp.test').click());
+      const failed = alertWith('Connection test failed')!;
+      expect(failed.dataset.variant).toBe('destructive');
+      expect(failed.textContent?.includes('settings.tools.mcp.sseHint')).toBe(
+        shown,
+      );
+      // It names the option as the picker labels it.
+      if (shown)
+        expect(failed.textContent).toContain(
+          'settings.tools.mcp.transports.sse',
+        );
+    },
+  );
+
+  it('words the hint of a failed save until another transport is picked', async () => {
+    testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+    saveMCPServer.mockReturnValue(
+      json(
+        {
+          success: false,
+          error: 'Failed to save MCP server',
+          hint: 'try_sse_transport',
+        },
+        false,
+        500,
+      ),
+    );
+    await render();
+    await act(async () => button('settings.tools.mcp.test').click());
+    await act(async () => button('settings.tools.mcp.save').click());
+    expect(
+      alertWith('settings.tools.mcp.errors.saveFailed')?.textContent,
+    ).toContain('settings.tools.mcp.sseHint');
+    await act(async () => advancedToggle()!.click());
+    await act(async () => {
+      button('settings.tools.mcp.transports.auto').dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+      );
+    });
+    await act(async () =>
+      document.querySelectorAll<HTMLElement>('[role="option"]')[2].click(),
+    );
+    expect(text()).not.toContain('settings.tools.mcp.sseHint');
+  });
+
+  it('words the hint of a sign-in that ended without a connection', async () => {
+    testMCPConnection.mockReturnValue(
+      json({ requires_oauth: true, task_id: 'task-1' }),
+    );
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    // One object: a new one reopens the form and clears the result.
+    const shown = {
+      ...server,
+      auth_type: 'oauth',
+      has_encrypted_credentials: false,
+    };
+    await renderServer(shown);
+    await act(async () => button('settings.tools.mcp.test').click());
+    events.recent = [
+      {
+        id: 'evt-1',
+        type: 'mcp.oauth.failed',
+        scope: { id: 'task-1' },
+        payload: { error: 'OAuth failed: 501', hint: 'try_sse_transport' },
+      },
+    ];
+    await renderServer(shown);
+    expect(alertWith('OAuth failed: 501')?.textContent).toContain(
+      'settings.tools.mcp.sseHint',
+    );
+  });
+
   it('requires a new test after changing the transport', async () => {
     testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
     await render({ transport_type: 'sse' });

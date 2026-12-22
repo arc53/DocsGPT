@@ -3991,6 +3991,7 @@
         "noTools": "此连接还没有工具。",
         "paused": "同步已暂停",
         "refreshFailed": "无法刷新工具。",
+        "refreshFailedSseHint": "如果这是旧版 SSE 服务器，请选择“{{reconnect}}”，并将“{{field}}”设为“{{option}}”。",
         "refreshTools": "刷新工具",
         "refreshed": "工具已刷新：新增 {{added}} 个，移除 {{removed}} 个。",
         "remove": "移除",
@@ -6272,6 +6273,7 @@
         "sharedByEditor": "由 {{owner}} 共享 · 你是编辑者",
         "sharedCredentialsNotice": "已保存的凭据不会显示。你输入的内容将为所有使用此工具的人替换它们。",
         "sharedOAuthOwnerOnly": "只有所有者可以更改此服务器的连接或重新连接其登录。你仍然可以重命名它并编辑其操作。",
+        "sseHint": "如果这是旧版 SSE 服务器，请打开“{{section}}”，将“{{field}}”设为“{{option}}”，然后重试。",
         "team": {
           "eachPerson": "每个人用自己的账号登录",
           "eachPersonHint": "使用此服务器的每个人都用自己的账号登录。你需要先在“个人”中自己登录此服务器。",

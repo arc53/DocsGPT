@@ -4051,6 +4051,7 @@
         "noTools": "No tools from this connection yet.",
         "paused": "Sync paused",
         "refreshFailed": "Could not refresh the tools.",
+        "refreshFailedSseHint": "If this is an older SSE server, choose {{reconnect}} and set {{field}} to {{option}}.",
         "refreshTools": "Refresh tools",
         "refreshed": "Tools refreshed: {{added}} added, {{removed}} removed.",
         "remove": "Remove",
@@ -6345,6 +6346,7 @@
         "sharedByEditor": "Shared by {{owner}} · you're an editor",
         "sharedCredentialsNotice": "Saved credentials stay hidden. Anything you enter replaces them for everyone who uses this tool.",
         "sharedOAuthOwnerOnly": "Only the owner can change this server's connection or reconnect its sign-in. You can still rename it and edit its actions.",
+        "sseHint": "If this is an older SSE server, open {{section}}, set {{field}} to {{option}} and try again.",
         "team": {
           "eachPerson": "Each person signs in with their own account",
           "eachPersonHint": "Everyone who uses this server signs in to it with their own account. You need your own sign-in to it in Personal first.",

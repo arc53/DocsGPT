@@ -4030,6 +4030,7 @@
         "noTools": "Noch keine Werkzeuge aus dieser Verbindung.",
         "paused": "Sync pausiert",
         "refreshFailed": "Die Werkzeuge konnten nicht aktualisiert werden.",
+        "refreshFailedSseHint": "Falls es sich um einen älteren SSE-Server handelt, wähle „{{reconnect}}“ und stelle „{{field}}“ auf „{{option}}“.",
         "refreshTools": "Werkzeuge aktualisieren",
         "refreshed": "Werkzeuge aktualisiert: {{added}} hinzugefügt, {{removed}} entfernt.",
         "remove": "Entfernen",
@@ -6324,6 +6325,7 @@
         "sharedByEditor": "Geteilt von {{owner}} · du bist Bearbeiter",
         "sharedCredentialsNotice": "Gespeicherte Zugangsdaten bleiben verborgen. Was du eingibst, ersetzt sie für alle, die dieses Tool nutzen.",
         "sharedOAuthOwnerOnly": "Nur der Eigentümer kann die Verbindung dieses Servers ändern oder die Anmeldung neu verbinden. Du kannst ihn weiterhin umbenennen und seine Aktionen bearbeiten.",
+        "sseHint": "Falls es sich um einen älteren SSE-Server handelt, öffne „{{section}}“, stelle „{{field}}“ auf „{{option}}“ und versuche es erneut.",
         "team": {
           "eachPerson": "Jede Person meldet sich mit ihrem eigenen Konto an",
           "eachPersonHint": "Alle, die diesen Server nutzen, melden sich mit ihrem eigenen Konto an. Du brauchst zuerst unter Persönlich eine eigene Anmeldung dafür.",

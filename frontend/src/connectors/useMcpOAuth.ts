@@ -4,6 +4,7 @@ import { useSelector } from 'react-redux';
 import userService from '../api/services/userService';
 import { selectRecentEvents } from '../notifications/notificationsSlice';
 import { selectToken } from '../preferences/preferenceSlice';
+import { suggestsSse } from './connectionErrors';
 import type { McpTransport } from './types';
 
 export type McpOAuthConfig = {
@@ -51,8 +52,13 @@ type Handlers = {
     tools?: McpOAuthTool[];
     message?: string;
   }) => void;
-  /** `refusal` is set when the test itself was refused, not the sign-in. */
-  onError: (message: string, refusal?: McpOAuthRefusal) => void;
+  /** `refusal` is set when the test itself was refused, not the sign-in.
+   * `trySse`: the server advises choosing the SSE transport. */
+  onError: (
+    message: string,
+    refusal?: McpOAuthRefusal,
+    trySse?: boolean,
+  ) => void;
 };
 
 const toolsOf = (value: unknown): McpOAuthTool[] | undefined =>
@@ -161,10 +167,11 @@ export default function useMcpOAuth() {
             message: result.message,
           });
         else
-          done?.onError(result.message || result.error || '', {
-            body: result,
-            status: response.status,
-          });
+          done?.onError(
+            result.message || result.error || '',
+            { body: result, status: response.status },
+            suggestsSse(result),
+          );
       } catch {
         if (handlersRef.current !== handlers) return;
         finish();
@@ -206,7 +213,11 @@ export default function useMcpOAuth() {
       } else if (event.type === 'mcp.oauth.failed') {
         const done = handlersRef.current;
         finish();
-        done?.onError(String(payload.error ?? ''));
+        done?.onError(
+          String(payload.error ?? ''),
+          undefined,
+          suggestsSse(payload),
+        );
         return;
       }
     }
