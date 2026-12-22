@@ -114,6 +114,37 @@ class TestStampReadsUnderTheLock:
 
 @pytest.mark.unit
 class TestBusySources:
+    @pytest.mark.parametrize("store", ["pgvector", "milvus"])
+    @pytest.mark.parametrize("marked", [True, False])
+    def test_a_full_page_on_another_store_cannot_starve_an_eligible_repair(
+        self, pg_conn, patch_worker_db, monkeypatch, store, marked,
+    ):
+        """A paused repair keeps its place indefinitely, even across many ticks."""
+        from docsgpt.storage.db import source_store
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", store)
+        monkeypatch.setattr(source_store, "_baseline", store if marked else "faiss")
+        repo = SourcesRepository(pg_conn)
+        paused = [_upload_source(pg_conn) for _ in range(worker.STAMP_CANDIDATES_PER_SOURCE)]
+        for source_id in paused:
+            if marked:
+                repo.set_metadata_key(source_id, "alice", "vector_store", "faiss")
+            repo.mark_documents_writing(source_id)
+        ready = _upload_source(pg_conn)
+        repo.set_metadata_key(ready, "alice", "vector_store", store)
+        repo.set_metadata_key(ready, "alice", "documents_stamped", {"repair": True, "at": "2026-01-01"})
+        destination = MagicMock()
+        destination._scan_chunks.return_value = []
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a: destination,
+        )
+
+        report = worker.stamp_pending_sources(limit=1)
+        assert report["stamped"] + report["repaired"] == 1
+        assert _mark(pg_conn, ready)["done"] is True
+        assert all(_mark(pg_conn, source_id)["writing"] for source_id in paused)
+        destination._scan_chunks.assert_called_once()
+
     def test_busy_sources_at_the_head_of_the_queue_do_not_keep_the_pass_from_the_ones_behind(
         self, pg_conn, patch_worker_db, monkeypatch,
     ):

@@ -40,6 +40,13 @@ def record_baseline() -> None:
         )
 
 
+def baseline(connection: Connection | None = None) -> str | None:
+    """Return the boot-time store, reading it without a write for standalone maintenance."""
+    if _baseline is None and connection is not None:
+        return AppMetadataRepository(connection).get("vector_store_baseline")
+    return _baseline
+
+
 def mismatch(
     row: dict, *, configured: str | None = None, connection: Connection | None = None,
 ) -> dict[str, str] | None:
@@ -53,9 +60,7 @@ def mismatch(
     the saved baseline without running the application's boot-time write.
     """
     recorded = SourceOperationalState.parse(row.get("metadata")).vector_store
-    indexed = recorded if isinstance(recorded, str) and recorded else _baseline
-    if indexed is None and connection is not None:
-        indexed = AppMetadataRepository(connection).get("vector_store_baseline")
+    indexed = recorded if isinstance(recorded, str) and recorded else baseline(connection)
     current = configured or settings.VECTOR_STORE
     if not indexed or indexed == current or row.get("type") == "wiki":
         return None

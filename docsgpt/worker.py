@@ -13567,8 +13567,8 @@ def stamp_source_documents(
 def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
     """Run the stamp pass on the sources it has not finished, never-visited ones first (the beat's tick).
 
-    A source busy with a sync is left for a later tick without waiting, and
-    does not count toward ``limit``: the pass goes on down the queue (at most
+    Sources published elsewhere go to the back of the queue. Neither they nor
+    sources busy with a sync count toward ``limit``. The pass goes on down the queue (at most
     ``STAMP_CANDIDATES_PER_SOURCE`` times ``limit`` sources deep), so sources
     that keep being busy at its head can't hold back the ones behind them.
 
@@ -13589,10 +13589,16 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
     candidates = limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1
     with db_readonly() as conn:
         sources = SourcesRepository(conn)
+        baseline = source_store.baseline(conn)
         if rewrites:
-            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS)
+            ids = sources.list_to_stamp(
+                DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS,
+                store=settings.VECTOR_STORE, baseline=baseline,
+            )
         else:
-            ids = sources.list_documents_repairs(candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS)
+            ids = sources.list_documents_repairs(
+                candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS, store=settings.VECTOR_STORE, baseline=baseline,
+            )
     if not rewrites and not ids:
         return {"sources": [], "skipped": "store_reembeds"}
     reports: List[Dict[str, Any]] = []
