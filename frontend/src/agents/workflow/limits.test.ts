@@ -25,6 +25,24 @@ function chain(count: number) {
   return { nodes, edges: connect(...nodes.map((n) => n.id)) };
 }
 
+function cyclicChain(count: number, shortcutFirst = true) {
+  const nodes = [
+    node('start', 'start'),
+    node('A', 'condition'),
+    ...Array.from({ length: count - 4 }, (_, i) => node(`n${i}`, 'state')),
+    node('B', 'condition'),
+    node('end', 'end'),
+  ];
+  const edges = connect(...nodes.map((n) => n.id));
+  edges.splice(shortcutFirst ? 1 : 2, 0, {
+    id: shortcutFirst ? '0' : 'z',
+    source: 'A',
+    target: 'B',
+  });
+  edges.splice(-1, 0, ...connect('B', 'n0'));
+  return { nodes, edges };
+}
+
 describe('workflow limits', () => {
   it('reads the file and execution limits independently', () => {
     expect(
@@ -86,6 +104,93 @@ describe('workflow limits', () => {
     edges[1].target = 'end';
     edges.push(...connect('end', 'n1'));
     expect(overlongPath(nodes, edges, 50)).toBeNull();
+  });
+
+  it.each(['preview', 'publish'] as const)(
+    'checks both entries to a cycle in either order before %s',
+    (action) => {
+      for (const count of [50, 51]) {
+        for (const first of [true, false]) {
+          const { nodes, edges } = cyclicChain(count, first);
+          nodes.push(node('unreachable', 'note'));
+          expect(overlongPath(nodes, edges, 50, action)).toEqual(
+            count === 51 ? { visits: 51 } : null,
+          );
+        }
+      }
+    },
+  );
+
+  it.each([50, 51])(
+    'keeps dense short cycles separate from a %i-visit branch',
+    (count) => {
+      const { nodes, edges } = cyclicChain(count);
+      const group = Array.from({ length: 15 }, (_, i) => `a${i}`);
+      const exits = Array.from({ length: 50 }, (_, i) => `end${i}`);
+      nodes.push(...group.map((id) => node(id, 'condition')));
+      nodes.push(...exits.map((id) => node(id, 'end')));
+      edges.push(...connect('A', group[0]));
+      for (const from of group) {
+        for (const to of [...group, 'A', ...exits]) {
+          if (from !== to) edges.push(...connect(from, to));
+        }
+      }
+      expect(overlongPath(nodes, edges, 50)).toEqual(
+        count === 51 ? { visits: 51 } : null,
+      );
+    },
+  );
+
+  it('keeps short cycles valid when many exits exhaust the search', () => {
+    const decisions = Array.from({ length: 15 }, (_, i) => `d${i}`);
+    const exits = Array.from({ length: 50 }, (_, i) => `end${i}`);
+    const nodes = [
+      node('start', 'start'),
+      ...decisions.map((id) => node(id, 'condition')),
+      ...exits.map((id) => node(id, 'condition')),
+      node('end', 'end'),
+    ];
+    const edges = connect('start', decisions[0]);
+    for (const id of exits) edges.push(...connect(id, id, 'end'));
+    for (const from of decisions) {
+      for (const to of [...decisions, ...exits]) {
+        if (from !== to) edges.push(...connect(from, to));
+      }
+    }
+    expect(overlongPath(nodes, edges, 50)).toBeNull();
+  });
+
+  it.each([50, 51])(
+    'checks a %i-visit cycle with 23 splits and joins',
+    (count) => {
+      const { nodes, edges } = cyclicChain(count);
+      for (let i = 0; i < 46; i += 2) {
+        nodes[i + 2].type = 'condition';
+        const other = `other${i}`;
+        nodes.push(node(other, 'state'));
+        edges.push(...connect(`n${i}`, other, nodes[i + 4].id));
+      }
+      expect(overlongPath(nodes, edges, 50)).toEqual(
+        count === 51 ? { visits: 51 } : null,
+      );
+    },
+  );
+
+  it('uses the configured visit limit for a cycle inside a Loop item', () => {
+    const body = cyclicChain(8);
+    body.nodes[0].type = body.nodes[body.nodes.length - 1].type = 'state';
+    const nodes = [
+      node('begin', 'start'),
+      node('Orders', 'loop'),
+      node('done', 'end'),
+      ...body.nodes.map((n) => ({ ...n, parentNode: 'Orders' })),
+    ];
+    const edges = [...connect('begin', 'Orders', 'done'), ...body.edges];
+    expect(overlongPath(nodes, edges, 8)).toBeNull();
+    expect(overlongPath(nodes, edges, 7)).toEqual({
+      visits: 8,
+      loop: 'Orders',
+    });
   });
 
   it('takes only the first ordinary edge in preview or stored order', () => {

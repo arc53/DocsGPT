@@ -27,22 +27,128 @@ class OverlongPath:
         )
 
 
-def _path_lengths(entry: str, outgoing: dict[str, list[str]]) -> dict[str, int]:
-    """Count visits from each reachable node, sharing the tails where branches join.
+@dataclass
+class _CycleBudget:
+    """Bound extra edge and ancestor checks across the whole graph, including Loop bodies.
 
-    An iterative depth-first walk finishes a node after its successors. An
-    edge back to an active ancestor has no length yet and contributes zero.
-    Only the engine knows how often a cycle runs. Each node and edge is
-    processed once, even for a chain of branches that split and rejoin.
+    Finding a longest simple path through arbitrary cycles can take exponential
+    work. If the search runs out of checks, the engine still counts every visit.
+    """
+
+    remaining: int = 50_000
+
+
+def _branch_fits(
+    entry: str,
+    outgoing: dict[str, list[str]],
+    tails: dict[str, int],
+    active: set[str],
+    blocked: set[str],
+    budget: _CycleBudget,
+) -> bool:
+    """Bound the branch by its reachable cyclic region plus one acyclic tail.
+
+    A run can only leave the region once. Ignore exits back to the current
+    path and remember them for reuse. Stop when the bound no longer proves
+    the branch fits.
+    """
+    seen = {entry}
+    pending = [entry]
+    longest_tail = 0
+    while pending:
+        for target in outgoing.get(pending.pop(), ()):
+            budget.remaining -= 1
+            if budget.remaining <= 0:
+                return False
+            if target in active:
+                blocked.add(target)
+            elif target in tails:
+                longest_tail = max(longest_tail, tails[target])
+            elif target not in seen:
+                seen.add(target)
+                pending.append(target)
+            if len(active) + len(seen) + longest_tail > WORKFLOW_MAX_VISITS:
+                return False
+    return True
+
+
+def _check_cycles(
+    entry: str,
+    outgoing: dict[str, list[str]],
+    tails: dict[str, int],
+    budget: _CycleBudget,
+) -> int | None:
+    """Check alternate entries to cycles without counting a repeat.
+
+    A suffix that fit at a greater depth still fits if every exit we had to
+    skip is still blocked by an ancestor. An extra blocked exit can only
+    shorten that suffix. Record those ancestors as each branch finishes.
+
+    Args:
+        entry: Start or the entry of a Loop body.
+        outgoing: The edges the engine can follow.
+        tails: Exact lengths from nodes that cannot reach a cycle.
+        budget: Remaining work for all cycles in this graph.
+
+    Returns:
+        A witnessed overrun, or None if none was found within the work budget.
+    """
+    active = {entry}
+    checked: dict[str, tuple[int, set[str]]] = {}
+    stack = [(entry, iter(outgoing[entry]), set[str]())]
+    while stack and budget.remaining > 0:
+        node, targets, blocked = stack[-1]
+        target = next(targets, None)
+        if target is None:
+            blocked.discard(node)
+            checked[node] = len(stack), blocked
+            stack.pop()
+            active.remove(node)
+            if stack:
+                budget.remaining -= len(blocked)
+                stack[-1][2].update(blocked)
+            continue
+
+        budget.remaining -= 1
+        if target in active:
+            blocked.add(target)
+        elif target in tails:
+            visits = len(stack) + tails[target]
+            if visits > WORKFLOW_MAX_VISITS:
+                return visits
+        elif len(stack) == WORKFLOW_MAX_VISITS:
+            return len(stack) + 1
+        else:
+            if target in checked:
+                depth, skipped = checked[target]
+                budget.remaining -= len(skipped)
+                if depth >= len(stack) + 1 and skipped <= active:
+                    blocked.update(skipped)
+                    continue
+            if len(outgoing[node]) > 1 and _branch_fits(target, outgoing, tails, active, blocked, budget):
+                continue
+            active.add(target)
+            stack.append((target, iter(outgoing[target]), set()))
+    return None
+
+
+def _path_lengths(entry: str, outgoing: dict[str, list[str]], budget: _CycleBudget) -> dict[str, int]:
+    """Find a reachable overrun, sharing the tails where branches join.
+
+    Ignoring back edges gives a real path and exact lengths from any node
+    that cannot reach a cycle. Only try alternate entries if they could
+    change whether the run fits.
 
     Args:
         entry: Start or the first node of a Loop body.
         outgoing: The edges the engine can follow, grouped by source.
+        budget: Remaining work for the bounded second pass.
 
     Returns:
-        Visit counts including each node itself, keyed by reachable node id.
+        Known visit counts, keyed by reachable node id.
     """
     lengths: dict[str, int] = {}
+    tails: dict[str, int] = {}
     active: set[str] = set()
     stack = [(entry, False)]
     while stack:
@@ -51,10 +157,16 @@ def _path_lengths(entry: str, outgoing: dict[str, list[str]]) -> dict[str, int]:
         if finishing:
             active.remove(node_id)
             lengths[node_id] = 1 + max((lengths.get(target, 0) for target in targets), default=0)
+            if all(target in tails for target in targets):
+                tails[node_id] = lengths[node_id]
         elif node_id not in active and node_id not in lengths:
             active.add(node_id)
             stack.append((node_id, True))
             stack.extend((target, False) for target in reversed(targets))
+    if entry not in tails and lengths[entry] <= WORKFLOW_MAX_VISITS < len(lengths):
+        visits = _check_cycles(entry, outgoing, tails, budget)
+        if visits:
+            lengths[entry] = visits
     return lengths
 
 
@@ -99,14 +211,21 @@ def overlong_path(nodes: list[dict], edges: list[dict], *, embedded: bool = Fals
         if kind != "end" and (kind in ("condition", "ask_person") or not outgoing[source]):
             outgoing[source].append(target)
 
-    lengths = _path_lengths(start, outgoing)
+    # Decision exit order has no bearing on reachability. Give the bounded
+    # search the same choices in preview and publication.
+    for source, targets in outgoing.items():
+        if len(targets) > 1:
+            outgoing[source] = sorted(set(targets))
+
+    budget = _CycleBudget()
+    lengths = _path_lengths(start, outgoing, budget)
     if lengths[start] > WORKFLOW_MAX_VISITS:
         return OverlongPath(lengths[start])
     for loop, candidates in entries.items():
         if loop not in lengths or len(candidates) != 1:
             continue
         entry = next(iter(candidates))
-        visits = _path_lengths(entry, outgoing)[entry]
+        visits = _path_lengths(entry, outgoing, budget)[entry]
         if visits > WORKFLOW_MAX_VISITS:
             return OverlongPath(visits, by_id[loop].get("title") or loop)
     return None

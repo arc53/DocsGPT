@@ -46,14 +46,121 @@ export function fileLimitRefusal(
   return fileLimitMessage(t, data.nodes, data.limit);
 }
 
+// Longest simple paths through arbitrary cycles can take exponential work.
+// Bound extra edge and ancestor checks across the graph, including Loop bodies.
+const MAX_CYCLE_CHECKS = 50_000;
+type CycleBudget = { remaining: number };
+
+/** A path can leave the cyclic region only once. Count just its longest tail. */
+function branchFits(
+  entry: string,
+  outgoing: Map<string, string[]>,
+  tails: Map<string, number>,
+  active: Set<string>,
+  blocked: Set<string>,
+  limit: number,
+  budget: CycleBudget,
+) {
+  const seen = new Set([entry]);
+  const pending = [entry];
+  let longestTail = 0;
+  while (pending.length) {
+    for (const target of outgoing.get(pending.pop()!) ?? []) {
+      if (--budget.remaining <= 0) return false;
+      if (active.has(target)) {
+        blocked.add(target);
+      } else if (tails.has(target)) {
+        longestTail = Math.max(longestTail, tails.get(target)!);
+      } else if (!seen.has(target)) {
+        seen.add(target);
+        pending.push(target);
+      }
+      if (active.size + seen.size + longestTail > limit) return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Count each reachable path through a branch once, including its shared tail.
- * Finish each node after its successors. A way back to an active ancestor
- * has no length yet. Only the runtime knows how often it will be taken.
- * Keep this in sync with docsgpt/agents/workflows/limits.py.
+ * A suffix checked at a greater depth still fits if every exit skipped
+ * there is still blocked by an ancestor. More blocked exits can only
+ * shorten it. Record those ancestors as each branch finishes.
  */
-function pathLengths(entry: string, outgoing: Map<string, string[]>) {
+function checkCycles(
+  entry: string,
+  outgoing: Map<string, string[]>,
+  tails: Map<string, number>,
+  limit: number,
+  budget: CycleBudget,
+) {
+  const active = new Set([entry]);
+  const checked = new Map<string, { depth: number; blocked: Set<string> }>();
+  const frame = (id: string) => ({ id, next: 0, blocked: new Set<string>() });
+  const stack = [frame(entry)];
+  // Leave unresolved cycles to the engine's visit guard.
+  while (stack.length && budget.remaining > 0) {
+    const current = stack[stack.length - 1];
+    const { id, blocked } = current;
+    const target = outgoing.get(id)![current.next++];
+    if (target === undefined) {
+      blocked.delete(id);
+      checked.set(id, { depth: stack.length, blocked });
+      stack.pop();
+      active.delete(id);
+      const parent = stack[stack.length - 1];
+      if (parent) {
+        budget.remaining -= blocked.size;
+        for (const ancestor of blocked) parent.blocked.add(ancestor);
+      }
+      continue;
+    }
+
+    budget.remaining--;
+    if (active.has(target)) {
+      blocked.add(target);
+    } else if (tails.has(target)) {
+      const visits = stack.length + tails.get(target)!;
+      if (visits > limit) return visits;
+    } else if (stack.length === limit) {
+      return stack.length + 1;
+    } else {
+      const previous = checked.get(target);
+      if (previous) {
+        budget.remaining -= previous.blocked.size;
+        if (
+          previous.depth >= stack.length + 1 &&
+          [...previous.blocked].every((ancestor) => active.has(ancestor))
+        ) {
+          for (const ancestor of previous.blocked) blocked.add(ancestor);
+          continue;
+        }
+      }
+      if (
+        outgoing.get(id)!.length > 1 &&
+        branchFits(target, outgoing, tails, active, blocked, limit, budget)
+      ) {
+        continue;
+      }
+      active.add(target);
+      stack.push(frame(target));
+    }
+  }
+  return null;
+}
+
+/**
+ * Ignoring back edges gives a real path and exact lengths for all nodes
+ * that cannot reach a cycle. Check alternate entries only when they could
+ * change whether the run fits. Keep in sync with workflows/limits.py.
+ */
+function pathLengths(
+  entry: string,
+  outgoing: Map<string, string[]>,
+  limit: number,
+  budget: CycleBudget,
+) {
   const lengths = new Map<string, number>();
+  const tails = new Map<string, number>();
   const active = new Set<string>();
   const stack = [{ id: entry, finishing: false }];
   while (stack.length) {
@@ -66,6 +173,9 @@ function pathLengths(entry: string, outgoing: Map<string, string[]>) {
         longest = Math.max(longest, lengths.get(target) ?? 0);
       }
       lengths.set(id, longest + 1);
+      if (targets.every((target) => tails.has(target))) {
+        tails.set(id, longest + 1);
+      }
     } else if (!active.has(id) && !lengths.has(id)) {
       active.add(id);
       stack.push({ id, finishing: true });
@@ -73,6 +183,14 @@ function pathLengths(entry: string, outgoing: Map<string, string[]>) {
         stack.push({ id: targets[i], finishing: false });
       }
     }
+  }
+  if (
+    !tails.has(entry) &&
+    lengths.get(entry)! <= limit &&
+    limit < lengths.size
+  ) {
+    const visits = checkCycles(entry, outgoing, tails, limit, budget);
+    if (visits) lengths.set(entry, visits);
   }
   return lengths;
 }
@@ -123,13 +241,18 @@ export function overlongPath(
     }
   }
 
-  const lengths = pathLengths(start.id, outgoing);
+  // Decisions have the same choices in both actions, regardless of edge order.
+  for (const [source, targets] of outgoing) {
+    if (targets.length > 1) outgoing.set(source, [...new Set(targets)].sort());
+  }
+  const budget = { remaining: MAX_CYCLE_CHECKS };
+  const lengths = pathLengths(start.id, outgoing, limit, budget);
   const visits = lengths.get(start.id)!;
   if (visits > limit) return { visits };
   for (const [loop, candidates] of entries) {
     if (!lengths.has(loop) || candidates.size !== 1) continue;
     const [entry] = candidates;
-    const itemVisits = pathLengths(entry, outgoing).get(entry)!;
+    const itemVisits = pathLengths(entry, outgoing, limit, budget).get(entry)!;
     if (itemVisits > limit) {
       return { visits: itemVisits, loop: byId.get(loop)?.data.title || loop };
     }

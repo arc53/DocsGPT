@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from docsgpt.agents.workflows.limits import OverlongPath, overlong_path
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.workflows.routes import workflow_graph_errors
 from tests.agents.test_workflow_preview_flag import _agent
@@ -120,6 +121,108 @@ def test_unreachable_nodes_do_not_fund_repeats_or_count_against_a_short_path() -
     events = list(engine.execute({}, "q"))
     assert engine.step_limit_reached and len(engine.execution_log) == 50
     assert "50 node visits" in events[-1]["error"]
+
+
+def _cyclic_chain(count: int, shortcut_first: bool = True) -> dict:
+    """A can skip the chain to B, and B can go back to the chain. Both take Else."""
+    chain = [f"n{i}" for i in range(count - 4)]
+    ids = ["start", "A", *chain, "B", "end"]
+    nodes = [{"id": key, "type": "state"} for key in ids]
+    nodes[0]["type"], nodes[-1]["type"] = "start", "end"
+    for decision in (nodes[1], nodes[-2]):
+        decision.update(type="condition", data={"cases": [{"sourceHandle": "yes", "expression": "false"}]})
+    edges = _edges(*ids)
+    edges[1]["sourceHandle"] = edges[-1]["sourceHandle"] = "else"
+    shortcut = {"id": "0" if shortcut_first else "z", "source": "A", "target": "B", "sourceHandle": "yes"}
+    edges.insert(1 if shortcut_first else 2, shortcut)
+    edges.insert(-1, {"id": "back", "source": "B", "target": chain[0], "sourceHandle": "yes"})
+    return {"nodes": nodes, "edges": edges}
+
+
+@pytest.mark.parametrize("shortcut_first", [True, False])
+@pytest.mark.parametrize("count", [50, 51])
+def test_two_entries_to_a_cycle_count_the_full_path_in_either_order(count: int, shortcut_first: bool) -> None:
+    graph = _cyclic_chain(count, shortcut_first)
+    graph["nodes"].append({"id": "unreachable", "type": "note"})
+
+    engine = _engine(graph)
+    list(engine.execute({}, "q"))
+    assert engine.step_limit_reached == (count > 50)
+    errors = _publish_errors(graph)
+    if count == 50:
+        assert errors == []
+    else:
+        assert len(errors) == 1 and "51 node visits" in errors[0]
+        agent = _agent(workflow=graph, show_prompt_detail=True)
+        events = list(agent._gen_inner("q", log_context=None))
+        assert agent._engine is None
+        assert len(events) == 1 and "51 node visits" in events[0]["error"]
+
+
+@pytest.mark.parametrize("count", [50, 51])
+def test_dense_short_cycles_do_not_hide_an_independent_branch(count: int) -> None:
+    graph = _cyclic_chain(count)
+    # Every permutation is possible, but a run can take only one exit.
+    group = [f"a{i}" for i in range(15)]
+    exits = [f"end{i}" for i in range(50)]
+    graph["nodes"].extend({"id": key, "type": "condition"} for key in group)
+    graph["nodes"].extend({"id": key, "type": "end"} for key in exits)
+    graph["edges"].extend(_edges("A", group[0]))
+    for source in group:
+        for target in [*group, "A", *exits]:
+            if source != target:
+                graph["edges"].extend(_edges(source, target))
+    assert overlong_path(**graph) == (OverlongPath(51) if count == 51 else None)
+
+
+def test_search_exhaustion_does_not_turn_a_short_cycle_into_a_limit_error() -> None:
+    # Many exits defeat a distinct-node bound. Trying all permutations of the
+    # decisions would be prohibitive, but even the longest simple path fits.
+    decisions = [f"d{i}" for i in range(15)]
+    exits = [f"end{i}" for i in range(50)]
+    nodes = [{"id": "start", "type": "start"}]
+    nodes.extend({"id": key, "type": "condition"} for key in decisions)
+    nodes.extend({"id": key, "type": "condition"} for key in exits)
+    nodes.append({"id": "end", "type": "end"})
+    edges = _edges("start", decisions[0])
+    for key in exits:
+        edges.extend(_edges(key, key, "end"))
+    for source in decisions:
+        for target in decisions + exits:
+            if source != target:
+                edges.extend(_edges(source, target))
+    assert overlong_path(nodes, edges) is None
+
+
+@pytest.mark.parametrize("count", [50, 51])
+def test_rejoining_branches_inside_a_cycle_share_only_compatible_checks(count: int) -> None:
+    graph = _cyclic_chain(count)
+    # Each pair of chain nodes now splits and rejoins. There are 2**23 paths
+    # through the cycle, all the same length before the first repeat.
+    for i in range(0, 46, 2):
+        graph["nodes"][i + 2]["type"] = "condition"
+        other = f"other{i}"
+        graph["nodes"].append({"id": other, "type": "state"})
+        graph["edges"].extend(_edges(f"n{i}", other, graph["nodes"][i + 4]["id"]))
+    assert overlong_path(**graph) == (OverlongPath(51) if count == 51 else None)
+
+
+@pytest.mark.parametrize("count", [50, 51])
+def test_loop_item_cycle_uses_its_own_visit_limit(count: int) -> None:
+    body = _cyclic_chain(count)
+    body["nodes"][0]["type"] = body["nodes"][-1]["type"] = "state"
+    for node in body["nodes"]:
+        node.setdefault("data", {})["parent_id"] = "each"
+    nodes = [
+        {"id": "begin", "type": "start"},
+        {"id": "each", "type": "loop", "title": "Orders", "data": {"items": "orders"}},
+        {"id": "done", "type": "end"},
+        *body["nodes"],
+    ]
+    edges = _edges("begin", "each", "done") + body["edges"]
+    assert overlong_path(nodes, edges) == (OverlongPath(51, "Orders") if count == 51 else None)
+    errors = _publish_errors({"nodes": nodes, "edges": edges})
+    assert errors == ([OverlongPath(51, "Orders").message()] if count == 51 else [])
 
 
 def test_very_long_branches_give_a_limit_error_without_recursive_validation() -> None:
