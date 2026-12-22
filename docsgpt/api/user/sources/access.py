@@ -76,9 +76,11 @@ def load_source(
 
 def store_refusal(row: dict, confirmation: dict | None = None) -> Response | None:
     """Refuse a mismatched destination before any source changes, uploads or billing."""
+    change = source_store.mismatch(row)
     if source_store.can_write(row, confirmation):
         return None
-    change = source_store.mismatch(row)
+    if source_store.is_unchecked(change):
+        return _unchecked_response(change)
     message = (
         f"This source was indexed in {change['indexed']}. The configured store is {change['configured']}. "
         "Change a chunking setting in source settings, save and confirm reingestion to rebuild the index."
@@ -86,6 +88,20 @@ def store_refusal(row: dict, confirmation: dict | None = None) -> Response | Non
     )
     return error_response(
         message, 409, code="vector_store_mismatch", message=message, vector_store_mismatch=change,
+    )
+
+
+def unchecked_refusal(row: dict) -> Response | None:
+    """Refuse a chunking save while the source's store can't be checked, so no rebuild is offered on a guess."""
+    change = source_store.mismatch(row)
+    return _unchecked_response(change) if source_store.is_unchecked(change) else None
+
+
+def _unchecked_response(change: dict[str, str]) -> Response:
+    """The 409 for a source whose store can't be checked."""
+    message = source_store.UNCHECKED_MESSAGE
+    return error_response(
+        message, 409, code="vector_store_unchecked", message=message, vector_store_mismatch=change,
     )
 
 

@@ -83,6 +83,29 @@ def test_a_failed_boot_heals_with_one_try_per_interval_and_the_value_sticks(
     assert session.call_count == 3
 
 
+def test_no_confirmation_counts_and_none_is_offered_while_the_store_is_unknown(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from docsgpt.storage.db import source_store
+
+    monkeypatch.setattr(source_store, "_baseline", "unknown")
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    pending = {"indexed": "unknown", "configured": "faiss", "token": "issued-earlier"}
+    repo = SourcesRepository(pg_conn)
+    row = repo.create("Docs", user_id=OWNER, type="local", metadata={"store_rebuild": pending})
+    assert not source_store.can_write(row, {"token": "issued-earlier"})
+    assert source_store.refusal_reason(row) == "vector_store_unchecked"
+    with pytest.raises(ValueError, match="confirmation"):
+        source_store.mark_published(repo, row, "faiss", confirmation={"token": "issued-earlier"})
+    assert source_store.offer_rebuild(repo, row) == {}
+    assert repo.get(str(row["id"]), OWNER)["metadata"] == {}
+    # A recorded store needs no baseline, so its rebuild still goes ahead.
+    known = {**pending, "indexed": "qdrant"}
+    marked = {"metadata": {"vector_store": "qdrant", "store_rebuild": known}}
+    assert source_store.can_write(marked, {"token": "issued-earlier"})
+    assert source_store.refusal_reason(marked) == "vector_store_mismatch"
+
+
 @pytest.fixture
 def callback(pg_conn, monkeypatch):
     """The real callback while the API and worker deliberately run different settings."""
@@ -128,6 +151,22 @@ def test_failed_upload_and_staged_callback_keep_last_good_marker(pg_conn, callba
     assert repo.get(source_id, OWNER)["metadata"] == {"other": 42, "vector_store": "qdrant"}
     # A later failure writing the new manifest must never vouch for the previous one.
     assert repo.get(source_id, OWNER)["remote_data"] == {"folder": "docs"}
+
+
+def test_the_callback_refuses_a_confirmed_rebuild_while_the_store_is_unknown(
+    pg_conn: Connection, callback: Callable, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from docsgpt.storage.db import source_store
+
+    monkeypatch.setattr(source_store, "_baseline", "unknown")
+    pending = {"indexed": "unknown", "configured": "qdrant", "token": "confirmed"}
+    repo = SourcesRepository(pg_conn)
+    source_id = str(repo.create("Docs", user_id=OWNER, metadata={"store_rebuild": pending})["id"])
+    answer = callback(
+        source_id, vector_store="qdrant", operation="sync", staged="1", store_rebuild=json.dumps({"token": "confirmed"}),
+    )
+    assert answer.json == {"status": "skipped", "reason": "vector_store_unchecked"}
+    assert repo.get(source_id, OWNER)["metadata"] == {"store_rebuild": pending}
 
 
 def test_pending_or_unchanged_sync_state_does_not_publish(pg_conn, patch_worker_db, monkeypatch):

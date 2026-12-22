@@ -9,6 +9,7 @@ from flask import Flask, request
 from docsgpt.api.connector.routes import ConnectorSync
 from docsgpt.api.user.sources import chunks, routes, upload
 from docsgpt.core.settings import settings
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.api.user.sources.test_routes import _connection, _patch_db, _reingest, _seed_source
 
@@ -279,3 +280,39 @@ def test_chunk_deletion_cannot_mutate_another_stores_index(app, pg_conn, monkeyp
         request.decoded_token = {"sub": OWNER}
         _paused(chunks.DeleteChunk().delete())
     chunks.get_vector_store.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["local", "crawler"])
+def test_no_store_rebuild_is_offered_or_accepted_while_the_store_is_unknown(app, pg_conn, monkeypatch, kind):
+    monkeypatch.setattr(source_store, "_baseline", "unknown")
+    pending = {"indexed": "unknown", "configured": "faiss", "token": "issued-earlier"}
+    row = _seed_source(
+        pg_conn, OWNER, type=kind, file_path="files" if kind == "local" else None,
+        remote_data={"url": "https://example.com"}, metadata={"store_rebuild": pending},
+    )
+    source_id = str(row["id"])
+
+    def unchecked(response):
+        assert response.status_code == 409
+        assert response.json["code"] == "vector_store_unchecked"
+        assert "Couldn't check which vector store" in response.json["message"]
+        assert response.json["vector_store_mismatch"] == {"indexed": "unknown", "configured": "faiss"}
+
+    def patch_config(body):
+        with _patch_db(pg_conn), app.test_request_context("/api/sources/config", method="PATCH", json=body):
+            request.decoded_token = {"sub": OWNER}
+            return routes.SourceConfigResource().patch(source_id)
+
+    before = SourcesRepository(pg_conn).get(source_id, OWNER)
+    unchecked(patch_config({"chunking": {"max_tokens": 810}}))
+    after = SourcesRepository(pg_conn).get(source_id, OWNER)
+    assert (after["config"], after["metadata"]) == (before["config"], before["metadata"])
+    for body in ({}, {"store_rebuild": "issued-earlier", "remove_manual": True}):
+        response, mocks = _reingest(app, pg_conn, OWNER, source_id, body=body)
+        unchecked(response)
+        assert not mocks["reingest"].called and not mocks["sync"].called
+    # Settings that need no rebuild still save, and once the store is known so does the rest.
+    assert patch_config({"retrieval": {"chunks": 8}}).status_code == 200
+    monkeypatch.setattr(source_store, "_baseline", "qdrant")
+    save = _save(app, pg_conn, source_id, {"chunking": {"max_tokens": 810}})
+    assert save["store_rebuild"] and save["vector_store_mismatch"] == CHANGE

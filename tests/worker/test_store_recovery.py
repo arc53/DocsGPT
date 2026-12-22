@@ -11,6 +11,7 @@ from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.worker.test_incremental_sync import (  # noqa: F401 - pytest fixtures
@@ -88,6 +89,72 @@ def test_retried_ingest_does_not_overwrite_a_published_source(changed, task_self
             task_self, "Docs", OWNER, "google_drive", session_token="x", source_id=source_id,
         )
     assert {key: result[key] for key in PAUSED} == PAUSED
+
+
+@pytest.fixture
+def unchecked(pg_conn, changed, monkeypatch):
+    """An unmarked source with a confirmation issued before the refusal existed, while the baseline is unreadable."""
+    monkeypatch.setattr(source_store, "_baseline", "unknown")
+    repo = SourcesRepository(pg_conn)
+    repo.update(str(changed["id"]), OWNER, {"metadata": {"store_rebuild": {**PENDING, "indexed": "unknown"}}})
+    return repo.get(str(changed["id"]), OWNER)
+
+
+@pytest.mark.parametrize("job", ["sync", "reingest", "connector", "connector_retry", "scheduled_connector"])
+def test_every_rebuild_job_refuses_while_the_store_is_unknown(unchecked, task_self, monkeypatch, published, job):
+    monkeypatch.setattr(worker, "begin_catalog_write", _unexpected)
+    monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+    monkeypatch.setattr(worker.ConnectorCreator, "create_connector", _unexpected)
+    source_id = str(unchecked["id"])
+    if job == "sync":
+        result = worker.sync(
+            task_self, {}, "Docs", OWNER, "crawler", "daily", doc_id=source_id, notify_skip=True, store_rebuild=TOKEN,
+        )
+    elif job == "reingest":
+        result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    elif job == "scheduled_connector":
+        result = worker.sync_connector_source(task_self, source_id)
+    else:
+        options = {"operation_mode": "sync", "doc_id": source_id, "store_rebuild": TOKEN}
+        if job == "connector_retry":
+            task_self.request.retries = 1
+            options = {"source_id": source_id}
+        result = worker.ingest_connector(task_self, "Docs", OWNER, "google_drive", session_token="x", **options)
+    assert {key: result[key] for key in PAUSED} == {"status": "skipped", "reason": "vector_store_unchecked"}
+    if job != "scheduled_connector":
+        assert "Couldn't check which vector store" in str(published)
+
+
+def test_a_publication_is_refused_while_the_store_is_unknown(unchecked, monkeypatch):
+    """A confirmed run can lose sight of the baseline before its swap."""
+    import json
+
+    discard = MagicMock()
+    monkeypatch.setattr(worker, "discard_staged_index", discard)
+    monkeypatch.setattr(worker, "promote_staged_index", _unexpected)
+    source_id = str(unchecked["id"])
+    form = {"tokens": 1, "directory_structure": "{}", "store_rebuild": json.dumps(TOKEN)}
+    with pytest.raises(RuntimeError, match="Couldn't check which vector store"):
+        worker._publish_staged_index(source_id, f"{source_id}:staging", 1, form, [], 0)
+    discard.assert_called_once_with(source_id)
+    with pytest.raises(RuntimeError, match="Couldn't check which vector store"):
+        worker._save_source_sync_state(source_id, published=True, confirmation=TOKEN)
+
+
+def test_a_page_change_says_the_store_could_not_be_checked(unchecked, task_self, monkeypatch):
+    monkeypatch.setattr(worker, "_website_to_change", lambda *args: unchecked)
+    with pytest.raises(ValueError, match="Couldn't check which vector store"):
+        worker.website_pages_worker(task_self, str(unchecked["id"]), OWNER, "refresh", url="https://example.com")
+
+
+@pytest.mark.parametrize("state", ["changed", "unchecked"])
+def test_a_scheduled_sync_passed_over_for_its_store_is_logged(request, caplog, state):
+    source = request.getfixturevalue(state)
+    with caplog.at_level("INFO"):
+        outcome = worker._queue_scheduled_sync(source, datetime.datetime.now(datetime.timezone.utc), None, {})
+    assert outcome == "skipped"
+    reason = "vector_store_unchecked" if state == "unchecked" else "vector_store_mismatch"
+    assert f"scheduled sync of source {source['id']}: {reason}" in caplog.text
 
 
 @pytest.fixture

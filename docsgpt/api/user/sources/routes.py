@@ -41,6 +41,7 @@ from docsgpt.api.user.sources.access import (
     edit_lock,
     load_source,
     store_refusal,
+    unchecked_refusal,
 )
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
@@ -1559,7 +1560,8 @@ class ReingestSource(Resource):
         "change. A source with no stored files (Website, crawler, connector) "
         "is synced from its stored config instead; either way the answer is "
         "``{success, task_id}`` and the task's source.ingest events carry that "
-        "task_id. A source indexed in another store answers 409 vector_store_mismatch. "
+        "task_id. A source indexed in another store answers 409 vector_store_mismatch, and one whose store "
+        "can't be checked yet 409 vector_store_unchecked. "
         "To confirm a full rebuild, pass store_rebuild from a chunking change in the source config response, "
         "and remove_manual=true if that response said has_manual_chunks. "
         "A connector source can be refused with a 409: code "
@@ -1970,7 +1972,9 @@ class SourceConfigResource(Resource):
         "take effect live; chunking changes require an explicit re-ingest "
         "(surfaced as requires_reingest). For a source indexed in another store, a chunking change also "
         "returns vector_store_mismatch (indexed and configured stores), has_manual_chunks and a store_rebuild "
-        "value to send to POST /api/sources/reingest after confirmation. Saving alone starts no job. "
+        "value to send to POST /api/sources/reingest after confirmation. Saving alone starts no job. While the "
+        "source's store can't be checked, a chunking change is refused with 409 vector_store_unchecked and "
+        "nothing is saved. "
         "A section the body leaves out "
         "(chunking, retrieval, graph, parsing) keeps its saved value, so a body with "
         "only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no "
@@ -2047,6 +2051,9 @@ class SourceConfigResource(Resource):
                     new_config.chunking.model_dump()
                     != current_config.chunking.model_dump()
                 )
+                refusal = unchecked_refusal(doc) if requires_reingest else None
+                if refusal is not None:
+                    return refusal
                 # OCR turned back on for an upload whose scans were left out
                 # while it was off: nothing syncs an upload, so only a reingest
                 # reads them (them alone: they are stored without a hash).

@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 #: The baseline while the database could not be read: unmarked sources stay paused.
 UNKNOWN = "unknown"
+#: What a refused write says meanwhile. A rebuild could replace an index that never moved.
+UNCHECKED_MESSAGE = "Couldn't check which vector store holds this source's index. Try again in a moment."
 #: The least time between two tries to read an unknown baseline again.
 RETRY_SECONDS = 5.0
 
@@ -98,6 +100,17 @@ def mismatch(
     return {"indexed": indexed, "configured": current}
 
 
+def is_unchecked(change: dict[str, str] | None) -> bool:
+    """Whether a :func:`mismatch` only means that the saved baseline could not be read."""
+    return change is not None and change["indexed"] == UNKNOWN
+
+
+def refusal_reason(row: dict | None, *, configured: str | None = None) -> str:
+    """The code for a write :func:`can_write` refused: ``vector_store_unchecked`` or ``vector_store_mismatch``."""
+    unchecked = row is not None and is_unchecked(mismatch(row, configured=configured))
+    return "vector_store_unchecked" if unchecked else "vector_store_mismatch"
+
+
 def normalize_upload_metadata(repo: SourcesRepository, row: dict) -> None:
     """Make a locked upload's legacy JSON text writable by the per-key ingest and catalog updates."""
     if not isinstance(row.get("metadata"), str):
@@ -117,11 +130,12 @@ def offer_rebuild(repo: SourcesRepository, row: dict) -> dict:
 
     Called while the config write holds the row lock. Saving settings alone
     never authorizes a job. A newer save invalidates an older dialog.
+    Nothing is offered while the source's store can't be checked.
     """
     change = mismatch(row)
     state = SourceOperationalState.parse(row.get("metadata"))
     source_id, owner = str(row["id"]), row["user_id"]
-    if not change:
+    if not change or is_unchecked(change):
         if row.get("file_path") or state.store_rebuild:
             normalize_upload_metadata(repo, row)
         if state.store_rebuild:
@@ -142,11 +156,14 @@ def can_write(row: dict, confirmation: dict | None = None, *, configured: str | 
     """Allow ordinary work on the published backend, or one explicitly confirmed full rebuild.
 
     A queued confirmation cannot follow a deployment to another destination,
-    lose newly added manual chunks or run again after publication.
+    lose newly added manual chunks or run again after publication. No
+    confirmation counts while the source's store can't be checked.
     """
     change = mismatch(row, configured=configured)
     if not change:
         return confirmation is None
+    if is_unchecked(change):
+        return False
     if not isinstance(confirmation, dict) or not confirmation.get("token"):
         return False
     state = SourceOperationalState.parse(row.get("metadata"))

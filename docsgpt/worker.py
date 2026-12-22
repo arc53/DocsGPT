@@ -1252,7 +1252,7 @@ def _store_refusal_on_delivery(
         row = SourcesRepository(conn).get_any(source_id, user)
     if (row is None and store_rebuild is None) or (row is not None and source_store.can_write(row, store_rebuild)):
         return None
-    reason = "vector_store_mismatch"
+    reason = source_store.refusal_reason(row)
     _publish_source_event(
         user, actor_id, "source.ingest.failed", {**queued, "reason": reason, "error": _SYNC_SKIP_MESSAGES[reason]},
         scope={"kind": "source", "id": source_id},
@@ -1929,7 +1929,8 @@ def reingest_source_worker(
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
         if not source_store.can_write(source, store_rebuild):
-            return _not_run("vector_store_mismatch", _SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+            reason = source_store.refusal_reason(source)
+            return _not_run(reason, _SYNC_SKIP_MESSAGES[reason])
         state = SourceOperationalState.parse(source.get("metadata"))
         if store_rebuild or (
             state.rechunk_pending and VectorCreator.store_class(settings.VECTOR_STORE).index_files_missing(
@@ -5052,6 +5053,7 @@ _SYNC_SKIP_MESSAGES = {
     "wiki": "This source is a wiki now; it no longer syncs",
     "gone": "This source was deleted",
     "vector_store_mismatch": "Vector store changed. Open source settings and confirm a chunking change to rebuild.",
+    "vector_store_unchecked": source_store.UNCHECKED_MESSAGE,
 }
 
 # A sync whose row couldn't be read doesn't run: the queued snapshot has no
@@ -5376,7 +5378,7 @@ def _run_locked_sync(
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
             if not source_store.can_write(row, store_rebuild):
-                return _skipped("vector_store_mismatch")
+                return _skipped(source_store.refusal_reason(row))
             try:
                 # Filters leave the catalog alone until the sync ends cleanly: one that raises keeps the mark.
                 begin_catalog_write(str(doc_id))
@@ -5728,6 +5730,7 @@ def _queue_scheduled_sync(
     doc_id = str(doc.get("id"))
 
     if source_store.mismatch(doc):
+        logging.info("Skipping the scheduled sync of source %s: %s", doc_id, source_store.refusal_reason(doc))
         return "skipped"
     if _is_wiki_config(doc.get("config")):
         # A sync would replace a wiki's pages with the remote content.
@@ -8388,7 +8391,7 @@ def _save_source_sync_state(
         if row is None:
             return False
         if published and not source_store.can_write(row, confirmation):
-            raise RuntimeError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+            raise RuntimeError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(row)])
         updates: Dict[str, Any] = dict(fields or {})
         remote = _json_object(row.get("remote_data"))
         before = dict(remote)
@@ -8461,7 +8464,7 @@ def _publish_staged_index(
                 raise RuntimeError(_UNRECORDED_STORE_REBUILD)
     if not allowed:
         discard_staged_index(source_id)
-        raise RuntimeError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+        raise RuntimeError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(row)])
     _replace_source_documents(source_id, documents, legacy)
     return True
 
@@ -9871,7 +9874,7 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
         ).fetchone()
         source = dict(row._mapping) if row else None
         if source and source_store.mismatch(source):
-            return {"status": "skipped", "reason": "vector_store_mismatch"}
+            return {"status": "skipped", "reason": source_store.refusal_reason(source)}
         connection = (
             ConnectorSessionsRepository(conn).get(str(source["connection_id"]))
             if source and source.get("connection_id")
@@ -12408,7 +12411,7 @@ def website_pages_worker(
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
             if source_store.mismatch(source):
-                raise ValueError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+                raise ValueError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(source)])
             # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
             begin_catalog_write(source_id)
             if operation == "remove":

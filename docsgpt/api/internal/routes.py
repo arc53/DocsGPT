@@ -177,7 +177,7 @@ def upload_index_files():
             if refusal is not None:
                 return refusal
         if row and not source_store.can_write(row, confirmation, configured=worker_store):
-            return {"status": "skipped", "reason": "vector_store_mismatch"}
+            return {"status": "skipped", "reason": source_store.refusal_reason(row, configured=worker_store)}
         return None
 
     if index_files is not None:
