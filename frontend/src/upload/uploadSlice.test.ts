@@ -349,6 +349,33 @@ describe('source.ingest.completed', () => {
     expect(state.tasks[0].itemsNotDownloaded).toBeUndefined();
   });
 
+  it('distinguishes a Linear cap from a partial read and clears warnings on a clean run', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', {
+        loader: 'linear',
+        limited: true,
+        partial: true,
+        files_failed: 1,
+      }),
+    );
+    expect(state.tasks[0].warningKeys).toEqual([
+      'settings.connectors.linear.partial',
+      'settings.connectors.linear.limited',
+    ]);
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { loader: 'linear' }),
+    );
+    expect(state.tasks[0].warningKeys).toBeUndefined();
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { loader: 's3', limited: true }),
+    );
+    expect(state.tasks[0].warningKeys).toBeUndefined();
+  });
+
   it('keeps how many files a sync could not read, partial or not', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(
@@ -447,6 +474,19 @@ describe('source.ingest.failed', () => {
     expect(state.tasks[0].status).toBe('failed');
     expect(state.tasks[0].errorMessage).toBe(
       i18n.t('settings.connectors.detail.expired'),
+    );
+  });
+
+  it('explains an incomplete Linear listing in the active language', () => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason: 'linear_incomplete',
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toBe(
+      i18n.t('settings.connectors.linear.incomplete'),
     );
   });
 

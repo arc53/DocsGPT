@@ -158,6 +158,16 @@ describe('UploadToast', () => {
     );
   });
 
+  it('shows a cap warning for a successful Linear upload', async () => {
+    const warningKeys = ['settings.connectors.linear.limited'];
+    store.dispatch(addUploadTask(task({ status: 'completed', warningKeys })));
+    await render();
+    const row = container.querySelector('[data-slot="toast-item"]');
+    expect(row?.querySelector('[data-status="warning"]')).not.toBeNull();
+    const message = container.querySelector('[data-slot="toast-message"]');
+    expect(message?.textContent).toBe(warningKeys[0]);
+  });
+
   it('collapses the rows and dismisses every task', async () => {
     store.dispatch(addUploadTask(task({})));
     await render();

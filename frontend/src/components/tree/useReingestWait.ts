@@ -3,7 +3,10 @@ import { useStore } from 'react-redux';
 
 import type { SSEEvent } from '../../notifications/notificationsSlice';
 import type { RootState } from '../../store';
-import { itemsNotDownloaded } from '../../upload/uploadSlice';
+import {
+  ingestWarningKeys,
+  itemsNotDownloaded,
+} from '../../upload/uploadSlice';
 
 const MAX_WAIT_MS = 5 * 60_000;
 /**
@@ -32,6 +35,7 @@ export interface ReingestOutcome {
   failedPages: string[];
   paths: string[] | null;
   itemsNotDownloaded: number;
+  warningKeys?: string[];
 }
 
 /** An outcome that carries no event: an unmount or a timeout. */
@@ -187,6 +191,7 @@ export function useReingestSseWaiter() {
               failedPages: stringsOf(event.payload?.failed_pages) ?? [],
               paths: stringsOf(event.payload?.paths),
               itemsNotDownloaded: itemsNotDownloaded(event.payload ?? {}),
+              warningKeys: ingestWarningKeys(event.payload ?? {}),
             };
           }
           return null;

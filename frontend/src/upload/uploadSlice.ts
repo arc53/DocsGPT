@@ -1,4 +1,4 @@
-import i18n from 'i18next';
+import i18n, { type TFunction } from 'i18next';
 import { createSelector, createSlice, PayloadAction } from '@reduxjs/toolkit';
 
 import {
@@ -114,6 +114,8 @@ export interface UploadTask {
    * from a ``partial`` ``source.ingest.completed``; unset when none were.
    */
   itemsNotDownloaded?: number;
+  /** Connector-specific warnings for a completed upload, translated at render time. */
+  warningKeys?: string[];
 }
 
 /** ``attachment.*`` events held for a row that has not learned its id yet. */
@@ -208,8 +210,9 @@ export function attachmentFailureReason(
   return typeof error === 'string' && error.trim() ? error.trim() : undefined;
 }
 
-/** Failures worded by their ``reason`` alone: the connected account was rejected. */
+/** Failures the UI can explain from the worker's reason alone. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
+  linear_incomplete: 'settings.connectors.linear.incomplete',
   reconnect: 'settings.connectors.detail.expired',
 };
 
@@ -220,10 +223,8 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
  *   payload: The event's payload.
  *
  * Returns:
- *   The translated cap message for a source over a size cap (worded by
- *   ``ingestLimitMessage`` so it follows the UI language; the worker's
- *   ``error`` is English), the reconnect message when the account was
- *   rejected, else the worker's ``error``, else a generic failure.
+ *   A localized size limit or failure message when the reason is known.
+ *   Otherwise show the worker's error or a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
   const capped = ingestLimitMessage(i18n.t, payload);
@@ -253,6 +254,32 @@ export function itemsNotDownloaded(payload: Record<string, unknown>): number {
   return payload.partial === true
     ? files + count(payload.folders_failed)
     : files;
+}
+
+/** Linear can index part of an issue and can also intentionally omit older records. */
+export function ingestWarningKeys(
+  payload: Record<string, unknown>,
+): string[] | undefined {
+  if (payload.loader !== 'linear') return;
+  const keys = [];
+  if (payload.partial === true) keys.push('settings.connectors.linear.partial');
+  if (payload.limited === true) keys.push('settings.connectors.linear.limited');
+  return keys.length ? keys : undefined;
+}
+
+/** Use the same wording for the initial upload and later syncs. */
+export function ingestWarningMessage(
+  t: TFunction,
+  {
+    warningKeys,
+    itemsNotDownloaded,
+  }: Pick<UploadTask, 'warningKeys' | 'itemsNotDownloaded'>,
+): string | undefined {
+  if (warningKeys?.length) return warningKeys.map((key) => t(key)).join(' ');
+  if (itemsNotDownloaded)
+    return t('modals.uploadDoc.progress.partialDownload', {
+      count: itemsNotDownloaded,
+    });
 }
 
 /**
@@ -517,6 +544,7 @@ export const uploadSlice = createSlice({
               row.errorMessage = dup.errorMessage;
               // Its unreadable files too; undefined clears an older count.
               row.itemsNotDownloaded = dup.itemsNotDownloaded;
+              row.warningKeys = dup.warningKeys;
               if (!sourceWasDismissed) row.dismissed = false;
             }
             state.tasks.splice(dupIndex, 1);
@@ -646,6 +674,7 @@ export const uploadSlice = createSlice({
           task.progress = 100;
           task.errorMessage = undefined;
           task.itemsNotDownloaded = itemsNotDownloaded(payload) || undefined;
+          task.warningKeys = ingestWarningKeys(payload);
           // Only un-dismiss on the initial terminal transition; duplicate
           // envelopes (StrictMode remount, reconnect overlap) must not
           // re-pop a user-dismissed toast.
@@ -653,6 +682,7 @@ export const uploadSlice = createSlice({
           break;
         case 'source.ingest.failed':
           task.status = 'failed';
+          task.warningKeys = undefined;
           task.errorMessage = ingestFailureMessage(payload);
           if (!wasTerminal && !sourceWasDismissed) task.dismissed = false;
           break;

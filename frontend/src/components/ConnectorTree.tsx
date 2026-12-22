@@ -12,6 +12,7 @@ import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
+import { ingestWarningMessage } from '../upload/uploadSlice';
 import {
   EMPTY_VALUE,
   formatCount,
@@ -73,10 +74,10 @@ export { providerLabel };
 
 /**
  * Why the worker skipped or failed a queued sync, by its failed event's
- * `reason`: the source became a wiki, was deleted, or its account's sign-in
- * was rejected (`busy` is a warning, worded apart).
+ * `reason`. A busy source gets a separate warning.
  */
 const SYNC_FAILURE_KEYS: Record<string, string> = {
+  linear_incomplete: 'settings.connectors.linear.incomplete',
   wiki: 'settings.connectors.detail.syncRefusedWiki',
   gone: 'settings.sources.website.sourceGone',
   reconnect: 'settings.connectors.detail.expired',
@@ -161,13 +162,10 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
         // sync of this same source short-circuiting the current op; a
         // sync's events also carry its task id, which decides when present.
         const opStartedAt = Date.now();
-        const {
-          terminal,
-          reason,
-          itemsNotDownloaded = 0,
-        } = await waitForChange(docId, opStartedAt, {
+        const outcome = await waitForChange(docId, opStartedAt, {
           taskId,
         });
+        const { terminal, reason } = outcome;
 
         if (terminal === 'timeout') {
           // Still running past the wait: the toast said it started, and the
@@ -182,16 +180,9 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
           // ``completed`` with ``no_changes: true`` — treated as success
           // here; refreshing the directory is cheap and idempotent.
           setSyncProgress(100);
-          // Files that failed to download were left out of the index.
-          if (itemsNotDownloaded > 0)
-            dispatch(
-              showActionToast({
-                variant: 'warning',
-                message: t('modals.uploadDoc.progress.partialDownload', {
-                  count: itemsNotDownloaded,
-                }),
-              }),
-            );
+          const warning = ingestWarningMessage(t, outcome);
+          if (warning)
+            dispatch(showActionToast({ variant: 'warning', message: warning }));
 
           try {
             const refreshed = await controllerRef.current?.refreshDirectory();
