@@ -1688,7 +1688,7 @@ class TestS3Loader:
 
             loader = S3Loader()
             mock_body = MagicMock()
-            mock_body.read.return_value = b"hello world"
+            mock_body.read.side_effect = [b"hello world", b""]
             loader.s3_client = MagicMock()
             loader.s3_client.get_object.return_value = {"Body": mock_body}
             result = loader.get_object_content("bucket", "file.txt")

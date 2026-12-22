@@ -63,6 +63,7 @@ from docsgpt.parser.file.image_parser import (
     VISION_CONVERTIBLE_MIME_TYPES,
     convert_image_to_png,
 )
+from docsgpt.parser.remote import s3_sync
 from docsgpt.parser.remote.github_loader import GitHubTokenRejected
 from docsgpt.parser.remote.linear_loader import LinearLoader
 from docsgpt.parser.remote.remote_creator import (
@@ -2970,6 +2971,7 @@ def remote_worker(
     # Wrap ``update_state`` plus the entire body so any pre-loader
     # failure (Celery backend down, OS resource issue) still emits a
     # terminal ``failed`` event rather than wedging the toast.
+    skipped = {}
     try:
         self.update_state(state="PROGRESS", meta={"current": 1})
         logging.info("Initializing remote loader with type: %s", loader)
@@ -3046,16 +3048,25 @@ def remote_worker(
                 str(exc), connection_id=str(connection_id),
             ) from exc
         if raw_docs is None:
-            return _remote_unchanged(self, user, actor_id, name_job, loader, source_id_for_events)
+            return _remote_unchanged(
+                self, user, actor_id, name_job, loader, source_id_for_events,
+                conditional.warnings if conditional else None,
+            )
         if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
             raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
         empty_linear = loader == "linear" and not raw_docs
+        skipped = s3_sync.skipped_revisions(remote_loader) if loader == "s3" else {}
+        if operation_mode == "upload" and skipped and not raw_docs:
+            raise DocumentParseError(
+                f"No objects could be indexed. S3 skipped {len(skipped)} file(s), including {next(iter(skipped))}. "
+                "Check the file types and INGEST_MAX_FILE_BYTES."
+            )
         # The files the load found unchanged upstream and did not fetch: kept as they are.
         not_modified = (
             conditional.paths_of(getattr(remote_loader, "not_modified", None)) if conditional is not None else set()
         )
         # Stored only by a run that read the source whole: one with failures must look again next time.
-        fingerprint = fingerprinted["value"]
+        fingerprint = None if getattr(remote_loader, "listing_changed", None) is True else fingerprinted["value"]
         check_file_count(_loaded_file_count(raw_docs))
         from docsgpt.parser.remote.remote_documents import stamp_remote_documents
 
@@ -3218,7 +3229,11 @@ def remote_worker(
             # What the rebuild keeps from the index it replaces, read before it
             # changes: the files it could not fetch (D1) and the chunks added by hand (D23).
             with db_readonly() as conn:
-                before = SourcesRepository(conn).get_any(source_id_for_events, user)
+                repo = SourcesRepository(conn)
+                before = repo.get_any(source_id_for_events, user)
+                previous = repo.get_remote_files(source_id_for_events) if loader == "s3" and before else None
+            if loader == "s3":
+                skipped = s3_sync.skipped_revisions(remote_loader, previous)
             carried = _carry_into_rebuild(
                 source_id_for_events, user,
                 _kept_on_rebuild(
@@ -3228,19 +3243,29 @@ def remote_worker(
                         legacy_path_key(doc.metadata) for doc in docs
                         if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
                     },
-                    not_modified, documents=len(docs),
+                    not_modified, documents=len(docs), skipped=skipped, previous=previous,
                 ),
                 lambda metadata: legacy_path_key(metadata) or "",
             )
             if carried.docs:
                 tokens += carried.tokens
+                if loader == "s3":
+                    if carried.record is not None and skipped.keys() & carried.manifest.keys():
+                        raise RuntimeError("Cannot preserve indexed S3 copies during a rebuild in place.")
+                    check_token_count(tokens, token_limit_for(user))
                 directory_structure = incremental.structure_from_files({
                     **incremental.structure_files(directory_structure), **carried.tree,
                 })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
             # A rebuild in place keeps what it carries there meanwhile.
-            _save_source_sync_state(source_id_for_events, remote_files=carried.record)
+            pending = carried.record
+            if skipped:
+                pending = s3_sync.interrupted_manifest(
+                    pending or previous, (before or {}).get("directory_structure"), skipped,
+                )
+                pending.pop("format", None)  # A rebuild in progress must never validate an incremental sync.
+            _save_source_sync_state(source_id_for_events, remote_files=pending)
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
@@ -3333,12 +3358,14 @@ def remote_worker(
         _save_ocr_skipped(
             source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
         )
+        warnings = s3_sync.report(skipped, carried.manifest)
         if content_files is not None:
             try:
                 _save_source_sync_state(
                     source_id_for_events,
                     remote_files=incremental.build_manifest(
                         "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                        skipped=skipped,
                         fingerprint=(
                             fingerprint
                             if not carried.failed and not _refused_any(remote_loader)
@@ -3348,6 +3375,8 @@ def remote_worker(
                     ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
+                if skipped:
+                    raise
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
         if carried.row is not None:
             # The kept files whose fetch failed count one more failed sync; the others' counts end (D1).
@@ -3367,6 +3396,7 @@ def remote_worker(
                 "operation": operation_mode,
                 "tokens": tokens,
                 **_remote_coverage(remote_loader),
+                **warnings,
                 **website_fields,
                 **_task_id_field(self),
             },
@@ -3378,6 +3408,13 @@ def remote_worker(
             _maybe_enqueue_graph_extraction(cfg, source_id_for_events, user, actor_id)
     except Exception as e:
         logging.error("Error in remote_worker task: %s", str(e), exc_info=True)
+        if skipped and operation_mode == "sync":
+            # A failed preflight leaves the old index live. Show the warning even then.
+            try:
+                with db_session() as conn:
+                    s3_sync.record_interruption(SourcesRepository(conn), source_id_for_events, user, skipped)
+            except Exception:
+                logging.exception("Could not save S3 skip warnings for %s", source_id_for_events)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
         _publish_source_event(
             user, actor_id,
@@ -3405,6 +3442,7 @@ def remote_worker(
         "name_job": name_job,
         "user": user,
         **_remote_coverage(remote_loader),
+        **warnings,
     }
 
 
@@ -3667,12 +3705,17 @@ def _carry_into_rebuild(
         return carried
     # From here the rebuilt index holds only the hand-added chunks carried, none when nothing is.
     carried.manual = []
+    strict = bool(keep) and carried.row.get("type") == "s3"
     store = _open_index_to_carry(source_id)
     if store is None:
+        if strict:
+            raise RuntimeError("Cannot preserve indexed S3 files. Check the source's vector store and retry.")
         return carried
     try:
         found, found_manual = incremental.carried_chunks(store, keep, key)
     except NotImplementedError as err:
+        if strict:
+            raise RuntimeError("Cannot read the indexed S3 files to preserve them.") from err
         logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
         return carried
     by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
@@ -3693,11 +3736,12 @@ def _carry_into_rebuild(
     carried.manual = manual
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
+    verified = s3_sync.verify_preserved(keep, by_path, stored, carried.row.get("directory_structure")) if strict else {}
     for path, chunks in by_path.items():
         texts = [str((c.get("text") if isinstance(c, dict) else getattr(c, "text", "")) or "") for c in chunks]
         metas = [incremental._metadata_of(c) for c in chunks]
         old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
-        tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
+        tokens = verified.get(path) or int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
         # Without its fetch validators: it was not read under this rebuild's
         # settings, so the next sync fetches it whole instead of keeping it on a 304.
         carried.manifest[path] = {**incremental.file_hashes(texts, metas), "tokens": tokens}
@@ -3786,7 +3830,7 @@ def _open_index_to_carry(source_id: str) -> Optional[Any]:
 
 def _kept_on_rebuild(
     remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
-    documents: Optional[int] = None,
+    documents: Optional[int] = None, skipped: Iterable[str] = (), previous: Optional[dict] = None,
 ) -> Dict[str, Optional[str]]:
     """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
 
@@ -3803,11 +3847,13 @@ def _kept_on_rebuild(
         not_modified: Tree paths the load found unchanged and did not fetch.
         documents: How many chunks the load gave, those naming no file
             included; ``None`` counts ``loaded``. A load with any is no load of nothing.
+        skipped: S3 revisions excluded by policy, which may have an older indexed copy.
+        previous: The S3 manifest, including keys the tree cannot represent.
 
     Returns:
         ``{path: reason or None}``.
     """
-    indexed = set(incremental.structure_files(tree))
+    indexed = set(incremental.structure_files(tree)) | set((previous or {}).get("files") or {})
     loaded = set(loaded)
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = set(refused) if isinstance(refused, dict) else set()
@@ -3824,8 +3870,11 @@ def _kept_on_rebuild(
             **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
             **unfetched,
         }
-    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
+    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified) | set(skipped)) & indexed}
     keep.update(unfetched)
+    if getattr(remote_loader, "listing_complete", None) is False:
+        for path in getattr(remote_loader, "gone", None) or ():
+            keep.pop(path, None)
     return {path: reason for path, reason in keep.items() if path not in loaded}
 
 
@@ -3911,7 +3960,9 @@ def _fetch_inputs(loader: str, source_data: Any, config: Any = None) -> Optional
         config: The source's config: with OCR turned off for it the parse settings are others.
     """
     if loader == "s3":
-        return {"parse": _parse_settings_key(config)}
+        from docsgpt.parser.remote.s3_loader import download_policy_key
+
+        return {"parse": _parse_settings_key(config), "policy": download_policy_key()}
     if loader != "website":
         return None
     try:
@@ -3937,6 +3988,7 @@ class _ConditionalSync:
         clean: Whether that sync left nothing to retry: no file whose fetch
             failed, none waiting for OCR, none half-written.
         current: The fingerprint this sync computed, once it has.
+        warnings: S3 policy skips still in force on an unchanged source.
     """
 
     previous: Dict[str, Dict[str, Any]]
@@ -3944,6 +3996,7 @@ class _ConditionalSync:
     fingerprint: Optional[str]
     clean: bool
     current: Optional[str] = None
+    warnings: Optional[dict] = None
 
     def unchanged(self) -> bool:
         """Whether the source is as the last complete sync left it: nothing to load."""
@@ -3994,9 +4047,13 @@ def _conditional_sync(
     previous: Dict[str, Dict[str, Any]] = {}
     paths: Dict[str, str] = {}
     pending = False
+    skipped = incremental.stored_skipped_files(raw) if row.get("type") == "s3" else {}
     for path, record in manifest.items():
         if not record.get("text_sha"):
             pending = True
+            continue
+        if path in skipped:
+            # The validators describe the indexed copy, never the skipped replacement.
             continue
         fetch = record.get("fetch")
         if not isinstance(fetch, dict) or not isinstance(fetch.get("doc_key"), str):
@@ -4010,6 +4067,7 @@ def _conditional_sync(
     return _ConditionalSync(
         previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
         clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
+        warnings=s3_sync.report(skipped, manifest),
     )
 
 
@@ -4052,6 +4110,7 @@ def _remote_fingerprint(
 
 def _remote_unchanged(
     task: Any, user: str, actor_id: Optional[str], name_job: str, loader: str, source_id: str,
+    warnings: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Close a remote sync whose fingerprint matches the last one: the index is kept, nothing was loaded."""
     _mark_source_synced(source_id, user)
@@ -4062,12 +4121,12 @@ def _remote_unchanged(
         "source.ingest.completed",
         {
             "source_id": source_id, "job_name": name_job, "loader": loader, "operation": "sync",
-            "limited": False, "incremental": True, "no_changes": True, **_task_id_field(task),
+            "limited": False, "incremental": True, "no_changes": True, **(warnings or {}), **_task_id_field(task),
         },
         scope={"kind": "source", "id": source_id},
     )
     return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True,
-            "no_changes": True}
+            "no_changes": True, **(warnings or {})}
 
 
 def _discard_orphan_index(source_id: str) -> None:
@@ -4186,6 +4245,8 @@ def _sync_remote_changes(
         return None
     # A manifest under the legacy key is accepted; this sync stores it again under ``key``.
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
+    if manifest is None and loader == "s3" and not docs:
+        manifest = s3_sync.deletions_only(stored_manifest, row.get("directory_structure"), remote_loader)
     if manifest is None:
         return None
 
@@ -4214,6 +4275,7 @@ def _sync_remote_changes(
     # removes it.
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = refused if isinstance(refused, dict) else {}
+    skipped = s3_sync.skipped_revisions(remote_loader, stored_manifest) if loader == "s3" else {}
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
     if (
@@ -4230,13 +4292,16 @@ def _sync_remote_changes(
     if listing_cut:
         # An S3 listing whose last page says there is more: the files it did
         # not reach are kept as failed, not removed.
+        gone = getattr(remote_loader, "gone", None) or set()
         unfetched = {
             **{
                 path: "The listing was cut short" for path in manifest
-                if path not in content_files and path not in refused and path not in not_modified
+                if path not in content_files and path not in refused and path not in not_modified and path not in gone
             },
             **unfetched,
         }
+        for path in getattr(remote_loader, "skipped", None) or ():
+            unfetched.pop(path, None)
     # A file whose fetch failed is kept with its record as it is, a pending one
     # (no hash: a sync died part way through it) included, so a later sync
     # that reads it redoes it.
@@ -4245,7 +4310,7 @@ def _sync_remote_changes(
         if path not in content_files
         and (
             (path in refused and (record.get("text_sha") or record.get("sha256")))
-            or path in unfetched or path in not_modified
+            or path in unfetched or path in not_modified or path in skipped
         )
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
@@ -4258,6 +4323,15 @@ def _sync_remote_changes(
         },
     )
     plan.removed = [path for path in plan.removed if path not in kept]
+    manual_tokens = _manual_tokens(row.get("metadata"))
+    if loader == "s3" and (skipped.keys() & kept.keys() or listing_cut and kept):
+        # A strict read before any write. Count the live text even when the manifest is old.
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        held, manual = incremental.carried_chunks(store, manifest, key=path_key)
+        manual_tokens = sum(count_tokens_windowed(_carried_chunk(chunk)["text"]) for chunk in manual)
+        verified = s3_sync.verify_preserved(kept, held, stored_manifest, row.get("directory_structure"))
+        kept = {path: {**record, "tokens": verified[path]} for path, record in kept.items()}
     updates: Dict[str, dict] = {}
     if plan.metadata_changed and not _stamp_rewrites_in_place():
         # A store without ``metadata_rewrite`` would embed every chunk of these
@@ -4285,7 +4359,7 @@ def _sync_remote_changes(
         plan.changed += sorted(unmatched)
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
-        "content", key, {**_content_manifest(content_files), **kept},
+        "content", key, {**_content_manifest(content_files), **kept}, skipped=skipped,
         fingerprint=(
             fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) and not listing_cut
             else None
@@ -4300,8 +4374,10 @@ def _sync_remote_changes(
             **{path: old_tree[path] for path in kept if path in old_tree},
         })
     fields = {
-        "directory_structure": directory_structure, "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+        "directory_structure": directory_structure, "tokens": tokens + manual_tokens, "date": now,
     }
+    if loader == "s3" and kept:
+        check_token_count(fields["tokens"], token_limit_for(user))
     deleted = added = 0
     if plan.reembeds:
         # Before the index changes: the files about to change lose their
@@ -4311,7 +4387,8 @@ def _sync_remote_changes(
         # file is gone by the next one, that one still finds and removes them.
         for path in [*plan.changed, *plan.removed, *plan.added]:
             pending[path] = incremental.pending_content_record(pending.get(path))
-        if not _save_source_sync_state(source_id, remote_files=incremental.build_manifest("content", key, pending)):
+        pending_manifest = incremental.build_manifest("content", key, pending, skipped=skipped)
+        if not _save_source_sync_state(source_id, remote_files=pending_manifest):
             return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
         task.update_state(state="PROGRESS", meta={"current": 60, "status": "Storing changed documents"})
         if store is None:
@@ -4388,6 +4465,7 @@ def _sync_remote_changes(
         **({"files_metadata_updated": len(plan.metadata_changed)} if plan.metadata_changed else {}),
         # Kept with their earlier chunks: their fetch failed (D1).
         **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
+        **s3_sync.report(skipped, kept),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
@@ -7783,6 +7861,8 @@ def _save_source_sync_state(
             updates["remote_data"] = remote
         if remote_files is not _UNSET:
             updates["remote_files"] = remote_files
+            if row.get("type") == "s3" and isinstance(remote_files, dict):
+                updates.update(s3_sync.warning_fields(row, remote_files))
         if updates:
             repo.update(str(row["id"]), row.get("user_id"), updates)
         return True

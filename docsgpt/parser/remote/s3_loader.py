@@ -1,13 +1,19 @@
 import hashlib
+import io
 import json
 import logging
+import mimetypes
 import os
 import tempfile
-import mimetypes
+from contextlib import closing
 from typing import Any, Dict, Iterable, List, Optional
+
+from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG, ListingFilter, listed_size
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
+from docsgpt.parser.incremental import SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
@@ -27,6 +33,34 @@ logger = logging.getLogger(__name__)
 _READER_KEYS = {"title", "source", "file_path", "filename", "file_name", "token_count"}
 # What S3 answers for an object stored without a content type: no type at all.
 _NO_CONTENT_TYPE = {"binary/octet-stream", "application/octet-stream"}
+
+
+def download_policy_key() -> str:
+    """Identify the download rules used to admit an S3 object, including GET-only MIME checks."""
+    types = sorted({entry.strip().lower() for entry in settings.INGEST_EXCLUDE_TYPES})
+    policy = json.dumps([settings.INGEST_MAX_FILE_BYTES, types])
+    return hashlib.sha256(policy.encode()).hexdigest()
+
+
+def _read_body(body: Any, limit: int) -> Optional[bytes]:
+    """Read through EOF or the first byte over the limit, even when the stream returns short reads.
+
+    Args:
+        body: The open GetObject response body.
+        limit: Maximum bytes to accept. Zero allows any size.
+
+    Returns:
+        The complete object or None when it is too large. Never return a prefix to a parser.
+    """
+    if not limit:
+        return body.read()
+    content = io.BytesIO()
+    while content.tell() <= limit:
+        chunk = body.read(min(64 * 1024, limit + 1 - content.tell()))
+        if not chunk:
+            return content.getvalue()
+        content.write(chunk)
+    return None
 
 
 def carried_parser_metadata(documents: Iterable[Any], temp_name: str) -> Dict[str, Any]:
@@ -176,6 +210,10 @@ class S3Loader(BaseRemote):
         #: download (throttled, a 5xx, refused; not one deleted since the
         #: listing): a sync keeps their indexed chunks (D1).
         self.fetch_failed: Dict[str, str] = {}
+        #: Revisions excluded by policy, separate from both failures and indexed validators.
+        self.skipped: Dict[str, SkippedFile] = {}
+        self.gone: set[str] = set()
+        self.listing_changed = False
         #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
         self.listed: Dict[str, Dict[str, Any]] = {}
         # ``(bucket, prefix, keys)`` of the last listing, reused by a load of the same objects.
@@ -343,7 +381,8 @@ class S3Loader(BaseRemote):
         paginator = self.s3_client.get_paginator("list_objects_v2")
         # botocore stops without an error when a page says there is more but
         # names no continuation token (some S3-compatible services).
-        self._listing_cut_short = False
+        # No response page at all is not a confirmed empty prefix.
+        self._listing_cut_short = True
 
         logger.info(f"Listing objects in bucket: '{bucket}' with prefix: '{prefix}'")
         logger.debug(f"S3 client endpoint: {self.s3_client.meta.endpoint_url}")
@@ -406,23 +445,69 @@ class S3Loader(BaseRemote):
 
         return objects
 
-    def get_object_content(self, bucket: str, key: str) -> Optional[str]:
+    def _skip(self, key: str, reason: str, response: Optional[dict] = None) -> None:
+        """Record the skipped revision, preferring the object actually returned to the earlier listing."""
+        version = (response or {}).get("ETag") or self.listed.get(key, {}).get("ETag")
+        self.skipped[key] = SkippedFile(
+            id=key, path=key, version=version, reason=reason,
+            limit=settings.INGEST_MAX_FILE_BYTES if reason == FILE_TOO_BIG else None,
+        )
+
+    def _eligible(self, key: str, policy: ListingFilter) -> bool:
+        """Apply the rules available at listing time before counting files or trusting an old ETag."""
+        reason = policy.skip_reason(key, size=self.listed.get(key, {}).get("Size"))
+        if not reason and not (self.is_text_file(key) or self.is_supported_document(key)):
+            reason = EXCLUDED_TYPE
+        if reason:
+            self._skip(key, reason)
+            return False
+        return True
+
+    def get_object_content(self, bucket: str, key: str, policy: Optional[ListingFilter] = None) -> Optional[str]:
         """
         Get the content of an S3 object as text.
 
         Args:
             bucket: S3 bucket name
             key: Object key
+            policy: The listing filter that already admitted the key, when called by load_data.
 
         Returns:
             File content as string, or None if file should be skipped
         """
-        if not self.is_text_file(key) and not self.is_supported_document(key):
-            return None
+        if policy is None:
+            policy = ListingFilter.from_settings()
+            if not self._eligible(key, policy):
+                return None
 
         try:
             response = self.s3_client.get_object(Bucket=bucket, Key=key)
-            content = response["Body"].read()
+            with closing(response["Body"]) as body:
+                # ListObjectsV2 has no MIME type and an object can change between the list and GET.
+                mime = str(response.get("ContentType") or "").partition(";")[0]
+                length = listed_size(response.get("ContentLength"))
+                listed = self.listed.get(key, {})
+                size = listed_size(listed.get("Size"))
+                if (
+                    (size is not None and length is not None and size != length)
+                    or (listed.get("ETag") and response.get("ETag") and listed["ETag"] != response["ETag"])
+                ):
+                    self.listing_changed = True
+                reason = policy.skip_reason(key, mime, length)
+                if reason:
+                    self._skip(key, reason, response)
+                    return None
+                content = _read_body(body, settings.INGEST_MAX_FILE_BYTES)
+                if content is None:
+                    # The stream outgrew the listing. The same listing cannot vouch for this skip.
+                    self.listing_changed = True
+                    self._skip(key, FILE_TOO_BIG, response)
+                    return None
+                if size is not None and len(content) != size:
+                    self.listing_changed = True
+                if length is not None and length >= 0 and length != len(content):
+                    self.fetch_failed[key] = "The S3 response did not match its content length"
+                    return None
             self.object_facts[key] = object_facts(response)
 
             if self.is_text_file(key):
@@ -441,6 +526,8 @@ class S3Loader(BaseRemote):
             status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             if error_code == "NoSuchKey" or status in GONE_STATUSES:
                 # Deleted since the listing: gone, so a sync removes it.
+                self.gone.add(key)
+                self.listing_changed = True
                 return None
             # Throttled, a 5xx or refused: listed but unreadable for now, so a
             # sync keeps what it has indexed, not read as removed (D1).
@@ -523,9 +610,13 @@ class S3Loader(BaseRemote):
         self.parse_records = {}
         self.object_facts = {}
         self.fetch_failed = {}
+        self.skipped = {}
+        self.gone = set()
+        self.listing_changed = False
         self.not_modified = set()
-        objects = self._list(bucket, prefix)
-        check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
+        policy = ListingFilter.from_settings()
+        objects = [key for key in self._list(bucket, prefix) if self._eligible(key, policy)]
+        check_file_count(len(objects))
         documents = []
 
         for key in objects:
@@ -533,8 +624,10 @@ class S3Loader(BaseRemote):
                 # The listing's ETag is the one indexed: the same object, not read again (D22).
                 self.not_modified.add(s3_key(bucket, key))
                 continue
-            content = self.get_object_content(bucket, key)
-            if content is None:
+            content = self.get_object_content(bucket, key, policy)
+            if not content:
+                if key not in self.skipped and key not in self.gone and key not in self.ocr_refused:
+                    self.fetch_failed.setdefault(key, "The object contained no readable text")
                 continue
 
             parsed = self.parser_metadata.get(key, {})
@@ -652,5 +745,8 @@ class S3Loader(BaseRemote):
              str(self.listed.get(key, {}).get("LastModified"))]
             for key in sorted(objects)
         ]
-        payload = json.dumps({"bucket": bucket, "prefix": prefix, "objects": listed}, sort_keys=True)
+        payload = json.dumps({
+            "bucket": bucket, "prefix": prefix, "objects": listed,
+            "policy": download_policy_key(), "max_files": settings.INGEST_MAX_FILES,
+        }, sort_keys=True)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

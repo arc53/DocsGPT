@@ -1,0 +1,134 @@
+"""S3 policy skips and the indexed copies a sync must preserve.
+
+A manifest's files describe the live index. Its separate skipped list describes
+objects in the bucket, including keys that never had an indexed copy. Only the
+intersection is potentially stale.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from docsgpt.parser import incremental
+from docsgpt.parser.incremental import SkippedFile
+from docsgpt.parser.tokenization import count_tokens_windowed
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.source_record import SourceOperationalState
+
+
+def skipped_revisions(loader: Any, previous: Any = None) -> dict[str, SkippedFile]:
+    """Keep a previous skip until the key is read, skipped again or confirmed gone.
+
+    A failed read or an incomplete listing says nothing about eligibility. In
+    particular, a skipped key outside the listing may never have been indexed.
+    """
+    current = getattr(loader, "skipped", None)
+    skipped = dict(current) if isinstance(current, dict) else {}
+    for path, record in incremental.stored_skipped_files(previous).items():
+        if path in loader.fetch_failed or path in loader.ocr_refused or (
+            not loader.listing_complete and path not in loader.listed
+        ):
+            skipped.setdefault(path, record)
+    return skipped
+
+
+def report(skipped: Mapping[str, SkippedFile], indexed: Iterable[str]) -> dict[str, Any]:
+    """Return event counts and a compact source status, keeping the names in the manifest."""
+    if not skipped:
+        return {}
+    return {
+        "skipped": dict(Counter(record.reason for record in skipped.values())),
+        "s3_skipped": {"files": len(skipped), "retained": len(skipped.keys() & set(indexed))},
+    }
+
+
+def manifest_report(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Summarize the policy exclusions stored alongside the indexed revisions."""
+    return report(incremental.stored_skipped_files(manifest), manifest.get("files") or {})
+
+
+def warning_fields(row: dict, manifest: dict) -> dict:
+    """Patch the source list's counts with the manifest, preserving other operational metadata."""
+    metadata = SourceOperationalState.parse(row.get("metadata")).as_dict()
+    summary = manifest_report(manifest).get("s3_skipped")
+    if summary == metadata.get("s3_skipped"):
+        return {}
+    metadata.pop("s3_skipped", None)
+    if summary:
+        metadata["s3_skipped"] = summary
+    return {"metadata": metadata}
+
+
+def interrupted_manifest(previous: Any, tree: Any, skipped: dict[str, SkippedFile]) -> dict[str, Any]:
+    """Record observed skips without vouching for a complete sync or discarding the indexed versions.
+
+    A source predating manifests may have only a file tree. Its paths still
+    identify retained copies for the warning, but cannot validate a fetch.
+    """
+    manifest = dict(previous or {})
+    manifest.pop("fingerprint", None)
+    if "files" not in manifest:
+        manifest["files"] = {path: {} for path in incremental.structure_files(tree)}
+    observed = {**incremental.stored_skipped_files(previous), **skipped}
+    manifest["skipped"] = [observed[path].to_dict() for path in sorted(observed)]
+    return manifest
+
+
+def record_interruption(repo: SourcesRepository, source_id: str, user: str, skipped: dict[str, SkippedFile]) -> None:
+    """Keep the warning when a sync fails before it can store its final manifest."""
+    row = repo.get_for_update(source_id, user)
+    if row and row.get("type") == "s3":
+        manifest = interrupted_manifest(repo.get_remote_files(source_id), row.get("directory_structure"), skipped)
+        repo.update(source_id, user, {"remote_files": manifest, **warning_fields(row, manifest)})
+
+
+def deletions_only(previous: Any, tree: Any, loader: Any) -> dict[str, dict] | None:
+    """Supply just the paths to remove if a rebuild would embed an empty batch.
+
+    Only a complete listing and no read failures can establish that every
+    previously indexed file is gone. Leave rebuilds with anything to carry
+    to the usual verification and embedding path.
+    """
+    if getattr(loader, "listing_complete", None) is not True or loader.fetch_failed or loader.ocr_refused:
+        return None
+    if (previous or {}).get("kind") == incremental.REBUILD_CARRY_KIND:
+        return None
+    indexed = set(incremental.structure_files(tree)) | set((previous or {}).get("files") or {})
+    if indexed & (set(loader.listed) - loader.gone):
+        return None
+    return {path: {} for path in indexed}
+
+
+def verify_preserved(
+    keep: Iterable[str], chunks: Mapping[str, list[Any]], manifest: Any, tree: Any,
+) -> dict[str, int]:
+    """Verify that each file to carry is readable and complete, then count its actual tokens.
+
+    Compare the text hash with the indexed one. Older sources may have only
+    the tree's summed byte count for the chunks. Missing or partial reads
+    must stop the sync before it writes to the live store.
+
+    Returns:
+        The token count of each preserved file.
+
+    Raises:
+        RuntimeError: A file's previous chunks cannot be verified.
+    """
+    files = (manifest or {}).get("files") or {}
+    leaves = incremental.structure_files(tree)
+    totals = {}
+    for path in keep:
+        held = chunks.get(path) or []
+        texts = [str((c.get("text") if isinstance(c, dict) else getattr(c, "text", "")) or "") for c in held]
+        expected = (files.get(path) or {}).get("text_sha")
+        size = (leaves.get(path) or {}).get("size_bytes")
+        if expected:
+            complete = incremental.file_hashes(texts, [{}] * len(texts))["text_sha"] == expected
+        else:
+            complete = size is not None and sum(len(text.encode()) for text in texts) == size
+        if not complete or not any(text.strip() for text in texts):
+            raise RuntimeError(f"Cannot preserve the indexed copy of {path}. Check the vector store and retry.")
+        totals[path] = sum(count_tokens_windowed(text) for text in texts)
+    return totals

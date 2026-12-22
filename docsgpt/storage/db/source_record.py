@@ -202,7 +202,8 @@ class SourceOperationalState(BaseModel):
     What the workers and routes keep about running a source, each key owned
     by its writer: ``ocr`` (remote OCR billed: last run and period totals,
     ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
-    reason, files, since), ``ingest_limit`` (partly indexed under the token
+    reason, files, since), ``s3_skipped`` (policy skips and retained copies),
+    ``ingest_limit`` (partly indexed under the token
     limit), ``website`` (the last crawl report: pages, sites, fetched_at),
     ``sync_failures`` and ``sync_paused`` (``parser/sync_health.py``),
     ``fetch_failures`` (per path, the syncs in a row that could not fetch
@@ -228,6 +229,7 @@ class SourceOperationalState(BaseModel):
 
     ocr: Optional[Dict[str, Any]] = None
     ocr_skipped: Optional[Dict[str, Any]] = None
+    s3_skipped: Optional[Dict[str, int]] = None
     ingest_limit: Optional[Dict[str, Any]] = None
     website: Optional[Dict[str, Any]] = None
     sync_failures: Optional[Dict[str, Any]] = None
