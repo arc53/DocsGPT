@@ -179,6 +179,22 @@ def test_a_paused_removal_that_cannot_apply_changes_nothing(app, pg_conn, files,
         assert response.json["code"] == "last_files"
 
 
+@pytest.mark.parametrize("form", [
+    {"operation": "remove", "file_paths": '["a.txt"]'},
+    {"operation": "remove_directory", "directory_path": "docs"},
+])
+def test_a_removal_is_refused_while_the_store_cannot_be_checked(app, pg_conn, files, monkeypatch, form):
+    """An unchecked store may be the same store: removing files without their chunks would leave them searchable."""
+    row, storage = files
+    SourcesRepository(pg_conn).update(str(row["id"]), OWNER, {"metadata": {}})
+    monkeypatch.setattr(source_store, "_baseline", "unknown")
+    before = _state(pg_conn, row, storage)
+    response = _manage(app, pg_conn, row, **form)
+    assert response.status_code == 409, response.json
+    assert response.json["code"] == "vector_store_unchecked"
+    assert _state(pg_conn, row, storage) == before
+
+
 def test_paused_removals_keep_every_pending_path_and_read_legacy_text(app, pg_conn, files):
     """A second removal adds to the first one's paths, also on a row whose JSON was saved as text."""
     import json

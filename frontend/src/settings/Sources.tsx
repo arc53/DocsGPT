@@ -1009,7 +1009,11 @@ export default function Sources({
     !documentToView.vector_store_mismatch &&
     can(documentToView, 'edit');
   // Uploaded files can still be deleted while a store change pauses the source.
-  const viewCanRemove = !!documentToView && can(documentToView, 'edit');
+  // An unchecked store may be the source's own, where a delete must reach the index.
+  const viewCanRemove =
+    !!documentToView &&
+    can(documentToView, 'edit') &&
+    !storeUnchecked(documentToView.vector_store_mismatch);
   // A flat source's chunk names its document: its Details open here.
   const documentDetails = useDocumentDetails(documentToView?.id ?? '');
 

@@ -1168,6 +1168,19 @@ describe('Sources access', () => {
     },
   );
 
+  it('offers no file delete while the store could not be checked', async () => {
+    await openView(
+      doc({
+        isNested: true,
+        access: 'editor',
+        allowed_actions: EDITOR,
+        vector_store_mismatch: { indexed: 'unknown', configured: 'pgvector' },
+      }),
+    );
+    expect(canEditOf('file-tree')).toBe('false');
+    expect(viewProps['file-tree'].canRemove).toBe(false);
+  });
+
   it('shows a store that could not be checked as a paused sync, with no way to a rebuild', async () => {
     translate.mockClear();
     await openView(

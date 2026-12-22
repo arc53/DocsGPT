@@ -2330,7 +2330,9 @@ class ManageSourceFiles(Resource):
             )
         refusal = store_refusal(source)
         if refusal is not None:
-            if operation in ("remove", "remove_directory") and source.get("file_path"):
+            # An unchecked store may be this source's own: removing files there would leave their chunks searchable.
+            store_changed = not source_store.is_unchecked(source_store.mismatch(source))
+            if store_changed and operation in ("remove", "remove_directory") and source.get("file_path"):
                 return _remove_while_paused(source, owner, operation)
             return refusal
         resolved_source_id = str(source["id"])
