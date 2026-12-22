@@ -192,3 +192,43 @@ def test_no_s3_removal_after_a_source_changes_kind(api, source, changes):
     SourcesRepository(source.pg).update(SOURCE_ID, OWNER, changes)
     assert api("DELETE", retained).status_code == 409
     assert not source.store().delete_calls
+
+
+def test_search_after_a_deletion_removal_and_recovery_on_a_reopened_faiss_index(
+    api, source, bucket, monkeypatch, tmp_path,
+):
+    """A fresh local index reader sees each change even after the last vector is removed."""
+    from docsgpt.storage.local import LocalStorage
+    from docsgpt.vectorstore.document_class import Document
+    from docsgpt.vectorstore.faiss import FaissStore
+    from tests.vectorstore.test_faiss import _FakeEmbeddings
+
+    storage = LocalStorage(base_dir=str(tmp_path))
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", lambda *a, **k: _FakeEmbeddings(),
+    )
+    chunks = [Document(c["text"], c["metadata"]) for c in source.store().get_chunks()]
+    FaissStore(SOURCE_ID, "key", docs_init=chunks).save_local()
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
+        lambda *args, **kwargs: FaissStore(SOURCE_ID, "key"),
+    )
+
+    del bucket.objects[OTHER]
+    source.sync("s3", S3_DATA)
+    (hit,) = FaissStore(SOURCE_ID, "key").search("rollout", k=2)
+    assert hit.page_content == NOTES.decode().strip()
+    assert hit.metadata["key"] == OLD
+    retained = api().json["files"][0]
+    assert api("DELETE", retained).status_code == 200
+    assert not FaissStore(SOURCE_ID, "key").search("rollout", k=2)
+    source.sync("s3", S3_DATA)
+    assert not FaissStore(SOURCE_ID, "key").get_chunks()
+
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    source.sync("s3", S3_DATA)
+    hits = FaissStore(SOURCE_ID, "key").search("rollout", k=2)
+    assert {hit.metadata["key"] for hit in hits} == {OLD, NEW}
+    assert all(hit.page_content == LARGE.decode().strip() for hit in hits)

@@ -11,11 +11,38 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from sqlalchemy import Connection
+
 from docsgpt.parser import incremental
 from docsgpt.parser.incremental import SkippedFile
 from docsgpt.parser.tokenization import count_tokens_windowed
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.source_record import SourceOperationalState
+
+
+def previous_manifest(conn: Connection, row: dict) -> dict:
+    """Recover indexed paths from the catalog if a legacy source lacks both a manifest and a tree.
+
+    Bare paths can establish that a copy needs protection. They cannot
+    vouch for the integrity of a read or authorize an incremental sync.
+    """
+    source_id = str(row["id"])
+    previous = incremental._manifest_object(SourcesRepository(conn).get_remote_files(source_id)) or {}
+    if not previous and not row.get("directory_structure"):
+        records = SourceDocumentsRepository(conn).list_for_source(source_id)
+        previous = {"files": {record["path"]: {} for record in records if record.get("path")}}
+    return previous
+
+
+def missing_records(loader: Any, tree: Any, indexed: Mapping[str, dict]) -> bool:
+    """Require a verified rebuild if a skipped or unreached tree entry has no indexed record."""
+    cut = getattr(loader, "listing_complete", None) is False
+    skipped = getattr(loader, "skipped", None) or {}
+    if not cut and not skipped:
+        return False
+    missing = incremental.structure_files(tree).keys() - indexed.keys()
+    return bool(missing and (cut or missing.intersection(skipped)))
 
 
 def skipped_revisions(loader: Any, previous: Any = None) -> dict[str, SkippedFile]:
@@ -72,15 +99,22 @@ def interrupted_manifest(previous: Any, tree: Any, skipped: dict[str, SkippedFil
     if "files" not in manifest:
         manifest["files"] = {path: {} for path in incremental.structure_files(tree)}
     observed = {**incremental.stored_skipped_files(previous), **skipped}
+    unrecorded = observed.keys() - manifest["files"].keys()
+    if unrecorded:
+        missing = unrecorded.intersection(incremental.structure_files(tree))
+        if missing:
+            manifest.pop("format", None)
+            manifest["files"] = {**manifest["files"], **{path: {} for path in missing}}
     manifest["skipped"] = [observed[path].to_dict() for path in sorted(observed)]
     return manifest
 
 
-def record_interruption(repo: SourcesRepository, source_id: str, user: str, skipped: dict[str, SkippedFile]) -> None:
+def record_interruption(conn: Connection, source_id: str, user: str, skipped: dict[str, SkippedFile]) -> None:
     """Keep the warning when a sync fails before it can store its final manifest."""
+    repo = SourcesRepository(conn)
     row = repo.get_for_update(source_id, user)
     if row and row.get("type") == "s3":
-        manifest = interrupted_manifest(repo.get_remote_files(source_id), row.get("directory_structure"), skipped)
+        manifest = interrupted_manifest(previous_manifest(conn, row), row.get("directory_structure"), skipped)
         repo.update(source_id, user, {"remote_files": manifest, **warning_fields(row, manifest)})
 
 

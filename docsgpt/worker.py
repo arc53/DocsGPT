@@ -3231,7 +3231,7 @@ def remote_worker(
             with db_readonly() as conn:
                 repo = SourcesRepository(conn)
                 before = repo.get_any(source_id_for_events, user)
-                previous = repo.get_remote_files(source_id_for_events) if loader == "s3" and before else None
+                previous = s3_sync.previous_manifest(conn, before) if loader == "s3" and before else {}
             if loader == "s3":
                 skipped = s3_sync.skipped_revisions(remote_loader, previous)
             carried = _carry_into_rebuild(
@@ -3260,9 +3260,10 @@ def remote_worker(
             # vouches for it, so a sync that dies here leaves the next one full.
             # A rebuild in place keeps what it carries there meanwhile.
             pending = carried.record
-            if skipped:
+            if skipped or previous.get("skipped"):
+                # Until the replacement is live, a failed rebuild must still name earlier retained copies.
                 pending = s3_sync.interrupted_manifest(
-                    pending or previous, (before or {}).get("directory_structure"), skipped,
+                    {**previous, **(pending or {})}, (before or {}).get("directory_structure"), skipped,
                 )
                 pending.pop("format", None)  # A rebuild in progress must never validate an incremental sync.
             _save_source_sync_state(source_id_for_events, remote_files=pending)
@@ -3412,7 +3413,7 @@ def remote_worker(
             # A failed preflight leaves the old index live. Show the warning even then.
             try:
                 with db_session() as conn:
-                    s3_sync.record_interruption(SourcesRepository(conn), source_id_for_events, user, skipped)
+                    s3_sync.record_interruption(conn, source_id_for_events, user, skipped)
             except Exception:
                 logging.exception("Could not save S3 skip warnings for %s", source_id_for_events)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
@@ -3870,6 +3871,9 @@ def _kept_on_rebuild(
             **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
             **unfetched,
         }
+        # Only skips from this listing were reached. Older skips may still be beyond the cut.
+        for path in getattr(remote_loader, "skipped", None) or ():
+            unfetched.pop(path, None)
     keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified) | set(skipped)) & indexed}
     keep.update(unfetched)
     if getattr(remote_loader, "listing_complete", None) is False:
@@ -4240,14 +4244,19 @@ def _sync_remote_changes(
     with db_readonly() as conn:
         repo = SourcesRepository(conn)
         row = repo.get_any(source_id, user)
-        stored_manifest = repo.get_remote_files(source_id) if row is not None else None
+        if loader == "s3" and row is not None:
+            stored_manifest = s3_sync.previous_manifest(conn, row)
+        else:
+            stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None or not _can_edit_index_in_place(row):
         return None
     # A manifest under the legacy key is accepted; this sync stores it again under ``key``.
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
     if manifest is None and loader == "s3" and not docs:
         manifest = s3_sync.deletions_only(stored_manifest, row.get("directory_structure"), remote_loader)
-    if manifest is None:
+    if manifest is None or (
+        loader == "s3" and s3_sync.missing_records(remote_loader, row.get("directory_structure"), manifest)
+    ):
         return None
 
     def path_key(metadata: dict) -> str:

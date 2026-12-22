@@ -154,3 +154,16 @@ def test_no_page_is_not_proof_of_an_empty_bucket(loader: S3Loader) -> None:
     assert loader.sync_fingerprint(INPUT) is None
     assert loader.load_data(INPUT) == []
     assert not loader.listing_complete
+
+
+@pytest.mark.parametrize("code", ["NoSuchBucket", "AccessDenied"])
+def test_a_bucket_or_permission_error_is_not_a_confirmed_deletion(loader: S3Loader, code: str) -> None:
+    from botocore.exceptions import ClientError
+
+    _list(loader, {"Key": "old.txt"})
+    loader.s3_client.get_object.side_effect = ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject",
+    )
+    assert not loader.load_data(INPUT)
+    assert not loader.gone
+    assert "old.txt" in loader.fetch_failed

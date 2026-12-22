@@ -349,3 +349,77 @@ def test_a_manual_chunk_is_part_of_the_combined_budget_even_with_a_legacy_mark(
 
     assert _keys(remote_world) == {OLD}
     assert _status(remote_world) == {"files": 1, "retained": 1}
+
+
+def test_a_failed_rebuild_after_the_limit_is_raised_keeps_the_live_copys_warning(
+    remote_world, bucket, monkeypatch,
+):
+    _seed(remote_world, bucket, monkeypatch)
+    remote_world.sync("s3", S3_DATA)
+    prior = _manifest(remote_world)
+    prior["settings"] = "old chunking settings"
+    SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"remote_files": prior})
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    remote_world.staged = True
+    remote_world.fail_after = 0
+
+    with pytest.raises(RuntimeError, match="embedding service down"):
+        remote_world.sync("s3", S3_DATA)
+
+    assert _status(remote_world) == {"files": 1, "retained": 1}
+    assert OLD in incremental.stored_skipped_files(_manifest(remote_world))
+    assert _manifest(remote_world)["files"][OLD] == prior["files"][OLD]
+    remote_world.fail_after = None
+    remote_world.sync("s3", S3_DATA)
+    assert _status(remote_world) is None
+    assert remote_world.rows()[OLD_KEY]["version"] == bucket.etag(OLD)
+
+
+def test_a_tree_entry_missing_from_the_manifest_is_still_a_retained_copy(remote_world, bucket, monkeypatch):
+    _seed(remote_world, bucket, monkeypatch)
+    prior = _manifest(remote_world)
+    prior["files"].pop(OLD)
+    SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"remote_files": prior})
+    remote_world.staged = True
+    bucket.objects[OTHER] = NOTES_EDITED
+
+    remote_world.sync("s3", S3_DATA)
+
+    assert _status(remote_world) == {"files": 1, "retained": 1}
+    assert OLD_KEY in remote_world.rows()
+    assert _keys(remote_world) == {OLD, OTHER}
+    assert set(incremental.structure_files(remote_world.tree())) == {OLD, OTHER}
+
+
+def test_no_manifest_or_tree_does_not_authorize_loss_of_catalogued_objects(remote_world, bucket, monkeypatch):
+    _seed(remote_world, bucket, monkeypatch)
+    remote_world.forget_manifest()
+    SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"directory_structure": {}})
+    remote_world.staged = True
+    bucket.objects[OTHER] = NOTES_EDITED
+    monkeypatch.setattr(worker, "_open_index_to_carry", lambda *args: None)
+
+    with pytest.raises(RuntimeError, match="(?i)(retain|preserv|indexed)"):
+        remote_world.sync("s3", S3_DATA)
+
+    assert _keys(remote_world) == {OLD}
+    assert OLD_KEY in remote_world.rows()
+    assert _status(remote_world) == {"files": 1, "retained": 1}
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_a_skip_before_the_listing_cut_is_not_a_failed_fetch(remote_world, bucket, monkeypatch, rebuild):
+    bucket.objects[OTHER] = NOTES_EDITED
+    _seed(remote_world, bucket, monkeypatch)
+    if rebuild:
+        remote_world.forget_manifest()
+        remote_world.staged = True
+    _cut_listing(bucket, monkeypatch, {OLD})
+
+    remote_world.sync("s3", S3_DATA)
+
+    assert _keys(remote_world) == {OLD, OTHER}
+    assert not remote_world.rows()[OLD_KEY]["fetch_failures"]
+    assert remote_world.rows()[f"s3://tracer-bucket/{OTHER}"]["fetch_failures"] == 1
+    assert _status(remote_world) == {"files": 1, "retained": 1}
+    assert not incremental.manifest_fingerprint(_manifest(remote_world))

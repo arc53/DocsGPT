@@ -524,8 +524,11 @@ class S3Loader(BaseRemote):
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
             status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if error_code == "NoSuchKey" or status in GONE_STATUSES:
-                # Deleted since the listing: gone, so a sync removes it.
+            if error_code in {"NoSuchKey", "404", "410"} or (
+                status in GONE_STATUSES and error_code in {"", "NotFound", "Gone"}
+            ):
+                # A bucket or permission error can also have HTTP status 404.
+                # Only a missing object establishes a deletion.
                 self.gone.add(key)
                 self.listing_changed = True
                 return None
