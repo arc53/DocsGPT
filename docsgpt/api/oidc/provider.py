@@ -41,13 +41,15 @@ _CLAIM_ERRORS = (
 )
 
 _lock = threading.Lock()
-_cache: dict = {
+_EMPTY_CACHE = {
     "discovery": None,
     "discovery_at": 0.0,
     "jwks": None,
     "jwks_at": 0.0,
-    "jwks_force_at": 0.0,
+    "jwks_force_at": None,
+    "jwks_force_pending": False,
 }
+_cache: dict = _EMPTY_CACHE.copy()
 
 
 class OIDCError(Exception):
@@ -65,9 +67,7 @@ class OIDCTransientError(OIDCError):
 def reset_cache() -> None:
     """Clear the cached discovery document and JWKS (used by tests)."""
     with _lock:
-        _cache.update(
-            {"discovery": None, "discovery_at": 0.0, "jwks": None, "jwks_at": 0.0, "jwks_force_at": 0.0}
-        )
+        _cache.update(_EMPTY_CACHE)
 
 
 def _response_json(response: requests.Response, endpoint: str) -> dict:
@@ -132,20 +132,26 @@ def get_discovery() -> dict:
 
 
 def get_jwks(force: bool = False) -> dict:
-    """Return the IdP JWKS; ``force=True`` bypasses the cache (key rotation)."""
+    """Return the cached signing keys or request a rate-limited refetch on key rotation.
+
+    Raises:
+        OIDCTransientError: A forced lookup is in progress or failed during cooldown.
+            The cached keys can still verify known signatures but cannot rule out rotation.
+    """
     with _lock:
-        fresh = (
-            _cache["jwks"] is not None
-            and time.time() - _cache["jwks_at"] < DISCOVERY_TTL_SECONDS
-        )
-        if not force and fresh:
-            return _cache["jwks"]
-        if force and fresh:
+        now = time.time()
+        if _cache["jwks"] is not None and now - _cache["jwks_at"] < DISCOVERY_TTL_SECONDS:
+            if not force:
+                return _cache["jwks"]
             # Rate-limit forced refetches: unauthenticated callers (back-channel
             # logout) must not be able to hammer the IdP through us.
-            if time.time() - _cache["jwks_force_at"] < FORCE_REFETCH_COOLDOWN_SECONDS:
+            last_attempt = _cache["jwks_force_at"]
+            if last_attempt is not None and now - last_attempt < FORCE_REFETCH_COOLDOWN_SECONDS:
+                if _cache["jwks_force_pending"]:
+                    raise OIDCTransientError("Provider JWKS refetch unavailable")
                 return _cache["jwks"]
-            _cache["jwks_force_at"] = time.time()
+            _cache["jwks_force_at"] = now
+            _cache["jwks_force_pending"] = True
     jwks = _fetch_json(get_discovery()["jwks_uri"])
     keys = jwks.get("keys")
     if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) for key in keys):
@@ -153,6 +159,7 @@ def get_jwks(force: bool = False) -> dict:
     with _lock:
         _cache["jwks"] = jwks
         _cache["jwks_at"] = time.time()
+        _cache["jwks_force_pending"] = False
     return jwks
 
 

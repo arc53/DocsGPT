@@ -16,6 +16,7 @@ import pytest
 import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from flask.testing import FlaskClient
 from jwt.algorithms import RSAAlgorithm
 
 from docsgpt.core.settings import settings
@@ -374,6 +375,38 @@ class TestValidateIdToken:
 
         assert claims["sub"] == "oidc-user-1"
         assert len(jwks_calls) == 2
+
+    def test_successful_refetch_without_matching_key_stays_terminal_during_cooldown(self) -> None:
+        """A completed lookup is authoritative even while refetches are rate limited."""
+        from docsgpt.api.oidc import provider
+
+        unknown = sign_id_token(id_token_claims(), kid="unknown")
+        with patch.object(provider.requests, "get", side_effect=make_fake_get([PUBLIC_JWK])) as fetch:
+            provider.get_jwks()
+            fetch.reset_mock()
+            for _ in range(2):
+                with pytest.raises(provider.OIDCError, match="No matching key") as error:
+                    provider.validate_id_token(unknown)
+                assert not isinstance(error.value, provider.OIDCTransientError)
+            assert fetch.call_count == 1
+
+    def test_concurrent_key_miss_waiting_for_refetch_is_retryable(self) -> None:
+        """A second caller cannot rule out rotation before the first lookup finishes."""
+        from docsgpt.api.oidc import provider
+
+        token = sign_id_token(id_token_claims(), kid="new")
+        with patch.object(provider.requests, "get", side_effect=make_fake_get([PUBLIC_JWK])):
+            provider.get_jwks()
+
+        def fetch_keys(url: str) -> dict:
+            assert url == DISCOVERY["jwks_uri"]
+            with pytest.raises(provider.OIDCTransientError):
+                provider.validate_id_token(token)
+            return {"keys": [{**PUBLIC_JWK, "kid": "new"}]}
+
+        with patch.object(provider, "_fetch_json", side_effect=fetch_keys) as fetch:
+            assert provider.validate_id_token(token)["sub"] == "oidc-user-1"
+            fetch.assert_called_once()
 
 
 @pytest.mark.unit
@@ -2282,6 +2315,42 @@ class TestRefreshRoute:
         assert response.status_code == 503
         assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-2"}
         assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+
+    @pytest.mark.parametrize("old_kid", ["old-key", KID])
+    def test_jwks_outage_during_rotation_stays_retryable_until_refetch(
+        self, client: FlaskClient, fake_redis: FakeRedis, old_kid: str
+    ) -> None:
+        """Keep each rotated credential under the original expiry while keys are unavailable."""
+        from docsgpt.api.oidc import provider
+
+        old_pem = _generate_rsa_pem()
+        old_key = {**_public_jwk(old_pem), "kid": old_kid}
+        old_token = sign_id_token(id_token_claims(), kid=old_kid, key=old_pem)
+        new_token = sign_id_token(id_token_claims())
+        exp = int(time.time()) + 95
+        session = make_session_token(exp=exp)
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch.object(provider, "time") as clock:
+            clock.time.return_value = time.time()
+            with patch.object(provider.requests, "get", side_effect=make_fake_get([old_key])):
+                provider.get_jwks()
+            with patch.object(provider, "_fetch_json", side_effect=provider.OIDCTransientError("down")) as fetch:
+                for index in (1, 2):
+                    response, http = self._refresh(
+                        client, session, {"refresh_token": f"rt-{index + 1}", "id_token": new_token}
+                    )
+                    assert http.post.call_args.kwargs["data"]["refresh_token"] == f"rt-{index}"
+                    assert response.status_code == 503
+                    assert fake_redis.store == {"oidc:refresh:jti-1": f"rt-{index + 1}".encode()}
+                    assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+                    # Tokens verifiable with the cached key are still usable.
+                    assert provider.validate_id_token(old_token)["sub"] == "oidc-user-1"
+                    clock.time.return_value += 7.5
+                fetch.assert_called_once_with(DISCOVERY["jwks_uri"])
+            response, http = self._refresh(client, session, {"id_token": new_token})
+        assert response.status_code == 200
+        assert http.post.call_args.kwargs["data"]["refresh_token"] == "rt-3"
+        assert "oidc:refresh:jti-1" not in fake_redis.store
 
     def test_expired_session_within_jwt_leeway_cannot_refresh(self, client, fake_redis):
         fake_redis.set("oidc:refresh:jti-1", "rt-1")
