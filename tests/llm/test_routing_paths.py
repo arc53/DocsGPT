@@ -138,3 +138,110 @@ def test_background_judge_does_not_substitute_a_default_for_a_saved_model(client
     client.assert_not_called()
     _judge_factory(context)(ALTERNATIVE)
     client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+
+
+def test_explicit_schedule_model_uses_its_own_endpoint_and_keeps_the_owners_backups(client, monkeypatch):
+    from docsgpt.agents import headless_runner
+    from docsgpt.agents.classic_agent import ClassicAgent
+
+    def answer(agent, query):
+        assert agent.model_user_id == "owner"
+        assert agent.llm._backup_models == ["owner-backup"]
+        yield {"answer": agent.llm.gen(model=agent.model_id, messages=[{"role": "user", "content": query}])}
+
+    monkeypatch.setattr(headless_runner, "_check_run_limits", Mock())
+    monkeypatch.setattr(headless_runner, "get_prompt", lambda _: "You help.")
+    monkeypatch.setattr(headless_runner.ToolExecutor, "get_enabled_tool_names", lambda self: set())
+    monkeypatch.setattr(ClassicAgent, "gen", answer)
+    result = headless_runner.run_agent_headless(
+        {"user_id": "owner", "default_model_id": "removed", "models": [ALTERNATIVE, "owner-backup"]},
+        "Hello", endpoint="schedule", model_id_override=ALTERNATIVE, payer="caller",
+    )
+    assert result["answer"] == "ok"
+    client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+    client.return_value.chat.completions.create.assert_called_once()
+
+
+@pytest.fixture
+def corpus(client, monkeypatch):
+    """A single in-memory document. Both search paths still use their real retrieval and prescreen code."""
+    from tests.api.user.sources.test_retrieval_test import _RankedStore
+
+    store = _RankedStore(["private document"])
+    monkeypatch.setattr("docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", lambda *a, **kw: store)
+    monkeypatch.setattr(settings, "PER_SOURCE_RETRIEVAL_ENABLED", True)
+    monkeypatch.setattr(settings, "INTERNAL_SEARCH_TIMEOUT_SECONDS", 0)
+    reply = SimpleNamespace(message=SimpleNamespace(content='{"keep":[0]}'))
+    client.return_value.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+    return client
+
+
+def _retrieval(model: str | None = None) -> dict:
+    """A prescreen, optionally pinned to a model of its own."""
+    return {"chunks": 1, "prescreen": {"candidate_k": 2, "batch_size": 2, "max_keep": 1, "model": model}}
+
+
+def _assert_one_prescreen(client) -> None:
+    """Only the explicitly selected compatible endpoint received the query and the document."""
+    client.assert_called_once_with(api_key="alternative-key", base_url=DESTINATION)
+    create = client.return_value.chat.completions.create
+    create.assert_called_once()
+    assert create.call_args.kwargs["model"] == ALTERNATIVE
+    content = create.call_args.kwargs["messages"][-1]["content"]
+    assert "private query" in content and "private document" in content
+
+
+@pytest.mark.parametrize("model", [None, "docsgpt-local", "removed", ALTERNATIVE, "off"])
+def test_retrieval_test_only_sends_text_to_an_enabled_prescreen_model(corpus, monkeypatch, pg_conn, model):
+    from flask import Flask
+
+    from tests.api.user.sources.test_retrieval_test import _patch_db, _post, _seed_source
+
+    if model in ("docsgpt-local", "removed"):
+        monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    source = _seed_source(pg_conn)
+    retrieval = {} if model == "off" else _retrieval(model)
+    with _patch_db(pg_conn):
+        response = _post(Flask(__name__), str(source["id"]), {"query": "private query", "retrieval": retrieval})
+    if model == ALTERNATIVE:
+        _assert_one_prescreen(corpus)
+    else:
+        corpus.assert_not_called()
+    if model in (ALTERNATIVE, "off"):
+        assert response.status_code == 200
+        assert response.json["chunks"][0]["text"] == "private document"
+    else:
+        assert response.status_code == 400
+        assert response.json["code"] == "model_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("request_model", "prescreen_model"),
+    [(None, None), (None, "docsgpt-local"), ("docsgpt-local", None), (None, ALTERNATIVE), (ALTERNATIVE, None)],
+)
+def test_internal_search_only_calls_a_selected_model(corpus, request_model, prescreen_model):
+    from docsgpt.agents.tools.internal_search import InternalSearchTool, build_internal_tool_config
+
+    config = build_internal_tool_config(
+        source={"active_docs": ["source"]}, sources=[{"id": "source", "retrieval": _retrieval(prescreen_model)}],
+        decoded_token={"sub": "caller"}, llm_name="docsgpt", **({"model_id": request_model} if request_model else {}),
+    )
+    result = InternalSearchTool(config)._execute_search(query="private query")
+    if ALTERNATIVE in (prescreen_model, request_model):
+        _assert_one_prescreen(corpus)
+    else:
+        corpus.assert_not_called()
+    assert "private document" in result
+
+
+def test_no_model_rephrases_nothing_even_with_history(client):
+    from docsgpt.retriever.classic_rag import ClassicRAG
+    from docsgpt.retriever.graph_rag import GraphRAGRetriever
+
+    for retriever in (ClassicRAG, GraphRAGRetriever):
+        search = retriever(
+            source={"active_docs": ["source"], "question": "private query"},
+            chat_history=[{"prompt": "private history", "response": "private answer"}],
+        )
+        assert search.search_query == "private query"
+    client.assert_not_called()

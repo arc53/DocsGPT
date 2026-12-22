@@ -264,3 +264,19 @@ def test_stale_workflow_model_and_provider_cannot_construct_a_hosted_client(
         list(_engine()._execute_agent_node(node))
     client.assert_not_called()
     assert not built_agents
+
+
+def test_workflow_prefetch_uses_the_nodes_model_and_scope(user_models, monkeypatch):
+    from unittest.mock import Mock
+
+    from docsgpt.agents.workflows.schemas import AgentNodeConfig
+    from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+    owners = _custom_model("sk-owners-own")
+    user_models[OWNER] = {owners.id: owners}
+    create = Mock(return_value=Mock(search=Mock(return_value=[])))
+    monkeypatch.setattr(RetrieverCreator, "create_retriever", create)
+    config = AgentNodeConfig(**_node(owners.id).config)
+    _engine()._retrieve_node_sources(config, source_ids=lambda: ["source"])
+    assert create.call_args.kwargs["model_id"] == owners.id
+    assert create.call_args.kwargs["model_user_id"] == OWNER

@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from docsgpt.api import api
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.core.model_utils import get_default_model_id
+from docsgpt.core.model_utils import get_default_model_id, model_is_usable
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
 from docsgpt.retriever.dispatcher import Dispatcher
@@ -235,16 +235,20 @@ class SourceSearch(Resource):
         except (TypeError, ValueError) as err:
             return make_response(jsonify({"success": False, "message": f"Invalid filter: {err}"}), 400)
 
-        # A test has no chat behind it, so no model was requested. Resolve the
-        # same instance default the answer path falls back to: with a bogus id
-        # the prescreen stage would call the provider, fail, and silently keep
-        # every candidate. On an instance with no models configured this is
-        # None — leave the retriever's own default in place rather than
-        # forwarding it.
-        dispatcher_kwargs = {}
+        # No chat to inherit from. An explicit prescreen model takes precedence even when
+        # the deployment has no default. Plain retrieval needs neither.
         default_model_id = get_default_model_id()
-        if default_model_id:
-            dispatcher_kwargs["model_id"] = default_model_id
+        prescreen = retrieval.prescreen_config()
+        if prescreen and not model_is_usable(prescreen.model or default_model_id, user_id=user):
+            return make_response(
+                jsonify({
+                    "success": False,
+                    "code": "model_unavailable",
+                    "message": "Choose an available prescreen model, turn off prescreening or ask an administrator "
+                    "to configure a default model.",
+                }),
+                400,
+            )
 
         compare = body.get("compare") is True
         decisions_seen = record.DecisionRecord()
@@ -267,7 +271,8 @@ class SourceSearch(Resource):
                 relevance_feature=USAGE_SOURCE,
                 apply_rollout=False,
                 record_candidates=compare,
-                **dispatcher_kwargs,
+                model_id=default_model_id,
+                model_user_id=user,
             )
             if document_filter.active:
                 retriever.document_filter = document_filter
