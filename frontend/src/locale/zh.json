@@ -1515,7 +1515,8 @@
     "signInToContinue": "登录以继续使用 DocsGPT",
     "signInWith": "使用 {{provider}} 登录",
     "signInWithSSO": "使用 SSO 登录",
-    "signOut": "退出登录"
+    "signOut": "退出登录",
+    "unavailable": "暂时无法登录。请稍后重试。"
   },
   "backgroundJobs": {
     "card": {

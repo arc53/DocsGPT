@@ -1570,7 +1570,8 @@
     "signInToContinue": "Inicia sesión para continuar en DocsGPT",
     "signInWith": "Iniciar sesión con {{provider}}",
     "signInWithSSO": "Iniciar sesión con SSO",
-    "signOut": "Cerrar sesión"
+    "signOut": "Cerrar sesión",
+    "unavailable": "El inicio de sesión no está disponible temporalmente. Vuelve a intentarlo en unos instantes."
   },
   "backgroundJobs": {
     "card": {

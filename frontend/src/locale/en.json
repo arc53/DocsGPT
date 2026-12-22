@@ -1546,7 +1546,8 @@
     "signInToContinue": "Sign in to continue to DocsGPT",
     "signInWith": "Sign in with {{provider}}",
     "signInWithSSO": "Sign in with SSO",
-    "signOut": "Sign out"
+    "signOut": "Sign out",
+    "unavailable": "Sign-in is temporarily unavailable. Try again in a moment."
   },
   "backgroundJobs": {
     "card": {

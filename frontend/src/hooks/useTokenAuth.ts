@@ -32,7 +32,8 @@ const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // Module-level so the two hook instances (AuthWrapper + Navigation) and
 // StrictMode's double-invoked effects share one exchange/redirect — the
 // handoff code is single-use server-side, so a second POST would fail.
-let oidcExchangePromise: Promise<string | null> | null = null;
+type OidcHandoff = { token: string } | { error: string };
+let oidcExchangePromise: Promise<OidcHandoff> | null = null;
 let oidcRedirectStarted = false;
 
 // Renewal state is module-level for the same reason: at most one renewal
@@ -81,16 +82,23 @@ export function fetchMeRoles(token: string | null): Promise<string[] | null> {
 const claimString = (value: unknown): string | undefined =>
   typeof value === 'string' && value !== '' ? value : undefined;
 
-function exchangeOidcCodeOnce(code: string): Promise<string | null> {
+function exchangeOidcCodeOnce(code: string): Promise<OidcHandoff> {
   if (!oidcExchangePromise) {
     oidcExchangePromise = (async () => {
       try {
         const response = await userService.exchangeOidcCode(code);
-        if (!response.ok) return null;
-        const { token: newToken } = await response.json();
-        return newToken ?? null;
+        if (!response.ok) {
+          return {
+            error: response.status >= 500 ? 'auth_unavailable' : 'auth_failed',
+          };
+        }
+        const { token } = await response.json();
+        if (typeof token !== 'string' || (getJwtRemainingMs(token) ?? 0) <= 0) {
+          return { error: 'auth_failed' };
+        }
+        return { token };
       } catch {
-        return null;
+        return { error: 'auth_unavailable' };
       }
     })();
   }
@@ -98,19 +106,39 @@ function exchangeOidcCodeOnce(code: string): Promise<string | null> {
 }
 
 function redirectToOidcLogin() {
+  if (oidcRedirectStarted) return;
   sessionStorage.setItem(OIDC_ATTEMPT_KEY, '1');
-  sessionStorage.setItem(
-    OIDC_RETURN_TO_KEY,
-    window.location.pathname + window.location.search,
-  );
+  // A retry on the callback page must keep the original tab's destination.
+  if (!sessionStorage.getItem(OIDC_RETURN_TO_KEY)) {
+    const { pathname, search, hash } = window.location;
+    sessionStorage.setItem(OIDC_RETURN_TO_KEY, pathname + search + hash);
+  }
   oidcRedirectStarted = true;
   window.location.replace(`${baseURL}${endpoints.USER.OIDC_LOGIN}`);
+}
+
+function takeOidcReturnPath(): string | null {
+  const path = sessionStorage.getItem(OIDC_RETURN_TO_KEY);
+  sessionStorage.removeItem(OIDC_RETURN_TO_KEY);
+  if (!path?.startsWith('/') || path.startsWith('//')) return null;
+  try {
+    // URL parsing also handles backslashes and other authority separators.
+    const target = new URL(path, window.location.origin);
+    if (
+      target.origin !== window.location.origin ||
+      /^#oidc_(code|error)=/.test(target.hash)
+    )
+      return null;
+    return path;
+  } catch {
+    return null;
+  }
 }
 
 export default function useAuth() {
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
-  const [authType, setAuthType] = useState(null);
+  const [authType, setAuthType] = useState<string | null>(null);
   const [showTokenModal, setShowTokenModal] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [oidcFailed, setOidcFailed] = useState(false);
@@ -137,52 +165,56 @@ export default function useAuth() {
   };
 
   const stripUrlFragment = () => {
-    window.history.replaceState(
-      null,
-      '',
-      window.location.pathname + window.location.search,
-    );
+    const url = new URL(window.location.href);
+    url.hash = '';
+    window.history.replaceState(window.history.state, '', url);
   };
 
   const handleOidcAuth = async () => {
     const hash = window.location.hash;
     if (hash.startsWith('#oidc_code=')) {
       const code = hash.slice('#oidc_code='.length);
-      const newToken = await exchangeOidcCodeOnce(code);
-      if (newToken) {
+      const result = await exchangeOidcCodeOnce(code);
+      if (window.location.hash !== hash) return;
+      stripUrlFragment();
+      if ('token' in result) {
+        const newToken = result.token;
         // A fresh session may carry a refresh token even if the previous
         // one did not.
         oidcRenewalUnavailable = false;
         localStorage.setItem('authToken', newToken);
         setOidcErrorCode(null);
         sessionStorage.removeItem(OIDC_ATTEMPT_KEY);
-        const returnTo = sessionStorage.getItem(OIDC_RETURN_TO_KEY);
-        sessionStorage.removeItem(OIDC_RETURN_TO_KEY);
+        const returnTo = takeOidcReturnPath();
         if (returnTo && returnTo !== '/') {
           // Full reload: React Router doesn't observe history.replaceState,
           // so this is the simplest way back to the pre-login deep link.
           window.location.replace(returnTo);
           return;
         }
-        stripUrlFragment();
         dispatch(setToken(newToken)); // effect re-runs and finishes loading
         return;
       }
-      stripUrlFragment();
+      setOidcErrorCode(result.error);
       setOidcFailed(true);
       setIsAuthLoading(false);
       return;
     }
     if (hash.startsWith('#oidc_error=')) {
-      const errorCode = decodeURIComponent(hash.slice('#oidc_error='.length));
-      console.error('OIDC login failed:', errorCode);
+      const errorCode = new URLSearchParams(hash.slice(1)).get('oidc_error');
       setOidcErrorCode(errorCode);
       stripUrlFragment();
       setOidcFailed(true);
       setIsAuthLoading(false);
       return;
     }
-    if (!token || isJwtExpired(token)) {
+    if (!token || (getJwtRemainingMs(token) ?? 0) <= 0) {
+      const stored = localStorage.getItem('authToken');
+      if (stored && stored !== token) {
+        // Another tab already signed in. Reset any data from our previous account.
+        window.location.reload();
+        return;
+      }
       if (token) {
         localStorage.removeItem('authToken');
       }
@@ -205,33 +237,38 @@ export default function useAuth() {
     // ``useEventStream`` dispatches ``setToken(null)`` after repeated
     // SSE 401s) so ``session_jwt`` users get a fresh token without a
     // hard reload. ``authType`` short-circuits on subsequent runs.
+    let cancelled = false;
     const initializeAuth = async () => {
       try {
-        let resolvedAuthType = authType;
-        if (resolvedAuthType === null) {
+        if (authType === null) {
           const configRes = await userService.getConfig();
           const config = await configRes.json();
-          resolvedAuthType = config.auth_type;
-          setAuthType(resolvedAuthType);
+          if (cancelled) return;
+          setAuthType(config.auth_type ?? 'none');
           setOidcProviderName(config.oidc?.provider_name ?? null);
+          return; // the next effect owns the single-use callback
         }
 
-        if (resolvedAuthType === 'oidc') {
+        if (authType === 'oidc') {
           await handleOidcAuth();
-        } else if (resolvedAuthType === 'session_jwt' && !token) {
+        } else if (authType === 'session_jwt' && !token) {
           await generateNewToken();
-        } else if (resolvedAuthType === 'simple_jwt' && !token) {
+        } else if (authType === 'simple_jwt' && !token) {
           setShowTokenModal(true);
           setIsAuthLoading(false);
         } else {
           setIsAuthLoading(false);
         }
       } catch (error) {
+        if (cancelled) return;
         console.error('Auth initialization failed:', error);
         setIsAuthLoading(false);
       }
     };
     initializeAuth();
+    return () => {
+      cancelled = true;
+    };
   }, [token, authType]);
 
   useEffect(() => {
@@ -395,7 +432,8 @@ export default function useAuth() {
   return {
     authType,
     showTokenModal,
-    isAuthLoading,
+    isAuthLoading:
+      isAuthLoading || (authType === 'oidc' && !token && !oidcFailed),
     token,
     handleTokenSubmit,
     oidcFailed,

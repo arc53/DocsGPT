@@ -1570,7 +1570,8 @@
     "signInToContinue": "Connectez-vous pour accéder à DocsGPT",
     "signInWith": "Se connecter avec {{provider}}",
     "signInWithSSO": "Se connecter avec SSO",
-    "signOut": "Se déconnecter"
+    "signOut": "Se déconnecter",
+    "unavailable": "La connexion est temporairement indisponible. Réessayez dans un instant."
   },
   "backgroundJobs": {
     "card": {

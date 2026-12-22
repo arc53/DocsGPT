@@ -1615,7 +1615,8 @@
     "signInToContinue": "Войдите, чтобы продолжить работу с DocsGPT",
     "signInWith": "Войти через {{provider}}",
     "signInWithSSO": "Войти через SSO",
-    "signOut": "Выйти"
+    "signOut": "Выйти",
+    "unavailable": "Вход временно недоступен. Повторите попытку чуть позже."
   },
   "backgroundJobs": {
     "card": {

@@ -1515,7 +1515,8 @@
     "signInToContinue": "続行するにはDocsGPTにサインインしてください",
     "signInWith": "{{provider}}でサインイン",
     "signInWithSSO": "SSOでサインイン",
-    "signOut": "サインアウト"
+    "signOut": "サインアウト",
+    "unavailable": "現在サインインできません。しばらくしてからもう一度お試しください。"
   },
   "backgroundJobs": {
     "card": {

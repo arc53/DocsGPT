@@ -1525,7 +1525,8 @@
     "signInToContinue": "Melde dich an, um mit DocsGPT fortzufahren",
     "signInWith": "Mit {{provider}} anmelden",
     "signInWithSSO": "Mit SSO anmelden",
-    "signOut": "Abmelden"
+    "signOut": "Abmelden",
+    "unavailable": "Die Anmeldung ist vorübergehend nicht verfügbar. Versuche es in Kürze erneut."
   },
   "backgroundJobs": {
     "card": {

@@ -67,7 +67,7 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
     oidcProviderName,
     retryOidcLogin,
   } = useTokenAuth();
-  useDataInitializer(isAuthLoading, authType);
+  useDataInitializer(isAuthLoading || oidcFailed, authType);
   const [isDarkTheme] = useDarkTheme();
 
   if (oidcFailed) {
@@ -76,7 +76,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
         ? t('auth.notAuthorized')
         : oidcErrorCode === 'account_disabled'
           ? t('auth.accountDisabled')
-          : t('auth.signInToContinue');
+          : oidcErrorCode === 'auth_unavailable'
+            ? t('auth.unavailable')
+            : t('auth.signInToContinue');
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-6">
         <img
@@ -93,7 +95,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           onClick={retryOidcLogin}
           data-testid="oidc-signin"
         >
-          {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}
+          {oidcProviderName
+            ? t('auth.signInWith', { provider: oidcProviderName })
+            : t('auth.signInWithSSO')}
         </Button>
       </div>
     );
