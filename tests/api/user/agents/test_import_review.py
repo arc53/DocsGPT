@@ -207,7 +207,8 @@ def test_losing_one_step_reference_cannot_be_hidden_by_another_step(pg_conn: Con
     assert WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), EDITOR)["current_graph_version"] == 1
 
 
-def test_named_approvers_never_travel_or_disappear_without_review(pg_conn: Connection) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_named_approvers_never_travel_or_disappear_without_review(pg_conn: Connection, legacy: bool) -> None:
     """The file can't name people, nor silently switch a live target to different recipients."""
     tid, owner = _team(pg_conn)
     ws = _team_ws(tid, owner)
@@ -224,6 +225,9 @@ def test_named_approvers_never_travel_or_disappear_without_review(pg_conn: Conne
     )
     doc = serialize_agent(pg_conn, agent, owner, exporter=EDITOR)
     assert "private-person" not in agent_to_yaml(doc)
+    if legacy:
+        del doc["spec"]["approvers_omitted"]
+        del doc["spec"]["workflow"]["nodes"][0]["approvers_omitted"]
     review = plan_import(pg_conn, EDITOR, doc, workspace=ws)["review"]
     assert "private-person" not in json.dumps(review)
     assert {r.get("step_id") for r in review["removals"] if r["kind"] == "approver"} == {None, "ask"}
@@ -232,6 +236,22 @@ def test_named_approvers_never_travel_or_disappear_without_review(pg_conn: Conne
     assert "private-person" in json.dumps(AgentsRepository(pg_conn).get(str(agent["id"]), owner)["config"])
     apply_import(pg_conn, EDITOR, doc, {"confirm_removals": review["token"]}, workspace=ws)
     assert "private-person" not in json.dumps(AgentsRepository(pg_conn).get(str(agent["id"]), owner)["config"])
+
+
+def test_json_encoded_import_config_also_reports_omitted_people(pg_conn: Connection) -> None:
+    """The API accepts a JSON string for config as well as a mapping. Both forget and report recipients."""
+    config = {"unattended_approvals": {
+        "mode": "ask", "ask": {"mode": "people", "people": ["private-person"]}, "wait": "1d",
+    }}
+    doc = _doc(config=json.dumps(config))
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["approvers_omitted"] is True
+    assert "private-person" not in json.dumps(plan)
+    result = apply_import(pg_conn, EDITOR, doc)
+    assert result["approvers_omitted"] is True
+    saved = AgentsRepository(pg_conn).get(result["agent_id"], EDITOR)
+    assert saved["config"]["unattended_approvals"]["ask"]["mode"] == "starter"
+    assert "private-person" not in json.dumps(saved["config"])
 
 
 def test_refusal_rolls_back_new_resources_and_prompt_edits_in_direct_calls(pg_conn: Connection) -> None:

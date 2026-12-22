@@ -1125,16 +1125,22 @@ def _import_config(spec: dict, current: Optional[dict], warnings: list, *, perso
     return forget_named_people(_validated_import_config(spec, current, warnings), personal=personal)
 
 
+def _raw_import_config(spec: dict) -> Any:
+    """Read a mapping or JSON-encoded settings for both the preview and the config validator."""
+    raw = spec.get("config")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return json.loads(raw)
+        except ValueError:
+            pass
+    return raw
+
+
 def _validated_import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
     """The spec's ``config`` through the API's gate, as :func:`_import_config` describes; arguments the same."""
     from docsgpt.api.user.agents.routes import normalize_agent_config
 
-    raw = spec.get("config")
-    if isinstance(raw, str) and raw.strip():
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            pass
+    raw = _raw_import_config(spec)
     kept = {field: current[field] for field in _ORIGIN_FIELDS if field in (current or {})}
     if (raw is None or raw == "") and kept:
         raw = {}
@@ -1593,7 +1599,7 @@ def _import_path_problem(workflow: dict) -> dict | None:
 
 def _approvers_omitted(spec: dict) -> bool:
     """Flag anonymized recipients even in a new draft. A file marker is informational only."""
-    config = spec.get("config")
+    config = _raw_import_config(spec)
     if spec.get("approvers_omitted") is True or forget_named_people(config) != config:
         return True
     workflow = spec.get("workflow")
