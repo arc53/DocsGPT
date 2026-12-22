@@ -13,6 +13,8 @@ from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import SourceOperationalState
 
 if TYPE_CHECKING:
+    from sqlalchemy import Connection
+
     from docsgpt.storage.db.repositories.sources import SourcesRepository
 
 _baseline: str | None = None
@@ -37,15 +39,22 @@ def record_baseline() -> None:
         )
 
 
-def mismatch(row: dict, *, configured: str | None = None) -> dict[str, str] | None:
+def mismatch(
+    row: dict, *, configured: str | None = None, connection: Connection | None = None,
+) -> dict[str, str] | None:
     """Return the two store names when a classic source needs an operator's decision.
 
     Wiki pages own their text and re-embed individually. Only a published
     index supersedes the installation baseline. No endpoint or credential
     belongs in the source record or its public warning.
+
+    Standalone maintenance commands can pass their read connection to use
+    the saved baseline without running the application's boot-time write.
     """
     recorded = SourceOperationalState.parse(row.get("metadata")).vector_store
     indexed = recorded if isinstance(recorded, str) and recorded else _baseline
+    if indexed is None and connection is not None:
+        indexed = AppMetadataRepository(connection).get("vector_store_baseline")
     current = configured or settings.VECTOR_STORE
     if not indexed or indexed == current or row.get("type") == "wiki":
         return None

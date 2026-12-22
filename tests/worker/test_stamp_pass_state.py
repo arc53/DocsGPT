@@ -35,6 +35,23 @@ from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is t
 
 @pytest.mark.unit
 class TestStampReadsUnderTheLock:
+    def test_a_standalone_stamp_uses_the_saved_baseline_without_an_app_boot(
+        self, pg_conn, patch_worker_db, monkeypatch,
+    ):
+        """The stamp-documents command imports the worker directly, without booting the app."""
+        from docsgpt.storage.db import source_store
+        from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+
+        source_id = _upload_source(pg_conn)
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+        monkeypatch.setattr(source_store, "_baseline", None)
+        AppMetadataRepository(pg_conn).set("vector_store_baseline", "faiss")
+        store = _basic_store(monkeypatch, source_id)
+        report = worker.stamp_source_documents(source_id)
+        assert report == {"source_id": source_id, "status": "skipped", "reason": "vector_store_mismatch"}
+        store._scan_chunks.assert_not_called()
+        assert _mark(pg_conn, source_id) == {"done": False, "repair": True}
+
     @pytest.mark.parametrize("store", ["pgvector", "milvus"])
     def test_a_publication_while_the_pass_waits_changes_which_store_can_repair(
         self, pg_conn, patch_worker_db, held_lock, monkeypatch, store,

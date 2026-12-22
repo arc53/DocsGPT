@@ -13539,7 +13539,7 @@ def stamp_source_documents(
                     return {**report, "status": "skipped", "reason": "not_found"}
                 # A failed rebuild can leave a write mark on the previous
                 # store's catalog. An empty destination would prune every row.
-                if source_store.mismatch(row):
+                if source_store.mismatch(row, connection=conn):
                     return {**report, "status": "skipped", "reason": "vector_store_mismatch"}
                 remote_files = sources.get_remote_files(str(source_id))
             if not rewrites and not _repair_requested(row):
