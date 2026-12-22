@@ -642,7 +642,7 @@ export default function WorkflowPreview({
   // behind an upload once a model is set.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
-  const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
+  const lastQuery = queries.at(-1);
   const [sendBlockedMessage, setSendBlockedMessage] = useState<string | null>(
     null,
   );
@@ -781,20 +781,18 @@ export default function WorkflowPreview({
       });
     } else if ((question || hasCompletedAttachment) && status !== 'loading') {
       const currentInput = (question ?? '').trim();
-      if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
-        handleQuestion({
-          question: currentInput,
-          isRetry: true,
-          index: lastQueryIndex,
-        });
-      } else {
-        handleQuestion({
-          question: currentInput,
-          isRetry: false,
-          index: undefined,
-        });
-      }
+      // Only retry the same question. A different prompt or a new file
+      // starts its own run and leaves the failed preview available to inspect.
+      const retry = Boolean(
+        lastQuery?.error &&
+        lastQuery.prompt === currentInput &&
+        !attachments.length,
+      );
+      handleQuestion({
+        question: currentInput,
+        isRetry: retry,
+        index: retry ? queries.length - 1 : undefined,
+      });
     }
   };
 
@@ -808,21 +806,16 @@ export default function WorkflowPreview({
   }, [dispatch]);
 
   useEffect(() => {
-    if (queries.length > 0) {
-      const lastQuery = queries[queries.length - 1];
-      setLastQueryReturnedErr(!!lastQuery.error);
-      // The builder's list can outlive a model. Retire the model we sent,
-      // even if the picker has since moved on to a different one.
-      const submitted = submittedModelId.current;
-      if (lastQuery.errorCode === 'model_unavailable' && submitted) {
-        submittedModelId.current = undefined;
-        setRefusedModels((ids) => [...ids, submitted]);
-      }
-    } else setLastQueryReturnedErr(false);
-  }, [queries]);
+    // The builder's list can outlive a model. Retire the model we sent,
+    // even if the picker has since moved on to a different one.
+    const submitted = submittedModelId.current;
+    if (lastQuery?.errorCode === 'model_unavailable' && submitted) {
+      submittedModelId.current = undefined;
+      setRefusedModels((ids) => [...ids, submitted]);
+    }
+  }, [lastQuery]);
 
-  const lastQuerySteps =
-    queries.length > 0 ? queries[queries.length - 1].executionSteps || [] : [];
+  const lastQuerySteps = lastQuery?.executionSteps ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-col">

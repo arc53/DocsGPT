@@ -591,16 +591,13 @@ export const workflowPreviewSlice = createSlice({
       const view = readChatRequest(action.payload.request);
       if (query && view) query.personRequest = view;
     },
-    // A retry reruns a query in place: its earlier run's steps (and a
-    // loop's item counts) start over, and the request it stopped at goes.
+    // Only the prompt belongs to both attempts. Streaming appends to the
+    // current answer, so even a partial response from the old run must go.
     clearQueryRun(state, action: PayloadAction<{ index: number }>) {
-      const query = state.queries[action.payload.index];
-      if (query) {
-        query.executionSteps = [];
-        delete query.personRequest;
-        delete query.error;
-        setErrorDetail(query, undefined, undefined);
-      }
+      const { index } = action.payload;
+      const query = state.queries[index];
+      if (query)
+        state.queries[index] = { prompt: query.prompt, executionSteps: [] };
       state.executionSteps = [];
       state.activeNodeId = null;
     },

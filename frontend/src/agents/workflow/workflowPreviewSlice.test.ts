@@ -15,11 +15,39 @@ import reducer, {
   setPreviewOpen,
   setWorkflowRunId,
   UNSAVED_DRAFT_ATTACHMENTS_MESSAGE,
+  setStatus,
+  updateStreamingQuery,
   updateExecutionStep,
   updateLoopItem,
 } from './workflowPreviewSlice';
 
 const seedState = () => reducer(undefined, { type: '@@INIT' });
+
+it('starts a retry without any text or run details from the previous attempt', () => {
+  let state = reducer(
+    seedState(),
+    addQuery({
+      prompt: 'Review',
+      response: 'First item',
+      thought: 'Previous reasoning',
+      error: 'Choose another model for Review.',
+      errorCode: 'workflow_model_unavailable',
+    }),
+  );
+  state = reducer(
+    state,
+    setWorkflowRunId({ index: 0, workflowRunId: 'previous', saved: true }),
+  );
+  state = reducer(state, clearQueryRun({ index: 0 }));
+  state = reducer(state, setStatus('loading'));
+  state = reducer(
+    state,
+    updateStreamingQuery({ index: 0, query: { response: 'New answer' } }),
+  );
+  expect(state.queries).toEqual([
+    { prompt: 'Review', response: 'New answer', executionSteps: [] },
+  ]);
+});
 
 it('keeps a translatable stream error for this run only', () => {
   const state = reducer(seedState(), addQuery({ prompt: 'Review' }));

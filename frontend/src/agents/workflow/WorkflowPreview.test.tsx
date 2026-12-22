@@ -304,6 +304,30 @@ describe('WorkflowPreview starters', () => {
     );
   });
 
+  it.each([
+    ['a different prompt', 'New question', false],
+    ['a different attachment', 'Review', true],
+  ] as const)(
+    'starts a separate run for %s after a failed preview',
+    async (_, prompt, withFile) => {
+      redux.values.set(selectWorkflowPreviewQueries, [
+        {
+          prompt: 'Review',
+          response: 'First item',
+          error: 'Choose another model for Review.',
+          errorCode: 'workflow_model_unavailable',
+        },
+      ]);
+      if (withFile) setFiles([file('completed')]);
+      await renderPreview([], 'wf-1');
+      await act(async () => props().onSubmit(prompt));
+      expect(redux.dispatch).toHaveBeenCalledWith(addQuery({ prompt }));
+      expect(fetchWorkflowPreviewAnswer).toHaveBeenCalledWith(
+        expect.objectContaining({ question: prompt, indx: undefined }),
+      );
+    },
+  );
+
   it('asks for an available preview model without an instance default, including for starters', async () => {
     redux.values.set(selectSelectedModel, null);
     await renderPreview(['Start here'], null, true);
