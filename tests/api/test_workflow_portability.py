@@ -10,6 +10,7 @@ idempotent re-import as a new graph version of the same workflow.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.api.user.agents.import_review import ImportRefused
@@ -613,8 +614,8 @@ def test_null_workflow_deletion_is_warned_about(pg_conn):
     assert any("was deleted" in w and "run history" in w for w in result["warnings"])
 
 
-def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(pg_conn):
-    """A new file keeps both references. A name-only legacy file still reports its ambiguous match."""
+def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(pg_conn: Connection) -> None:
+    """Re-import retains exact references, and a legacy file can resolve both sources explicitly."""
     user = "u_wf_dup_src"
     repo = SourcesRepository(pg_conn)
     older = repo.create("KB", user_id=user, type="file")
@@ -644,6 +645,8 @@ def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(
     assert [s["name"] for s in doc["spec"]["sources"]] == ["KB", "KB"]
 
     assert [s["key"] for s in doc["spec"]["sources"]] == ["source-0", "source-1"]
+    node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    assert node["config"]["sources"] == ["source-0", "source-1"]
     assert not apply_import(pg_conn, user, doc)["warnings"]
     graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), user))
     agent_node = next(n for n in graph_nodes if n["node_type"] == "agent")
@@ -651,16 +654,70 @@ def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(
 
     for entry in doc["spec"]["sources"]:
         del entry["key"]
-    node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
     node["config"]["sources"] = ["KB", "KB"]
+    # A legacy file that still identifies both sources can keep the exact pair on this step.
+    assert not plan_import(pg_conn, user, doc)["review"]["removals"]
+    for entry in doc["spec"]["sources"]:
+        del entry["ref"]
+    plan = plan_import(pg_conn, user, doc)
+    assert [s["key"] for s in plan["sources"]] == ["source-0", "source-1"]
+    assert plan["review"]["removals"] == [
+        {"kind": "source", "count": 2, "step_id": "agent-1", "step_title": "Answer"},
+    ]
+    mapping = {"sources": {"source-0": str(newer["id"]), "source-1": str(older["id"])}}
+    assert not plan_import(pg_conn, user, doc, mapping)["review"]["removals"]
+    assert not apply_import(pg_conn, user, doc, mapping)["warnings"]
+    graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), user))
+    agent_node = next(n for n in graph_nodes if n["node_type"] == "agent")
+    assert agent_node["config"]["sources"] == [str(newer["id"]), str(older["id"])]
+
     result = _apply_confirmed(pg_conn, user, doc)
-    assert any("share the name 'KB'" in w for w in result["warnings"])
+    assert all(any(key in warning for warning in result["warnings"]) for key in ("source-0", "source-1"))
 
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(updated["workflow_id"]), user))
     agent_node = [n for n in graph_nodes if n["node_type"] == "agent"][0]
-    # Collapsed onto the oldest match, and not stored twice.
-    assert agent_node["config"]["sources"] == [str(older["id"])]
+    assert agent_node["config"]["sources"] == []
+
+
+def test_keyed_workflow_sources_map_independently_in_another_workspace(pg_conn: Connection) -> None:
+    """A step uses only its chosen source, even when both have the same name."""
+    repo = SourcesRepository(pg_conn)
+    agent, _ = _seed_workflow_agent(pg_conn, "author")
+    doc = serialize_agent(pg_conn, agent, "author")
+    doc["spec"]["sources"] = [{"name": "Handbook", "key": key} for key in ("first", "second")]
+    step = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    step["config"] = {"config": {"sources": ["second", "first"]}}
+    ids = [str(repo.create("Handbook", user_id="reader")["id"]) for _ in range(2)]
+    plan = plan_import(pg_conn, "reader", doc)
+    assert [src["target_id"] for src in plan["sources"]] == [None, None]
+    picks = {"sources": {"second": ids[1]}}
+    result = apply_import(pg_conn, "reader", doc, picks)
+    assert any("first" in w for w in result["warnings"])
+    assert not any("second" in w for w in result["warnings"])
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "reader")
+    nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(created["workflow_id"]), "reader"))
+    imported = next(n for n in nodes if n["node_type"] == "agent")
+    assert imported["config"]["config"]["sources"] == [ids[1]]
+
+
+def test_ambiguous_legacy_step_cannot_gain_extra_sources(pg_conn: Connection) -> None:
+    """One occurrence of a duplicated name cannot identify which entry this step used."""
+    agent, _ = _seed_workflow_agent(pg_conn, "author")
+    doc = serialize_agent(pg_conn, agent, "author")
+    doc["spec"]["sources"] = [{"name": "Handbook"}, {"name": "Handbook"}]
+    step = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    step["config"]["sources"] = ["Handbook"]
+    targets = [str(SourcesRepository(pg_conn).create("Handbook", user_id="reader")["id"]) for _ in range(2)]
+    picks = {"sources": {"source-0": targets[0], "source-1": targets[1]}}
+    plan = plan_import(pg_conn, "reader", doc, picks)
+    assert any("agent-1" in w and "Handbook" in w for w in plan["warnings"])
+    result = apply_import(pg_conn, "reader", doc, picks)
+    assert result["warnings"] == plan["warnings"]
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "reader")
+    nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(created["workflow_id"]), "reader"))
+    assert next(n for n in nodes if n["node_type"] == "agent")["config"]["sources"] == []
+    assert step["config"]["sources"] == ["Handbook"]
 
 
 def test_retry_defaults_travel_with_the_workflow(pg_conn):

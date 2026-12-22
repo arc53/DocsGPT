@@ -681,17 +681,32 @@ def _serialize_sources(access: ExportAccess, agent: dict) -> list:
                 "ref": sid,
             }
         )
-    # Old files use names as workflow keys. Give same-named sources distinct
-    # handles without colliding with any literal source name in this file.
-    counts = Counter(entry["name"] for entry in out)
+    _assign_source_keys(out)
+    return out
+
+
+def _assign_source_keys(entries: list[dict]) -> dict[str, list[str]]:
+    """Give repeated source references distinct keys in file order.
+
+    Args:
+        entries: Source entries to update, excluding folders. An older file uses names as keys.
+
+    Returns:
+        The replacement keys for each repeated reference. Keep literal names and file keys reserved.
+    """
+    counts = Counter(source_key(entry) for entry in entries)
+    replacements = {key: [] for key, count in counts.items() if count > 1}
+    reserved = set(counts) | {str(entry.get("name") or "") for entry in entries}
     index = 0
-    for entry in out:
-        if counts[entry["name"]] > 1:
-            while f"source-{index}" in counts:
+    for entry in entries:
+        key = source_key(entry)
+        if key in replacements:
+            while f"source-{index}" in reserved:
                 index += 1
             entry["key"] = f"source-{index}"
+            replacements[key].append(entry["key"])
             index += 1
-    return out
+    return replacements
 
 
 #: The ``spec.sources`` entry type of a knowledge folder.
@@ -1663,10 +1678,14 @@ def plan_import(
     live = ImportTarget.read(conn, owner, target, metadata)
     resolution = resolution if isinstance(resolution, dict) else {}
 
-    retained = live.retained(conn, user, spec)
     warnings: list[str] = []
+    spec = _with_source_keys(spec, warnings)
+    retained = live.retained(conn, user, spec)
     finder = _FolderFinder(conn, owner)
-    source_ids, source_map = _apply_sources(conn, owner, spec, resolution, warnings, retained=retained)
+    ambiguous: dict[str, str] = {}
+    source_ids, source_map = _apply_sources(
+        conn, owner, spec, resolution, warnings, retained=retained, ambiguous=ambiguous,
+    )
     folder_ids, folder_map = _apply_folders(conn, owner, spec, resolution, warnings, finder=finder)
     sources = []
     folder_handles = iter(_folder_handles(spec))
@@ -1689,13 +1708,15 @@ def plan_import(
             )
             continue
         name = src.get("name") or ""
-        sid = source_map.get(source_key(src))
+        key = source_key(src)
+        sid = source_map.get(key)
         sources.append({
             "name": name,
             "type": src.get("type") or "",
             "status": "matched" if sid else "missing",
             "target_id": sid,
-            **({"key": source_key(src)} if src.get("key") else {}),
+            **({"key": key} if src.get("key") else {}),
+            **({"reason": "ambiguous", "warning": ambiguous[key]} if key in ambiguous else {}),
         })
 
     tool_ids, tool_map = _apply_tools(conn, owner, spec, resolution, [], retained=retained, dry_run=True)
@@ -1981,39 +2002,82 @@ def _apply_node_prompts(
     return ids
 
 
+def _with_source_keys(spec: dict, warnings: list[str]) -> dict:
+    """Give a legacy file the same mapping keys as a new export without changing the reviewed document.
+
+    A step listing all occurrences of a repeated name uses the whole group. For a subset, the old
+    file cannot say which source belonged on that step. Never add the others by guessing.
+    """
+    sources = spec.get("sources") or []
+    if not isinstance(sources, list) or any(not isinstance(entry, dict) for entry in sources):
+        raise AgentImportError("spec.sources must be a list of mappings")
+    entries = [entry.copy() for entry in sources]
+    replacements = _assign_source_keys([entry for entry in entries if not _is_folder_entry(entry)])
+    if not replacements:
+        return spec
+    spec = {**spec, "sources": entries}
+    if spec.get("agent_type") != "workflow" or not spec.get("workflow"):
+        return spec
+    spec["workflow"] = copy.deepcopy(spec["workflow"])
+    for node in spec["workflow"].get("nodes") or []:
+        if node.get("type") != "agent" or not isinstance(node.get("config"), dict):
+            continue
+        cfg = _effective_node_config(node["config"])
+        refs = [str(ref) for ref in _node_values(cfg.get("sources"))]
+        for name, keys in replacements.items():
+            if name not in refs:
+                continue
+            if refs.count(name) == len(keys):
+                ordered = iter(keys)
+                refs = [next(ordered) if ref == name else ref for ref in refs]
+            else:
+                refs = [ref for ref in refs if ref != name]
+                warnings.append(
+                    f"Workflow step '{node['id']}' left out ambiguous source '{name}'. "
+                    "Re-export the agent or use distinct source keys in the file."
+                )
+        cfg["sources"] = refs
+    return spec
+
+
 def _apply_sources(
     conn: Connection, user: str, spec: dict, resolution: dict, warnings: list, *,
-    retained: dict[tuple[str, str], str],
+    retained: dict[tuple[str, str], str], ambiguous: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, Optional[str]]]:
-    """Resolve sources by explicit pick, existing reference, then workspace name.
+    """Resolve by explicit pick, retained reference, then a unique name in both file and workspace.
 
-    A workflow uses the same key as the file's source entry, or its name in a legacy file.
-    An ambiguous legacy name always resolves to the oldest match, subject to the loss review.
+    A plan links each ambiguity warning to its key so the importer can show it beside that choice.
     """
     repo = SourcesRepository(conn)
     mapping = resolution.get("sources")
     if not isinstance(mapping, dict):
         mapping = {}
     entries = [src for src in spec.get("sources") or [] if isinstance(src, dict) and not _is_folder_entry(src)]
-    counts = Counter(source_key(src) for src in entries)
-    for dup in sorted(key for key, count in counts.items() if key and count > 1):
-        warnings.append(f"Multiple sources share the name '{dup}'; references to it all resolve to the oldest one")
+    counts = Counter(str(src.get("name") or "").lower() for src in entries)
     id_by_key = {}
     for src in entries:
         key = source_key(src)
-        name = src.get("name") or ""
+        name = str(src.get("name") or "")
+        label = f"'{name}' ({key})" if key != name else f"'{name}'"
         sid = retained.get(("source", key))
         if mapped := mapping.get(key):
             if str(mapped) != sid:
                 owned = repo.get_any(str(mapped), user)
                 sid = str(owned["id"]) if owned else None
                 if not sid:
-                    warnings.append(f"Source mapping for '{name}' {_not_here(user)}; ignored")
+                    warnings.append(f"Source mapping for {label} {_not_here(user)} and was left unattached")
         elif not sid:
-            match = repo.find_by_name(user, name)
-            sid = str(match["id"]) if match else None
-            if not sid:
-                warnings.append(f"Source '{name}' not found; left unattached")
+            repeated = counts[name.lower()] > 1
+            matches = [] if repeated else repo.matching_ids_by_name(user, name)
+            if repeated or len(matches) > 1:
+                warning = f"Source {label} has an ambiguous name and was left unattached"
+                warnings.append(warning)
+                if ambiguous is not None:
+                    ambiguous[key] = warning
+            elif matches:
+                sid = matches[0]
+            else:
+                warnings.append(f"Source {label} not found; left unattached")
         id_by_key[key] = sid
     return list(dict.fromkeys(sid for sid in id_by_key.values() if sid)), id_by_key
 
@@ -2638,8 +2702,7 @@ def _rewrite_node_refs(
             resolved_sources.append(ref)
         else:
             warnings.append(f"Workflow node source '{ref}' not resolved; removed")
-    # Distinct names can collapse onto one source (see ``_apply_sources``), so
-    # dedupe rather than storing the same id twice on the node.
+    # An explicit mapping may intentionally pick the same source twice.
     cfg["sources"] = list(dict.fromkeys(resolved_sources))
 
     if "folders" in cfg:
@@ -2992,6 +3055,7 @@ def _apply_locked(
     live = ImportTarget.read(conn, owner, target, metadata, lock=True)
     before = _items_before_import(conn, live)
 
+    spec = _with_source_keys(spec, warnings)
     retained = live.retained(conn, user, spec)
     prompt_id = retained.get(("prompt", "")) or _apply_prompt(conn, owner, spec, created_by, target.get("agent_id"))
     source_ids, source_ids_by_name = _apply_sources(conn, owner, spec, resolution, warnings, retained=retained)

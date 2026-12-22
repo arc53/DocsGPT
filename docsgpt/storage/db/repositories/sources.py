@@ -417,24 +417,19 @@ class SourcesRepository:
         )
         return allowed
 
-    def find_by_name(self, user_id: str, name: str) -> Optional[dict]:
-        """Return a user's source whose name matches ``name`` (case-insensitive).
+    def matching_ids_by_name(self, user_id: str, name: str) -> list[str]:
+        """Find up to two owned sources with this name, ignoring case.
 
-        Used by agent YAML import to map a portable source name back to a
-        concrete source id. Returns the oldest match when names collide.
+        Agent import needs to distinguish no match, a unique match and an
+        ambiguous name without loading any source content.
         """
         if not name:
-            return None
+            return []
         result = self._conn.execute(
-            text(
-                _ROW_SELECT + " "
-                "WHERE user_id = :user_id AND lower(name) = lower(:name) "
-                "ORDER BY created_at LIMIT 1"
-            ),
+            text("SELECT id FROM sources WHERE user_id = :user_id AND lower(name) = lower(:name) LIMIT 2"),
             {"user_id": user_id, "name": name},
         )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        return [str(sid) for sid in result.scalars()]
 
     def list_for_user(
         self,

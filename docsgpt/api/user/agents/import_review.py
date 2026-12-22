@@ -80,7 +80,10 @@ def _same_item(conn: Connection, kind: str, owner: str, rid: str, entry: dict) -
     """Match the same fields as normal reuse. Never edit another owner's item from a file."""
     if kind == "source":
         row = SourcesRepository(conn).get(rid, owner)
-        return bool(row and row.get("name") == entry.get("name") and row.get("type") == entry.get("type"))
+        # Source exports write an empty string for a missing type.
+        return bool(
+            row and row.get("name") == entry.get("name") and (row.get("type") or "") == (entry.get("type") or "")
+        )
     if kind == "tool":
         row = UserToolsRepository(conn).get(rid, owner)
         return bool(row and row["name"] == entry.get("type") and (row.get("custom_name") or "") == entry.get("name"))
