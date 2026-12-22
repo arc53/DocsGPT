@@ -517,6 +517,25 @@ def _load_catalogs(settings: "Settings") -> List[ProviderCatalog]:
     return load_model_yamls(directories)
 
 
+def _catalog_definitions(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
+    """Choose the last definition of each id before any provider or credential checks.
+
+    Local server names replace stock chat models. Operator files still take precedence
+    over those names, and an OCR id is never available for dynamic chat registration.
+    """
+    from docsgpt.llm.providers.openai_compatible import local_model_names
+
+    local = set(local_model_names(settings))
+    definitions = {}
+    for catalog in catalogs:
+        builtin = catalog.source_path and catalog.source_path.parent == BUILTIN_MODELS_DIR
+        for model in catalog.models:
+            if builtin and model.id in local and not _is_ocr(model):
+                continue
+            definitions[model.id] = model
+    return definitions
+
+
 def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
     """The models to chat with that the enabled provider plugins make of ``catalogs``.
 
@@ -526,22 +545,12 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
     from docsgpt.llm.credential_scope import valid_model_endpoint
     from docsgpt.llm.providers import ALL_PROVIDERS, PROVIDERS_BY_NAME
 
-    # OCR models are not a plugin's to offer: an ``ocr`` catalog has no
-    # plugin, and a ``kind: ocr`` model in another catalog is left out of it.
-    chat_catalogs: List[ProviderCatalog] = []
+    definitions = _catalog_definitions(settings, catalogs)
+    catalogs_by_provider: Dict[str, List[ProviderCatalog]] = defaultdict(list)
+    plugin_names = {p.name for p in ALL_PROVIDERS}
     for c in catalogs:
         if c.provider == OCR_PROVIDER:
             continue
-        if any(_is_ocr(m) for m in c.models):
-            c = c.model_copy(update={"models": [m for m in c.models if not _is_ocr(m)]})
-        chat_catalogs.append(c)
-    catalogs = chat_catalogs
-
-    # Validate every catalog targets a known plugin before doing any
-    # registry work, so an unknown provider name in YAML aborts boot
-    # with a clear error.
-    plugin_names = {p.name for p in ALL_PROVIDERS}
-    for c in catalogs:
         if c.provider not in plugin_names:
             raise ValueError(
                 f"{c.source_path}: YAML declares unknown provider "
@@ -549,23 +558,33 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
                 f"under that name. Known: {sorted(plugin_names)}"
             )
 
-    catalogs_by_provider: Dict[str, List[ProviderCatalog]] = defaultdict(list)
-    for c in catalogs:
         catalogs_by_provider[c.provider].append(c)
 
     models: Dict[str, AvailableModel] = {}
     for provider in ALL_PROVIDERS:
         if not provider.is_enabled(settings):
             continue
-        for model in provider.get_models(
-            settings, catalogs_by_provider.get(provider.name, [])
-        ):
+        # Keep each id's original position within its provider (and hence the implicit default),
+        # but give the plugin only the winning rows, with each row's own catalog metadata.
+        group = catalogs_by_provider[provider.name]
+        registered: Dict[str, Optional[AvailableModel]] = dict.fromkeys(m.id for c in group for m in c.models)
+        selected = []
+        for catalog in group:
+            rows = [m for m in catalog.models if definitions.get(m.id) is m and not _is_ocr(m)]
+            if rows:
+                selected.append(catalog.model_copy(update={"models": rows}))
+        for model in provider.get_models(settings, selected):
+            # A dynamic registration cannot replace another provider's declaration, even if unavailable.
+            definition = definitions.get(model.id)
+            if definition and (_is_ocr(definition) or definition.provider.value != provider.name):
+                continue
             if model.base_url is not None and not valid_model_endpoint(model.base_url):
                 logger.error("Model %s has an invalid base_url. Set a complete HTTP(S) endpoint.", model.id)
                 continue
             if model.hosted_docsgpt and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings):
                 continue
-            models[model.id] = model
+            registered[model.id] = model
+        models.update((key, model) for key, model in registered.items() if model is not None)
     return models
 
 

@@ -10,12 +10,14 @@ without forking the repo.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from textwrap import dedent
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 
 
 def _make_settings(**overrides):
@@ -149,6 +151,112 @@ class TestOperatorOverridesBuiltinCapabilities:
             "claude-haiku-4-5" in rec.message and "redefined" in rec.message
             for rec in caplog.records
         )
+
+
+@pytest.mark.unit
+class TestCatalogPrecedence:
+    """Resolve an id in file order before deciding whether its provider can serve it."""
+
+    def test_operator_proxy_replaces_an_enabled_provider(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stored Anthropic selection follows the replacement's key, endpoint and upstream id."""
+        model_id = "claude-sonnet-4-6"
+        (tmp_path / "proxy.yaml").write_text(dedent(f"""
+            provider: openai_compatible
+            base_url: https://proxy.example/v1
+            api_key_env: PROXY_KEY
+            models:
+              - id: {model_id}
+                upstream_model_id: proxy-sonnet
+                context_window: 12345
+        """))
+        monkeypatch.setenv("PROXY_KEY", "proxy-key")
+        settings = _make_settings(
+            MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="anthropic", LLM_NAME=model_id, ANTHROPIC_API_KEY="old"
+        )
+        monkeypatch.setattr("docsgpt.core.settings.settings", settings)
+        anthropic, proxy = Mock(), Mock()
+        monkeypatch.setattr("docsgpt.llm.anthropic.Anthropic", anthropic)
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", proxy)
+        assert ModelRegistry().default_model_id == model_id
+        llm = LLMCreator.create_llm("anthropic", "old", None, None, model_id=model_id)
+        anthropic.assert_not_called()
+        proxy.assert_called_once_with(api_key="proxy-key", base_url="https://proxy.example/v1")
+        assert llm.model_id == "proxy-sonnet"
+        assert llm.capabilities.context_window == 12345
+
+    @pytest.mark.parametrize(
+        "replacement",
+        [
+            "provider: openai_compatible\nbase_url: https://proxy.example/v1\napi_key_env: MISSING_PROXY_KEY",
+            "provider: openai_compatible\nbase_url: https://",
+            "provider: openai_compatible\nbase_url: https://oai.arc53.com/v1",
+            "provider: anthropic",
+        ],
+        ids=["missing-key", "invalid-endpoint", "hosted-without-opt-in", "inactive-provider"],
+    )
+    def test_unavailable_replacement_masks_an_enabled_catalog(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+    ) -> None:
+        """Neither defaults nor saved ids can resurrect a superseded DeepSeek endpoint."""
+        model_id = "deepseek-v4-flash"
+        (tmp_path / "override.yaml").write_text(f"{replacement}\nmodels:\n  - id: {model_id}\n")
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "old")
+        monkeypatch.delenv("MISSING_PROXY_KEY", raising=False)
+        settings = _make_settings(
+            MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="openai_compatible", LLM_NAME=model_id
+        )
+        monkeypatch.setattr("docsgpt.core.settings.settings", settings)
+        client = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        registry = ModelRegistry()
+        assert registry.default_model_id is None
+        assert model_id not in registry.models
+        assert "deepseek-v4-pro" in registry.models
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("openai_compatible", "old", None, None, model_id=model_id)
+        client.assert_not_called()
+
+    def test_overriding_the_first_model_keeps_its_default_position(self, tmp_path: Path) -> None:
+        """Changing a model's capabilities should leave the provider's default in place."""
+        (tmp_path / "override.yaml").write_text(
+            "provider: anthropic\nmodels:\n  - id: claude-opus-4-7\n    context_window: 9000\n"
+        )
+        settings = _make_settings(MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="anthropic", API_KEY="ak")
+        with patch("docsgpt.core.settings.settings", settings):
+            registry = ModelRegistry()
+        assert registry.default_model_id == "claude-opus-4-7"
+        assert registry.get_model(registry.default_model_id).capabilities.context_window == 9000
+
+    def test_local_names_replace_builtins_but_cannot_revive_disabled_operator_models(self, tmp_path: Path) -> None:
+        """A local name must stay on its server even when another plugin supplies the same id."""
+        (tmp_path / "disabled.yaml").write_text(
+            "provider: openai_compatible\nbase_url: https://proxy.example/v1\n"
+            "models:\n  - id: disabled\n    enabled: false\n"
+        )
+        settings = _make_settings(
+            MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="openai", ANTHROPIC_API_KEY="old",
+            OPENAI_BASE_URL="http://localhost:11434/v1", LLM_NAME="disabled,claude-sonnet-4-6,gpt-5.5",
+        )
+        with patch("docsgpt.core.settings.settings", settings):
+            registry = ModelRegistry()
+        assert registry.default_model_id == "claude-sonnet-4-6"
+        assert registry.get_model("claude-sonnet-4-6").base_url == settings.OPENAI_BASE_URL
+        assert registry.get_model("gpt-5.5").base_url == settings.OPENAI_BASE_URL
+        assert "disabled" not in {m.id for m in registry.get_enabled_models()}
+
+    @pytest.mark.parametrize("endpoint", ["https://", "https://oai.arc53.com/v1"])
+    def test_a_blocked_local_name_does_not_reappear_at_another_provider(self, endpoint: str) -> None:
+        """An invalid or hidden local destination cannot expose the same id at Anthropic."""
+        settings = _make_settings(
+            LLM_PROVIDER="openai", LLM_NAME="claude-sonnet-4-6", OPENAI_BASE_URL=endpoint, ANTHROPIC_API_KEY="old"
+        )
+        with patch("docsgpt.core.settings.settings", settings):
+            registry = ModelRegistry()
+        assert registry.default_model_id is None
+        assert registry.get_model("claude-sonnet-4-6") is None
+        assert registry.get_model("claude-opus-4-7") is not None
 
 
 # ── Misconfigured MODELS_CONFIG_DIR ──────────────────────────────────────
