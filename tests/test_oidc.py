@@ -799,6 +799,18 @@ class TestLoginRoute:
             response = client.get("/api/auth/oidc/login")
         assert response.status_code == 503
 
+    @pytest.mark.parametrize("storage_outage", [True, False])
+    def test_unavailable_browser_login_returns_to_the_retry_screen(self, client, fake_redis, storage_outage):
+        from docsgpt.api.oidc import provider
+
+        with patch.object(provider, "get_discovery", return_value=DISCOVERY) as discovery, patch.object(
+            fake_redis, "set", side_effect=ConnectionError
+        ):
+            if not storage_outage:
+                discovery.side_effect = provider.OIDCTransientError("offline")
+            response = client.get("/api/auth/oidc/login", headers={"Accept": "text/html, */*"})
+        assert response.headers["Location"] == f"{FRONTEND_URL}/#oidc_error=auth_unavailable"
+
 
 @pytest.mark.unit
 class TestOidcDisabled:
@@ -824,6 +836,35 @@ class TestCallbackRoute:
 
     def _seed_state(self, client, fake_redis, state="state-1", nonce="nonce-1"):
         return _seed_state(client, fake_redis, state=state, nonce=nonce)
+
+    def test_two_tabs_can_complete_browser_bound_logins_independently(self, app, client, fake_redis):
+        other_browser = app.test_client()
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK])
+            logins = [client.get("/api/auth/oidc/login") for _ in range(2)]
+            for login in logins:
+                params = parse_qs(urlparse(login.headers["Location"]).query)
+                state = params["state"][0]
+                callback = f"/api/auth/oidc/callback?code=abc&state={state}"
+                assert "invalid_state" in other_browser.get(callback).headers["Location"]
+                http.post.return_value = _mint_id_token_response(params["nonce"][0])
+                response = client.get(callback)
+                assert "#oidc_code=" in response.headers["Location"]
+                assert "Max-Age=0" in response.headers["Set-Cookie"]
+                assert "invalid_state" in client.get(callback).headers["Location"]
+        assert http.post.call_count == 2
+
+    @pytest.mark.parametrize("operation", ["getdel", "set"])
+    def test_storage_outage_during_callback_offers_retry(self, client, fake_redis, operation):
+        state, nonce = self._seed_state(client, fake_redis)
+        with patch("docsgpt.api.oidc.provider.requests") as http, patch.object(
+            fake_redis, operation, side_effect=ConnectionError
+        ):
+            http.get.side_effect = make_fake_get([PUBLIC_JWK])
+            http.post.return_value = _mint_id_token_response(nonce, refresh_token="rt-1")
+            response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
+        assert response.headers["Location"].endswith("#oidc_error=auth_unavailable")
+        assert not any(key.startswith("oidc:handoff:") for key in fake_redis.store)
 
     def test_happy_path_mints_session_and_redirects_with_handoff(self, client, fake_redis):
         state, nonce = self._seed_state(client, fake_redis)
@@ -938,7 +979,13 @@ class TestTokenRoute:
 
         assert first.status_code == 200
         assert first.get_json() == {"token": "minted-jwt"}
+        assert first.headers["Cache-Control"] == "no-store"
         assert replay.status_code == 401
+
+    def test_storage_error_during_handoff_is_retryable(self, client, fake_redis):
+        with patch.object(fake_redis, "getdel", side_effect=ConnectionError):
+            response = client.post("/api/auth/oidc/token", json={"code": "code-1"})
+        assert response.status_code == 503
 
     def test_unknown_code_rejected(self, client, fake_redis):
         response = client.post("/api/auth/oidc/token", json={"code": "nope"})
@@ -1580,6 +1627,7 @@ class TestRefreshRoute:
         )
 
         assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
         decoded = jwt.decode(
             response.get_json()["token"], JWT_SECRET, algorithms=["HS256"]
         )
@@ -2197,6 +2245,27 @@ class TestRefreshRoute:
         assert response.status_code == 401
         assert response.get_json()["error"] == "token_expired"
         http.post.assert_not_called()
+
+    @pytest.mark.parametrize("outage", [True, False])
+    def test_expiry_during_grant_prevents_retry_or_renewal(self, client, fake_redis, outage):
+        from docsgpt.api.oidc import provider, routes
+
+        exp = int(time.time()) + 20
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        clock = Mock()
+        clock.time.return_value = exp - 10
+
+        def grant(token):
+            clock.time.return_value = exp
+            if outage:
+                raise provider.OIDCTransientError("offline")
+            return {"access_token": "at", "refresh_token": "rt-2"}
+
+        with patch.object(routes, "time", clock), patch.object(provider, "refresh_grant", side_effect=grant):
+            response = client.post(self.URL, headers=self._auth(make_session_token(exp=exp)))
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "token_expired"
+        assert fake_redis.store == {}
 
 
 PRINCIPAL = "__team__3f1f2bd6-8a87-4f7e-9c2b-2f76c1a4f0d3"

@@ -88,9 +88,26 @@ def _state_cookie_secure() -> bool:
     return (settings.OIDC_FRONTEND_URL or "").lower().startswith("https")
 
 
-def _frontend_redirect(fragment: str):
+def _state_cookie_name(state: str) -> str:
+    """Give each tab its own binding, keeping query-string characters out of cookie names."""
+    return f"{STATE_COOKIE_NAME}_{hashlib.sha256(state.encode()).hexdigest()}"
+
+
+def _frontend_redirect(fragment: str) -> Response:
+    """Finish a callback and clear only this sign-in's temporary binding."""
     base = (settings.OIDC_FRONTEND_URL or "").rstrip("/")
-    return redirect(f"{base}/#{fragment}", code=302)
+    response = redirect(f"{base}/#{fragment}", code=302)
+    state = request.args.get("state")
+    if state and _state_cookie_name(state) in request.cookies:
+        response.delete_cookie(_state_cookie_name(state), path=STATE_COOKIE_PATH, secure=_state_cookie_secure())
+    return response
+
+
+def _login_unavailable(error: str) -> Response:
+    """Offer browser users a retry on the original frontend and keep the API's JSON 503."""
+    if request.accept_mimetypes.best == "text/html":
+        return _frontend_redirect("oidc_error=auth_unavailable")
+    return make_response(jsonify({"error": error}), 503)
 
 
 def _no_store(payload, status: int = 200) -> Response:
@@ -271,26 +288,32 @@ def _provision_login(user_id: str, email: str | None) -> str | None:
         return "auth_unavailable"
 
 
-def oidc_login():
+def oidc_login() -> Response:
     """Start the Authorization Code + PKCE flow with a 302 to the IdP."""
     redis = get_redis_instance()
     if redis is None:
-        return make_response(jsonify({"error": "redis_unavailable"}), 503)
+        return _login_unavailable("redis_unavailable")
     try:
         authorization_endpoint = provider.get_discovery()["authorization_endpoint"]
     except (provider.OIDCError, KeyError):
         logger.error("OIDC discovery failed during login", exc_info=True)
-        return make_response(jsonify({"error": "idp_unavailable"}), 503)
+        return _login_unavailable("idp_unavailable")
 
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
-    redis.set(
-        _state_key(state),
-        json.dumps({"code_verifier": code_verifier, "nonce": nonce}),
-        ex=STATE_TTL_SECONDS,
-        nx=True,
-    )
+    try:
+        saved = redis.set(
+            _state_key(state),
+            json.dumps({"code_verifier": code_verifier, "nonce": nonce}),
+            ex=STATE_TTL_SECONDS,
+            nx=True,
+        )
+    except Exception:
+        logger.warning("Failed to store OIDC state", exc_info=True)
+        return _login_unavailable("redis_unavailable")
+    if not saved:
+        return _login_unavailable("redis_unavailable")
     params = {
         "response_type": "code",
         "client_id": settings.OIDC_CLIENT_ID,
@@ -306,7 +329,7 @@ def oidc_login():
     # isn't echoed by this cookie, so a code+state captured from another
     # browser (login CSRF / session fixation) can't complete the flow.
     response.set_cookie(
-        STATE_COOKIE_NAME,
+        _state_cookie_name(state),
         state,
         max_age=STATE_TTL_SECONDS,
         httponly=True,
@@ -329,16 +352,21 @@ def oidc_callback() -> Response:
     # Browser binding: the state must match the cookie set at login. Without
     # this, an attacker could feed a victim a code+state from the attacker's
     # own login and silently sign the victim into the attacker's account.
-    cookie_state = request.cookies.get(STATE_COOKIE_NAME)
-    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+    # Also accept a still-pending sign-in started just before the upgrade.
+    cookie_state = request.cookies.get(_state_cookie_name(state)) or request.cookies.get(STATE_COOKIE_NAME)
+    if not cookie_state or not hmac.compare_digest(cookie_state.encode(), state.encode()):
         logger.warning("OIDC callback rejected: state cookie missing or mismatched")
         return _frontend_redirect("oidc_error=invalid_state")
 
     redis = get_redis_instance()
     if redis is None:
         logger.error("Redis unavailable during OIDC callback")
-        return _frontend_redirect("oidc_error=auth_failed")
-    raw_state = redis.getdel(_state_key(state))
+        return _frontend_redirect("oidc_error=auth_unavailable")
+    try:
+        raw_state = redis.getdel(_state_key(state))
+    except Exception:
+        logger.warning("Failed to read OIDC state", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
     if raw_state is None:
         return _frontend_redirect("oidc_error=invalid_state")
     stored = json.loads(raw_state)
@@ -397,21 +425,24 @@ def oidc_callback() -> Response:
     )
 
     refresh_token = tokens.get("refresh_token")
-    if refresh_token:
-        try:
-            redis.set(_refresh_key(jti), refresh_token, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
-        except Exception:
-            logger.warning("Failed to store OIDC refresh token", exc_info=True)
-
     handoff = secrets.token_urlsafe(32)
-    redis.set(_handoff_key(handoff), session_token, ex=HANDOFF_TTL_SECONDS, nx=True)
+    try:
+        expires = int(issued_at) + settings.OIDC_SESSION_LIFETIME_SECONDS
+        if refresh_token and not redis.set(_refresh_key(jti), refresh_token, exat=expires):
+            return _frontend_redirect("oidc_error=auth_unavailable")
+        handoff_expiry = min(expires, int(time.time()) + HANDOFF_TTL_SECONDS)
+        if not redis.set(_handoff_key(handoff), session_token, exat=handoff_expiry, nx=True):
+            return _frontend_redirect("oidc_error=auth_unavailable")
+    except Exception:
+        logger.warning("Failed to store OIDC login credentials", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
     _record_event(
         user_id, "oidc_login", {"email": effective.get("email"), "groups": decision.groups, **decision.audit_metadata()}
     )
     return _frontend_redirect("oidc_code=" + handoff)
 
 
-def oidc_token():
+def oidc_token() -> Response:
     """Redeem a single-use handoff code for the minted session JWT."""
     body = request.get_json(silent=True) or {}
     code = body.get("code")
@@ -420,11 +451,15 @@ def oidc_token():
     redis = get_redis_instance()
     if redis is None:
         return make_response(jsonify({"error": "redis_unavailable"}), 503)
-    raw = redis.getdel(_handoff_key(code))
+    try:
+        raw = redis.getdel(_handoff_key(code))
+    except Exception:
+        logger.warning("Failed to read OIDC handoff", exc_info=True)
+        return make_response(jsonify({"error": "redis_unavailable"}), 503)
     if raw is None:
         return make_response(jsonify({"error": "invalid_code"}), 401)
     token = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-    return jsonify({"token": token})
+    return _no_store(jsonify({"token": token}))
 
 
 def _refresh_refusal(session: dict, additional_sid: str | None = None) -> str | None:
@@ -507,9 +542,6 @@ def oidc_refresh() -> Response:
         logger.warning("OIDC refresh grant rejected", exc_info=True)
         return make_response(jsonify({"error": "refresh_failed"}), 401)
 
-    if decoded["exp"] <= time.time():
-        return make_response(jsonify({"error": "token_expired"}), 401)
-
     if decision.refusal:
         if decision.refusal == "not_authorized":
             _deny_for_groups(decoded["sub"], decision, via="refresh")
@@ -549,13 +581,15 @@ def oidc_refresh() -> Response:
 
     new_token, new_jti = _mint_session_token(identity, issued_at)
     try:
-        redis.set(_refresh_key(new_jti), refresh_token, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
+        expires = int(issued_at) + settings.OIDC_SESSION_LIFETIME_SECONDS
+        if not redis.set(_refresh_key(new_jti), refresh_token, exat=expires):
+            return _retry_refresh(redis, decoded, refresh_token)
     except Exception:
         logger.warning("Failed to store rotated OIDC refresh token", exc_info=True)
         return _retry_refresh(redis, decoded, refresh_token)
 
     _record_event(identity["sub"], "oidc_refresh", decision.audit_metadata())
-    return jsonify({"token": new_token})
+    return _no_store(jsonify({"token": new_token}))
 
 
 def oidc_backchannel_logout():
