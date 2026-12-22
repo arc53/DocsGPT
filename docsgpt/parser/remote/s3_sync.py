@@ -1,8 +1,11 @@
-"""S3 policy skips and the indexed copies a sync must preserve.
+"""S3 skips and the indexed copies a sync must preserve.
 
 A manifest's files describe the live index. Its separate skipped list describes
 objects in the bucket, including keys that never had an indexed copy. Only the
 intersection is potentially stale.
+
+A policy skip (size, type) keeps the older copy. An object read whole with no
+text to index (``incremental.UNREADABLE_REASONS``) keeps none: its old chunks go.
 """
 
 from __future__ import annotations
@@ -20,6 +23,11 @@ from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.source_record import SourceOperationalState
+
+
+def keeps_copy(skipped: Mapping[str, SkippedFile]) -> set[str]:
+    """The skipped keys whose older indexed copy stays: the new revision was never read."""
+    return {path for path, record in skipped.items() if record.reason not in incremental.UNREADABLE_REASONS}
 
 
 def _previous_files(conn: Connection, row: dict) -> dict | None:
@@ -44,9 +52,9 @@ def previous_manifest(conn: Connection, row: dict, loader: Any) -> dict:
     previous = _previous_files(conn, row)
     if previous is not None:
         return previous
-    skipped = skipped_revisions(loader)
+    skipped = keeps_copy(skipped_revisions(loader))
     if skipped or getattr(loader, "listing_complete", None) is False:
-        reason = f"Skipped {next(iter(skipped))}." if skipped else "The bucket listing was incomplete."
+        reason = f"Skipped {min(skipped)}." if skipped else "The bucket listing was incomplete."
         raise RuntimeError(
             f"{reason} Cannot verify which S3 files were indexed. Restore the source's file records "
             "or retry with a complete listing and no skipped files."
@@ -222,7 +230,7 @@ def deletions_only(previous: Any, tree: Any, loader: Any) -> dict[str, dict] | N
     """Supply just the paths to remove if a rebuild would embed an empty batch.
 
     Only a complete listing and no read failures can establish that every
-    previously indexed file is gone. Leave rebuilds with anything to carry
+    previously indexed file is gone or no longer holds text. Leave rebuilds with anything to carry
     to the usual verification and embedding path.
     """
     if getattr(loader, "listing_complete", None) is not True or loader.fetch_failed or loader.ocr_refused:
@@ -230,7 +238,8 @@ def deletions_only(previous: Any, tree: Any, loader: Any) -> dict[str, dict] | N
     if (previous or {}).get("kind") == incremental.REBUILD_CARRY_KIND:
         return None
     indexed = set(incremental.structure_files(tree)) | set((previous or {}).get("files") or {})
-    if indexed & (set(loader.listed) - loader.gone):
+    unreadable = loader.skipped.keys() - keeps_copy(loader.skipped)
+    if indexed & (set(loader.listed) - loader.gone - unreadable):
         return None
     return {path: {} for path in indexed}
 

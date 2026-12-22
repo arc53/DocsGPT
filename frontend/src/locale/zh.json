@@ -5267,6 +5267,7 @@
         "excludedType": "文件类型已被排除或不受支持。",
         "label": "已跳过的文件",
         "loadFailed": "无法加载已跳过的文件。",
+        "noText": "文件中没有可读取的文本。",
         "notIndexed": "没有已索引的副本。",
         "remove": "移除副本",
         "removeFailed": "无法移除已索引的副本。请重试。",
@@ -5274,7 +5275,8 @@
         "retained": "仍可搜索旧副本。",
         "searchable": "旧副本的内容可能已过时。在移除或替换之前，仍可搜索这些副本。",
         "summary_other": "DocsGPT 跳过了 {{files}} 个 S3 文件。",
-        "tooLarge": "超过 {{limit}} 的大小限制。"
+        "tooLarge": "超过 {{limit}} 的大小限制。",
+        "undecodable": "文件不是有效的 UTF-8 文本。"
       },
       "searchChunks": "搜索文本块",
       "searchPlaceholder": "搜索知识…",

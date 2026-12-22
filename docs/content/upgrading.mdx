@@ -355,11 +355,14 @@ Review `INGEST_MAX_FILE_BYTES` (50 MiB by default, `0` for unlimited) and `INGES
 first S3 sync after upgrading. The worker checks the rules even on existing sources. Changing either setting
 makes the next sync check again, so raising the limit can pick up a file without a change in S3.
 
-**Previously indexed copies stay searchable when a replacement is skipped.** They may contain outdated text.
+**Previously indexed copies stay searchable when a replacement is skipped for its size or type.** They may contain outdated text.
 Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
 Use **Remove copy** to remove an older version from DocsGPT while leaving the S3 object intact. Reingesting
 the source keeps the copy. A sync that confirms deletion from S3 removes it. If the worker cannot safely
 preserve the indexed text or fit it within the source's token limit, it stops before replacing the index.
+
+Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
+they keep no indexed copy.
 
 #### Delete all conversations is a `DELETE` and keeps agent chats
 

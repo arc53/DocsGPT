@@ -3468,7 +3468,7 @@ def remote_worker(
         if operation_mode == "upload" and skipped and not raw_docs:
             raise DocumentParseError(
                 f"No objects could be indexed. S3 skipped {len(skipped)} file(s), including {next(iter(skipped))}. "
-                "Check the file types and INGEST_MAX_FILE_BYTES."
+                "Check that the files hold readable text, their types and INGEST_MAX_FILE_BYTES."
             )
         # The files the load found unchanged upstream and did not fetch: kept as they are.
         not_modified = (
@@ -3646,7 +3646,7 @@ def remote_worker(
                     legacy_path_key(doc.metadata) for doc in docs
                     if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
                 },
-                not_modified, documents=len(docs), skipped=skipped, previous=previous,
+                not_modified, documents=len(docs), skipped=s3_sync.keeps_copy(skipped), previous=previous,
             )
             if store_rebuild:
                 # The previous store is not available to carry retained
@@ -3661,7 +3661,7 @@ def remote_worker(
             if carried.docs:
                 tokens += carried.tokens
                 if loader == "s3":
-                    if carried.record is not None and skipped.keys() & carried.manifest.keys():
+                    if carried.record is not None and s3_sync.keeps_copy(skipped) & carried.manifest.keys():
                         raise RuntimeError("Cannot preserve indexed S3 copies during a rebuild in place.")
                     check_token_count(tokens, token_limit_for(user))
                 directory_structure = incremental.structure_from_files({
@@ -4289,7 +4289,7 @@ def _kept_on_rebuild(
         not_modified: Tree paths the load found unchanged and did not fetch.
         documents: How many chunks the load gave, those naming no file
             included; ``None`` counts ``loaded``. A load with any is no load of nothing.
-        skipped: S3 revisions excluded by policy, which may have an older indexed copy.
+        skipped: S3 keys skipped by policy, whose older indexed copy stays (``s3_sync.keeps_copy``).
         previous: The S3 manifest, including keys the tree cannot represent.
 
     Returns:
@@ -4702,7 +4702,9 @@ def _sync_remote_changes(
         return None
     # A manifest under the legacy key is accepted; this sync stores it again under ``key``.
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
-    if manifest is None and loader == "s3" and not docs:
+    if loader == "s3" and not docs and (
+        manifest is None or s3_sync.missing_records(remote_loader, row.get("directory_structure"), manifest)
+    ):
         manifest = s3_sync.deletions_only(stored_manifest, row.get("directory_structure"), remote_loader)
     if manifest is None or (
         loader == "s3" and s3_sync.missing_records(remote_loader, row.get("directory_structure"), manifest)
@@ -4735,6 +4737,7 @@ def _sync_remote_changes(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = refused if isinstance(refused, dict) else {}
     skipped = s3_sync.skipped_revisions(remote_loader, stored_manifest) if loader == "s3" else {}
+    retained = s3_sync.keeps_copy(skipped)
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
     if (
@@ -4769,7 +4772,7 @@ def _sync_remote_changes(
         if path not in content_files
         and (
             (path in refused and (record.get("text_sha") or record.get("sha256")))
-            or path in unfetched or path in not_modified or path in skipped
+            or path in unfetched or path in not_modified or path in retained
         )
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
@@ -4808,7 +4811,7 @@ def _sync_remote_changes(
         linear_ids, linear_manual = _linear_index_chunks(store, row, manifest)
         plan.removed = sorted(set(plan.removed) | linear_ids.keys())
         manual_tokens = sum(count_tokens_windowed(_carried_chunk(chunk)["text"]) for chunk in linear_manual)
-    if loader == "s3" and (skipped.keys() & kept.keys() or listing_cut and kept):
+    if loader == "s3" and (retained & kept.keys() or listing_cut and kept):
         # A strict read before any write. Count the live text even when the manifest is old.
         if store is None:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)

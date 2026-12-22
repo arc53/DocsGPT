@@ -92,6 +92,23 @@ describe('skipped S3 files', () => {
     expect(buttons(key + '.remove')).toHaveLength(0);
   });
 
+  it.each([
+    ['no_text', 'noText'],
+    ['undecodable', 'undecodable'],
+  ])('explains a %s skip without naming a size limit', async (reason, text) => {
+    get.mockResolvedValue(
+      response({
+        success: true,
+        files: [{ path: 'blank.py', retained: false, reason }],
+        retained: 0,
+        total: 1,
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(`${key}.${text}`);
+    expect(container.textContent).not.toContain(key + '.tooLarge');
+  });
+
   it('confirms the exact retained copy and never removes the new exclusion', async () => {
     await render();
     expect(buttons(key + '.remove')).toHaveLength(1);

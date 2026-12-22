@@ -5523,6 +5523,7 @@
         "excludedType": "Tipo de archivo excluido o no compatible.",
         "label": "Archivos omitidos",
         "loadFailed": "No se pudieron cargar los archivos omitidos.",
+        "noText": "El archivo no contiene texto legible.",
         "notIndexed": "Sin copia indexada.",
         "remove": "Quitar copia",
         "removeFailed": "No se pudo quitar la copia indexada. Vuelve a intentarlo.",
@@ -5532,7 +5533,8 @@
         "summary_many": "DocsGPT omitió {{files}} archivos de S3.",
         "summary_one": "DocsGPT omitió {{files}} archivo de S3.",
         "summary_other": "DocsGPT omitió {{files}} archivos de S3.",
-        "tooLarge": "Supera el límite de {{limit}}."
+        "tooLarge": "Supera el límite de {{limit}}.",
+        "undecodable": "El archivo no es texto UTF-8 válido."
       },
       "searchChunks": "Buscar fragmentos",
       "searchPlaceholder": "Buscar conocimiento…",

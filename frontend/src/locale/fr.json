@@ -5523,6 +5523,7 @@
         "excludedType": "Type de fichier exclu ou non pris en charge.",
         "label": "Fichiers ignorés",
         "loadFailed": "Impossible de charger les fichiers ignorés.",
+        "noText": "Le fichier ne contient aucun texte lisible.",
         "notIndexed": "Aucune copie indexée.",
         "remove": "Retirer la copie",
         "removeFailed": "Impossible de retirer la copie indexée. Réessayez.",
@@ -5532,7 +5533,8 @@
         "summary_many": "DocsGPT a ignoré {{files}} fichiers S3.",
         "summary_one": "DocsGPT a ignoré {{files}} fichier S3.",
         "summary_other": "DocsGPT a ignoré {{files}} fichiers S3.",
-        "tooLarge": "Dépasse la limite de {{limit}}."
+        "tooLarge": "Dépasse la limite de {{limit}}.",
+        "undecodable": "Le fichier n’est pas un texte UTF-8 valide."
       },
       "searchChunks": "Rechercher dans les fragments",
       "searchPlaceholder": "Rechercher des connaissances…",

@@ -64,6 +64,11 @@ OCR_BUDGET = "ocr_budget"
 NO_PAYER = "no_payer"
 OCR_OFF = "ocr_off"
 OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
+#: ... or an S3 object was read whole and holds no text, or is not UTF-8 although its extension says it
+#: is text. Unlike an object skipped by size or type, nothing older of it is kept.
+NO_TEXT = "no_text"
+UNDECODABLE = "undecodable"
+UNREADABLE_REASONS = (NO_TEXT, UNDECODABLE)
 
 
 def ocr_skip_reason(refusal: str) -> str:

@@ -15,8 +15,9 @@ from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
 from docsgpt.parser.file.tesseract import LanguageWarning
-from docsgpt.parser.incremental import SkippedFile
+from docsgpt.parser.incremental import NO_TEXT, UNDECODABLE, SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
+from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
@@ -213,7 +214,8 @@ class S3Loader(BaseRemote):
         #: download (throttled, a 5xx, refused; not one deleted since the
         #: listing): a sync keeps their indexed chunks (D1).
         self.fetch_failed: Dict[str, str] = {}
-        #: Revisions excluded by policy, separate from both failures and indexed validators.
+        #: Revisions excluded by policy or read whole with no text to index (``UNREADABLE_REASONS``),
+        #: separate from both failures and indexed validators.
         self.skipped: Dict[str, SkippedFile] = {}
         self.gone: set[str] = set()
         self.listing_changed = False
@@ -512,16 +514,26 @@ class S3Loader(BaseRemote):
                     return None
             self.object_facts[key] = object_facts(response)
 
+            reason = NO_TEXT
             if self.is_text_file(key):
                 try:
-                    decoded_content = content.decode("utf-8").strip()
-                    if not decoded_content:
-                        return None
-                    return decoded_content
+                    text = content.decode("utf-8").strip()
                 except UnicodeDecodeError:
+                    text, reason = None, UNDECODABLE
+            else:
+                text = self._process_document(content, key) if content else None
+                if key in self.fetch_failed or key in self.ocr_refused:
                     return None
-            elif self.is_supported_document(key):
-                return self._process_document(content, key)
+            if text and text.strip():
+                return text
+            if length is None and size is not None and len(content) < size:
+                self.fetch_failed[key] = "The S3 response was shorter than the listed size"
+            elif self._partly_parsed(key):
+                self.fetch_failed[key] = "OCR could not read every page, and the rest has no text"
+            else:
+                # Read whole: a sync drops what it had of the object and doesn't read this revision again.
+                self._skip(key, reason, response)
+            return None
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
@@ -543,7 +555,11 @@ class S3Loader(BaseRemote):
                 logger.warning(f"Could not download object {key}: {e}")
             return None
 
-        return None
+    def _partly_parsed(self, key: str) -> bool:
+        """Whether the parse of a document left out pages or languages, which may hold text."""
+        return incomplete_ocr(self.parser_metadata.get(key, {})) or bool(
+            self.parse_records.get(key, {}).get("partial")
+        )
 
     def _process_document(self, content: bytes, key: str) -> Optional[str]:
         """
@@ -638,8 +654,6 @@ class S3Loader(BaseRemote):
                 continue
             content = self.get_object_content(bucket, key, policy)
             if not content:
-                if key not in self.skipped and key not in self.gone and key not in self.ocr_refused:
-                    self.fetch_failed.setdefault(key, "The object contained no readable text")
                 continue
 
             parsed = self.parser_metadata.get(key, {})

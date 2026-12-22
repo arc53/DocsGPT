@@ -5271,6 +5271,7 @@
         "excludedType": "檔案類型已遭排除或不受支援。",
         "label": "已略過的檔案",
         "loadFailed": "無法載入已略過的檔案。",
+        "noText": "檔案中沒有可讀取的文字。",
         "notIndexed": "沒有已建立索引的副本。",
         "remove": "移除副本",
         "removeFailed": "無法移除已建立索引的副本。請再試一次。",
@@ -5278,7 +5279,8 @@
         "retained": "仍可搜尋舊副本。",
         "searchable": "舊副本的內容可能已過時。在移除或取代之前，仍可搜尋這些副本。",
         "summary_other": "DocsGPT 略過了 {{files}} 個 S3 檔案。",
-        "tooLarge": "超過 {{limit}} 的大小限制。"
+        "tooLarge": "超過 {{limit}} 的大小限制。",
+        "undecodable": "檔案不是有效的 UTF-8 文字。"
       },
       "searchChunks": "搜尋文本塊",
       "searchPlaceholder": "搜尋知識…",

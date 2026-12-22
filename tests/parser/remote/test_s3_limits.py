@@ -7,7 +7,10 @@ import pytest
 
 from docsgpt.core.settings import settings
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG
+from docsgpt.parser.file.bulk import SimpleDirectoryReader
+from docsgpt.parser.incremental import NO_TEXT, UNDECODABLE
 from docsgpt.parser.remote.s3_loader import S3Loader
+from docsgpt.parser.schema.base import Document
 
 INPUT = {"aws_access_key_id": "k", "aws_secret_access_key": "s", "bucket": "b"}
 
@@ -167,3 +170,73 @@ def test_a_bucket_or_permission_error_is_not_a_confirmed_deletion(loader: S3Load
     assert not loader.load_data(INPUT)
     assert not loader.gone
     assert "old.txt" in loader.fetch_failed
+
+
+MPEG_TS = b"\x47\x40\x00\x10\xff\xb0\x0d\x00"
+
+
+def _parses_to(monkeypatch: pytest.MonkeyPatch, *documents: Document) -> None:
+    """Have the directory reader return these documents without running a parser."""
+    monkeypatch.setattr(SimpleDirectoryReader, "load_data", lambda self: list(documents))
+
+
+@pytest.mark.parametrize(
+    "key, data, reason",
+    [
+        ("pkg/__init__.py", b"", NO_TEXT),
+        ("blank.md", b" \n\t ", NO_TEXT),
+        ("empty.docx", b"", NO_TEXT),
+        ("latin.txt", "caf\xe9".encode("latin-1"), UNDECODABLE),
+        ("clip.ts", MPEG_TS, UNDECODABLE),
+    ],
+)
+def test_an_object_read_whole_with_no_text_is_a_skip(loader: S3Loader, key: str, data: bytes, reason: str) -> None:
+    _list(loader, {"Key": key, "Size": len(data), "ETag": '"e"'})
+    loader.s3_client.get_object.return_value = {"Body": Body(data), "ContentLength": len(data), "ETag": '"e"'}
+
+    assert loader.load_data(INPUT) == []
+    assert loader.skipped[key].to_dict() == {"id": key, "path": key, "version": '"e"', "reason": reason}
+    assert not loader.fetch_failed and not loader.listing_changed
+
+
+@pytest.mark.parametrize("documents", [[], [Document(text="")], [Document(text=" \n")]])
+def test_a_document_that_parses_to_no_text_is_a_skip(
+    loader: S3Loader, monkeypatch: pytest.MonkeyPatch, documents: list,
+) -> None:
+    _parses_to(monkeypatch, *documents)
+    _list(loader, {"Key": "a.docx", "Size": 4})
+    loader.s3_client.get_object.return_value = {"Body": Body(b"docx"), "ContentLength": 4}
+
+    assert loader.load_data(INPUT) == []
+    assert loader.skipped["a.docx"].reason == NO_TEXT
+    assert not loader.fetch_failed
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        Document(text="", extra_info={"ocr_pages_failed": 2}),
+        Document(text="", parse={"partial": True}),
+    ],
+)
+def test_no_text_after_an_incomplete_ocr_is_still_a_failure(
+    loader: S3Loader, monkeypatch: pytest.MonkeyPatch, document: Document,
+) -> None:
+    """Pages OCR could not read may hold text: only a complete parse shows there is none."""
+    _parses_to(monkeypatch, document)
+    _list(loader, {"Key": "scan.pdf", "Size": 4})
+    loader.s3_client.get_object.return_value = {"Body": Body(b"scan"), "ContentLength": 4}
+
+    assert loader.load_data(INPUT) == []
+    assert "scan.pdf" in loader.fetch_failed and not loader.skipped
+
+
+@pytest.mark.parametrize("data, length", [(b"", 4), (b"", None), (b"caf\xc3", None)])
+def test_a_short_read_with_no_text_is_still_a_failure(loader: S3Loader, data: bytes, length: int | None) -> None:
+    """A read cut short, against the response's length or the listed size, says nothing of the whole object."""
+    _list(loader, {"Key": "a.txt", "Size": 5 if length is None else length})
+    headers = {} if length is None else {"ContentLength": length}
+    loader.s3_client.get_object.return_value = {"Body": Body(data), **headers}
+
+    assert loader.load_data(INPUT) == []
+    assert "a.txt" in loader.fetch_failed and not loader.skipped

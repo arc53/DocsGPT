@@ -5337,6 +5337,7 @@
         "excludedType": "Excluded or unsupported file type.",
         "label": "Files skipped",
         "loadFailed": "Couldn’t load the skipped files.",
+        "noText": "No readable text in the file.",
         "notIndexed": "No indexed copy.",
         "remove": "Remove copy",
         "removeFailed": "Couldn’t remove the indexed copy. Please try again.",
@@ -5345,7 +5346,8 @@
         "searchable": "Older copies may be out of date. They stay searchable until removed or replaced.",
         "summary_one": "DocsGPT skipped {{files}} S3 file.",
         "summary_other": "DocsGPT skipped {{files}} S3 files.",
-        "tooLarge": "Exceeds the {{limit}} limit."
+        "tooLarge": "Exceeds the {{limit}} limit.",
+        "undecodable": "The file isn’t valid UTF-8 text."
       },
       "searchChunks": "Search chunks",
       "searchPlaceholder": "Search knowledge…",

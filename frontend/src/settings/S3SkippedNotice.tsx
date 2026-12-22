@@ -13,10 +13,16 @@ import { s3SkippedStatus, type SourceS3Skipped } from './sourceStatus';
 
 const key = 'settings.sources.s3Skipped';
 const rows = 5;
+/** Why a file was skipped, for the reasons with no limit to name. */
+const reasons = {
+  excluded_type: 'excludedType',
+  no_text: 'noText',
+  undecodable: 'undecodable',
+} as const;
 
 type SkippedFile = {
   path: string;
-  reason: 'file_too_big' | 'excluded_type';
+  reason: 'file_too_big' | keyof typeof reasons;
   limit?: number;
   retained: boolean;
   revision?: string;
@@ -122,11 +128,11 @@ export default function S3SkippedNotice({
                         <bdi className="font-medium whitespace-pre-wrap">
                           {path}
                         </bdi>{' '}
-                        {reason === 'excluded_type'
-                          ? t(`${key}.excludedType`)
-                          : t(`${key}.tooLarge`, {
+                        {reason === 'file_too_big'
+                          ? t(`${key}.tooLarge`, {
                               limit: formatBytes(limit ?? null),
-                            })}{' '}
+                            })
+                          : t(`${key}.${reasons[reason]}`)}{' '}
                         {t(retained ? `${key}.retained` : `${key}.notIndexed`)}
                       </div>
                       {canEdit && retained && revision && (
