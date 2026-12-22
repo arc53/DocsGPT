@@ -38,7 +38,8 @@ class Topic:
 
         Returns the number Redis reports as receiving the message (limited
         to subscribers connected to *this* Redis instance), or 0 if Redis
-        is unavailable. Never raises.
+        is unavailable. Raises nothing but Celery's soft time limit, which is
+        for the task to end on.
         """
         redis = get_redis_instance()
         if redis is None:
@@ -46,6 +47,8 @@ class Topic:
             return 0
         try:
             return int(redis.publish(self.name, payload))
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("Topic.publish failed for %s", self.name)
             return 0
@@ -53,11 +56,10 @@ class Topic:
     def publish_all(self, payloads: Sequence[str | bytes]) -> None:
         """Fan out several payloads, in order, in one round trip to Redis.
 
-        Raises nothing but Celery's soft time limit, which is for the task to end on.
-
         If that fails, each payload is sent on its own, so one failure does
         not cost a subscriber the whole batch. Some may then arrive twice:
         payloads need a sequence number subscribers skip repeats by.
+        Raises what :meth:`publish` does.
         """
         if not payloads:
             return

@@ -429,3 +429,12 @@ class TestTopicPublishAll:
         monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
         with pytest.raises(SoftTimeLimitExceeded):
             Topic("channel:x").publish_all(["a"])
+
+    def test_a_soft_time_limit_ends_the_single_publishes(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = RuntimeError("connection reset")
+        redis.publish.side_effect = SoftTimeLimitExceeded()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        with pytest.raises(SoftTimeLimitExceeded):
+            Topic("channel:x").publish_all(["a", "b"])
+        redis.publish.assert_called_once_with("channel:x", "a")
