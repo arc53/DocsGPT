@@ -125,7 +125,8 @@ import {
 import { WandButton } from '../drafter/WandButton';
 import { UserToolType } from '../settings/types';
 import { joinList } from '../settings/insights/format';
-import { can, canPublish } from '../utils/accessUtils';
+import { can, canPublish, isOwner } from '../utils/accessUtils';
+import { isUuid } from '../utils/wireGuards';
 import { formatCount } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import {
@@ -478,14 +479,34 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     if (agent.default_model_id) ids.add(agent.default_model_id);
     return ids;
   }, [agent.models, agent.default_model_id]);
+  // The editor's personal list says nothing about a different owner's
+  // custom models. Keep those selections until the server reports a problem.
+  const canListOwnerModels =
+    !pickerScope.holderElsewhere &&
+    (agent.workspace?.kind === 'team' || isOwner(agent));
+  const ownerModelUnlisted = (id: string) => !canListOwnerModels && isUuid(id);
+  const modelLabel = (id: string) => {
+    if (ownerModelUnlisted(id)) {
+      return t('agents.form.refusedModels.unlisted', { count: 1 });
+    }
+    const model = availableModels.find((m) => m.id === id);
+    if (model) return model.display_name;
+    return id === 'docsgpt-local'
+      ? t('conversation.models.hostedDocsGPT')
+      : t('agents.form.modelsPopup.unavailableLabel');
+  };
   const missingModelIds = modelsLoaded
     ? [...selectedModelIds].filter(
-        (id) => !availableModels.some((m) => m.id === id),
+        (id) =>
+          !ownerModelUnlisted(id) && !availableModels.some((m) => m.id === id),
       )
     : [];
-  const missingDefault =
-    !!agent.default_model_id &&
-    missingModelIds.includes(agent.default_model_id);
+  const defaultPlaceholder =
+    agent.default_model_id &&
+    (ownerModelUnlisted(agent.default_model_id) ||
+      missingModelIds.includes(agent.default_model_id))
+      ? modelLabel(agent.default_model_id)
+      : null;
   const updateSelectedModels = (ids: Set<string>, chosen?: string) => {
     // Only a deliberate addition or the server default can fill an empty
     // choice. A backup never becomes the primary by its position in the list.
@@ -2976,19 +2997,18 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         // Custom models are the workspace's (a person's own
                         // or the team's): none for an agent that lives in
                         // another workspace than the list.
-                        const custom = !pickerScope.holderElsewhere;
                         return [
                           ...items(
                             groups.builtin,
                             t('settings.customModels.modelsGroup.builtin'),
                           ),
-                          ...(custom
+                          ...(canListOwnerModels
                             ? items(
                                 groups.team,
                                 t('settings.customModels.team.pickerGroup'),
                               )
                             : []),
-                          ...(custom
+                          ...(canListOwnerModels
                             ? items(
                                 groups.user,
                                 t('settings.customModels.modelsGroup.user'),
@@ -3026,18 +3046,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         >
                           <span className="truncate">
                             {selectedModelIds.size > 0
-                              ? [...selectedModelIds]
-                                  .map(
-                                    (id) =>
-                                      availableModels.find((m) => m.id === id)
-                                        ?.display_name ??
-                                      (id === 'docsgpt-local'
-                                        ? t('conversation.models.hostedDocsGPT')
-                                        : t(
-                                            'agents.form.modelsPopup.unavailableLabel',
-                                          )),
-                                  )
-                                  .join(', ')
+                              ? [...selectedModelIds].map(modelLabel).join(', ')
                               : t('agents.form.placeholders.selectModels')}
                           </span>
                         </PickerButton>
@@ -3053,7 +3062,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         // Controlled from the first render: '' shows the placeholder
                         // until the instance's default model arrives.
                         value={
-                          missingDefault ? '' : agent.default_model_id || ''
+                          defaultPlaceholder ? '' : agent.default_model_id || ''
                         }
                         onValueChange={(value) =>
                           setAgent({ ...agent, default_model_id: value })
@@ -3062,11 +3071,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         <SelectTrigger className="w-full" size="field">
                           <SelectValue
                             placeholder={
-                              missingDefault
-                                ? t('agents.form.modelsPopup.unavailableLabel')
-                                : t(
-                                    'agents.form.placeholders.selectDefaultModel',
-                                  )
+                              defaultPlaceholder ??
+                              t('agents.form.placeholders.selectDefaultModel')
                             }
                           />
                         </SelectTrigger>

@@ -22,7 +22,7 @@ const state = {
   preference: {
     token: null,
     selectedAgent: null,
-    selectedModel: { id: 'chosen' },
+    selectedModel: { id: 'chosen' } as { id: string } | null,
     agents: [],
   },
   conversation: {
@@ -49,6 +49,7 @@ const composer = vi.hoisted(() => ({
   props: null as null | {
     onSubmit: (text: string) => void;
     placeholder?: string;
+    sendBlocked?: boolean;
     confirmSend?: (send: () => void) => void;
   },
 }));
@@ -83,6 +84,7 @@ let root: Root;
 
 beforeEach(() => {
   dispatch.mockReset();
+  state.preference.selectedModel = { id: 'chosen' };
   state.conversation.queries = [paused];
   state.upload.attachments = [];
   container = document.createElement('div');
@@ -99,9 +101,11 @@ const sent = (type: string) =>
   dispatch.mock.calls.map(([action]) => action).filter((a) => a?.type === type);
 
 describe('Conversation, a turn paused on questions', () => {
-  it('asks the composer for a typed answer and resumes with it', async () => {
+  it('answers on the saved model even without a current selection', async () => {
+    state.preference.selectedModel = null;
     await act(async () => root.render(<Conversation />));
     expect(composer.props?.placeholder).toBe('questions.typeAnswer');
+    expect(composer.props?.sendBlocked).toBe(false);
     await act(async () => send('  Q3, for their team '));
     expect(sent('resumeQuestion')).toEqual([
       {
