@@ -159,13 +159,23 @@ const initialState: Preference = {
   vectorStore: null,
 };
 
-/** Older versions stored a whole model. Only the id can survive a catalogue reload. */
-function storedModelId(): string | null {
+const SELECTED_MODEL_KEY = 'DocsGPTSelectedModel';
+const MODEL_SELECTION_REQUIRED_KEY = 'DocsGPTModelSelectionRequired';
+
+// A missing choice on a clean profile follows the server default. A choice
+// that disappeared must stay empty, even after the stale model is forgotten.
+type StoredModelChoice = { id: string } | 'reselect' | null;
+
+function storedModelChoice(): StoredModelChoice {
   try {
+    if (localStorage.getItem(MODEL_SELECTION_REQUIRED_KEY) === 'true')
+      return 'reselect';
     const saved = JSON.parse(
-      localStorage.getItem('DocsGPTSelectedModel') ?? 'null',
+      localStorage.getItem(SELECTED_MODEL_KEY) ?? 'null',
     );
-    return typeof saved?.id === 'string' && saved.id.trim() ? saved.id : null;
+    return typeof saved?.id === 'string' && saved.id.trim()
+      ? { id: saved.id }
+      : null;
   } catch {
     return null;
   }
@@ -315,7 +325,7 @@ export const prefSlice = createSlice({
       prepare(models: Model[], defaultModelId?: string | null) {
         return {
           payload: models,
-          meta: { savedId: storedModelId(), defaultModelId },
+          meta: { choice: storedModelChoice(), defaultModelId },
         };
       },
       reducer(
@@ -323,18 +333,21 @@ export const prefSlice = createSlice({
         action: PayloadAction<
           Model[],
           string,
-          { savedId: string | null; defaultModelId?: string | null }
+          { choice: StoredModelChoice; defaultModelId?: string | null }
         >,
       ) {
-        const { savedId, defaultModelId } = action.meta;
-        // Never pick a different destination for a stale id. A clean profile follows
-        // the server's default, and a list-only refresh can keep the current choice.
+        const { choice, defaultModelId } = action.meta;
+        state.availableModels = action.payload;
+        if (choice === 'reselect') {
+          state.selectedModel = null;
+          return;
+        }
+        // A list-only refresh can keep the current choice.
         const id =
-          savedId ??
+          choice?.id ??
           (defaultModelId === undefined
             ? state.selectedModel?.id
             : defaultModelId);
-        state.availableModels = action.payload;
         state.selectedModel =
           action.payload.find((model) => model.id === id) ?? null;
       },
@@ -491,7 +504,7 @@ prefListenerMiddleware.startListening({
     setLocalRecentDocs(null);
     setStoredRecentFolders([]);
     if (!(listenerApi.getState() as RootState).preference.selectedModel)
-      localStorage.removeItem('DocsGPTSelectedModel');
+      localStorage.removeItem(SELECTED_MODEL_KEY);
   },
 });
 
@@ -536,26 +549,27 @@ prefListenerMiddleware.startListening({
     const model = (listenerApi.getState() as RootState).preference
       .selectedModel;
     if (model) {
-      localStorage.setItem('DocsGPTSelectedModel', JSON.stringify(model));
+      localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(model));
+      localStorage.removeItem(MODEL_SELECTION_REQUIRED_KEY);
     } else {
-      localStorage.removeItem('DocsGPTSelectedModel');
+      localStorage.removeItem(SELECTED_MODEL_KEY);
     }
   },
 });
 
-// Refresh an explicit choice's metadata or remove a stale preference, even
-// when the response is empty. An inherited default stays out of storage.
+// Refresh only explicit choices. Forget a stale model's data but remember
+// that the user needs to pick again, even if the same model later returns.
 prefListenerMiddleware.startListening({
   actionCreator: setAvailableModels,
   effect: (action, listenerApi) => {
+    const { choice } = action.meta;
+    if (choice === 'reselect') return;
     const { selectedModel } = (listenerApi.getState() as RootState).preference;
-    if (action.meta.savedId && selectedModel) {
-      localStorage.setItem(
-        'DocsGPTSelectedModel',
-        JSON.stringify(selectedModel),
-      );
+    if (choice && selectedModel) {
+      localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(selectedModel));
     } else {
-      localStorage.removeItem('DocsGPTSelectedModel');
+      if (choice) localStorage.setItem(MODEL_SELECTION_REQUIRED_KEY, 'true');
+      localStorage.removeItem(SELECTED_MODEL_KEY);
     }
   },
 });

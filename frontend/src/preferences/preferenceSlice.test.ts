@@ -417,6 +417,9 @@ describe('model pick across a workspace switch', () => {
     expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
     store.dispatch(setAvailableModels(models, null));
     expect(store.getState().preference.selectedModel).toBeNull();
+    store.dispatch(setAvailableModels(models, 'alternative'));
+    expect(store.getState().preference.selectedModel?.id).toBe('alternative');
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
   });
 
   it('reads only the id of an old preference and refreshes its label and capabilities', () => {
@@ -461,6 +464,54 @@ describe('model pick across a workspace switch', () => {
     );
     expect(store.getState().preference.selectedModel).toBeNull();
     expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it.each(['user', 'team', 'builtin'] as const)(
+    'requires a deliberate choice after a selected %s model disappears, across refreshes and reloads',
+    (source) => {
+      const hosted = model('docsgpt-local', 'builtin');
+      const chosen = model('chosen', source);
+      const store = storeWithListener();
+      store.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      store.dispatch(setSelectedModel(chosen));
+
+      // Disabling a model refreshes Settings, then opening chat loads the
+      // catalogue again. Neither response authorizes a different model.
+      store.dispatch(setAvailableModels([hosted], hosted.id));
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+      store.dispatch(setAvailableModels([hosted], hosted.id));
+      expect(store.getState().preference.selectedModel).toBeNull();
+
+      const reloaded = storeWithListener();
+      reloaded.dispatch(setSelectedModel(null));
+      reloaded.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      expect(reloaded.getState().preference.selectedModel).toBeNull();
+      expect(reloaded.getState().preference.availableModels).toEqual([
+        hosted,
+        chosen,
+      ]);
+      reloaded.dispatch(setSelectedModel(chosen));
+      const reopened = storeWithListener();
+      reopened.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      expect(reopened.getState().preference.selectedModel).toEqual(chosen);
+    },
+  );
+
+  it('keeps a stale saved id from inheriting the default after an empty catalogue and a reload', () => {
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ id: 'removed' }),
+    );
+    storeWithListener().dispatch(setAvailableModels([], null));
+    const reloaded = storeWithListener();
+    const hosted = model('docsgpt-local', 'builtin');
+    reloaded.dispatch(setAvailableModels([hosted], hosted.id));
+    expect(reloaded.getState().preference.selectedModel).toBeNull();
+    reloaded.dispatch(setSelectedModel(hosted));
+    expect(JSON.parse(localStorage.getItem('DocsGPTSelectedModel')!)).toEqual(
+      hosted,
+    );
   });
 
   it.each(['not json', 'null', '{}', '{"id":42}'])(
