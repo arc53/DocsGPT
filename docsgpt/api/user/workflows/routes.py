@@ -675,16 +675,17 @@ def plan_graph_save(
         # Lazy: graph_checks imports this module.
         from docsgpt.api.user.agents.graph_checks import node_team_connection_tools, workflow_team_refs
 
+        # An import locks the agent before the graph. Even a private draft save
+        # touches them in the opposite order, so serialize both with moves first.
+        lock_owner_items(conn, owner_id)
+        workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"]))
+        if workflow is None or workflow["user_id"] != owner_id:
+            return AccessDenied(404, "Workflow not found")
         # Another team's item on a node is checked below against who the workflow's agents are shared with;
         # a share made at the same time takes the same lock.
         team_items = bool(workflow_team_refs(conn, workflow, owner_id, graph["nodes"]))
         # A tool on a team's account is checked below against who the workflow's agents reach.
         connection_tools = bool(node_team_connection_tools(conn, graph["nodes"]))
-        if team_items or connection_tools or holder_has_outside_access(conn, "workflow", workflow):
-            # The borrowed-item check below runs wholly before or after a move of the owner's items. Taken
-            # before the row lock, which a move waits on too.
-            lock_owner_items(conn, owner_id)
-        workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"])) or workflow
     nodes = normalize_agent_node_json_schemas(graph["nodes"])
     previous_nodes = stored_graph(conn, workflow)[0] if workflow is not None else []
     # A team's workflow holds only the team's own items.

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from docsgpt.api.user.resource_access import (
     CODE_CONFIRMATION_REQUIRED,
@@ -558,6 +558,46 @@ class TestRefusedSavesKeepNoImage:
 
 
 class TestOverlappingSaves:
+    def test_private_draft_locks_the_owner_before_the_workflow(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Imports lock the agent before the workflow. Inline saves must serialize with them first."""
+        created = _create(app, pg_conn, {
+            "name": "Private", "agent_type": "workflow", "status": "draft", "workflow_graph": _graph(),
+        })
+        assert _status(created) == 201
+        lock_available = []
+        get_for_update = WorkflowsRepository.get_for_update
+
+        def check_then_lock(repo: WorkflowsRepository, workflow_id: str) -> dict | None:
+            """Probe the import lock from a second transaction just before locking the row."""
+            with pg_conn.engine.begin() as other:
+                lock_available.append(other.execute(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"owner-items:{OWNER}"},
+                ).scalar_one())
+            return get_for_update(repo, workflow_id)
+
+        monkeypatch.setattr(WorkflowsRepository, "get_for_update", check_then_lock)
+        saved = _update(app, pg_conn, _json(created)["id"], {"workflow_graph": _graph()})
+        assert _status(saved) == 200, _json(saved)
+        assert lock_available == [False]
+
+    @pytest.mark.parametrize("deleted", [True, False])
+    def test_a_save_cannot_use_a_row_deleted_or_moved_while_waiting(
+        self, pg_conn: Connection, deleted: bool
+    ) -> None:
+        """An intervening import may remove the graph, and a move can change its owner."""
+        from docsgpt.api.user.workflows.routes import AccessDenied, plan_graph_save
+
+        workflows = WorkflowsRepository(pg_conn)
+        workflow = workflows.create(OWNER if deleted else EDITOR, "Flow")
+        stale = {**workflow, "user_id": OWNER}
+        if deleted:
+            assert workflows.delete(str(workflow["id"]), OWNER)
+        save = plan_graph_save(pg_conn, stale, OWNER, OWNER, _graph(), set())
+        assert isinstance(save, AccessDenied) and save.status == 404
+
     def test_a_save_planned_from_an_older_row_writes_the_next_version_alone(self, app, pg_conn):
         """A save that read the workflow before another save landed builds on the newer version, never into it."""
         from docsgpt.api.user.workflows.routes import plan_graph_save, write_graph_save
