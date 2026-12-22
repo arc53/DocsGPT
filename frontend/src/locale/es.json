@@ -2931,6 +2931,7 @@
       "reviewMappings": "Revisa las nuevas asignaciones antes de importar.",
       "secretPlaceholder": "{{field}} (déjalo en blanco para omitir esta herramienta)",
       "slugCollision": "El ID del agente del archivo es distinto del de {{name}}. Solo coincide el slug.",
+      "sourceAmbiguous": "Elige una fuente para «{{name}}». Varias fuentes tienen el mismo nombre.",
       "sourceFor": "Fuente que usar para {{name}}",
       "sourceMatched": "{{name}}: se usa tu fuente existente",
       "sourceMissing": "{{name}}: no se encontró",

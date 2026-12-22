@@ -2931,6 +2931,7 @@
       "reviewMappings": "Vérifiez les nouvelles correspondances avant l’importation.",
       "secretPlaceholder": "{{field}} (laissez vide pour ignorer cet outil)",
       "slugCollision": "L’ID de l’agent du fichier diffère de celui de {{name}}. Seul le slug correspond.",
+      "sourceAmbiguous": "Choisissez une source pour « {{name}} ». Plusieurs sources portent ce nom.",
       "sourceFor": "Source à utiliser pour {{name}}",
       "sourceMatched": "{{name}} : utilise votre source existante",
       "sourceMissing": "{{name}} : introuvable",

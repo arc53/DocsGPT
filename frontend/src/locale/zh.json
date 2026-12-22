@@ -2789,6 +2789,7 @@
       "reviewMappings": "导入前请检查新的匹配结果。",
       "secretPlaceholder": "{{field}}（留空则跳过此工具）",
       "slugCollision": "文件中的智能体 ID 与“{{name}}”的 ID 不同，只有短名称相同。",
+      "sourceAmbiguous": "有多个同名来源。请选择用于“{{name}}”的来源。",
       "sourceFor": "用于 {{name}} 的来源",
       "sourceMatched": "{{name}}：使用你现有的来源",
       "sourceMissing": "{{name}}：未找到",

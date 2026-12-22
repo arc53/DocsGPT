@@ -2823,6 +2823,7 @@
       "reviewMappings": "Prüfe die neuen Zuordnungen vor dem Import.",
       "secretPlaceholder": "{{field}} (leer lassen, um dieses Werkzeug zu überspringen)",
       "slugCollision": "Die Agenten-ID in der Datei unterscheidet sich von der ID von {{name}}. Nur der Slug stimmt überein.",
+      "sourceAmbiguous": "Wähle eine Quelle für „{{name}}“ aus. Mehrere Quellen haben denselben Namen.",
       "sourceFor": "Quelle für {{name}}",
       "sourceMatched": "{{name}}: deine vorhandene Quelle wird verwendet",
       "sourceMissing": "{{name}}: nicht gefunden",

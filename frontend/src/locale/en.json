@@ -2844,6 +2844,7 @@
       "reviewMappings": "Review the new matches before importing.",
       "secretPlaceholder": "{{field}} (leave blank to skip this tool)",
       "slugCollision": "The file’s agent ID differs from the ID of {{name}}. Only the slug matches.",
+      "sourceAmbiguous": "Choose a match for {{name}}. Several sources share this name.",
       "sourceFor": "Source to use for {{name}}",
       "sourceMatched": "{{name}}: using your existing source",
       "sourceMissing": "{{name}}: not found",

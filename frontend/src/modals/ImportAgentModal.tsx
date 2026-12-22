@@ -90,6 +90,8 @@ type PlanSource = {
   /** `folder` for a whole knowledge folder, matched to the importer's own. */
   type: string;
   status: 'matched' | 'missing';
+  reason?: 'ambiguous';
+  warning?: string;
   target_id: string | null;
   /** Distinguishes folders and sources sharing one display name. */
   key?: string;
@@ -98,6 +100,9 @@ type PlanSource = {
   /** Folder entries: `path` joined with `/`. */
   path_key?: string | null;
 };
+
+const sourceLabel = ({ name, key }: PlanSource) =>
+  key && key !== name ? [name, key].join(' · ') : name;
 
 type PlanTool = {
   key: string;
@@ -149,7 +154,7 @@ type ImportPlan = {
 
 /** What the importer chose for the plan's gaps, sent as the resolution. */
 type Resolutions = {
-  /** A missing source mapped by name to one of the importer's. */
+  /** A source mapped by its plan key, or its name when there is no key. */
   sources: Record<string, string>;
   /** A missing folder mapped by its ref to a folder of the workspace. */
   folders: Record<string, string>;
@@ -273,6 +278,31 @@ export default function ImportAgentModal({
         },
       };
     });
+
+  // New mappings can only bind a source owned by the destination workspace.
+  // Show enough context to tell same-named choices apart, even in the same folder.
+  const sourceOptions = useMemo(() => {
+    const docs = (sourceDocs ?? []).filter((doc) => doc.ownership !== 'team');
+    const counts = new Map<string, number>();
+    for (const { name } of docs) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return docs.flatMap(({ id, name, folder_path }) => {
+      if (!id) return [];
+      const label =
+        counts.get(name) === 1
+          ? name
+          : [name, folder_path?.map((folder) => folder.name).join(' › '), id]
+              .filter(Boolean)
+              .join(' · ');
+      return [{ id, label }];
+    });
+  }, [sourceDocs]);
+
+  // Explain ambiguity beside the picker in the user's language. The plan's
+  // original warning would linger even after a source has been chosen.
+  const inlineWarnings = new Set(
+    plan?.sources.filter((s) => s.reason === 'ambiguous').map((s) => s.warning),
+  );
+  const planWarnings = plan?.warnings?.filter((w) => !inlineWarnings.has(w));
 
   // A missing folder mapped by hand to a folder of the workspace's tree,
   // keyed the way the server reads `resolution.folders` (its key, else its
@@ -733,14 +763,14 @@ export default function ImportAgentModal({
                 </p>
               ))}
 
-            {plan.warnings && plan.warnings.length > 0 && (
+            {planWarnings && planWarnings.length > 0 && (
               <Alert variant="warning" role="status">
                 <AlertTitle>
                   {t('modals.importAgent.planWarningsTitle')}
                 </AlertTitle>
                 <AlertDescription>
                   <ul className="list-disc space-y-1 pl-5">
-                    {plan.warnings.map((w, i) => (
+                    {planWarnings.map((w, i) => (
                       <li key={i}>{w}</li>
                     ))}
                   </ul>
@@ -756,7 +786,7 @@ export default function ImportAgentModal({
                   ) : s.status === 'matched' &&
                     !mappedValue(sourceMap, s.key || s.name) ? (
                     <p
-                      key={s.key || s.name}
+                      key={`source:${s.key || s.name}`}
                       className="flex items-center gap-2 text-sm"
                     >
                       <StatusGlyph
@@ -764,27 +794,34 @@ export default function ImportAgentModal({
                         label={t('modals.importAgent.matched')}
                       />
                       {t('modals.importAgent.sourceMatched', {
-                        name: s.name,
+                        name: sourceLabel(s),
                         ...noEscape,
                       })}
                     </p>
                   ) : (
-                    <div key={s.key || s.name} className="flex flex-col gap-1">
-                      {s.status === 'missing' && (
-                        <p className="flex items-center gap-2 text-sm">
-                          <StatusGlyph
-                            level="warning"
-                            label={t('modals.importAgent.missing')}
-                          />
-                          {t('modals.importAgent.sourceMissing', {
-                            name: s.name,
-                            ...noEscape,
-                          })}
-                        </p>
-                      )}
+                    <div
+                      key={`source:${s.key || s.name}`}
+                      className="flex flex-col gap-1"
+                    >
+                      {s.status === 'missing' &&
+                        !mappedValue(sourceMap, s.key || s.name) && (
+                          <p className="flex items-center gap-2 text-sm">
+                            <StatusGlyph
+                              level="warning"
+                              label={t('modals.importAgent.missing')}
+                            />
+                            {t(
+                              s.reason === 'ambiguous'
+                                ? 'modals.importAgent.sourceAmbiguous'
+                                : 'modals.importAgent.sourceMissing',
+                              { name: sourceLabel(s), ...noEscape },
+                            )}
+                          </p>
+                        )}
                       <FormField
+                        float={false}
                         label={t('modals.importAgent.sourceFor', {
-                          name: s.name,
+                          name: sourceLabel(s),
                           ...noEscape,
                         })}
                       >
@@ -807,16 +844,11 @@ export default function ImportAgentModal({
                             <SelectItem value={UNATTACHED}>
                               {t('modals.importAgent.leaveUnattached')}
                             </SelectItem>
-                            {(sourceDocs || []).map(
-                              (doc: { id?: string; name?: string }) => (
-                                <SelectItem
-                                  key={String(doc.id)}
-                                  value={String(doc.id)}
-                                >
-                                  {doc.name}
-                                </SelectItem>
-                              ),
-                            )}
+                            {sourceOptions.map(({ id, label }) => (
+                              <SelectItem key={id} value={id}>
+                                {label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </FormField>

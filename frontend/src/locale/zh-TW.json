@@ -2790,6 +2790,7 @@
       "reviewMappings": "匯入前請檢查新的對應結果。",
       "secretPlaceholder": "{{field}}（留空則略過此工具）",
       "slugCollision": "檔案中的代理 ID 與「{{name}}」的 ID 不同，只有短名稱相同。",
+      "sourceAmbiguous": "有多個同名來源。請選擇要用於「{{name}}」的來源。",
       "sourceFor": "用於 {{name}} 的來源",
       "sourceMatched": "{{name}}：使用你現有的來源",
       "sourceMissing": "{{name}}：找不到",

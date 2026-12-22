@@ -41,7 +41,12 @@ vi.mock('react-redux', () => ({
       preference: {
         token: 'token',
         workflowLimits: service.limits,
-        sourceDocs: [{ id: 'd-1', name: 'Rate sheets' }],
+        sourceDocs: [
+          { id: 'd-1', name: 'Rate sheets' },
+          { id: 'd-2', name: 'Handbook' },
+          { id: 'd-3', name: 'Handbook', folder_path: [{ name: 'Europe' }] },
+          { id: 'd-4', name: 'Shared only', ownership: 'team' },
+        ],
       },
       folders: {
         tree: folderList([
@@ -497,12 +502,15 @@ describe('ImportAgentModal', () => {
         }),
       );
     });
-    const item = Array.from(
+    const items = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="option"]'),
-    ).find((o) => o.textContent === option);
+    );
+    const item = items.find((o) => o.textContent === option);
+    const labels = items.map((o) => o.textContent);
     expect(item).toBeDefined();
     await act(async () => item!.click());
     await flush();
+    return labels;
   };
 
   const review = {
@@ -639,7 +647,10 @@ describe('ImportAgentModal', () => {
       ],
     });
     await confirmChanges();
-    await pickOption('modals.importAgent.sourceFor:Rates', 'Rate sheets');
+    await pickOption(
+      'modals.importAgent.sourceFor:Rates · source-0',
+      'Rate sheets',
+    );
     service.planImportAgent.mockResolvedValue(
       jsonResponse({
         success: true,
@@ -678,6 +689,52 @@ describe('ImportAgentModal', () => {
     expect(resolution.sources).toEqual({ 'source-0': 'd-1' });
     expect(resolution.review_token).toBe('after-map');
     expect(resolution.confirm_removals).toBeUndefined();
+  });
+
+  it('distinguishes both file entries and destination sources with the same name', async () => {
+    const warnings = ['Omitted source-0', 'Omitted source-1'];
+    await reviewUpdate({
+      target: { action: 'create', agent_id: null, matched_by: null },
+      review: { ...review, removals: [], slug_collision: false },
+      warnings: [...warnings, 'Unrelated warning'],
+      sources: ['source-0', 'source-1'].map((key, index) => ({
+        name: 'Handbook',
+        key,
+        type: 'file',
+        status: 'missing',
+        reason: 'ambiguous',
+        warning: warnings[index],
+        target_id: null,
+      })),
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.sourceAmbiguous:Handbook · source-0',
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceMissing',
+    );
+    const labels = await pickOption(
+      'modals.importAgent.sourceFor:Handbook · source-0',
+      'Handbook · Europe · d-3',
+    );
+    expect(labels).not.toContain('Shared only');
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.sourceAmbiguous:Handbook · source-1',
+    );
+    await pickOption(
+      'modals.importAgent.sourceFor:Handbook · source-1',
+      'Handbook · d-2',
+    );
+    expect(document.body.textContent).not.toContain('Omitted source-');
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceAmbiguous',
+    );
+    expect(document.body.textContent).toContain('Unrelated warning');
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution.sources).toEqual({
+      'source-0': 'd-3',
+      'source-1': 'd-2',
+    });
   });
 
   it.each([

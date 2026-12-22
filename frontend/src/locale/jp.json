@@ -2790,6 +2790,7 @@
       "reviewMappings": "インポートする前に新しい対応付けを確認してください。",
       "secretPlaceholder": "{{field}}（空欄にするとこのツールをスキップ）",
       "slugCollision": "ファイル内のエージェント ID は {{name}} の ID と異なります。スラッグのみが一致します。",
+      "sourceAmbiguous": "同じ名前のソースが複数あります。「{{name}}」に使うソースを選んでください。",
       "sourceFor": "{{name}} に使うソース",
       "sourceMatched": "{{name}}: 既存のソースを使用",
       "sourceMissing": "{{name}}: 見つかりません",
