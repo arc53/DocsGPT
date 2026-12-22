@@ -22,6 +22,12 @@ import {
 } from '../components/ui/select';
 import { agentEditPath } from '../agents/paths';
 import {
+  fileLimitMessage,
+  fileLimitRefusal,
+  type OverlongPath,
+  pathLimitMessage,
+} from '../agents/workflow/limits';
+import {
   folderPath,
   folderShowsOn,
   formatFolderPath,
@@ -35,7 +41,11 @@ import {
 import { CUSTOM_MODEL_ERROR_KEYS } from '../models/customModelErrors';
 import { ActiveState } from '../models/misc';
 import type { ImportModelRefusal } from '../models/types';
-import { selectSourceDocs, selectToken } from '../preferences/preferenceSlice';
+import {
+  selectSourceDocs,
+  selectToken,
+  selectWorkflowLimits,
+} from '../preferences/preferenceSlice';
 
 /** A plan entry for a whole knowledge folder rather than one source. */
 const isFolderEntry = (source: { type: string }) => source.type === 'folder';
@@ -113,6 +123,7 @@ type ImportPlan = {
     nodes: number;
     edges: number;
     action: 'create' | 'update' | 'delete';
+    overlong_path?: OverlongPath & { limit: number };
   } | null;
 };
 
@@ -153,13 +164,24 @@ export default function ImportAgentModal({
 }: ImportAgentModalProps) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
+  const limits = useSelector(selectWorkflowLimits);
   const sourceDocs = useSelector(selectSourceDocs);
   const navigate = useNavigate();
 
   // One pick of a file and everything read from it: a new pick replaces the
   // whole session, so a plan or a mapping never outlives the file it is for.
   const [session, setSession] = useState<ImportSession>(EMPTY_SESSION);
-  const { yaml: yamlText, fileName, plan, resolutions } = session;
+  const { yaml: yamlText, fileName, resolutions } = session;
+  // The dry run parses YAML without writing. A deletion reports the old
+  // graph's size, and only a runnable update has to pass the visit check.
+  const workflow = session.plan?.workflow;
+  const path = workflow?.overlong_path;
+  const limitError =
+    workflow && workflow.action !== 'delete'
+      ? (fileLimitMessage(t, workflow.nodes, limits.fileNodes) ??
+        (path ? pathLimitMessage(t, path, path.limit) : null))
+      : null;
+  const plan = limitError ? null : session.plan;
   const {
     sources: sourceMap,
     folders: folderMap,
@@ -271,7 +293,11 @@ export default function ImportAgentModal({
       const data = await response.json();
       if (pick !== pickId.current) return;
       if (!response.ok || !data.success) {
-        setError(data.message || t('modals.importAgent.readError'));
+        setError(
+          fileLimitRefusal(t, data) ||
+            data.message ||
+            t('modals.importAgent.readError'),
+        );
         return;
       }
       // The plan joins the session only while it still holds the file read.
@@ -345,6 +371,8 @@ export default function ImportAgentModal({
   // An import over an agent that reaches outside its team is refused as
   // its save would be: said in the app's words, not the server's English.
   const importRefusal = (data: Record<string, unknown>): string => {
+    const limitError = fileLimitRefusal(t, data);
+    if (limitError) return limitError;
     const code = connectionErrorCode(data) ?? data.code;
     if (code === 'team_connection_outside')
       return connectionErrorMessage(t, data);
@@ -502,7 +530,8 @@ export default function ImportAgentModal({
         ) : !plan ? (
           <div className="flex flex-col gap-4">
             <p className="text-muted-foreground text-sm">
-              {t('modals.importAgent.description')}
+              {t('modals.importAgent.description')}{' '}
+              {t('agents.workflow.limits.fileMax', { limit: limits.fileNodes })}
             </p>
             <Dropzone
               onDrop={handleDrop}
@@ -510,7 +539,7 @@ export default function ImportAgentModal({
               // extension check stays as a backstop for odd MIME reports.
               accept={YAML_ACCEPT}
               title={fileName || t('modals.importAgent.dropzoneText')}
-              error={error}
+              error={error ?? limitError}
             />
           </div>
         ) : (

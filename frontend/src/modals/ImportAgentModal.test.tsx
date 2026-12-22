@@ -7,8 +7,16 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (
       key: string,
-      options?: { name?: string; interpolation?: { escapeValue?: boolean } },
+      options?: {
+        name?: string;
+        interpolation?: { escapeValue?: boolean };
+        nodes?: number;
+        visits?: number;
+        limit?: number;
+      },
     ) => {
+      if (options?.limit)
+        return `${key} ${options.nodes ?? options.visits ?? ''}/${options.limit}`;
       if (options?.name === undefined) return key;
       const name =
         options.interpolation?.escapeValue === false
@@ -32,6 +40,7 @@ vi.mock('react-redux', () => ({
     selector({
       preference: {
         token: 'token',
+        workflowLimits: service.limits,
         sourceDocs: [{ id: 'd-1', name: 'Rate sheets' }],
       },
       folders: {
@@ -68,6 +77,7 @@ vi.mock('react-dropzone', () => ({
 const service = vi.hoisted(() => ({
   planImportAgent: vi.fn(),
   importAgent: vi.fn(),
+  limits: { visits: 50, fileNodes: 50 },
 }));
 vi.mock('../api/services/userService', () => ({ default: service }));
 
@@ -126,7 +136,140 @@ describe('ImportAgentModal', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    service.limits.fileNodes = 50;
     vi.clearAllMocks();
+  });
+
+  const reviewWorkflow = async (workflow: unknown) => {
+    service.planImportAgent.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        plan: {
+          target: { action: 'update', agent_id: 'existing', matched_by: 'id' },
+          sources: [],
+          tools: [],
+          prompt: { status: 'default' },
+          models: [],
+          workflow,
+        },
+      }),
+    );
+    act(() =>
+      root.render(
+        <ImportAgentModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+        />,
+      ),
+    );
+    const file = new File(['name: Agent\n'], 'workflow.agent.yaml');
+    await act(async () => dropzone.onDrop!([file], []));
+    await flush();
+    await clickButton('modals.importAgent.review');
+  };
+
+  it.each([
+    [50, 50],
+    [51, 50],
+    [125, 124],
+    [200, 200],
+  ])(
+    'checks the reviewed %i nodes against the file limit of %i before applying an import',
+    async (nodes, limit) => {
+      service.limits.fileNodes = limit;
+      await reviewWorkflow({ action: 'create', nodes, edges: nodes - 1 });
+      if (nodes > limit) {
+        expect(document.body.textContent).toContain(
+          `agents.workflow.limits.fileOver ${nodes}/${limit}`,
+        );
+        expect(document.body.textContent).not.toContain(
+          'modals.importAgent.import',
+        );
+        expect(service.importAgent).not.toHaveBeenCalled();
+      } else {
+        await clickButton('modals.importAgent.import');
+        expect(service.importAgent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each([
+    [undefined, 'pathOver'],
+    ['Invoices', 'loopOver'],
+  ])(
+    'shows the visit refusal from a runnable workflow update for %s',
+    async (loop, key) => {
+      service.limits.fileNodes = 200;
+      await reviewWorkflow({
+        action: 'update',
+        nodes: 75,
+        edges: 74,
+        overlong_path: { visits: 51, limit: 50, loop },
+      });
+      expect(document.body.textContent).toContain(
+        `agents.workflow.limits.${key} 51/50`,
+      );
+      expect(document.body.textContent).not.toContain(
+        'modals.importAgent.import',
+      );
+      expect(service.importAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('translates an oversized file refused by the server during review', async () => {
+    service.planImportAgent.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        success: false,
+        code: 'workflow_file_node_limit',
+        nodes: 140,
+        limit: 100,
+      }),
+    });
+    await reviewWorkflow(null);
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 140/100',
+    );
+    expect(service.importAgent).not.toHaveBeenCalled();
+  });
+
+  it('checks the latest limit if config finishes loading during review', async () => {
+    await reviewWorkflow({ action: 'update', nodes: 50, edges: 50 });
+    expect(document.body.textContent).toContain('modals.importAgent.import');
+    service.limits.fileNodes = 45;
+    act(() =>
+      root.render(
+        <ImportAgentModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+        />,
+      ),
+    );
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 50/45',
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.import',
+    );
+    expect(service.importAgent).not.toHaveBeenCalled();
+  });
+
+  it('shows the new server limit if it changed since review', async () => {
+    service.limits.fileNodes = 200;
+    service.importAgent.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        success: false,
+        code: 'workflow_file_node_limit',
+        nodes: 96,
+        limit: 50,
+      }),
+    });
+    await reviewWorkflow({ action: 'update', nodes: 96, edges: 96 });
+    await clickButton('modals.importAgent.import');
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 96/50',
+    );
   });
 
   it('shows post-import warnings as a polite warning alert', async () => {
@@ -172,7 +315,8 @@ describe('ImportAgentModal', () => {
         success: true,
         plan: {
           target: { action: 'update', agent_id: 'a1', matched_by: 'name' },
-          workflow: { action: 'delete', nodes: 3 },
+          // This counts the previous graph, not nodes in the file.
+          workflow: { action: 'delete', nodes: 125 },
           sources: [],
           tools: [{ key: 't1', type: 'brave', status: 'unavailable' }],
           prompt: { status: 'default' },

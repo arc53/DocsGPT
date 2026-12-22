@@ -720,6 +720,8 @@ const userService = {
     ),
   getWorkflow: (id: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.USER.WORKFLOW(id), token),
+  getWorkflowNodeCount: (id: string, token: string | null): Promise<Response> =>
+    apiClient.get(`${endpoints.USER.WORKFLOW(id)}?node_count_only=true`, token),
 };
 
 export default userService;

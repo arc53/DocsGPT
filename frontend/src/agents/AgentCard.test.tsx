@@ -3,7 +3,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { nodes?: number; limit?: number }) =>
+      values?.limit ? `${key} ${values.nodes}/${values.limit}` : key,
+  }),
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -11,18 +14,28 @@ const mocks = vi.hoisted(() => ({
   goToLevel: vi.fn(),
   deleteAgent: vi.fn(),
   exportAgent: vi.fn(),
+  getWorkflowNodeCount: vi.fn(),
+  downloadBlob: vi.fn(),
+  limits: { visits: 50, fileNodes: 50 },
   submitResult: undefined as void | Promise<unknown>,
 }));
 
 vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) =>
-    selector({ preference: { token: null, agents: [] } }),
+    selector({
+      preference: { token: null, agents: [], workflowLimits: mocks.limits },
+    }),
   useDispatch: () => mocks.dispatch,
 }));
 
 vi.mock('../api/services/userService', () => ({
-  default: { deleteAgent: mocks.deleteAgent, exportAgent: mocks.exportAgent },
+  default: {
+    deleteAgent: mocks.deleteAgent,
+    exportAgent: mocks.exportAgent,
+    getWorkflowNodeCount: mocks.getWorkflowNodeCount,
+  },
 }));
+vi.mock('../utils/browserUtils', () => ({ downloadBlob: mocks.downloadBlob }));
 
 vi.mock('../navigation/SidebarLevelProvider', () => ({
   useSidebarLevel: () => ({ goToLevel: mocks.goToLevel }),
@@ -137,6 +150,10 @@ describe('AgentCard menu', () => {
     container.remove();
     mocks.dispatch.mockClear();
     mocks.deleteAgent.mockReset();
+    mocks.getWorkflowNodeCount.mockReset();
+    mocks.exportAgent.mockReset();
+    mocks.downloadBlob.mockClear();
+    mocks.limits.fileNodes = 50;
   });
 
   const render = async (agent: Agent, section: string) => {
@@ -395,6 +412,81 @@ describe('AgentCard menu', () => {
     );
   });
 
+  const exportWorkflow = async (nodes: number) => {
+    mocks.getWorkflowNodeCount.mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: { node_count: nodes } }),
+    });
+    await render(
+      {
+        ...agentWith('owner', OWNER_ACTIONS),
+        agent_type: 'workflow',
+        workflow: 'w1',
+      },
+      'user',
+    );
+    const items = await openMenu();
+    await act(async () =>
+      items.find((i) => i.textContent === 'agents.exportAgent')!.click(),
+    );
+    expect(mocks.getWorkflowNodeCount).toHaveBeenCalledWith('w1', null);
+  };
+
+  it.each([
+    [50, 50],
+    [51, 50],
+    [200, 200],
+    [200, 125],
+  ])(
+    'checks all %i saved nodes against the effective file limit of %i before export',
+    async (nodes, limit) => {
+      mocks.limits.fileNodes = limit;
+      mocks.exportAgent.mockResolvedValue({
+        ok: true,
+        text: async () => 'spec: {}',
+      });
+      await exportWorkflow(nodes);
+      if (nodes > limit) {
+        expect(mocks.exportAgent).not.toHaveBeenCalled();
+        expect(mocks.downloadBlob).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain(
+          `agents.workflow.limits.fileOver ${nodes}/${limit}`,
+        );
+      } else {
+        expect(mocks.exportAgent).toHaveBeenCalledWith('a1', null);
+        expect(mocks.downloadBlob).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it('uses the server count if the graph changed between the check and export', async () => {
+    mocks.exportAgent.mockResolvedValue({
+      ok: false,
+      json: async () => ({
+        code: 'workflow_file_node_limit',
+        nodes: 51,
+        limit: 50,
+      }),
+    });
+    await exportWorkflow(49);
+    expect(mocks.downloadBlob).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 51/50',
+    );
+  });
+
+  it('also checks an older API response with the whole graph', async () => {
+    mocks.getWorkflowNodeCount.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { nodes: Array.from({ length: 125 }) } }),
+    });
+    await exportWorkflow(125);
+    expect(mocks.exportAgent).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 125/50',
+    );
+  });
+
   it("says a locked team's agent can't be exported, in the app's words", async () => {
     mocks.exportAgent.mockResolvedValue({
       ok: false,
@@ -409,6 +501,7 @@ describe('AgentCard menu', () => {
     expect(document.body.textContent).toContain(
       'settings.teams.errors.teamLocked',
     );
+    expect(mocks.getWorkflowNodeCount).not.toHaveBeenCalled();
   });
 
   const confirmDelete = async () => {

@@ -36,7 +36,11 @@ import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { useSidebarLevel } from '../navigation/SidebarLevelProvider';
 import ShareToTeamModal from '../teams/ShareToTeamModal';
-import { selectToken, setSelectedAgent } from '../preferences/preferenceSlice';
+import {
+  selectToken,
+  selectWorkflowLimits,
+  setSelectedAgent,
+} from '../preferences/preferenceSlice';
 import {
   agentChatPath,
   agentEditPath,
@@ -51,6 +55,7 @@ import SharedFromMeta, { showsSharedFrom } from '../workspace/SharedFromMeta';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import { canAgent } from './agentAccess';
 import { Agent } from './types';
+import { fileLimitMessage, fileLimitRefusal } from './workflow/limits';
 
 type AgentCardProps = {
   agent: Agent;
@@ -89,6 +94,7 @@ export default function AgentCard({
   const { goToLevel } = useSidebarLevel();
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
+  const limits = useSelector(selectWorkflowLimits);
   const inTeam = useSelector(selectInTeam);
   const moveToWorkspace = useMoveToWorkspace('agent');
 
@@ -262,6 +268,22 @@ export default function AgentCard({
 
   const handleExport = async () => {
     try {
+      if (agent.agent_type === 'workflow' && agent.workflow) {
+        const check = await userService.getWorkflowNodeCount(
+          agent.workflow,
+          token,
+        );
+        if (check.ok) {
+          // Older APIs ignore the query and return the whole workflow.
+          const { data } = await check.json();
+          const count = data?.node_count ?? data?.nodes?.length;
+          const problem = fileLimitMessage(t, count, limits.fileNodes);
+          if (problem) {
+            setExportError(problem);
+            return;
+          }
+        }
+      }
       const response = await userService.exportAgent(agent.id ?? '', token);
       if (!response.ok) {
         const message = await response
@@ -270,7 +292,7 @@ export default function AgentCard({
             // A locked team's agents stay in; say so in the app's words.
             data?.error === 'team_locked'
               ? t(TEAM_ERROR_KEYS.team_locked)
-              : data?.message,
+              : (fileLimitRefusal(t, data) ?? data?.message),
           )
           .catch(() => null);
         // Server-side refusals (e.g. a workflow referencing too many

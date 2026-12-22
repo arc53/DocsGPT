@@ -25,6 +25,27 @@ export function workflowLimits(config: unknown): WorkflowLimits {
 
 export type OverlongPath = { visits: number; loop?: string };
 
+/** A file counts every branch, including nodes a run might never visit. */
+export function fileLimitMessage(t: TFunction, nodes: number, limit: number) {
+  return nodes > limit
+    ? t('agents.workflow.limits.fileOver', { nodes, limit })
+    : null;
+}
+
+/** A file or instance limit can change after the browser's last check. */
+export function fileLimitRefusal(
+  t: TFunction,
+  data: Record<string, unknown> | null,
+) {
+  if (
+    data?.code !== 'workflow_file_node_limit' ||
+    typeof data.nodes !== 'number' ||
+    typeof data.limit !== 'number'
+  )
+    return null;
+  return fileLimitMessage(t, data.nodes, data.limit);
+}
+
 /**
  * Count each reachable path through a branch once, including its shared tail.
  * Finish each node after its successors. A way back to an active ancestor

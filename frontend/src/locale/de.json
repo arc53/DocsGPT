@@ -1326,6 +1326,7 @@
       "fitView": "Ansicht anpassen",
       "limits": {
         "file": "Knoten in der Datei über alle Zweige · {{nodes}} / {{limit}}",
+        "fileMax": "Workflow-Dateien dürfen über alle Zweige hinweg höchstens {{limit}} Knoten enthalten.",
         "fileOver": "Dieser Workflow hat über alle Zweige hinweg {{nodes}} Knoten. Agentendateien dürfen höchstens {{limit}} enthalten. Entferne Knoten oder bitte einen Admin, das Dateilimit zu erhöhen.",
         "loopOver": "Ein Element in „{{loop}}“ kann {{visits}} Knotenbesuche erfordern. Kürze den Pfad auf höchstens {{limit}}.",
         "pathOver": "Ein Pfad kann {{visits}} Knotenbesuche erfordern. Kürze ihn auf höchstens {{limit}}. Start, Ende und wiederholte Besuche zählen mit.",

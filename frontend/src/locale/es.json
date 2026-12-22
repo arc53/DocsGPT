@@ -1365,6 +1365,7 @@
       "fitView": "Ajustar vista",
       "limits": {
         "file": "Nodos del archivo en todas las ramas · {{nodes}} / {{limit}}",
+        "fileMax": "Los archivos de flujo de trabajo admiten hasta {{limit}} nodos entre todas las ramas.",
         "fileOver": "Este flujo de trabajo tiene {{nodes}} nodos entre todas las ramas. Los archivos de agente admiten hasta {{limit}}. Elimina nodos o pide a un administrador que aumente el límite del archivo.",
         "loopOver": "Un elemento de «{{loop}}» puede requerir {{visits}} visitas a nodos. Acorta su ruta a un máximo de {{limit}}.",
         "pathOver": "Una ruta puede requerir {{visits}} visitas a nodos. Acórtala a un máximo de {{limit}}, contando Inicio, Fin y las visitas repetidas.",
