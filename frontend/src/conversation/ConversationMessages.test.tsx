@@ -809,6 +809,23 @@ describe('ConversationMessages', () => {
     );
   });
 
+  it('keeps the partial answer on a resumed workflow after reload', () => {
+    render([
+      {
+        prompt: 'Review orders',
+        response: 'First item',
+        workflow_run_id: 'run-1',
+        error: 'Choose another model for Review.',
+        errorCode: 'workflow_model_unavailable',
+        errorParams: { step: 'Review' },
+      },
+    ]);
+    expect(container.textContent).toContain('First item');
+    expect(container.textContent).toContain(
+      'conversation.errors.workflowModelUnavailable',
+    );
+  });
+
   it('does not render the termination placeholder as a partial answer', () => {
     render([
       {

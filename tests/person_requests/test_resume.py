@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -843,6 +843,51 @@ class TestChat:
             "This agent's token limit is reached (12,000 of 10,000 tokens in the last 24 hours), "
             "so the run stopped after the answer."
         )
+
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize("model_error", [True, False])
+    def test_a_failure_after_partial_text_stays_visible(self, pg_conn, streaming, model_error):
+        """The live stream, reconnect journal and saved turn agree after a failed resume."""
+        from docsgpt.background import live_turn
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        message = "The workflow stopped after 50 node visits."
+        fields = {}
+        if model_error:
+            message = "Choose another model for Review."
+            fields = {
+                "code": "workflow_model_unavailable",
+                "params": {"step": "Review", "loop": "Orders", "item": 3, "total": 4},
+            }
+
+        def failed(*args, on_event=None, **kwargs):
+            if on_event:
+                on_event({"answer": "First item"})
+                on_event({"type": "error", "error": message, "user_facing": True, **fields})
+            return {"answer": "First item", "error": message, "error_type": "stream_error"}
+
+        with (
+            patch("docsgpt.agents.headless_runner.run_agent_headless", failed),
+            nullcontext() if streaming else patch.object(live_turn.LiveTurn, "open", return_value=None),
+            patch.object(live_turn.LiveTurn, "_tick"),
+            patch.object(live_turn.LiveTurn, "_publish"),
+            patch.object(live_turn, "BatchedJournalWriter"),
+            patch.object(live_turn, "clear_stop"),
+            patch.object(live_turn, "record_event") as journal,
+        ):
+            result = _resume(pg_conn, run_id, request)
+        row = pg_conn.execute(
+            text("SELECT response, status, message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": result["message_id"]},
+        ).one()
+        assert (row.response, row.status) == ("First item", "failed")
+        assert row.message_metadata["error"] == message
+        assert row.message_metadata.get("error_code") == fields.get("code")
+        assert row.message_metadata.get("error_params") == fields.get("params")
+        if streaming:
+            assert journal.call_args.args[2:] == ("error", {"type": "error", "error": message, **fields})
 
     def test_without_a_live_row_the_rest_is_appended(self, pg_conn, headless):
         chat = self._chat(pg_conn)

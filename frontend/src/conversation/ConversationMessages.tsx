@@ -453,6 +453,7 @@ export default function ConversationMessages({
       // and why.
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
+        Boolean(query.workflow_run_id && partialResponse) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;

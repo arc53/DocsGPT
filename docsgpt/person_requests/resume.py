@@ -524,6 +524,16 @@ def _deliver_in_chat(
     live = LiveTurn.open(conversation, message_id, prompt=prompt, metadata=metadata)
     if live is None:
         defer_journal_parent(message_id)
+    error_event: dict = {}
+
+    def on_event(event: dict) -> None:
+        """Keep the last public error's translation fields even if the live row could not be opened."""
+        nonlocal error_event
+        if event.get("type") == "error":
+            error_event = event if event.get("user_facing") else {}
+        if live is not None:
+            live.event(event)
+
     try:
         try:
             outcome = _run(
@@ -533,7 +543,7 @@ def _deliver_in_chat(
                 agent_config,
                 resume,
                 message_id=message_id,
-                on_event=live.event if live is not None else None,
+                on_event=on_event,
                 should_stop=live.stopped if live is not None else None,
             )
         except Exception:
@@ -547,9 +557,13 @@ def _deliver_in_chat(
         if isinstance(outcome.get("waiting"), dict):
             # Stopped again at a later step: this message shows that request's card.
             metadata = {**metadata, "person_request": outcome["waiting"]}
-        failed = bool(outcome.get("error")) and not (outcome.get("answer") or "").strip()
-        if failed:
-            metadata = {**metadata, "error": outcome.get("error")}
+        if outcome.get("error"):
+            # A later step may fail after a previous step streamed a partial answer.
+            metadata = {**metadata, "error": outcome["error"]}
+            if error_event.get("code") and outcome.get("error_type") == "stream_error":
+                metadata["error_code"] = error_event["code"]
+                if error_event.get("params"):
+                    metadata["error_params"] = error_event["params"]
         if live is not None:
             saved = live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
             if saved is MessageUpdateOutcome.NOT_FOUND:
@@ -570,11 +584,6 @@ def _deliver_in_chat(
     finally:
         if live is None:
             release_journal_parent(message_id)
-    if failed:
-        with db_session() as conn:
-            from docsgpt.storage.db.repositories.conversations import ConversationsRepository
-
-            ConversationsRepository(conn).update_message_by_id(message_id, {"status": "failed"})
     if checkpoint.get("message_id"):
         _record_on_message(checkpoint["message_id"], request, {"continued_in": message_id}, record=record)
     owner = str(conversation["user_id"])
@@ -658,7 +667,7 @@ def _append_message(conversation: dict, message_id: str, prompt: str, outcome: d
                 "sources": outcome.get("sources") or [],
                 "tool_calls": outcome.get("tool_calls") or [],
                 "model_id": outcome.get("model_id"),
-                "status": "complete",
+                "status": "failed" if metadata.get("error") else "complete",
                 "metadata": metadata,
             },
         )
