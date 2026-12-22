@@ -114,7 +114,7 @@ def test_old_file_and_direct_apply_need_the_same_review(pg_conn: Connection, gra
         assert str(updated["source_id"]) == str(agent["source_id"])
 
 
-@pytest.mark.parametrize("change", ["file", "actor", "workspace", "revision", "slug_target", "graph"])
+@pytest.mark.parametrize("change", ["file", "actor", "workspace", "revision", "description", "slug_target", "graph"])
 def test_a_confirmation_is_bound_to_exactly_what_was_reviewed(pg_conn: Connection, change: str) -> None:
     """No replay across files, users, workspaces, targets or graph/agent revisions."""
     tid, owner, agent, _ = _team_agent(pg_conn, change == "graph")
@@ -134,6 +134,8 @@ def test_a_confirmation_is_bound_to_exactly_what_was_reviewed(pg_conn: Connectio
         tid, _ = _team(pg_conn, "kate", "Another")
     if change == "revision":
         repo.update(str(agent["id"]), owner, {"name": "After planning"})
+    if change == "description":
+        repo.update(str(agent["id"]), owner, {"description": "Changed during review"})
     if change == "slug_target":
         repo.update(str(agent["id"]), owner, {"slug": "moved"})
         repo.create(owner, "Other", "published", slug="imported", created_by=ADMIN)
@@ -310,3 +312,33 @@ def test_a_file_ref_is_never_a_grant_for_another_agent_or_step(pg_conn: Connecti
         new_agent = AgentsRepository(pg_conn).get(result["agent_id"], owner)
         config = _node_config(pg_conn, new_agent["workflow_id"], owner)
         assert all(rid not in json.dumps(config) for rid in shared.values())
+
+
+def test_unlink_consent_cannot_delete_a_workflow_after_its_last_other_user_leaves(pg_conn: Connection) -> None:
+    """A review of unlinking from a shared graph must not subsequently authorize deleting its history."""
+    agent = _workflow_agent(pg_conn, EDITOR, {})
+    repo = AgentsRepository(pg_conn)
+    wid = str(agent["workflow_id"])
+    sibling = repo.create(EDITOR, "Sibling", "draft", agent_type="workflow", workflow_id=wid)
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    doc["spec"]["workflow"] = None
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["workflow"] is None
+    repo.update(str(sibling["id"]), EDITOR, {"workflow_id": None})
+    with pytest.raises(ImportRefused) as refused:
+        apply_import(pg_conn, EDITOR, doc, {"confirm_removals": plan["review"]["token"]})
+    assert refused.value.body["error"] == "import_review_stale"
+    assert WorkflowsRepository(pg_conn).get(wid, EDITOR)
+    assert str(repo.get(str(agent["id"]), EDITOR)["workflow_id"]) == wid
+    assert plan_import(pg_conn, EDITOR, doc)["review"]["deletes_workflow"] is True
+
+
+@pytest.mark.parametrize("token", [True, "broken", "wrong" * 13])
+def test_malformed_review_guards_never_turn_into_unguarded_updates(pg_conn: Connection, token: object) -> None:
+    """A caller supplying a stale-write guard must get a conflict even when nothing is removed."""
+    agent = AgentsRepository(pg_conn).create(EDITOR, "Live", "published")
+    doc = _doc(_metadata={"id": str(agent["id"])})
+    with pytest.raises(ImportRefused) as refused:
+        apply_import(pg_conn, EDITOR, doc, {"review_token": token})
+    assert refused.value.body["error"] == "import_review_stale"
+    assert AgentsRepository(pg_conn).get(str(agent["id"]), EDITOR)["name"] == "Live"

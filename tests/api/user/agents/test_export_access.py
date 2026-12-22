@@ -164,7 +164,7 @@ def test_dangling_reference_refuses_the_whole_file(app: Flask, pg_conn: Connecti
     _assert_refused(_export(app, pg_conn, OWNER, aid), missing)
 
 
-@pytest.mark.parametrize("family", ["sources", "tools", "prompts", "workflows"])
+@pytest.mark.parametrize("family", ["agents", "sources", "tools", "prompts", "workflows"])
 def test_export_respects_the_tokens_resource_filters(app: Flask, pg_conn: Connection, family: str) -> None:
     """An owner's token restricted on a dependency family cannot read it through export."""
     refs = _resources(pg_conn, OWNER)

@@ -14,7 +14,7 @@ from sqlalchemy import Connection
 from docsgpt.api.user.resource_access import REF_USE_ACTION, agent_refs, ref_access, resolve
 from docsgpt.core.secret_key import resolve_jwt_secret_key
 from docsgpt.core.settings import settings
-from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.agents import BOOKKEEPING_COLUMNS, AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -188,7 +188,10 @@ class ImportTarget:
                 retained[kind, key] = rid
         return retained
 
-    def review(self, actor: str, owner: str, document: str, metadata: dict, fields: dict, nodes: list[dict]) -> dict:
+    def review(
+        self, actor: str, owner: str, document: str, metadata: dict, fields: dict, nodes: list[dict],
+        *, deletes_workflow: bool,
+    ) -> dict:
         """Report losses by kind and step, signing the exact changes without exposing private ids.
 
         Args:
@@ -198,6 +201,7 @@ class ImportTarget:
             metadata: The file's metadata, for detecting an id from another agent.
             fields: The proposed agent fields.
             nodes: The proposed graph in builder shape, including the unchanged graph when kept.
+            deletes_workflow: Unlinking would also delete the last copy, its history and its artifacts.
 
         Returns:
             A review token and the safe information a caller needs to make a decision.
@@ -219,26 +223,31 @@ class ImportTarget:
         collision = self.matched_by == "slug" and bool(metadata.get("id"))
         # Bind the same file and actor, current agent revision, workflow version and actual *identities* lost.
         # Created ids are intentionally absent: a plan cannot know them, and they cannot be on the live target.
-        revision = {k: self.agent.get(k) for k in ("id", "name", "slug", "status", "updated_at", "workflow_id")}
+        # Multiple writes in one transaction share the same Postgres now(). Include the
+        # content as well as updated_at, excluding usage counters and credentials.
+        revision = {k: v for k, v in self.agent.items() if k not in BOOKKEEPING_COLUMNS or k == "slug"}
         payload = json.dumps([
             actor, owner, hashlib.sha256(document.encode()).hexdigest(), self.matched_by, revision,
-            (self.workflow or {}).get("current_graph_version"), sorted(before), sorted(lost),
-        ], default=str, separators=(",", ":")).encode()
+            (self.workflow or {}).get("current_graph_version"), sorted(before), sorted(lost), deletes_workflow,
+        ], default=str, sort_keys=True, separators=(",", ":")).encode()
         secret = resolve_jwt_secret_key(settings.JWT_SECRET_KEY, settings.DEPLOYMENT_TYPE)
         token = hmac.new(secret.encode(), b"docsgpt:import-review:v1\0" + payload, "sha256").hexdigest()
         return {
             "token": token, "target_name": self.agent.get("name"),
-            "slug_collision": collision, "removals": removals,
+            "slug_collision": collision, "removals": removals, "deletes_workflow": deletes_workflow,
         }
 
 
 def require_confirmation(review: dict, resolution: dict) -> None:
     """Reject stale decisions, and require explicit consent for the exact set of identified losses."""
     confirmed = resolution.get("confirm_removals")
-    for supplied in (resolution.get("review_token"), confirmed):
-        if isinstance(supplied, str) and len(supplied) == 64:
-            if not hmac.compare_digest(supplied.encode(), review["token"].encode()):
-                raise stale_review()
+    if "review_token" in resolution:
+        supplied = resolution["review_token"]
+        if not isinstance(supplied, str) or not hmac.compare_digest(supplied.encode(), review["token"].encode()):
+            raise stale_review()
+    if isinstance(confirmed, str) and len(confirmed) == 64:
+        if not hmac.compare_digest(confirmed.encode(), review["token"].encode()):
+            raise stale_review()
     if (review["removals"] or review["slug_collision"]) and confirmed != review["token"]:
         raise ImportRefused({
             "success": False, "error": "import_confirmation_required", "review": review,

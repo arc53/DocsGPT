@@ -73,6 +73,7 @@ class ExportAccess:
 
     def agent(self, agent: dict[str, Any]) -> None:
         """Check the owner of the row read after the route's initial access check."""
+        check_token("agents", str(agent["id"]))
         if agent.get("user_id") != self.owner:
             raise ExportAccessDenied()
         if self.actor != self.owner:

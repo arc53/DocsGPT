@@ -1515,35 +1515,20 @@ def _tool_key(index: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _plan_workflow_removal(conn, user: str, target: dict) -> Optional[dict]:
-    """Describe what an explicit ``workflow: null`` would destroy, if anything.
-
-    Returns a ``delete`` block sized with the current graph, or None when the
-    workflow survives — the target is new, published (``_apply_workflow``
-    keeps a published agent's graph), has no workflow, or another agent still
-    references it.
-    """
-    if target.get("action") != "update" or not target.get("agent_id"):
-        return None
-    if (target.get("status") or "") == "published":
-        return None
-    agent_row = AgentsRepository(conn).get(str(target["agent_id"]), user) or {}
-    existing_id = agent_row.get("workflow_id")
-    if not existing_id:
-        return None
-    row = WorkflowsRepository(conn).get(str(existing_id), user)
-    if row is None:
-        return None
-    if AgentsRepository(conn).count_by_workflow(str(existing_id), user) > 1:
-        return None
-    # Lazy import, same as _apply_workflow — keeps route modules decoupled at load.
+def _plan_workflow_removal(conn: Connection, user: str, live: ImportTarget) -> Optional[dict]:
+    """Show the permanent deletion caused by an explicit null on the last draft using a graph."""
     from docsgpt.api.user.workflows.routes import get_workflow_graph_version
 
-    version = get_workflow_graph_version(row)
+    if not live.workflow or live.agent.get("status") == "published":
+        return None
+    wid = str(live.workflow["id"])
+    if AgentsRepository(conn).count_by_workflow(wid, user) != 1:
+        return None
+    version = get_workflow_graph_version(live.workflow)
     return {
         "action": "delete",
-        "nodes": len(WorkflowNodesRepository(conn).find_by_version(str(row["id"]), version)),
-        "edges": len(WorkflowEdgesRepository(conn).find_by_version(str(row["id"]), version)),
+        "nodes": len(live.nodes),
+        "edges": len(WorkflowEdgesRepository(conn).find_by_version(wid, version)),
     }
 
 
@@ -1784,7 +1769,7 @@ def plan_import(
             # nothing). Apply clears the link and reaps the row when no other
             # agent references it, destroying the graph, its run history and
             # its artifacts — the dry-run has to say so before the user commits.
-            workflow_plan = _plan_workflow_removal(conn, owner, target)
+            workflow_plan = _plan_workflow_removal(conn, owner, live)
 
     # Use the same resolvers as apply, without creating missing rows or collecting secrets.
     # New ids can never preserve an existing dependency.
@@ -1800,7 +1785,10 @@ def plan_import(
     if spec.get("agent_type") == "workflow" and "workflow" in spec and wf_spec is None:
         if target["status"] != "published":
             fields["workflow_id"] = None
-    review = live.review(user, owner, document or agent_to_yaml(doc), metadata, fields, nodes)
+    review = live.review(
+        user, owner, document or agent_to_yaml(doc), metadata, fields, nodes,
+        deletes_workflow=(workflow_plan or {}).get("action") == "delete",
+    )
     return {
         "review": review,
         "approvers_omitted": _approvers_omitted(spec),
@@ -3028,7 +3016,8 @@ def _apply_locked(
                 # unlinked workflow would be unreachable forever.
                 orphaned_workflow_id = str(prior_workflow_id)
 
-    review = live.review(user, owner, document, metadata, authoritative, nodes)
+    deletes_workflow = bool(orphaned_workflow_id and agents_repo.count_by_workflow(orphaned_workflow_id, owner) == 1)
+    review = live.review(user, owner, document, metadata, authoritative, nodes, deletes_workflow=deletes_workflow)
     require_confirmation(review, resolution)
 
     # Optional fields — applied only when present so a partial file doesn't wipe them.
@@ -3051,6 +3040,9 @@ def _apply_locked(
             if orphaned_workflow_id and not agents_repo.count_by_workflow(
                 orphaned_workflow_id, owner
             ):
+                if not deletes_workflow:
+                    # Another agent has just let go of the graph. Unlink consent is not delete consent.
+                    raise stale_review()
                 # Nothing references it anymore; delete (cascades nodes/edges
                 # and reaps run artifacts) rather than stranding the row.
                 WorkflowsRepository(conn).delete(orphaned_workflow_id, owner)
