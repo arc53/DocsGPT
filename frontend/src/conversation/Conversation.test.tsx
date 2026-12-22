@@ -3,8 +3,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = {
-  preference: { token: null, selectedAgent: null, agents: [] },
-  conversation: { conversationId: null, queries: [], status: 'idle' },
+  preference: {
+    token: null,
+    selectedAgent: null,
+    agents: [],
+    selectedModel: null as { id: string } | null,
+  },
+  conversation: {
+    conversationId: null,
+    queries: [] as { prompt: string; errorCode?: string }[],
+    status: 'idle',
+  },
   upload: { attachments: [] },
 };
 vi.mock('react-redux', () => ({
@@ -21,7 +30,14 @@ vi.mock('react-i18next', () => ({
 vi.mock('../hooks', () => ({
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
-vi.mock('../components/MessageInput', () => ({ default: () => null }));
+vi.mock('../components/MessageInput', () => ({
+  default: ({ sendBlocked }: { sendBlocked: boolean }) => (
+    <button data-testid="send" disabled={sendBlocked} />
+  ),
+}));
+vi.mock('../Hero', () => ({
+  HeroModelSelect: () => <div data-testid="model-picker" />,
+}));
 vi.mock('../components/ArtifactPanel', () => ({ default: () => null }));
 vi.mock('./ArtifactsPanel', () => ({ default: () => null }));
 // The sources panel's header, so its X closes the docked slot.
@@ -56,6 +72,8 @@ let root: Root;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  state.preference.selectedModel = null;
+  state.conversation.queries = [];
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -69,6 +87,34 @@ afterEach(async () => {
 
 const messages = () =>
   container.querySelector<HTMLElement>('[data-testid="messages"]')!;
+
+describe('Conversation model selection', () => {
+  const send = () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="send"]')!;
+  const picker = () => container.querySelector('[data-testid="model-picker"]');
+
+  it('keeps the composer draft unsent until there is an available model', async () => {
+    await act(async () => root.render(<Conversation />));
+    expect(send().disabled).toBe(true);
+    state.preference.selectedModel = { id: 'alternative' };
+    await act(async () => root.render(<Conversation />));
+    expect(send().disabled).toBe(false);
+  });
+
+  it('offers a replacement in an open chat, including after a refusal by the server', async () => {
+    state.conversation.queries = [{ prompt: 'Hello' }];
+    await act(async () => root.render(<Conversation />));
+    expect(picker()).not.toBeNull();
+    state.preference.selectedModel = { id: 'alternative' };
+    await act(async () => root.render(<Conversation />));
+    expect(picker()).toBeNull();
+    state.conversation.queries = [
+      { prompt: 'Hello', errorCode: 'model_unavailable' },
+    ];
+    await act(async () => root.render(<Conversation />));
+    expect(picker()).not.toBeNull();
+  });
+});
 
 describe('Conversation docked companion', () => {
   it('opens sources at the remembered artifact width', async () => {

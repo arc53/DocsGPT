@@ -5,6 +5,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import modelService from './api/services/modelService';
 import DocsGPTLogo from './assets/full-logo-b.svg';
 import DocsGPTLogoWhite from './assets/full-logo-w.svg';
+import { InlineMessage } from './components/ui/inline-message';
 import {
   Select,
   SelectContent,
@@ -41,67 +42,38 @@ export function HeroModelSelect() {
   const availableModels = useSelector(selectAvailableModels);
   const token = useSelector(selectToken);
   const workspaceId = useSelector(selectFolderWorkspaceId);
-  // Tracks which token and workspace the cached availableModels were loaded
-  // for. Without this, the early-return below pins the anonymous/built-in
-  // list forever once it's populated — login/logout never refetches
-  // and a user's BYOM models stay invisible; a switch would keep the old
-  // workspace's list.
   const [loadedFor, setLoadedFor] = useState<{
     token: string | null;
     workspace: string;
+    failed: boolean;
   } | null>(null);
   const listIsCurrent =
     loadedFor?.token === token && loadedFor?.workspace === workspaceId;
 
   useEffect(() => {
+    let cancelled = false;
+    const workspace = captureWorkspace();
     const loadModels = async () => {
-      if ((availableModels?.length ?? 0) > 0 && listIsCurrent) {
-        return;
-      }
-      const workspace = captureWorkspace();
       try {
         const response = await modelService.getModels(token);
-        if (!response.ok) {
-          throw new Error(`API error: ${response.status}`);
-        }
+        if (!response.ok) throw new Error('Failed to load models');
         const data = await response.json();
-        // Switched meanwhile: the list is the old workspace's.
-        if (!workspace.isCurrent()) return;
-        const models = data.models || [];
-        const transformed = modelService.transformModels(models);
-
-        dispatch(setAvailableModels(transformed));
-        setLoadedFor({ token, workspace: workspace.id });
-        if (!selectedModel && transformed.length > 0) {
-          const defaultModel =
-            transformed.find((m: Model) => m.id === data.default_model_id) ||
-            transformed[0];
-          dispatch(setSelectedModel(defaultModel));
-        } else if (selectedModel && transformed.length > 0) {
-          const isValid = transformed.find(
-            (m: Model) => m.id === selectedModel.id,
-          );
-          if (!isValid) {
-            const defaultModel =
-              transformed.find((m: Model) => m.id === data.default_model_id) ||
-              transformed[0];
-            dispatch(setSelectedModel(defaultModel));
-          }
-        }
-      } catch (error) {
-        console.error('Failed to load models:', error);
+        if (cancelled || !workspace.isCurrent()) return;
+        const transformed = modelService.transformModels(data.models || []);
+        dispatch(
+          setAvailableModels(transformed, data.default_model_id ?? null),
+        );
+        setLoadedFor({ token, workspace: workspace.id, failed: false });
+      } catch {
+        if (!cancelled && workspace.isCurrent())
+          setLoadedFor({ token, workspace: workspace.id, failed: true });
       }
     };
-
-    loadModels();
-  }, [
-    availableModels?.length,
-    dispatch,
-    listIsCurrent,
-    selectedModel,
-    token,
-    workspaceId,
-  ]);
+    void loadModels();
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch, token, workspaceId]);
 
   const hasModels = availableModels && (availableModels?.length ?? 0) > 0;
   const groups = groupModels(availableModels ?? []);
@@ -119,61 +91,77 @@ export function HeroModelSelect() {
     ));
 
   return (
-    <Select
-      value={selectedModel?.id}
-      onValueChange={(value) => {
-        const model = availableModels?.find((m: Model) => m.id === value);
-        if (model) dispatch(setSelectedModel(model));
-      }}
-      disabled={!hasModels}
-    >
-      <SelectTrigger
-        shape="pill"
-        className="w-full"
-        /* Model names are product names, and a page translator rewrapping
-           this text as the model list loads breaks React's next commit. */
-        translate="no"
+    <>
+      <Select
+        value={selectedModel?.id ?? ''}
+        onValueChange={(value) => {
+          const model = availableModels?.find((m: Model) => m.id === value);
+          if (model) dispatch(setSelectedModel(model));
+        }}
+        disabled={!hasModels}
       >
-        <SelectValue placeholder={t('conversation.selectModel')} />
-      </SelectTrigger>
-      <SelectContent capped translate="no">
-        {!hasModels ? (
-          <div className="text-muted-foreground px-2 py-1.5 text-sm">
-            {t('agents.form.modelsPopup.noOptionsMessage')}
-          </div>
-        ) : userModels.length === 0 && teamModels.length === 0 ? (
-          modelItems(builtinModels)
-        ) : (
-          // Headings only once there are custom models to tell apart.
-          <>
-            {builtinModels.length > 0 && (
-              <SelectGroup>
-                <SelectLabel>
-                  {t('settings.customModels.modelsGroup.builtin')}
-                </SelectLabel>
-                {modelItems(builtinModels)}
-              </SelectGroup>
-            )}
-            {teamModels.length > 0 && (
-              <SelectGroup>
-                <SelectLabel>
-                  {t('settings.customModels.team.pickerGroup')}
-                </SelectLabel>
-                {modelItems(teamModels)}
-              </SelectGroup>
-            )}
-            {userModels.length > 0 && (
-              <SelectGroup>
-                <SelectLabel>
-                  {t('settings.customModels.modelsGroup.user')}
-                </SelectLabel>
-                {modelItems(userModels)}
-              </SelectGroup>
-            )}
-          </>
-        )}
-      </SelectContent>
-    </Select>
+        <SelectTrigger
+          aria-label={t('conversation.selectModel')}
+          shape="pill"
+          className="w-full"
+          /* Model names are product names, and a page translator rewrapping
+           this text as the model list loads breaks React's next commit. */
+          translate="no"
+        >
+          <SelectValue placeholder={t('conversation.selectModel')} />
+        </SelectTrigger>
+        <SelectContent capped translate="no">
+          {!hasModels ? (
+            <div className="text-muted-foreground px-2 py-1.5 text-sm">
+              {t('agents.form.modelsPopup.noOptionsMessage')}
+            </div>
+          ) : userModels.length === 0 && teamModels.length === 0 ? (
+            modelItems(builtinModels)
+          ) : (
+            // Headings only once there are custom models to tell apart.
+            <>
+              {builtinModels.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>
+                    {t('settings.customModels.modelsGroup.builtin')}
+                  </SelectLabel>
+                  {modelItems(builtinModels)}
+                </SelectGroup>
+              )}
+              {teamModels.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>
+                    {t('settings.customModels.team.pickerGroup')}
+                  </SelectLabel>
+                  {modelItems(teamModels)}
+                </SelectGroup>
+              )}
+              {userModels.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>
+                    {t('settings.customModels.modelsGroup.user')}
+                  </SelectLabel>
+                  {modelItems(userModels)}
+                </SelectGroup>
+              )}
+            </>
+          )}
+        </SelectContent>
+      </Select>
+      {listIsCurrent && !selectedModel && (
+        <InlineMessage
+          level={hasModels ? 'info' : 'warning'}
+          role="status"
+          className="mt-2"
+        >
+          {loadedFor.failed
+            ? t('conversation.models.loadFailed')
+            : hasModels
+              ? t('conversation.models.choose')
+              : t('conversation.models.none')}
+        </InlineMessage>
+      )}
+    </>
   );
 }
 

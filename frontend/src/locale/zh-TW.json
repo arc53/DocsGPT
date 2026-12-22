@@ -619,7 +619,9 @@
       "modelsPopup": {
         "noOptionsMessage": "沒有可用的模型",
         "searchPlaceholder": "搜尋模型...",
-        "title": "選擇模型"
+        "title": "選擇模型",
+        "unavailable": "已儲存的模型無法使用。請選擇其他模型或移除無法使用的模型。",
+        "unavailableLabel": "無法使用的模型"
       },
       "placeholders": {
         "agentName": "代理名稱",
@@ -1246,6 +1248,7 @@
         "modeSimple": "簡易",
         "modelNoStructuredOutput": "所選模型不支援結構化輸出。",
         "modelPlaceholder": "選擇模型",
+        "modelUnavailable": "已儲存的模型無法使用。請為此步驟選擇其他模型。",
         "newWorkflow": "新增工作流程",
         "nodeActions": "節點操作",
         "nodeId": "節點 ID",
@@ -1755,6 +1758,7 @@
       "contextLengthKnowledge": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "contextLengthSized": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案。",
       "contextLengthSizedKnowledge": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
+      "modelUnavailable": "尚未選擇可用的模型。請選擇可用的模型，或聯絡管理員檢查代理程式和預設模型的設定。",
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
       "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
       "requestOpen": "此聊天正在等待某人的回答。請求被回答或取消後，才能編輯先前的訊息。",
@@ -1799,6 +1803,13 @@
         "loading": "正在載入應用程式…",
         "ready": "可互動"
       }
+    },
+    "models": {
+      "choose": "請選擇模型以傳送訊息。",
+      "hostedAlias": "{{name}}（DocsGPT 託管版）",
+      "hostedDocsGPT": "DocsGPT（託管版）",
+      "loadFailed": "無法載入模型。請重新整理頁面再試一次。",
+      "none": "沒有可用的模型。請聯絡管理員設定模型。"
     },
     "openFile": "開啟檔案",
     "opensInNewTab": "在新分頁中開啟",
@@ -5266,7 +5277,8 @@
         "empty": "此查詢未檢索到任何區塊。",
         "emptyWithThreshold": "沒有區塊的分數達到相似度門檻（{{threshold}}）。調低門檻可查看接近的結果。",
         "errors": {
-          "failed": "檢索測試失敗。請再試一次。"
+          "failed": "檢索測試失敗。請再試一次。",
+          "modelUnavailable": "請為 LLM 篩選選擇可用的模型、關閉篩選，或聯絡管理員設定預設模型。"
         },
         "filter": {
           "afterSearch": "在此向量儲存上，篩選會在搜尋之後執行，因此傳回的區塊可能較少。",

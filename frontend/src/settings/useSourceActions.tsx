@@ -133,7 +133,7 @@ export function useSourceActions({
     availableModels,
     decision,
     sourceOcr,
-  } = useRetrievalAvailability(token);
+  } = useRetrievalAvailability(token, true, !!toTest || !!toConfigure);
 
   /** A failed action as a destructive toast: the forbidden message on a 403. */
   const showActionError = (message: string, status?: number) =>

@@ -642,7 +642,9 @@
       "modelsPopup": {
         "noOptionsMessage": "No models available",
         "searchPlaceholder": "Search models...",
-        "title": "Select Models"
+        "title": "Select Models",
+        "unavailable": "A saved model is unavailable. Choose another model or remove the unavailable one.",
+        "unavailableLabel": "Unavailable model"
       },
       "placeholders": {
         "agentName": "Agent name",
@@ -1274,6 +1276,7 @@
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "Selected model does not support structured output.",
         "modelPlaceholder": "Select a model",
+        "modelUnavailable": "The saved model is unavailable. Choose another model for this step.",
         "newWorkflow": "New Workflow",
         "nodeActions": "Node actions",
         "nodeId": "Node ID",
@@ -1789,6 +1792,7 @@
       "contextLengthKnowledge": "This message and its attached files are too large for the model's context window. Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
       "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
+      "modelUnavailable": "No usable model is selected. Choose an available model or ask an administrator to check the agent and default model settings.",
       "noAnswer": "The model kept reasoning without starting an answer, so it was stopped. Try again, or choose a different model.",
       "requestCheckFailed": "Couldn't check whether this chat is waiting for a person's answer, so nothing was changed. Try again.",
       "requestOpen": "This chat is waiting for a person's answer. Earlier messages can be edited once the request is answered or cancelled.",
@@ -1833,6 +1837,13 @@
         "loading": "Loading the app…",
         "ready": "Interactive"
       }
+    },
+    "models": {
+      "choose": "Choose a model to send a message.",
+      "hostedAlias": "{{name}} (hosted DocsGPT)",
+      "hostedDocsGPT": "DocsGPT (hosted)",
+      "loadFailed": "Couldn’t load models. Reload the page to try again.",
+      "none": "No models are available. Ask an administrator to configure one."
     },
     "openFile": "Open file",
     "opensInNewTab": "Opens in a new tab",
@@ -5332,7 +5343,8 @@
         "empty": "No chunks retrieved for this query.",
         "emptyWithThreshold": "No chunks scored at or above the similarity threshold ({{threshold}}). Lower it to see near misses.",
         "errors": {
-          "failed": "Retrieval test failed. Please try again."
+          "failed": "Retrieval test failed. Please try again.",
+          "modelUnavailable": "Select an available model for LLM screening, turn screening off or ask an administrator to set a default model."
         },
         "filter": {
           "afterSearch": "On this vector store the filter runs after the search, so fewer chunks may come back.",

@@ -472,9 +472,33 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     refresh: () => void refreshSponsors(agent.id),
   });
   const { takeovers } = sponsoredSave;
-  const [selectedModelIds, setSelectedModelIds] = useState<Set<string>>(
-    new Set(),
-  );
+  const [modelsLoaded, setModelsLoaded] = useState(false);
+  const selectedModelIds = useMemo(() => {
+    const ids = new Set(agent.models ?? []);
+    if (agent.default_model_id) ids.add(agent.default_model_id);
+    return ids;
+  }, [agent.models, agent.default_model_id]);
+  const missingModelIds = modelsLoaded
+    ? [...selectedModelIds].filter(
+        (id) => !availableModels.some((m) => m.id === id),
+      )
+    : [];
+  const missingDefault =
+    !!agent.default_model_id &&
+    missingModelIds.includes(agent.default_model_id);
+  const updateSelectedModels = (ids: Set<string>, chosen?: string) => {
+    // Only a deliberate addition or the server default can fill an empty
+    // choice. A backup never becomes the primary by its position in the list.
+    setAgent((prev) => ({
+      ...prev,
+      models: [...ids],
+      default_model_id:
+        prev.default_model_id && ids.has(prev.default_model_id)
+          ? prev.default_model_id
+          : (chosen ??
+            (ids.has(systemDefaultModelId) ? systemDefaultModelId : '')),
+    }));
+  };
   const [agentDetails, setAgentDetails] = useState<ActiveState>('INACTIVE');
   // Access details opened from Share to allow changes: its allowlist unfolds.
   const [detailsOnApiWrites, setDetailsOnApiWrites] = useState(false);
@@ -571,10 +595,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       interpolation: { escapeValue: false },
     });
   })();
-  const removeRefusedModels = () => {
-    const refused = new Set(refusedModelIds);
-    setSelectedModelIds(
-      (prev) => new Set(Array.from(prev).filter((id) => !refused.has(id))),
+  const modelsToRemove = refusedModelIds.length
+    ? refusedModelIds
+    : missingModelIds;
+  const removeUnavailableModels = () => {
+    updateSelectedModels(
+      new Set(
+        [...selectedModelIds].filter((id) => !modelsToRemove.includes(id)),
+      ),
     );
     setRefusedModelIds([]);
   };
@@ -1880,11 +1908,11 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       formData.append('json_schema', JSON.stringify(agent.json_schema));
     }
 
-    if (agent.models && agent.models.length > 0) {
-      formData.append('models', JSON.stringify(agent.models));
+    if (agent.models?.length || initialAgentRef.current?.models?.length) {
+      formData.append('models', JSON.stringify(agent.models ?? []));
     }
-    if (agent.default_model_id) {
-      formData.append('default_model_id', agent.default_model_id);
+    if (agent.default_model_id || initialAgentRef.current?.default_model_id) {
+      formData.append('default_model_id', agent.default_model_id ?? '');
     }
 
     if (effectiveMode === 'new' && validatedFolderId) {
@@ -2043,39 +2071,40 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     );
 
   useEffect(() => {
+    let cancelled = false;
     const getModels = async () => {
       const response = await modelService.getModels(token);
       if (!response.ok) throw new Error('Failed to fetch models');
       const data = await response.json();
+      if (cancelled) return;
       const transformed = modelService.transformModels(data.models || []);
+      const id = transformed.find(
+        (model) => model.id === data.default_model_id,
+      )?.id;
       setAvailableModels(transformed);
-      setSystemDefaultModelId(data.default_model_id || '');
+      setModelsLoaded(true);
+      setSystemDefaultModelId(id ?? '');
 
-      if (mode === 'new' && transformed.length > 0) {
-        const preferredDefaultModelId =
-          transformed.find((model) => model.id === data.default_model_id)?.id ||
-          transformed[0].id;
-
-        if (preferredDefaultModelId) {
-          setSelectedModelIds((prevSelectedModelIds) =>
-            prevSelectedModelIds.size > 0
-              ? prevSelectedModelIds
-              : new Set([preferredDefaultModelId]),
-          );
-          // The instance's model is where a new agent starts, not an edit.
-          markSaved((base) =>
-            base.models.length > 0
-              ? base
-              : {
-                  ...base,
-                  models: [preferredDefaultModelId],
-                  default_model_id: preferredDefaultModelId,
-                },
-          );
-        }
+      if (mode === 'new' && id) {
+        const defaults = { models: [id], default_model_id: id };
+        setAgent((prev) =>
+          prev.models?.length || prev.default_model_id
+            ? prev
+            : { ...prev, ...defaults },
+        );
+        markSaved((base) =>
+          base.models.length || base.default_model_id
+            ? base
+            : { ...base, ...defaults },
+        );
       }
     };
-    getModels();
+    void getModels().catch(() => {
+      if (!cancelled) setModelsLoaded(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [token, mode, markSaved]);
 
   // The folder_id from the URL files a new agent there. It is dropped only
@@ -2188,9 +2217,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           ...serializeAgentSources(agentSourceIds, sourceDocs),
           folders: agentFolderIds,
           models: agentModels,
-          default_model_id: agentModels.includes(data.default_model_id || '')
-            ? data.default_model_id
-            : agentModels[0] || '',
+          default_model_id: data.default_model_id ?? '',
           config: data.config || {},
           // The switches stay controlled when an older agent lacks these.
           limited_token_mode: Boolean(data.limited_token_mode),
@@ -2211,34 +2238,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       getAgent();
     }
   }, [agentId, mode, token]);
-
-  useEffect(() => {
-    if (agent.models && agent.models.length > 0 && availableModels.length > 0) {
-      const agentModelIds = new Set(agent.models);
-      if (agentModelIds.size > 0 && selectedModelIds.size === 0) {
-        setSelectedModelIds(agentModelIds);
-      }
-    }
-  }, [agent.models, availableModels.length]);
-
-  useEffect(() => {
-    const modelsArray = Array.from(selectedModelIds);
-    if (modelsArray.length > 0) {
-      setAgent((prev) => ({
-        ...prev,
-        models: modelsArray,
-        default_model_id: modelsArray.includes(prev.default_model_id || '')
-          ? prev.default_model_id
-          : modelsArray[0],
-      }));
-    } else {
-      setAgent((prev) => ({
-        ...prev,
-        models: [],
-        default_model_id: '',
-      }));
-    }
-  }, [selectedModelIds]);
 
   useEffect(() => {
     const { source, sources } = serializeAgentSources(
@@ -2293,7 +2292,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     // The Knowledge picker owns the selections the next request will send.
     setSelectedSourceIds(new Set(selectedSourceIdsFromAgent(fields)));
     setSelectedFolderIds(fields.folders);
-    setSelectedModelIds(new Set(fields.models));
     setSelectedTools(attachedTools);
     clearAvatar();
     if (promptDraft) promptView.dropDraft();
@@ -2947,14 +2945,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                     labelSurface="background"
                     label={t('agents.form.sections.models')}
                     error={
-                      refusedModelIds.length > 0 ? (
+                      modelsToRemove.length > 0 ? (
                         <>
-                          {refusedModelsLine}{' '}
+                          {refusedModelsLine ||
+                            t('agents.form.modelsPopup.unavailable')}{' '}
                           <Button
                             type="button"
                             variant="link"
                             size="text"
-                            onClick={removeRefusedModels}
+                            onClick={removeUnavailableModels}
                           >
                             {t('agents.form.refusedModels.remove')}
                           </Button>
@@ -3002,7 +3001,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         const next = new Set(selectedModelIds);
                         if (next.has(id)) next.delete(id);
                         else next.add(id);
-                        setSelectedModelIds(next);
+                        updateSelectedModels(
+                          next,
+                          next.has(id) ? id : undefined,
+                        );
                       }}
                       searchPlaceholder={t(
                         'agents.form.modelsPopup.searchPlaceholder',
@@ -3024,9 +3026,17 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         >
                           <span className="truncate">
                             {selectedModelIds.size > 0
-                              ? availableModels
-                                  .filter((m) => selectedModelIds.has(m.id))
-                                  .map((m) => m.display_name)
+                              ? [...selectedModelIds]
+                                  .map(
+                                    (id) =>
+                                      availableModels.find((m) => m.id === id)
+                                        ?.display_name ??
+                                      (id === 'docsgpt-local'
+                                        ? t('conversation.models.hostedDocsGPT')
+                                        : t(
+                                            'agents.form.modelsPopup.unavailableLabel',
+                                          )),
+                                  )
                                   .join(', ')
                               : t('agents.form.placeholders.selectModels')}
                           </span>
@@ -3042,16 +3052,22 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                       <Select
                         // Controlled from the first render: '' shows the placeholder
                         // until the instance's default model arrives.
-                        value={agent.default_model_id || ''}
+                        value={
+                          missingDefault ? '' : agent.default_model_id || ''
+                        }
                         onValueChange={(value) =>
                           setAgent({ ...agent, default_model_id: value })
                         }
                       >
                         <SelectTrigger className="w-full" size="field">
                           <SelectValue
-                            placeholder={t(
-                              'agents.form.placeholders.selectDefaultModel',
-                            )}
+                            placeholder={
+                              missingDefault
+                                ? t('agents.form.modelsPopup.unavailableLabel')
+                                : t(
+                                    'agents.form.placeholders.selectDefaultModel',
+                                  )
+                            }
                           />
                         </SelectTrigger>
                         <SelectContent>

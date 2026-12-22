@@ -11,6 +11,7 @@ export type ReasoningEffort =
 export interface AvailableModel {
   id: string;
   provider: string;
+  hosted_docsgpt?: boolean;
   display_name: string;
   description?: string;
   context_window: number;

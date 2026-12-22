@@ -819,14 +819,13 @@ function WorkflowBuilderInner() {
       };
 
       if (type === 'agent') {
-        const defaultModelId = defaultAgentModelId || availableModels[0]?.id;
-        const defaultModelProvider = availableModels.find(
-          (model) => model.id === defaultModelId,
-        )?.provider;
+        const defaultModel = availableModels.find(
+          (model) => model.id === defaultAgentModelId,
+        );
         baseNode.data.config = {
           agent_type: 'classic',
-          model_id: defaultModelId,
-          llm_name: defaultModelProvider || '',
+          model_id: defaultModel?.id ?? '',
+          llm_name: defaultModel?.provider ?? '',
           // The default prompt, as on a new agent, so the step runs as
           // added; its own text stays empty until the first row is picked.
           system_prompt: '',
@@ -1470,9 +1469,7 @@ function WorkflowBuilderInner() {
           const preferredDefaultModel =
             transformedModels.find(
               (model) => model.id === modelsData.default_model_id,
-            )?.id ||
-            transformedModels[0]?.id ||
-            '';
+            )?.id ?? '';
           setDefaultAgentModelId(preferredDefaultModel);
         }
 
@@ -3192,6 +3189,7 @@ function WorkflowBuilderInner() {
           running={previewStatus === 'loading'}
         >
           <WorkflowPreview
+            chooseModel={!defaultAgentModelId}
             workflowId={workflowId}
             starters={workflowStarters}
             workflowData={{

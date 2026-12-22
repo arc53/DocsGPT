@@ -19,7 +19,12 @@ const paused = {
   ],
 };
 const state = {
-  preference: { token: null, selectedAgent: null, agents: [] },
+  preference: {
+    token: null,
+    selectedAgent: null,
+    selectedModel: { id: 'chosen' },
+    agents: [],
+  },
   conversation: {
     conversationId: 'conv-1',
     queries: [paused] as unknown[],

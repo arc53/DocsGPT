@@ -640,7 +640,9 @@
       "modelsPopup": {
         "noOptionsMessage": "Aucun modèle disponible",
         "searchPlaceholder": "Rechercher des modèles…",
-        "title": "Sélectionner des modèles"
+        "title": "Sélectionner des modèles",
+        "unavailable": "Un modèle enregistré n’est pas disponible. Choisissez un autre modèle ou retirez celui qui n’est pas disponible.",
+        "unavailableLabel": "Modèle indisponible"
       },
       "placeholders": {
         "agentName": "Nom de l’agent",
@@ -1292,6 +1294,7 @@
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "Le modèle sélectionné ne prend pas en charge la sortie structurée.",
         "modelPlaceholder": "Sélectionnez un modèle",
+        "modelUnavailable": "Le modèle enregistré n’est pas disponible. Choisissez un autre modèle pour cette étape.",
         "newWorkflow": "Nouveau workflow",
         "nodeActions": "Actions du nœud",
         "nodeId": "ID du nœud",
@@ -1819,6 +1822,7 @@
       "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "contextLengthSized": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits.",
       "contextLengthSizedKnowledge": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
+      "modelUnavailable": "Aucun modèle utilisable n’est sélectionné. Choisissez un modèle disponible ou demandez à un administrateur de vérifier les paramètres de l’agent et du modèle par défaut.",
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
       "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
       "requestOpen": "Ce chat attend la réponse d’une personne. Vous pourrez modifier les messages précédents une fois la demande traitée ou annulée.",
@@ -1863,6 +1867,13 @@
         "loading": "Chargement de l’app…",
         "ready": "Interactive"
       }
+    },
+    "models": {
+      "choose": "Choisissez un modèle pour envoyer un message.",
+      "hostedAlias": "{{name}} (DocsGPT hébergé)",
+      "hostedDocsGPT": "DocsGPT (hébergé)",
+      "loadFailed": "Impossible de charger les modèles. Rechargez la page pour réessayer.",
+      "none": "Aucun modèle n’est disponible. Demandez à un administrateur d’en configurer un."
     },
     "openFile": "Ouvrir le fichier",
     "opensInNewTab": "S’ouvre dans un nouvel onglet",
@@ -5521,7 +5532,8 @@
         "empty": "Aucun fragment récupéré pour cette requête.",
         "emptyWithThreshold": "Aucun fragment n’atteint le seuil de similarité ({{threshold}}). Abaissez-le pour voir les résultats proches.",
         "errors": {
-          "failed": "Échec du test de récupération. Veuillez réessayer."
+          "failed": "Échec du test de récupération. Veuillez réessayer.",
+          "modelUnavailable": "Choisissez un modèle disponible pour la présélection par LLM, désactivez la présélection ou demandez à un administrateur de définir un modèle par défaut."
         },
         "filter": {
           "afterSearch": "Sur ce magasin vectoriel, le filtre s’applique après la recherche, donc moins de fragments peuvent revenir.",

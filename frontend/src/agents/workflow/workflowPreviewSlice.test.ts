@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import conversationService from '../../api/services/conversationService';
 import { Attachment } from '../../upload/uploadSlice';
 import reducer, {
   addQuery,
   clearQueryRun,
   collectCompletedAttachmentIds,
   collectRunAttachmentIds,
+  fetchWorkflowPreviewAnswer,
   previewSendBlockReason,
+  raiseError,
   resetWorkflowPreview,
   setPersonRequest,
   setPreviewOpen,
@@ -17,6 +20,48 @@ import reducer, {
 } from './workflowPreviewSlice';
 
 const seedState = () => reducer(undefined, { type: '@@INIT' });
+
+it('sends an explicit preview model only when one was requested', async () => {
+  const stream = vi
+    .spyOn(conversationService, 'answerStream')
+    .mockImplementation(async () => new Response('data: {"type":"end"}\n\n'));
+  try {
+    for (const modelId of [undefined, 'alternative']) {
+      const input = {
+        question: 'Start here',
+        workflowData: { name: 'Test', nodes: [], edges: [] },
+        modelId,
+      };
+      const result = await fetchWorkflowPreviewAnswer(input)(
+        vi.fn(),
+        () => ({
+          preference: { token: null },
+          workflowPreview: seedState(),
+          upload: { attachments: [] },
+        }),
+        undefined,
+      );
+      expect(result.type).toBe(fetchWorkflowPreviewAnswer.fulfilled.type);
+      const payload = stream.mock.calls.at(-1)![0];
+      if (modelId) expect(payload).toHaveProperty('model_id', modelId);
+      else expect(payload).not.toHaveProperty('model_id');
+    }
+  } finally {
+    stream.mockRestore();
+  }
+});
+
+it('keeps a refused model code for the localized preview error and clears it on retry', () => {
+  let state = reducer(seedState(), addQuery({ prompt: 'Question' }));
+  state = reducer(
+    state,
+    raiseError({ index: 0, message: 'Unavailable', code: 'model_unavailable' }),
+  );
+  expect(state.queries[0].errorCode).toBe('model_unavailable');
+  state = reducer(state, clearQueryRun({ index: 0 }));
+  expect(state.queries[0].errorCode).toBeUndefined();
+  expect(state.queries[0].error).toBeUndefined();
+});
 
 const att = (over: Partial<Attachment>): Attachment => ({
   id: 'a1',

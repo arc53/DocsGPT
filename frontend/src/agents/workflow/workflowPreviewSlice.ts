@@ -2,6 +2,11 @@ import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
 
 import conversationService from '../../api/services/conversationService';
 import { Query, Status } from '../../conversation/conversationModels';
+import {
+  readStreamError,
+  setErrorDetail,
+  type StreamError,
+} from '../../conversation/curatedError';
 import { readChatRequest } from '../../personRequests/chatRequest';
 import {
   Attachment,
@@ -147,6 +152,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
   void,
   {
     question: string;
+    modelId?: string;
     workflowData: WorkflowData;
     indx?: number;
     workflowId?: string | null;
@@ -155,7 +161,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
 >(
   'workflowPreview/fetchAnswer',
   async (
-    { question, workflowData, indx, workflowId },
+    { question, modelId, workflowData, indx, workflowId },
     { dispatch, getState },
   ) => {
     if (abortController) abortController.abort();
@@ -181,6 +187,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
       const payload = {
         question,
         workflow: workflowData,
+        ...(modelId ? { model_id: modelId } : {}),
         ...(workflowId ? { workflow_id: workflowId } : {}),
         ...(attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
         save_conversation: false,
@@ -311,7 +318,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
                       dispatch(
                         workflowPreviewSlice.actions.raiseError({
                           index: targetIndex,
-                          message: data.error,
+                          ...readStreamError(data),
                         }),
                       );
                     } else if (data.type === 'structured_answer') {
@@ -564,15 +571,10 @@ export const workflowPreviewSlice = createSlice({
     setStatus(state, action: PayloadAction<Status>) {
       state.status = action.payload;
     },
-    raiseError(
-      state,
-      action: PayloadAction<{
-        index: number;
-        message: string;
-      }>,
-    ) {
-      const { index, message } = action.payload;
+    raiseError(state, action: PayloadAction<StreamError & { index: number }>) {
+      const { index, message, code, params } = action.payload;
       state.queries[index].error = message;
+      setErrorDetail(state.queries[index], code, params);
     },
     resetWorkflowPreview: (state) => {
       state.queries = initialState.queries;
@@ -596,6 +598,8 @@ export const workflowPreviewSlice = createSlice({
       if (query) {
         query.executionSteps = [];
         delete query.personRequest;
+        delete query.error;
+        setErrorDetail(query, undefined, undefined);
       }
       state.executionSteps = [];
       state.activeNodeId = null;

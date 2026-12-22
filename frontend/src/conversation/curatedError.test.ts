@@ -62,6 +62,9 @@ describe('curatedErrorText', () => {
   });
 
   it('words the other known codes', () => {
+    expect(curatedErrorText(t, 'x', 'model_unavailable')).toBe(
+      'conversation.errors.modelUnavailable',
+    );
     expect(curatedErrorText(t, 'x', 'server_error')).toBe(
       'conversation.errors.serverError',
     );

@@ -19,6 +19,7 @@ vi.mock('react-redux', () => ({
 }));
 // The composer as the preview drives it: what it was handed, and its submit.
 type ComposerProps = {
+  sendBlocked?: boolean;
   onSubmit: (text: string) => void;
   queuedQuestion?: string | null;
   onQueuedQuestionConsumed?: () => void;
@@ -31,6 +32,10 @@ vi.mock('../../components/MessageInput', () => ({
   },
 }));
 
+vi.mock('../../Hero', () => ({
+  HeroModelSelect: () => <div data-testid="preview-model-picker" />,
+}));
+import { selectSelectedModel } from '../../preferences/preferenceSlice';
 import WorkflowPreview, { ExecutionDetails } from './WorkflowPreview';
 import {
   addQuery,
@@ -208,12 +213,14 @@ describe('WorkflowPreview starters', () => {
   const renderPreview = async (
     starters?: string[],
     workflowId: string | null = null,
+    chooseModel = false,
   ) => {
     await act(async () => {
       root.render(
         <WorkflowPreview
           workflowData={{ name: 'Renewal desk', nodes, edges: [] }}
           workflowId={workflowId}
+          chooseModel={chooseModel}
           starters={starters}
         />,
       );
@@ -242,6 +249,26 @@ describe('WorkflowPreview starters', () => {
       files.filter((f) => f.status === 'completed'),
     );
   };
+
+  it('asks for an available preview model without an instance default, including for starters', async () => {
+    redux.values.set(selectSelectedModel, null);
+    await renderPreview(['Start here'], null, true);
+    expect(
+      container.querySelector('[data-testid="preview-model-picker"]'),
+    ).not.toBeNull();
+    expect(props().sendBlocked).toBe(true);
+    await clickStarter();
+    expect(redux.dispatch).not.toHaveBeenCalledWith(
+      addQuery({ prompt: 'Start here' }),
+    );
+    redux.values.set(selectSelectedModel, { id: 'alternative' });
+    await renderPreview(['Start here'], null, true);
+    expect(props().sendBlocked).toBe(false);
+    await clickStarter();
+    expect(redux.dispatch).toHaveBeenCalledWith(
+      addQuery({ prompt: 'Start here' }),
+    );
+  });
 
   // As the agent preview: the starters under the empty chat, each sending
   // itself.
