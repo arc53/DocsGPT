@@ -5268,6 +5268,23 @@
         "title": "Advanced settings"
       },
       "retryFailedFiles": "Try again now",
+      "s3Skipped": {
+        "changed": "This copy has changed. Close this dialog and review the file again.",
+        "confirm": "Remove the indexed copy of \"{{name}}\"?",
+        "consequence": "This removes the copy from DocsGPT. The object stays in S3 and can be indexed again if it meets the size and type limits.",
+        "excludedType": "Excluded or unsupported file type.",
+        "label": "Files skipped",
+        "loadFailed": "Couldn’t load the skipped files.",
+        "notIndexed": "No indexed copy.",
+        "remove": "Remove copy",
+        "removeFailed": "Couldn’t remove the indexed copy. Please try again.",
+        "removeNamed": "Remove the indexed copy of {{name}}",
+        "retained": "Older copy still searchable.",
+        "searchable": "Older copies may be out of date. They stay searchable until removed or replaced.",
+        "summary_one": "DocsGPT skipped {{files}} S3 file.",
+        "summary_other": "DocsGPT skipped {{files}} S3 files.",
+        "tooLarge": "Exceeds the {{limit}} limit."
+      },
       "searchChunks": "Search chunks",
       "searchPlaceholder": "Search knowledge…",
       "sections": {

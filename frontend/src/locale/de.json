@@ -5247,6 +5247,23 @@
         "title": "Erweiterte Einstellungen"
       },
       "retryFailedFiles": "Jetzt erneut versuchen",
+      "s3Skipped": {
+        "changed": "Diese Kopie hat sich geändert. Schließe den Dialog und prüfe die Datei erneut.",
+        "confirm": "Indexierte Kopie von „{{name}}“ entfernen?",
+        "consequence": "Die Kopie wird aus DocsGPT entfernt. Das Objekt bleibt in S3 und kann erneut indexiert werden, wenn Größe und Dateityp zulässig sind.",
+        "excludedType": "Ausgeschlossener oder nicht unterstützter Dateityp.",
+        "label": "Dateien übersprungen",
+        "loadFailed": "Die übersprungenen Dateien konnten nicht geladen werden.",
+        "notIndexed": "Keine indexierte Kopie.",
+        "remove": "Kopie entfernen",
+        "removeFailed": "Die indexierte Kopie konnte nicht entfernt werden. Versuche es erneut.",
+        "removeNamed": "Indexierte Kopie von „{{name}}“ entfernen",
+        "retained": "Ältere Kopie weiterhin durchsuchbar.",
+        "searchable": "Ältere Kopien können veraltet sein. Sie bleiben durchsuchbar, bis sie entfernt oder ersetzt werden.",
+        "summary_one": "DocsGPT hat {{files}} S3-Datei übersprungen.",
+        "summary_other": "DocsGPT hat {{files}} S3-Dateien übersprungen.",
+        "tooLarge": "Überschreitet die Grenze von {{limit}}."
+      },
       "searchChunks": "Chunks durchsuchen",
       "searchPlaceholder": "Wissen durchsuchen…",
       "sections": {

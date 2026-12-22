@@ -100,7 +100,26 @@ vi.mock('../hooks', () => ({
   useLoaderState: (initial: boolean) => useState(initial),
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
-vi.mock('../api/services/userService', () => ({ default: {} }));
+vi.mock('../api/services/userService', () => ({
+  default: {
+    getS3Skipped: vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        total: 1,
+        retained: 1,
+        files: [
+          {
+            path: 'docs/old.md',
+            reason: 'file_too_big',
+            retained: true,
+            revision: 'v1',
+          },
+        ],
+      }),
+    })),
+  },
+}));
 vi.mock('../api/services/modelService', () => ({
   default: { getModels: vi.fn(), transformModels: vi.fn(() => []) },
 }));
@@ -424,6 +443,27 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
     expect(status()?.querySelector('[data-status-level=warning]')).toBeTruthy();
     expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partialHint',
+    );
+  });
+
+  it('shows the retained S3 warning on the card and names the file once on open', async () => {
+    await mount({
+      ...teamDoc(null),
+      type: 's3',
+      s3_skipped: { files: 1, retained: 1 },
+    });
+    expect(status()?.getAttribute('data-source-status')).toBe('s3Skipped');
+    expect(await hint('[data-source-status]')).toContain(
+      'settings.sources.s3Skipped.searchable',
+    );
+    await openSource();
+    const notices = container.querySelectorAll(
+      '[data-source-status="s3Skipped"][role="note"]',
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0].textContent).toContain('docs/old.md');
+    expect(notices[0].textContent).toContain(
+      'settings.sources.s3Skipped.remove',
     );
   });
 

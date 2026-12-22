@@ -5454,6 +5454,24 @@
         "title": "Configuración avanzada"
       },
       "retryFailedFiles": "Reintentar ahora",
+      "s3Skipped": {
+        "changed": "Esta copia ha cambiado. Cierra este cuadro de diálogo y vuelve a revisar el archivo.",
+        "confirm": "¿Quitar la copia indexada de «{{name}}»?",
+        "consequence": "La copia se quitará de DocsGPT. El objeto permanecerá en S3 y podrá volver a indexarse si cumple los requisitos de tamaño y tipo.",
+        "excludedType": "Tipo de archivo excluido o no compatible.",
+        "label": "Archivos omitidos",
+        "loadFailed": "No se pudieron cargar los archivos omitidos.",
+        "notIndexed": "Sin copia indexada.",
+        "remove": "Quitar copia",
+        "removeFailed": "No se pudo quitar la copia indexada. Vuelve a intentarlo.",
+        "removeNamed": "Quitar la copia indexada de «{{name}}»",
+        "retained": "La copia anterior sigue disponible en las búsquedas.",
+        "searchable": "Las copias anteriores pueden estar desactualizadas. Seguirán apareciendo en las búsquedas hasta que se quiten o se sustituyan.",
+        "summary_many": "DocsGPT omitió {{files}} archivos de S3.",
+        "summary_one": "DocsGPT omitió {{files}} archivo de S3.",
+        "summary_other": "DocsGPT omitió {{files}} archivos de S3.",
+        "tooLarge": "Supera el límite de {{limit}}."
+      },
       "searchChunks": "Buscar fragmentos",
       "searchPlaceholder": "Buscar conocimiento…",
       "sections": {

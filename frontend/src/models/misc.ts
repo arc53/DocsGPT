@@ -2,6 +2,7 @@ import type { SourceOcr } from '../settings/ocrUsage';
 import type {
   SourceIngestLimit,
   SourceOcrSkipped,
+  SourceS3Skipped,
 } from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
@@ -150,6 +151,8 @@ export type Doc = {
   ingest_limit?: SourceIngestLimit | null;
   // Files waiting for OCR that may not run (sources API); null when none.
   ocr_skipped?: SourceOcrSkipped | null;
+  // Objects skipped by the S3 download policy and the copies still searchable.
+  s3_skipped?: SourceS3Skipped | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

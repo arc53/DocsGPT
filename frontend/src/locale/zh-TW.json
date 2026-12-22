@@ -5202,6 +5202,22 @@
         "title": "進階設定"
       },
       "retryFailedFiles": "立即重試",
+      "s3Skipped": {
+        "changed": "此副本已變更。請關閉此對話方塊並重新檢查檔案。",
+        "confirm": "移除「{{name}}」已建立索引的副本？",
+        "consequence": "這會從 DocsGPT 移除副本。物件會保留在 S3 中，符合大小和類型限制後即可重新建立索引。",
+        "excludedType": "檔案類型已遭排除或不受支援。",
+        "label": "已略過的檔案",
+        "loadFailed": "無法載入已略過的檔案。",
+        "notIndexed": "沒有已建立索引的副本。",
+        "remove": "移除副本",
+        "removeFailed": "無法移除已建立索引的副本。請再試一次。",
+        "removeNamed": "移除「{{name}}」已建立索引的副本",
+        "retained": "仍可搜尋舊副本。",
+        "searchable": "舊副本的內容可能已過時。在移除或取代之前，仍可搜尋這些副本。",
+        "summary_other": "DocsGPT 略過了 {{files}} 個 S3 檔案。",
+        "tooLarge": "超過 {{limit}} 的大小限制。"
+      },
       "searchChunks": "搜尋文本塊",
       "searchPlaceholder": "搜尋知識…",
       "sections": {

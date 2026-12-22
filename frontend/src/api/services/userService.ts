@@ -238,6 +238,25 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(endpoints.USER.WEBSITE_REMOVE, data, token),
+  getS3Skipped: (
+    sourceId: string,
+    page: number,
+    rows: number,
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(
+      `${endpoints.USER.S3_SKIPPED(sourceId)}?page=${page}&rows=${rows}`,
+      token,
+      {},
+      signal,
+    ),
+  removeS3Copy: (
+    sourceId: string,
+    copy: { path: string; revision: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.delete(endpoints.USER.S3_SKIPPED(sourceId), token, copy),
   reingestSource: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.REINGEST_SOURCE, data, token),
   createSourceFromAttachments: (

@@ -150,6 +150,7 @@ import GraphSourceView from '../components/graph/GraphSourceView';
 import { buildPct } from '../components/graph/useGraphBuild';
 import { clearGraphBuild, selectGraphBuilds } from './graphBuildSlice';
 import { ocrUsageLine } from './ocrUsage';
+import S3SkippedNotice from './S3SkippedNotice';
 import { sourceStatusLine, sourceWarning } from './sourceStatus';
 import {
   connectionLabel,
@@ -888,6 +889,22 @@ export default function Sources({
     });
   };
 
+  // A sync can change which S3 copies are stale even when the index did not change.
+  const s3Sync = events.find(
+    (event) =>
+      event.payload?.loader === 's3' &&
+      event.payload.operation === 'sync' &&
+      (event.type === 'source.ingest.completed' ||
+        event.type === 'source.ingest.failed'),
+  );
+  const lastS3Sync = useRef(s3Sync);
+  useEffect(() => {
+    if (!s3Sync || lastS3Sync.current === s3Sync) return;
+    lastS3Sync.current = s3Sync;
+    const id = s3Sync.payload?.source_id;
+    if (typeof id === 'string') refreshOpenSource(id);
+  }, [s3Sync]);
+
   // The first load opens on the URL's page; a new search or filter starts
   // on page 1.
   const listQuery = `${debouncedSearchTerm}\n${kind}\n${usage}\n${folderId}`;
@@ -1506,6 +1523,10 @@ export default function Sources({
     : null;
   // What remote OCR of this source's scans was billed this period.
   const viewOcrUsage = ocrUsageLine(t, documentToView?.ocr);
+  // Drop the open tree's cached chunks when a retained copy leaves the index.
+  const filesKey = documentToView?.s3_skipped
+    ? `${documentToView.id}:${documentToView.s3_skipped.retained}`
+    : documentToView?.id;
 
   return documentToView ? (
     <SourceFolderTrail.Provider value={folderCrumbs}>
@@ -1550,7 +1571,16 @@ export default function Sources({
                 </AlertDescription>
               </Alert>
             ))}
-          {viewState?.status && (
+          {documentToView.id && documentToView.s3_skipped?.files ? (
+            <S3SkippedNotice
+              key={documentToView.id}
+              sourceId={documentToView.id}
+              summary={documentToView.s3_skipped}
+              canEdit={viewCanEdit}
+              onChanged={() => refreshOpenSource(viewProps.docId)}
+            />
+          ) : null}
+          {viewState?.status && viewState.status.kind !== 's3Skipped' && (
             <Alert
               variant="warning"
               role="note"
@@ -1600,7 +1630,7 @@ export default function Sources({
             <GraphSourceView
               // One view per source: another source's waits and state never
               // carry over.
-              key={documentToView.id}
+              key={filesKey}
               {...viewProps}
               {...websiteProps}
               sourceType={documentToView.type}
@@ -1624,7 +1654,7 @@ export default function Sources({
               <ConnectorTree
                 // One tree per source, as above: a link to another source
                 // must not hand it the last one's reads or state.
-                key={documentToView.id}
+                key={filesKey}
                 {...treeProps}
                 sourceType={documentToView.type}
                 connection={viewConnection}
@@ -1633,10 +1663,11 @@ export default function Sources({
                 syncedAt={lastSyncedAt(documentToView)}
               />
             ) : (
-              <FileTree key={documentToView.id} {...treeProps} />
+              <FileTree key={filesKey} {...treeProps} />
             )
           ) : (
             <Chunks
+              key={filesKey}
               documentId={documentToView.id || ''}
               documentName={documentToView.name}
               secondaryAdd={
