@@ -105,6 +105,7 @@ class LinearLoader(BaseRemote):
 
     async def collect(self, session: Any, selection: dict) -> list[Document]:
         """The documents for ``selection``, read over an open MCP session."""
+        self.listing_complete = False
         issues: dict[str, dict] = {}
         max_issues = int(settings.LINEAR_MAX_ISSUES)
         filters = [(("team", "teamId"), team["id"]) for team in selection["teams"]]
@@ -114,7 +115,7 @@ class LinearLoader(BaseRemote):
                 logger.info("Linear sync stopped at %d issues", max_issues)
                 break
             async for issue in linear.paged(
-                session, "list_issues", "issues", {names: value}, limit=None,
+                session, "list_issues", "issues", {names: value}, limit=None, strict=True,
                 extra={"orderBy": "updatedAt", "includeArchived": False},
             ):
                 key = linear.issue_identifier(issue) or str(issue.get("id") or "")
@@ -140,6 +141,7 @@ class LinearLoader(BaseRemote):
             documents.append(self._issue_document(issue, comments, selection))
         if selection["include_documents"]:
             documents.extend(await self._project_documents(session, selection["projects"]))
+        self.listing_complete = True
         return documents
 
     async def _full_issue(self, session: Any, key: str, issue: dict) -> dict:
@@ -222,7 +224,7 @@ class LinearLoader(BaseRemote):
                 break
             # Skipped records must not consume the imported-document limit.
             async for record in linear.paged(
-                session, "list_documents", "documents", {("projectId", "project"): project["id"]}, limit=None,
+                session, "list_documents", "documents", {("projectId", "project"): project["id"]}, limit=None, strict=True,
             ):
                 content = record.get("content")
                 if (not content or linear.is_truncated(content)) and get_schema is not None and record.get("id"):

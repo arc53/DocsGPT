@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, AsyncIterator, Optional
 
 from docsgpt.connectors import catalog
@@ -36,6 +37,15 @@ _PRIORITIES = {0: "No priority", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
 
 class LinearSyncError(ValueError):
     """Linear's MCP server cannot do what the sync needs (a tool or filter is gone)."""
+
+
+class IncompleteListing(LinearSyncError):
+    """The records returned so far cannot establish which items belong in the index."""
+
+
+def _incomplete(tool: str, reason: str) -> IncompleteListing:
+    """Describe a broken listing without exposing cursor values or records."""
+    return IncompleteListing(f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects.")
 
 
 def mcp_url() -> str:
@@ -114,33 +124,40 @@ def selection_name(selection: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def items_of(payload: Any, key: str) -> list[dict]:
-    """The records in a list tool's answer: ``{key: [...]}``, a GraphQL ``nodes`` list or a bare list."""
+def _read_page(payload: Any, key: str, tool: str) -> tuple[list[dict], bool, Optional[str]]:
+    """Read a bare list, a named list or a GraphQL connection, including its own page info.
+
+    A missing or malformed list must never count as an empty one. A missing
+    cursor with more to come matters only if the caller needs the next page.
+    """
     if isinstance(payload, list):
-        found = payload
-    elif isinstance(payload, dict):
-        found = payload.get(key)
-        if isinstance(found, dict):
-            found = found.get("nodes")
-        if not isinstance(found, list):
-            found = next((payload[k] for k in _LIST_KEYS if isinstance(payload.get(k), list)), None)
-        if found is None:
-            lists = [value for value in payload.values() if isinstance(value, list)]
-            found = lists[0] if len(lists) == 1 else []
+        records, info = payload, {}
+    elif isinstance(payload, dict) and not payload.get("errors") and not payload.get("error"):
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        group = data.get(key, data)
+        records = group
+        if isinstance(group, dict):
+            records = next((group[k] for k in _LIST_KEYS if isinstance(group.get(k), list)), None)
+        info = {}
+        for envelope in (group, data, payload):
+            if isinstance(envelope, dict) and any(
+                k in envelope for k in ("pageInfo", "hasNextPage", "hasMore", "nextCursor", "endCursor", "cursor")
+            ):
+                info = envelope.get("pageInfo", envelope)
+                break
     else:
-        found = []
-    return [item for item in found if isinstance(item, dict)]
-
-
-def next_cursor(payload: Any) -> Optional[str]:
-    """The cursor of the next page, or None on the last one."""
-    if not isinstance(payload, dict):
-        return None
-    info = payload.get("pageInfo") if isinstance(payload.get("pageInfo"), dict) else payload
-    if info.get("hasNextPage") is False:
-        return None
-    cursor = info.get("cursor") or info.get("nextCursor") or info.get("endCursor")
-    return str(cursor) if cursor else None
+        raise _incomplete(tool, "invalid response")
+    if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+        raise _incomplete(tool, "invalid records")
+    if not isinstance(info, dict):
+        raise _incomplete(tool, "invalid page info")
+    more = info.get("hasNextPage", info.get("hasMore"))
+    if more is not None and not isinstance(more, bool):
+        raise _incomplete(tool, "invalid page info")
+    cursor = info.get("nextCursor") or info.get("endCursor") or info.get("cursor") or None
+    if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
+        raise _incomplete(tool, "invalid cursor")
+    return records, more if more is not None else bool(cursor), cursor
 
 
 def unwrap(payload: Any, key: str) -> dict:
@@ -215,32 +232,23 @@ def _page_size(schema: dict, name: str) -> int:
     return min(PAGE_SIZE, int(maximum)) if isinstance(maximum, (int, float)) and maximum > 0 else PAGE_SIZE
 
 
-async def paged(
-    session: Any,
-    tool: str,
-    key: str,
-    filters: dict,
-    *,
-    limit: Optional[int],
-    extra: Optional[dict] = None,
-) -> AsyncIterator[dict]:
-    """Yield records for ``filters`` one page at a time.
+@dataclass(frozen=True)
+class Page:
+    """One page and the ordering the tool actually accepted for it."""
 
-    A listing reads at most ``_MAX_PAGES`` pages; one cut there while Linear
-    reports more is logged as a warning.
+    records: list[dict]
+    has_more: bool
+    ordered_by_update: bool
 
-    Args:
-        session: The open MCP session.
-        tool: The list tool, e.g. ``list_issues``.
-        key: Where its answer holds the records, e.g. ``issues``.
-        filters: Filters the sync depends on, as ``{(name, alias...): value}``.
-            A filter the tool does not take is an error, never dropped: a
-            team's sync must not read the whole workspace.
-        limit: Most records to yield, or None when the caller decides when to stop.
-        extra: Optional arguments, sent only when the tool takes them.
 
-    Raises:
-        LinearSyncError: The tool is gone or cannot apply a filter.
+async def pages(
+    session: Any, tool: str, key: str, filters: dict, *, extra: Optional[dict] = None,
+) -> AsyncIterator[Page]:
+    """Yield whole pages, raising if a required page cannot be read.
+
+    Required filters are never dropped. Optional arguments such as
+    ``orderBy`` are sent only when advertised. A consumer with enough
+    evidence to stop may do so before requesting a broken next page.
     """
     schema = await _schema(session, tool)
     arguments: dict = {}
@@ -255,24 +263,50 @@ async def paged(
     properties = schema.get("properties") if isinstance(schema, dict) else None
     for name, value in (extra or {}).items():
         if isinstance(properties, dict) and name in properties:
+            spec = properties[name]
+            if isinstance(spec, dict) and isinstance(spec.get("enum"), list) and value not in spec["enum"]:
+                continue
             arguments[name] = value
     cursor_name = argument(schema, "cursor", "after")
     cursor: Optional[str] = None
     seen: set[str] = set()
-    yielded = 0
     for _ in range(_MAX_PAGES):
         payload = await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})})
-        for record in items_of(payload, key):
-            yield record
-            yielded += 1
-            if limit is not None and yielded >= limit:
-                return
-        cursor = next_cursor(payload)
-        if not cursor or not cursor_name or cursor in seen:
+        records, more, cursor = _read_page(payload, key, tool)
+        yield Page(records, more, arguments.get("orderBy") == "updatedAt")
+        if not more:
             return
+        if not cursor or not cursor_name:
+            raise _incomplete(tool, "missing or unsupported cursor")
+        if cursor in seen:
+            raise _incomplete(tool, "repeated cursor")
         seen.add(cursor)
-    # Linear still has more, but the listing stops here whatever the caller's limit.
-    logger.warning("Linear's %s stopped after %d pages (%d records) with more left", tool, _MAX_PAGES, yielded)
+    raise _incomplete(tool, f"more results after {_MAX_PAGES} pages")
+
+
+async def paged(
+    session: Any,
+    tool: str,
+    key: str,
+    filters: dict,
+    *,
+    limit: Optional[int],
+    extra: Optional[dict] = None,
+    strict: bool = False,
+) -> AsyncIterator[dict]:
+    """Yield up to ``limit`` records. The picker can use a partial list, a sync requires proof of coverage."""
+    yielded = 0
+    try:
+        async for page in pages(session, tool, key, filters, extra=extra):
+            for record in page.records:
+                yield record
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+    except IncompleteListing as exc:
+        if strict:
+            raise
+        logger.warning("%s", exc)
 
 
 async def list_workspace(session: Any) -> dict:

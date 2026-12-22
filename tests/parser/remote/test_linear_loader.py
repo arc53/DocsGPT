@@ -202,9 +202,10 @@ class TestIssues:
         assert len(docs) == 3
         assert len(session.called("list_issues")) == 2
 
-    def test_a_repeated_cursor_ends_the_listing(self):
+    def test_a_repeated_cursor_is_not_the_end_of_a_listing(self):
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "hasNextPage": True, "cursor": "same"}})
-        _collect(session, teams=["team-1"], include_comments=False)
+        with pytest.raises(linear.LinearSyncError, match="repeated cursor"):
+            _collect(session, teams=["team-1"], include_comments=False)
         assert len(session.called("list_issues")) == 2
 
     def test_nested_records_and_graphql_page_info_are_read(self):
@@ -240,6 +241,53 @@ class TestIssues:
         session = FakeLinear({}, schemas={})
         with pytest.raises(linear.LinearSyncError, match="list_issues"):
             _collect(session, teams=["team-1"])
+
+
+class TestListingCoverage:
+    """Only a recognizable, complete listing is evidence of removal."""
+
+    @pytest.mark.parametrize("payload", [
+        None, "try later", {}, {"issues": None}, {"errors": [{"message": "denied"}], "issues": []},
+        {"issues": [ISSUE, None]}, {"issues": [], "hasNextPage": True},
+        {"issues": {"nodes": [], "pageInfo": {"hasNextPage": True}}},
+    ])
+    def test_bad_pages_do_not_look_like_deletions(self, payload):
+        session = FakeLinear({"list_issues": lambda args: payload})
+        with pytest.raises(linear.LinearSyncError, match="Incomplete Linear"):
+            _collect(session, teams=["team-1"], include_comments=False)
+
+    def test_a_cursor_the_tool_cannot_take_is_incomplete(self):
+        schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}}}}
+        session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "more"}}, schemas)
+        with pytest.raises(linear.LinearSyncError, match="cursor"):
+            _collect(session, teams=["team-1"], include_comments=False)
+        assert len(session.calls) == 1
+
+    def test_nested_page_info_belongs_to_its_listing(self):
+        session = FakeLinear({"list_issues": lambda args: {"issues": {
+            "nodes": [ISSUE] if args.get("cursor") else [],
+            "pageInfo": {"hasNextPage": not args.get("cursor"), "endCursor": "next"},
+        }}})
+        [doc] = _collect(session, teams=["team-1"], include_comments=False)
+        assert doc.extra_info["linear_id"] == ISSUE["id"]
+        assert len(session.calls) == 2
+
+    def test_a_document_listing_cut_short_fails_the_whole_read(self, monkeypatch):
+        monkeypatch.setattr(linear, "_MAX_PAGES", 2)
+        session = FakeLinear({
+            "list_issues": lambda args: [ISSUE],
+            "list_documents": lambda args: {"documents": [], "nextCursor": args.get("cursor", "") + "x"},
+        })
+        with pytest.raises(linear.LinearSyncError, match="2 pages"):
+            _collect(session, projects=["p"], include_comments=False, include_documents=True)
+        assert len(session.called("list_documents")) == 2
+
+    def test_a_confirmed_empty_listing_can_remove_the_last_record(self):
+        loader = LinearLoader()
+        session = FakeLinear({"list_issues": lambda args: [], "list_documents": lambda args: {"documents": []}})
+        selection = linear.normalize_selection({"projects": ["p"], "include_documents": True})
+        assert asyncio.run(loader.collect(session, selection)) == []
+        assert loader.listing_complete is True
 
 
 class TestDocuments:
