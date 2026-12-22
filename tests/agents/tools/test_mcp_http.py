@@ -68,6 +68,7 @@ class Server:
         self.calls: list[dict] = []
         self.discover = Mock(side_effect=lambda payload: _error(payload, "Method not found", code=-32601))
         self.initialize = Mock(side_effect=_initialize)
+        self.sse_status = 200
         self.endpoint = b": comment\n\nevent: endpoint\ndata: /messages?sessionId=123\n\n"
         self.call = Mock(side_effect=lambda payload: _reply(payload, result=SUCCESS))
         self.list_tools = Mock(
@@ -86,7 +87,7 @@ class Server:
         self.requests.append(request)
         if request.method == "GET":
             self.events = _Events(self.endpoint)
-            return httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, stream=self.events)
+            return httpx2.Response(self.sse_status, headers={"Content-Type": "text/event-stream"}, stream=self.events)
         if request.method != "POST":
             return httpx2.Response(405)
         payload = json.loads(request.content)
@@ -251,6 +252,36 @@ def test_auto_always_attempts_http_first(server: Server, path: str) -> None:
         f"{path} notifications/initialized",
         f"{path} tools/list",
     ]
+
+
+def test_saved_numeric_string_timeout_applies_to_negotiation(server: Server) -> None:
+    """Existing server forms accepted numeric strings as timeout values."""
+    server.legacy_only()
+    tool = MCPTool({"server_url": EVENTS, "timeout": "30"})
+    assert tool.discover_tools()[0]["name"] == ACTION
+    assert tool.timeout == 30
+
+
+@pytest.mark.parametrize("value", ["NaN", "inf", "-1", 0])
+def test_invalid_timeout_cannot_disable_the_session_deadline(server: Server, value: str | int) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        MCPTool({"server_url": EVENTS, "timeout": value})
+    assert not server.requests
+
+
+@pytest.mark.parametrize("status", [201, 206])
+def test_other_success_statuses_cannot_skip_the_first_endpoint_event(server: Server, status: int) -> None:
+    """A later endpoint after an unrelated event does not establish the legacy session."""
+    server.legacy_only()
+    server.sse_status = status
+    server.endpoint = b"event: other\ndata: /messages\n\n" + server.endpoint
+    tool = MCPTool({"server_url": EVENTS, "timeout": 1})
+    with pytest.raises(Exception):
+        tool.discover_tools()
+    assert server.methods == ["/events server/discover", "/events initialize", "/events GET"]
+    server.initialize.side_effect = _initialize
+    assert MCPTool(tool.config).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/events tools/list"
 
 
 @pytest.mark.parametrize("status", [400, 404, 405])

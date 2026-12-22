@@ -4,6 +4,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -287,7 +288,7 @@ class _HandshakeStream(httpx2.AsyncByteStream):
 
 async def _check_sse_endpoint(response: httpx2.Response) -> None:
     """Require an endpoint as the first SSE event without making a second GET."""
-    if response.request.method != "GET" or response.status_code != 200:
+    if response.request.method != "GET" or not response.is_success:
         return
     if "text/event-stream" not in response.request.headers.get("accept", ""):
         return  # OAuth metadata request
@@ -519,7 +520,11 @@ class MCPTool(Tool):
         self.server_url = self._validate_server_url(raw_url) if raw_url else ""
         self.transport_type = config.get("transport_type", "auto")
         self.auth_type = config.get("auth_type", "none")
-        self.timeout = config.get("timeout", 30)
+        # Older server forms accepted and stored numeric strings.
+        timeout = config.get("timeout")
+        self.timeout = 30 if timeout in (None, "") else float(timeout)
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("MCP timeout must be a positive number of seconds")
         self.custom_headers = config.get("headers", {})
 
         self.auth_credentials = {}
@@ -928,8 +933,7 @@ class MCPTool(Tool):
                 # One slow call on a shared client must not hold up every other user's.
                 return self._run_loop(self._execute_on(self._build_client(), operation, *args, **kwargs))
             # A wait for another call on the client counts against the timeout too.
-            timeout = self.timeout if isinstance(self.timeout, (int, float)) and self.timeout > 0 else -1
-            if not lock.acquire(timeout=timeout):
+            if not lock.acquire(timeout=self.timeout):
                 raise concurrent.futures.TimeoutError()
         try:
             return self._run_loop(self._execute_with_client(operation, *args, **kwargs))
