@@ -9,7 +9,7 @@ An export by someone who may not see a team model's endpoint leaves the endpoint
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -29,6 +29,7 @@ from docsgpt.api.user.agents.portability import (
     plan_import,
     serialize_agent,
 )
+from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
@@ -40,6 +41,7 @@ from tests.api.user.test_workspace_portability import (
     _doc,
     _node_config,
     _patch_db,
+    _post,
     _team,
     _team_ws,
     _workflow_agent,
@@ -365,6 +367,64 @@ class TestRoutes:
         assert resp.status_code == 200, resp.get_json()
         assert len(UserCustomModelsRepository(pg_conn).list_for_user(principal)) == 1
         invalidate.assert_called_once_with(principal)
+
+    @pytest.mark.parametrize("update", [False, True])
+    def test_import_refreshes_a_warm_personal_registry_after_commit(
+        self, app: Flask, pg_conn: Connection, update: bool,
+    ) -> None:
+        """An immediate lookup sees the newly imported model after the write session closes."""
+        doc = _models_doc(SPEC)
+        if update:
+            current = AgentsRepository(pg_conn).create(EDITOR, "Imported", "draft")
+            doc["metadata"] = {"id": str(current["id"])}
+        body = {"yaml": agent_to_yaml(doc), "resolution": {"models": {"Llama": {"api_key": "sk-new"}}}}
+        registry = ModelRegistry.get_instance()
+        invalidate = ModelRegistry.invalidate_user
+
+        def after_commit(owner: str) -> None:
+            """The test route wraps its write in a savepoint on pg_conn."""
+            assert not pg_conn.in_nested_transaction()
+            invalidate(owner)
+
+        with (
+            patch.object(registry, "_user_models", {}),
+            patch("docsgpt.storage.db.session.db_readonly", lambda: nullcontext(pg_conn)),
+            patch.object(ModelRegistry, "invalidate_user", side_effect=after_commit) as refresh,
+        ):
+            registry.get_enabled_models(user_id=EDITOR)
+            response = _post(app, pg_conn, ImportAgent, EDITOR, body)
+            assert response.status_code == 200, response.get_json()
+            assert "models_created" not in response.get_json()
+            assert response.get_json()["action"] == ("updated" if update else "created")
+            mid = _agent(pg_conn, response.get_json()["agent_id"], EDITOR)["default_model_id"]
+            assert registry.get_model(mid, user_id=EDITOR) is not None
+            refresh.assert_called_once_with(EDITOR)
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_skipped_or_reused_models_leave_the_registry_alone(
+        self, app: Flask, pg_conn: Connection, existing: bool,
+    ) -> None:
+        """Describing a team model does not imply a write."""
+        tid, owner = _team(pg_conn)
+        if existing:
+            _model(pg_conn, owner)
+        with patch.object(ModelRegistry, "invalidate_user") as refresh:
+            response = self._post(app, pg_conn, ImportAgent, EDITOR, {"yaml": agent_to_yaml(_models_doc(SPEC))}, tid)
+        assert response.status_code == 200, response.get_json()
+        refresh.assert_not_called()
+
+    def test_a_rolled_back_model_does_not_refresh_the_registry(self, app: Flask, pg_conn: Connection) -> None:
+        """A rejection after creating a model rolls it back without publishing a registry change."""
+        tid, owner = _team(pg_conn)
+        body = {
+            "yaml": agent_to_yaml(_models_doc(SPEC)),
+            "resolution": {"models": {"Llama": {"api_key": "sk-new"}}, "review_token": "stale"},
+        }
+        with patch.object(ModelRegistry, "invalidate_user") as refresh:
+            response = self._post(app, pg_conn, ImportAgent, ADMIN, body, tid)
+        assert response.status_code == 409, response.get_json()
+        assert UserCustomModelsRepository(pg_conn).list_for_user(owner) == []
+        refresh.assert_not_called()
 
     def test_a_token_import_adds_no_team_model(self, app, pg_conn):
         tid, principal = _team(pg_conn)

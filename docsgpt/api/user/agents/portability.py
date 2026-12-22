@@ -1769,7 +1769,7 @@ def plan_import(
         node_prompts.append({"key": key, "name": name, "status": "reuse" if key in prompt_ids else "create"})
 
     models = []
-    model_ids, default_id, model_map = _apply_models(
+    resolved_models = _apply_models(
         conn, owner, spec, resolution, warnings, add_refusal=_model_add_refusal(team, ws.role), plan=models,
     )
 
@@ -1797,7 +1797,7 @@ def plan_import(
 
     # Use the same resolvers as apply, without creating missing rows or collecting secrets.
     # New ids can never preserve an existing dependency.
-    fields = _reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, model_ids, default_id)
+    fields = _reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, resolved_models)
     # Named people are never installed from a file, even a hand-edited one.
     fields["config"] = {}
     nodes = _import_nodes(
@@ -1805,7 +1805,7 @@ def plan_import(
     )
     choices = []
     if spec.get("agent_type") == "workflow" and isinstance(wf_spec, dict):
-        choices = resolve_step_models(conn, owner, live.nodes, nodes, model_map, resolution, plan=models)
+        choices = resolve_step_models(conn, owner, live.nodes, nodes, resolved_models.by_key, resolution, plan=models)
     if spec.get("agent_type") == "workflow" and "workflow" in spec and wf_spec is None:
         if target["status"] != "published":
             fields["workflow_id"] = None
@@ -2371,6 +2371,15 @@ def _apply_tools(
     return out, id_by_key
 
 
+class _ResolvedModels(NamedTuple):
+    """Model references for this import, and whether it added any registry entries."""
+
+    allowed: Optional[list[str]]
+    default_id: Optional[str]
+    by_key: dict[str, Optional[str]]
+    created: bool
+
+
 def _apply_models(
     conn: Connection,
     user: str,
@@ -2381,8 +2390,8 @@ def _apply_models(
     created_by: Optional[str] = None,
     add_refusal: Optional[str] = None,
     plan: Optional[list[dict]] = None,
-) -> tuple[Optional[list[str]], Optional[str], dict[str, Optional[str]]]:
-    """Resolve the file's models for ``user`` (the workspace's owner); returns ``(models, default, name_to_id)``.
+) -> _ResolvedModels:
+    """Resolve the file's models for ``user`` (the workspace's owner).
 
     A model id that names a custom model ``user`` doesn't own is dropped. In a team a described custom model
     reuses the team's model with the same endpoint, whatever its name; without one it is added for the team
@@ -2399,7 +2408,7 @@ def _apply_models(
         plan: Collect status entries instead of creating missing models during a dry run.
 
     Returns:
-        ``(models or None, default model id or None, display name -> id)``.
+        The model selections, key mapping and whether the registry needs refreshing after commit.
     """
     model_spec = spec.get("model") or {}
     repo = UserCustomModelsRepository(conn)
@@ -2410,6 +2419,7 @@ def _apply_models(
         decisions = {}
     name_to_id: dict[str, Optional[str]] = {}
     models: list[str] = []
+    created_any = False
 
     available = model_spec.get("available") or []
     keys = Counter(
@@ -2488,6 +2498,7 @@ def _apply_models(
             capabilities=entry.get("capabilities") or {},
             created_by=created_by if team else None,
         )
+        created_any = True
         if not created.get("api_key_encrypted"):
             warnings.append(f"Custom model '{display_name}' key encryption failed; skipped")
             continue
@@ -2526,7 +2537,7 @@ def _apply_models(
     if default_id and _unowned_models(conn, user, [default_id]):
         warnings.append(f"Default model '{raw_default}' is a custom model of another workspace; left off")
         default_id = ""
-    return (models or None), (default_id or None), name_to_id
+    return _ResolvedModels(models or None, default_id or None, name_to_id, created_any)
 
 
 def _limit(spec: dict, key: str):
@@ -2861,7 +2872,7 @@ def _prune_agent_sponsors(agents_repo: AgentsRepository, agent_id: str, user: st
 
 def _reference_fields(
     live: ImportTarget, spec: dict, prompt_id: Optional[str], source_ids: list[str],
-    folder_ids: list[str], tool_ids: list[str], models: Optional[list[str]], default_id: Optional[str],
+    folder_ids: list[str], tool_ids: list[str], models: _ResolvedModels,
 ) -> dict:
     """The proposed agent dependencies, shared between plan and apply.
 
@@ -2875,8 +2886,8 @@ def _reference_fields(
         "agent_type": kind,
         "prompt_id": None if workflow else prompt_id,
         "tools": [] if workflow else tool_ids,
-        "models": None if workflow else models,
-        "default_model_id": None if workflow else default_id,
+        "models": None if workflow else models.allowed,
+        "default_model_id": None if workflow else models.default_id,
         "source_id": primary if not workflow and primary in source_ids else None,
         "extra_source_ids": [] if workflow else source_ids,
         "knowledge_folder_ids": [] if workflow else folder_ids,
@@ -2915,7 +2926,7 @@ def apply_import(
 
     Returns:
         dict: ``agent_id``, ``action``, ``status``, ``agent_type``, ``slug``,
-        ``warnings``, ``approvers_omitted`` and ``workspace``.
+        ``warnings``, ``approvers_omitted``, ``workspace`` and the internal ``models_created`` flag.
 
     Raises:
         AgentImportError: The document fails a write-path check.
@@ -2952,7 +2963,7 @@ def _apply_locked(
     source_ids, source_ids_by_name = _apply_sources(conn, owner, spec, resolution, warnings, retained=retained)
     folder_ids, folder_ids_by_name = _apply_folders(conn, owner, spec, resolution, warnings)
     tool_ids, tool_ids_by_key = _apply_tools(conn, owner, spec, resolution, warnings, created_by, retained=retained)
-    models, default_model_id, model_ids_by_name = _apply_models(
+    models = _apply_models(
         conn, owner, spec, resolution, warnings,
         created_by=created_by, add_refusal=_model_add_refusal(ws.is_team, ws.role),
     )
@@ -2989,7 +3000,7 @@ def _apply_locked(
     authoritative: dict[str, Any] = {
         "description": spec.get("description") or "",
         "starters": normalize_starters(spec.get("starters")),
-        **_reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, models, default_model_id),
+        **_reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, models),
         "chunks": chunks_value,
         "json_schema": spec.get("json_schema"),
         "limited_token_mode": bool(_limit(spec, "limited_token_mode")),
@@ -3015,7 +3026,7 @@ def _apply_locked(
             folder_ids_by_name, prompt_ids, warnings, personal=not ws.is_team,
         )
         if isinstance(spec.get("workflow"), dict):
-            resolve_step_models(conn, owner, live.nodes, nodes, model_ids_by_name, resolution)
+            resolve_step_models(conn, owner, live.nodes, nodes, models.by_key, resolution)
         workflow_result = _apply_workflow(conn, owner, spec, live, nodes, created_by)
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
@@ -3082,6 +3093,7 @@ def _apply_locked(
             return {
                 "agent_id": str(target["agent_id"]),
                 "action": "updated",
+                "models_created": models.created,
                 "status": target.get("status") or "draft",
                 "agent_type": authoritative["agent_type"],
                 "slug": slug,
@@ -3107,6 +3119,7 @@ def _apply_locked(
     return {
         "agent_id": str(row["id"]),
         "action": "created",
+        "models_created": models.created,
         "status": "draft",
         "agent_type": authoritative["agent_type"],
         "slug": slug,
@@ -3122,12 +3135,6 @@ def _apply_locked(
 agents_portability_ns = Namespace(
     "agents", description="Agent import/export operations", path="/api"
 )
-
-
-def _describes_custom_models(doc: dict) -> bool:
-    """Whether the file describes any custom model (one an import may add)."""
-    available = ((doc.get("spec") or {}).get("model") or {}).get("available") or []
-    return any(isinstance(entry, dict) for entry in available)
 
 
 def _read_import_payload(req) -> tuple[str, dict]:
@@ -3383,7 +3390,7 @@ class ImportAgent(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Import failed"}), 500
             )
-        if workspace.is_team and _describes_custom_models(doc):
-            # It may have added a team model; the registry rereads the team's models once it is committed.
+        if result.pop("models_created"):
+            # Only refresh after commit, when other requests can see the new rows.
             ModelRegistry.invalidate_user(workspace.owner_id)
         return make_response(jsonify({"success": True, **result}), 200)
