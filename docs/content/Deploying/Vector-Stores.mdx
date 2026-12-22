@@ -73,6 +73,37 @@ DocsGPT records the store's name on first boot after upgrade and assumes older, 
 used it. It can't detect a switch made before that boot, or a new host, database, collection or
 directory under the same store name. Check those destinations yourself before resuming syncs.
 
+### Correct the store DocsGPT saved
+
+If the first upgraded API or worker started without the right `VECTOR_STORE`, DocsGPT saved the wrong
+name (`faiss` when the setting was missing). Older sources then show **Sync paused** although their index
+never moved. Fixing the setting alone doesn't resume them. Don't rebuild them. Correct the saved name instead:
+
+1. Set the right `VECTOR_STORE` on the API and every worker.
+2. Run `docsgpt vector-store-baseline` to see the saved name, `VECTOR_STORE` and the number of unmarked
+   sources. `docsgpt doctor` shows both names too, and warns when they pause sources.
+3. Run `docsgpt vector-store-baseline --set <store>` with the store that holds the existing indexes.
+   It says how many unmarked sources are paused now and how many would be after the change, then asks
+   for confirmation. Add `--yes` in a script. A wrong name can pause sources that work today.
+4. Restart the API and every worker. Each keeps the old name until it restarts.
+
+On a Docker install, run the command inside the backend container:
+`docker compose exec backend python -m docsgpt vector-store-baseline`.
+
+The command changes only the saved name. It rewrites no source and moves no index. A source that has
+been indexed since the upgrade has its own store on record and ignores the saved name.
+
+### When the store can't be checked
+
+If the database doesn't answer when a process starts, DocsGPT can't read the saved name. Older sources
+show **Sync paused** with a note that the store couldn't be checked. DocsGPT refuses to rebuild them or
+save a chunking change until it can, because their index may already be in the right place. The API answers
+`409` with the code `vector_store_unchecked`.
+
+DocsGPT tries again every few seconds while those sources are in use, so this clears without a restart
+once the database answers. Reload the page to see the current state. If the note stays, run
+`docsgpt doctor` and check the API and worker logs.
+
 ## Capabilities
 
 ✓ works · **slower** works, at the cost stated · – not offered

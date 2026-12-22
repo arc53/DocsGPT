@@ -410,6 +410,11 @@ first upgraded boot, or a different database or collection under the same store 
 Older ingest checkpoints without a destination restart from the first chunk. Finish upgrading the API
 and every worker before confirming a rebuild. Older workers can't process the confirmation.
 
+If a process with the wrong `VECTOR_STORE` started first, older sources show **Sync paused** even after
+you fix the setting. Don't rebuild them. Correct the saved name with
+[`docsgpt vector-store-baseline --set <store>`](/Deploying/Vector-Stores#correct-the-store-docsgpt-saved),
+then restart the API and every worker.
+
 Changing stores later pauses affected syncs. No index moves or rebuilds automatically. Restore the
 old configuration or [rebuild each source from its settings](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
 Change a chunking setting, save and confirm **Reingest**. Ordinary **Reingest** can skip unchanged
