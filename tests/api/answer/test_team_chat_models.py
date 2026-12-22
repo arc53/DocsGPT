@@ -285,3 +285,43 @@ class TestWorkflowPreviewResume:
 
         assert clients.call_args_list[0].kwargs == {"api_key": "sk-current", "base_url": "https://new.example/v1"}
         assert seen == [(model_owner, "sk-current", "alice"), ("alice", "sk-Alice", "alice")]
+
+    @pytest.mark.parametrize("change", ["deleted", "disabled"])
+    def test_unavailable_preview_model_stops_before_dispatch_and_keeps_the_answer(
+        self, use_conn: Connection, world: dict, clients: MagicMock, change: str
+    ) -> None:
+        """A cached preview model that went away must not be replaced by a default."""
+        conn = use_conn
+        runs = WorkflowRunsRepository(conn)
+        models = UserCustomModelsRepository(conn)
+        with routed(conn):
+            run_id = self._preview(conn, world, in_team=False)
+            model_id = runs.get(run_id)["checkpoint"]["model_id"]
+            if change == "deleted":
+                assert models.delete(model_id, "eddie")
+            else:
+                assert models.update(model_id, "eddie", {"enabled": False})
+            clients.reset_mock()
+            assert self._approve(conn, run_id)["ended"] == "resume_failed"
+
+        clients.assert_not_called()
+        row = runs.get(run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["error_code"] == "model_unavailable"
+        assert row["result"]["review"]["answer_id"] == "approve"
+        assert row["steps"][-1]["error"] == row["result"]["error"]
+        assert "choose" in row["result"]["error"].lower()
+        assert model_id not in row["result"]["error"]
+
+    def test_leaving_the_team_blocks_its_model_on_resume(
+        self, use_conn: Connection, world: dict, clients: MagicMock
+    ) -> None:
+        """A saved team model account grants no access after the editor leaves the workspace."""
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+
+        with routed(use_conn):
+            run_id = self._preview(use_conn, world, in_team=True)
+            assert TeamMembersRepository(use_conn).remove_member(world["ops"], "eddie")
+            clients.reset_mock()
+            assert self._approve(use_conn, run_id)["ended"] == "payer_left"
+        clients.assert_not_called()

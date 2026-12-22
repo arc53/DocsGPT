@@ -262,7 +262,9 @@ def run_agent_headless(
     and ends here cleanly: the outcome's ``waiting`` holds the request it
     waits on (the ``person_request`` event's ``request``), None otherwise.
     ``workflow_resume`` (a workflow agent only) carries such a run on from
-    its step instead of starting one (``person_requests.resume``).
+    its step instead of starting one (``person_requests.resume``). A builder
+    preview keeps its original run model account. Explicit step models,
+    tools and sources still belong to the workflow owner.
 
     A tool call that needs approval is refused (``tool_not_allowed``) unless
     its tool is on ``tool_allowlist``, or the agent's ``unattended_approvals``
@@ -289,6 +291,7 @@ def run_agent_headless(
         AgentLimitExceededError: If the agent's own 24-hour limit is used up.
         QuotaExceededError: If the payer's allowance is used up.
         NoPayerError: If nobody but a team principal could be billed.
+        ModelNotAvailableError: The run's model or its original account is unavailable.
         TemplateRenderError: If the agent's prompt fails to render; the run
             then never starts, rather than sending the template's source. The
             rest of a paused turn (``tool_resume``) is not rendered, so never
@@ -452,19 +455,25 @@ def _run_agent_headless(
     )
     prompt = raw_prompt
 
-    # A saved selection stays binding across schedules and continuations. Only a run
-    # with no selection can inherit the deployment default, including for prefetch.
-    model_id = model_id_override or agent_config.get("default_model_id") or get_default_model_id()
+    # A checkpoint's model and account are one selection. Don't substitute a new
+    # agent or deployment default when rebuilding an incomplete selection.
     model_user_id = owner
-    if agent_type == "workflow" and workflow_resume is not None:
+    if (
+        agent_type == "workflow"
+        and workflow_resume is not None
+        and workflow_resume["checkpoint"].get("model_user_id") is not None
+    ):
         checkpoint = workflow_resume["checkpoint"]
+        model_id = checkpoint.get("model_id")
         # Only an agentless Preview can select a model in the runner's workspace.
-        # Check the saved scope against the claimed run. Older checkpoints used the graph owner.
-        if checkpoint.get("model_user_id") is not None:
-            if not is_agent_run and checkpoint.get("trigger") == "app":
-                model_user_id = principal_id(team_id) if team_id else workflow_resume["run_user_id"]
-            if checkpoint["model_user_id"] != model_user_id:
-                raise ModelNotAvailableError(model_id, "The original model account is unavailable.")
+        # Check the saved account against the claimed run, never the graph or answer.
+        if not is_agent_run and checkpoint.get("trigger") == "app":
+            model_user_id = principal_id(team_id) if team_id else workflow_resume["run_user_id"]
+        if checkpoint["model_user_id"] != model_user_id:
+            raise ModelNotAvailableError(model_id, "The original model account is unavailable.")
+    else:
+        # Legacy checkpoints pass their original model as the override in the graph owner's account.
+        model_id = model_id_override or agent_config.get("default_model_id") or get_default_model_id()
     provider = get_provider_from_model_id(model_id, user_id=model_user_id) if model_id else None
     if not provider:
         raise ModelNotAvailableError(model_id, "Select an enabled model for this run or configure a default.")
