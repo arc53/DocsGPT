@@ -70,3 +70,25 @@ def test_a_celery_worker_writes_inline(background):
     threads = []
     deferred.run_later(lambda: threads.append(threading.current_thread()))
     assert threads == [threading.current_thread()]
+
+
+def test_a_write_queued_by_a_failed_submit_runs_once(background, monkeypatch):
+    """``ThreadPoolExecutor.submit`` queues the call before it starts a thread, which can fail."""
+    slots = threading.BoundedSemaphore(2)
+    monkeypatch.setattr(deferred, "_slots", slots)
+    writes, done = [], threading.Event()
+    real_start = threading.Thread.start
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    deferred.run_later(writes.append, 1)
+    assert writes == [1]
+
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    deferred.run_later(done.set)
+    assert done.wait(5)
+    deferred._pool.shutdown(wait=True)
+    assert writes == [1]
+    assert [slots.acquire(blocking=False) for _ in range(3)] == [True, True, False]

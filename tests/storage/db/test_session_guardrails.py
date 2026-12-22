@@ -269,6 +269,18 @@ class TestLazyBegin:
             assert conn.execute(text("SHOW transaction_isolation")).scalar() == "repeatable read"
             assert conn.execute(text("SHOW statement_timeout")).scalar() == "30s"
 
+    def test_deferrable_is_kept(self, wired_engine):
+        with wired_engine.connect().execution_options(
+            isolation_level="SERIALIZABLE", postgresql_readonly=True, postgresql_deferrable=True
+        ) as conn:
+            assert conn.execute(text("SHOW transaction_deferrable")).scalar() == "on"
+
+    def test_a_refused_begin_is_reported(self, wired_engine, monkeypatch):
+        monkeypatch.setattr(engine_module, "STATEMENT_TIMEOUT_MS", -5)
+        with pytest.raises(DBAPIError, match="statement_timeout"):
+            with db_session() as conn:
+                conn.execute(text("SELECT 1"))
+
     def test_autocommit_opens_no_transaction(self, wired_engine):
         with wired_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text("SELECT 1"))
@@ -304,6 +316,21 @@ class TestStaleConnections:
         with db_session() as conn:
             conn.execute(text("SELECT 1"))
         assert pings == [1]
+
+    def test_every_checkout_is_pinged_where_sockets_cannot_be_polled(self, wired_engine, pings, monkeypatch):
+        monkeypatch.delattr("select.poll", raising=False)
+        for _ in range(2):
+            with db_session() as conn:
+                conn.execute(text("SELECT 1"))
+        assert pings == [1]
+
+    def test_a_connection_closed_on_our_side_is_replaced(self, wired_engine):
+        with wired_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            raw = conn.connection.dbapi_connection
+        raw.close()
+        with db_session() as conn:
+            assert conn.execute(text("SELECT 1")).scalar() == 1
 
     def test_a_connection_the_server_closed_is_replaced(self, wired_engine, pg_engine):
         """No error reaches the caller, however recently the connection was used."""

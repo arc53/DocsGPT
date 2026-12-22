@@ -145,7 +145,10 @@ class TestMemo:
         assert request_memo.carry(stream) is stream
 
 
-_WRITE_SQL = r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{table}\b|pg_insert\({table}_table|{table}_table\.(update|insert|delete)"
+_WRITE_SQL = (
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{table}\b"
+    r"|\b(pg_insert|insert|update|delete)\({table}_table|\b{table}_table\.(update|insert|delete)\("
+)
 
 
 @pytest.mark.unit
@@ -169,10 +172,15 @@ def test_every_write_to_a_memoized_table_is_marked(table, repository):
         if ast.get_docstring(tree.body[0]):
             body = body[1:]
         code = "\n".join(ast.unparse(node) for node in body).replace("\\n", " ")
+        for alias in re.findall(rf"^\s*(\w+) = {table}_table$", code, re.M):
+            code = re.sub(rf"\b{alias}\b", f"{table}_table", code)
         if re.search(_WRITE_SQL.format(table=table), code):
             writes.append(name)
             assert getattr(method, "__memo_writes__", None) == table, f"{name} needs @request_memo.writes"
     assert writes, "the pattern no longer finds this repository's writes"
+    marked = {name for name, method in vars(repository).items() if hasattr(method, "__memo_writes__")}
+    delegating = {"update_by_legacy_id"}  # writes through another marked method
+    assert marked - delegating <= set(writes), "the pattern misses a marked write"
 
 
 @pytest.fixture()

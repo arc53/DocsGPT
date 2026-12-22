@@ -1822,7 +1822,11 @@ class TestToolCallsAcrossApprovalRounds:
             agent.tool_calls = []
             agent.compression_metadata = None
             agent.compression_saved = False
+            # The reserved message has no row, which the journal's insert would trip over
+            # in the transaction this test shares; in production it has one of its own.
             with _patch_db_session(pg_conn), patch(
+                "docsgpt.streaming.message_journal.MessageEventsRepository"
+            ), patch(
                 "docsgpt.api.answer.services.continuation_service.ContinuationService.save_state",
             ) as save_state:
                 list(

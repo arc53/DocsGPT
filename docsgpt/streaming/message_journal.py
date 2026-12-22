@@ -225,7 +225,12 @@ class BatchedJournalWriter:
     write on size/time triggers. The write runs on the writer's own thread, so
     the stream sends its next chunk without waiting for Postgres and Redis.
     Writes never overlap: events that arrive during one go out right after it,
-    in order. ``flush()`` and ``close()`` return once everything is written.
+    in order. ``flush()`` and ``close()`` return once everything is written;
+    a turn must be flushed before its row turns terminal, or a client that
+    reconnects then is told the turn ended without its last events.
+
+    With ``background=False`` the stream waits for each write, so what the
+    client has seen can be rebuilt from the journal if the process dies.
 
     Pubsub publishes fire only after the INSERT commits. On
     ``IntegrityError`` falls back to per-row writes.
@@ -237,12 +242,14 @@ class BatchedJournalWriter:
         *,
         batch_size: int = DEFAULT_BATCH_SIZE,
         batch_interval_ms: int = DEFAULT_BATCH_INTERVAL_MS,
+        background: bool = True,
     ) -> None:
         self._message_id = message_id
         self._batch_size = batch_size
         self._batch_interval_ms = batch_interval_ms
         self._buffer: list[tuple[int, str, dict[str, Any]]] = []
         self._last_flush_mono_ms = time.monotonic() * 1000.0
+        self._background = background
         self._closed = False
         self._executor: Optional[ThreadPoolExecutor] = None
         self._writer: Optional[Future] = None
@@ -313,12 +320,15 @@ class BatchedJournalWriter:
         return True
 
     def _start_writer(self) -> None:
-        """Write what is buffered on the writer's thread."""
+        """Write what is buffered, on the writer's thread if there is to be one."""
+        if not self._background:
+            self._write_buffered()
+            return
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="journal")
         try:
             self._writer = self._executor.submit(contextvars.copy_context().run, self._write_buffered)
-        except RuntimeError:  # the interpreter is shutting down
+        except RuntimeError:  # shutting down, or out of threads
             self._write_buffered()
 
     def _write_buffered(self) -> None:
@@ -350,6 +360,15 @@ class BatchedJournalWriter:
             return True
         elapsed_ms = (time.monotonic() * 1000.0) - self._last_flush_mono_ms
         return elapsed_ms >= self._batch_interval_ms and len(self._buffer) > 0
+
+    def start_flush(self) -> None:
+        """Start writing what is buffered, without waiting: a ``flush()`` that follows waits less."""
+        with self._lock:
+            start = bool(self._buffer) and not self._writing
+            if start:
+                self._writing = True
+        if start:
+            self._start_writer()
 
     def flush(self) -> None:
         """Wait for the writer thread, then commit what is still buffered. Best-effort."""

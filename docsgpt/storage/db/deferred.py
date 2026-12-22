@@ -61,8 +61,13 @@ def run_later(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         run()
         return
     context = contextvars.copy_context()
+    claim = threading.Lock()
 
     def run_and_release() -> None:
+        # ``submit`` can fail after queuing the call (no thread could be
+        # started); the fallback below runs it, and a later worker must not.
+        if not claim.acquire(blocking=False):
+            return
         try:
             context.run(run)
         finally:
@@ -70,5 +75,5 @@ def run_later(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
 
     try:
         _get_pool().submit(run_and_release)
-    except RuntimeError:  # the interpreter is shutting down
+    except RuntimeError:  # shutting down, or out of threads
         run_and_release()

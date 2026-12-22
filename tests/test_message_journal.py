@@ -984,3 +984,72 @@ class TestBackgroundWrites:
         assert not stream.is_alive()
         writer.close()
         assert journal.published == [0, 1, 2, 3]
+
+    def test_start_flush_writes_without_waiting(self, journal):
+        writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=60_000)
+        writer.start_flush()  # nothing buffered
+        writer.record(0, "answer", {})
+        writer.start_flush()
+        assert journal.started.wait(5)
+        assert journal.batches == []
+        journal.release.set()
+        writer.flush()
+        assert journal.batches == [[0]]
+
+    def test_without_a_background_the_event_is_written_when_record_returns(self, journal):
+        import threading
+
+        journal.release.set()
+        writer = BatchedJournalWriter("msg-1", batch_size=1, background=False)
+        writer.record(0, "answer", {})
+        assert journal.batches == [[0]]
+        assert journal.threads == {threading.current_thread()}
+
+    def test_writes_itself_when_no_thread_can_be_started(self, journal, monkeypatch):
+        journal.release.set()
+        executor = MagicMock()
+        executor.submit.side_effect = RuntimeError("cannot schedule new futures after shutdown")
+        monkeypatch.setattr("docsgpt.streaming.message_journal.ThreadPoolExecutor", lambda **kwargs: executor)
+        writer = BatchedJournalWriter("msg-1", batch_size=1)
+        writer.record(0, "answer", {})
+        writer.record(1, "answer", {})
+        assert journal.batches == [[0], [1]]
+
+    def test_an_unexpected_error_on_the_thread_does_not_stop_later_writes(self, journal, monkeypatch, caplog):
+        journal.release.set()
+        writer = BatchedJournalWriter("msg-1", batch_size=1)
+        real = writer._write
+        monkeypatch.setattr(writer, "_write", MagicMock(side_effect=ValueError("boom")))
+        writer.record(0, "answer", {})
+        writer.flush()
+        assert "write failed" in caplog.text
+        monkeypatch.setattr(writer, "_write", real)
+        writer.record(1, "answer", {})
+        writer.close()
+        assert journal.batches == [[1]]
+
+
+@pytest.mark.unit
+class TestPublishBatch:
+    def _write(self, topic, **encode):
+        module = "docsgpt.streaming.message_journal"
+        with patch(f"{module}.db_session"), patch(f"{module}.MessageEventsRepository"), patch(
+            f"{module}.Topic", return_value=topic
+        ):
+            writer = BatchedJournalWriter("msg-1", batch_size=10)
+            for seq in range(3):
+                writer.record(seq, "answer", {})
+            if not encode:
+                writer.close()
+                return
+            with patch(f"{module}.encode_pubsub_message", **encode):
+                writer.close()
+
+    def test_a_frame_that_cannot_be_encoded_does_not_drop_the_others(self):
+        topic = MagicMock()
+        self._write(topic, side_effect=["a", TypeError("not serialisable"), "c"])
+        topic.publish_all.assert_called_once_with(["a", "c"])
+
+    def test_a_failed_publish_does_not_raise(self, caplog):
+        self._write(MagicMock(publish_all=MagicMock(side_effect=RuntimeError("redis down"))))
+        assert "publish failed" in caplog.text

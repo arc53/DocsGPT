@@ -112,6 +112,9 @@ class _NoopJournalWriter:
     def record(self, *args, **kwargs) -> None:
         pass
 
+    def start_flush(self) -> None:
+        pass
+
     def flush(self) -> None:
         pass
 

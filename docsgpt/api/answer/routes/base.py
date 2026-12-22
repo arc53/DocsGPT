@@ -1363,7 +1363,9 @@ class BaseAnswerResource:
 
         # One batched journal writer per stream.
         journal_writer: Optional[BatchedJournalWriter] = (
-            BatchedJournalWriter(reserved_message_id)
+            # An interrupted resume is rebuilt from its journal, so a resumed
+            # turn's events are committed before the client sees more.
+            BatchedJournalWriter(reserved_message_id, background=not _continuation)
             if reserved_message_id
             else None
         )
@@ -1684,6 +1686,11 @@ class BaseAnswerResource:
                     }
                 )
 
+            # The row turns terminal below, and its events must be journaled by
+            # then. Started here, the write overlaps the work in between.
+            if journal_writer is not None:
+                journal_writer.start_flush()
+
             # A team agent's key with its setting on ``ask``: the gated calls are asked about in
             # Activity (``person_requests.tool_pause``) and the turn ends like any other, waiting.
             # Nothing is saved under the team's principal, whom nobody can answer for.
@@ -1731,6 +1738,8 @@ class BaseAnswerResource:
 
             # ---- Paused: save continuation state and end stream early ----
             if paused:
+                if journal_writer is not None:
+                    journal_writer.flush()
                 continuation = getattr(agent, "_pending_continuation", None)
                 trace = tracing.current_trace()
                 if trace is not None:
@@ -1958,6 +1967,8 @@ class BaseAnswerResource:
                 # A secret the owner chose to show the assistant is stored as its reference
                 # if the model repeated it (the stream already carried it as written).
                 response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
+                if journal_writer is not None:
+                    journal_writer.flush()
                 if reserved_message_id is not None:
                     finalize_outcome = self.conversation_service.finalize_message(
                         reserved_message_id,
@@ -2417,6 +2428,9 @@ class BaseAnswerResource:
                 surface="v1" if getattr(agent, "is_v1", False) is True else "chat",
                 image_names=_native_image_names(agent),
             )
+            # Before the row turns ``failed``, as on the normal exit.
+            if journal_writer is not None:
+                journal_writer.flush()
             error_event = {
                 "type": "error",
                 "error": public_error.message,
@@ -2530,7 +2544,11 @@ class BaseAnswerResource:
                     flush_guardrails(reserved_message_id)
                 except Exception:
                     logger.exception("Guardrail audit flush failed")
-            # The journal kept the stream as written; put back any secret the owner showed the assistant.
+            # The journal kept the stream as written, and all of it must be there
+            # by now (a client can leave at any frame); put back any secret the
+            # owner showed the assistant.
+            if journal_writer is not None:
+                journal_writer.close()
             _seal_exposed_journal(agent, decoded_token, reserved_message_id)
 
     def _save_pause_state(

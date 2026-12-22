@@ -204,6 +204,8 @@ class LiveTurn:
             artifacts = self._describer.summary()
             if artifacts:
                 terminal["artifacts"] = artifacts
+        # Journaled before the row turns terminal: a client that reconnects then gets the whole turn.
+        self._journal.flush()
         try:
             with db_session() as conn:
                 repo = ConversationsRepository(conn)

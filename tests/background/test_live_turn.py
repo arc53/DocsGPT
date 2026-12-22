@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 
 import pytest
 from sqlalchemy import text
@@ -411,3 +412,24 @@ class TestBudgetContinuation:
         assert result["state"] == "failed"
         assert row["status"] == "failed"
         assert row["response"] == "Saved before runner returned"
+
+
+def test_the_whole_turn_is_journaled_before_its_row_is_complete(bg_db, conversation, quiet, monkeypatch):
+    """A client that reconnects on a complete row gets no later events."""
+    conversation_id, _ = conversation
+    message_id = str(uuid.uuid4())
+    turn = live_turn.LiveTurn.open(
+        _conversation_row(bg_db, conversation_id), message_id, prompt="p", metadata={}
+    )
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: False)
+    turn.event({"answer": "The page changed."})
+    journaled = []
+    real = ConversationsRepository.update_message_by_id
+
+    def update(self, *args, **kwargs):
+        journaled.extend(_journal(bg_db, message_id))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ConversationsRepository, "update_message_by_id", update)
+    turn.finish(_outcome("The page changed."), metadata={})
+    assert [payload.get("answer") for _, payload in journaled] == ["The page changed."]
