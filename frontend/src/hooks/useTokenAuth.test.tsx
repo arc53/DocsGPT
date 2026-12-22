@@ -11,7 +11,8 @@ const service = vi.hoisted(() => ({
 }));
 vi.mock('../api/services/userService', () => ({ default: service }));
 vi.mock('../backgroundJobs/webPush', () => ({
-  forgetPushSubscription: async () => undefined,
+  // Hold the logout navigation while checking for late renewal writes.
+  forgetPushSubscription: () => new Promise(() => undefined),
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -69,7 +70,7 @@ afterEach(() => {
 
 let auth: ReturnType<typeof import('./useTokenAuth').default>;
 
-const start = async (current: string | null, stored = current) => {
+const start = async (current: string | null, stored = current, mounts = 1) => {
   // Renewal state is kept per module: each test starts with none.
   vi.resetModules();
   const { prefSlice } = await import('../preferences/preferenceSlice');
@@ -87,7 +88,9 @@ const start = async (current: string | null, stored = current) => {
     root.render(
       <Provider store={store}>
         <StrictMode>
-          <Auth />
+          {Array.from({ length: mounts }, (_, i) => (
+            <Auth key={i} />
+          ))}
         </StrictMode>
       </Provider>,
     );
@@ -113,11 +116,22 @@ describe('renewing a session another tab already replaced', () => {
     const reload = vi
       .spyOn(window.location, 'reload')
       .mockImplementation(() => undefined);
-    const renewed = token('alice', 2);
+    const renewed = token('alice', now());
     const store = await start(token('alice'), renewed);
     expect(reload).not.toHaveBeenCalled();
     expect(service.refreshOidcSession).not.toHaveBeenCalled();
     expect(store.getState().preference.token).toBe(renewed);
+  });
+
+  it('only renews the stored session when both are already due', async () => {
+    const other = token('alice', now() - 3600);
+    const store = await start(token('alice'), other);
+    expect(store.getState().preference.token).toBe(other);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    expect(service.refreshOidcSession).toHaveBeenCalledWith(
+      other,
+      expect.any(AbortSignal),
+    );
   });
 });
 
@@ -221,5 +235,271 @@ describe('OIDC sign-in and return navigation', () => {
     expect(redirect).not.toHaveBeenCalled();
     expect(auth.oidcFailed).toBe(true);
     expect(localStorage.getItem('authToken')).toBeNull();
+  });
+});
+
+const storeInOtherTab = (value: string | null) => {
+  if (value) localStorage.setItem('authToken', value);
+  else localStorage.removeItem('authToken');
+  window.dispatchEvent(
+    new StorageEvent('storage', { key: 'authToken', newValue: value }),
+  );
+};
+
+const renewedResponse = (next: string) => ({
+  ok: true,
+  json: async () => ({ token: next }),
+});
+
+describe('OIDC renewal timing', () => {
+  it.each([300, 20])(
+    'waits for most of a fresh %i-second session before a 401 starts a new sign-in',
+    async (lifetime) => {
+      const redirect = replace();
+      const page = '/agents/abc?workspace=42#details';
+      window.history.replaceState(null, '', page);
+      const current = token('alice', now(), lifetime);
+      service.refreshOidcSession.mockResolvedValue({ ok: false, status: 401 });
+      const store = await start(current, current, 3);
+      expect(redirect).not.toHaveBeenCalled();
+      await advance(lifetime * 750 - 1);
+      expect(service.refreshOidcSession).not.toHaveBeenCalled();
+      expect(store.getState().preference.token).toBe(current);
+      await advance(1);
+      expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+      expect(redirect).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('oidc_return_to')).toBe(page);
+      expect(localStorage.getItem('authToken')).toBeNull();
+      expect(store.getState().preference.token).toBeNull();
+      expect(store.getState().preference.rolesResolved).toBe(false);
+    },
+  );
+
+  it('does not immediately repeat a fallback after the next short sign-in', async () => {
+    const redirect = replace();
+    const page = '/settings/access';
+    window.history.replaceState(null, '', page);
+    service.refreshOidcSession.mockResolvedValue({ ok: false, status: 401 });
+    await start(token('alice', now(), 300));
+    await advance(225_000);
+    expect(redirect).toHaveBeenCalledTimes(1);
+
+    // A new document at the callback, then the original page after the redirect.
+    const fresh = token('alice', now(), 300);
+    window.history.replaceState(null, '', '/#oidc_code=next');
+    service.exchangeOidcCode.mockResolvedValue(renewedResponse(fresh));
+    await start(null);
+    expect(redirect).toHaveBeenLastCalledWith(page);
+    window.history.replaceState(null, '', page);
+    await start(fresh);
+    await advance(220_000);
+    expect(redirect).toHaveBeenCalledTimes(2);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews a long session fifteen minutes before expiry and schedules the replacement', async () => {
+    const current = token('alice', now(), 28_800);
+    service.refreshOidcSession.mockImplementation(async () =>
+      renewedResponse(token('alice', now(), 300)),
+    );
+    const store = await start(current, current, 3);
+    await advance(27_899_999);
+    expect(service.refreshOidcSession).not.toHaveBeenCalled();
+    await advance(1);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    expect(store.getState().preference.token).toBe(token('alice', now(), 300));
+    await advance(225_000);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+    expect(service.getMe).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['offline', 'unavailable', 'malformed'])(
+    'keeps the session through a temporary %s response and retries before expiry',
+    async (failure) => {
+      const redirect = replace();
+      const current = token('alice', now(), 120);
+      if (failure === 'offline')
+        service.refreshOidcSession.mockRejectedValueOnce(new Error('network'));
+      else if (failure === 'malformed')
+        service.refreshOidcSession.mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({}),
+        });
+      else
+        service.refreshOidcSession.mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+        });
+      const next = token('alice', now(), 3600);
+      service.refreshOidcSession.mockResolvedValueOnce(renewedResponse(next));
+      const store = await start(current);
+      await advance(90_000);
+      expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem('authToken')).toBe(current);
+      expect(store.getState().preference.token).toBe(current);
+      await advance(25_000);
+      expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+      expect(store.getState().preference.token).toBe(next);
+      expect(redirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['no refresh token', 'persistent outage', 'stalled request'])(
+    'falls back at actual expiry after %s',
+    async (cause) => {
+      const redirect = replace();
+      if (cause === 'no refresh token')
+        service.refreshOidcSession.mockResolvedValue({
+          ok: false,
+          status: 404,
+        });
+      if (cause === 'stalled request')
+        service.refreshOidcSession.mockReturnValue(
+          new Promise(() => undefined),
+        );
+      const current = token('alice', now(), 60);
+      await start(current);
+      await advance(59_999);
+      expect(redirect).not.toHaveBeenCalled();
+      expect(localStorage.getItem('authToken')).toBe(current);
+      await advance(1);
+      expect(redirect).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem('authToken')).toBeNull();
+      if (cause !== 'persistent outage')
+        expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('cancels a retry when the last subscriber unmounts', async () => {
+    await start(token('alice'));
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    act(() => root.render(null));
+    await advance(60_000);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a changed provider subject in a successful renewal', async () => {
+    const redirect = replace();
+    service.refreshOidcSession.mockResolvedValue(
+      renewedResponse(token('alice', now(), 300, 'other')),
+    );
+    const store = await start(token('alice'));
+    expect(localStorage.getItem('authToken')).toBeNull();
+    expect(store.getState().preference.token).toBeNull();
+    expect(redirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks a long timeout without renewing weeks early', async () => {
+    await start(token('alice', now(), 60 * 86400));
+    await advance(2 ** 31 - 1);
+    expect(service.refreshOidcSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('concurrent OIDC tabs', () => {
+  it('adopts a storage event even after losing the refresh token race with a 404', async () => {
+    service.refreshOidcSession.mockResolvedValue({ ok: false, status: 404 });
+    const store = await start(token('alice'));
+    const fresh = token('alice', now(), 300);
+    await act(async () => storeInOtherTab(fresh));
+    expect(store.getState().preference.token).toBe(fresh);
+    await advance(225_000);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 401, 404, 503])(
+    'a late HTTP %i cannot replace or erase the winning session',
+    async (status) => {
+      const redirect = replace();
+      const request = Promise.withResolvers<unknown>();
+      service.refreshOidcSession.mockReturnValue(request.promise);
+      const current = token('alice');
+      const store = await start(current);
+      expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+      const winning = token('alice', now(), 3600);
+      // The storage event might not have arrived yet, so check the value again.
+      localStorage.setItem('authToken', winning);
+      await act(async () =>
+        request.resolve(
+          status === 200
+            ? renewedResponse(token('alice', now(), 4000))
+            : { ok: false, status },
+        ),
+      );
+      expect(store.getState().preference.token).toBe(winning);
+      expect(localStorage.getItem('authToken')).toBe(winning);
+      expect(redirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not revive a session after another tab has started sign-in or logout', async () => {
+    const redirect = replace();
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    const request = Promise.withResolvers<unknown>();
+    service.refreshOidcSession.mockReturnValue(request.promise);
+    const current = token('alice');
+    const store = await start(current);
+    await act(async () => storeInOtherTab(null));
+    await act(async () =>
+      request.resolve(renewedResponse(token('alice', now(), 300))),
+    );
+    expect(store.getState().preference.token).toBeNull();
+    expect(localStorage.getItem('authToken')).toBeNull();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(auth.oidcFailed).toBe(true);
+    await act(async () => storeInOtherTab(token('bob', now(), 300)));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts a pending refresh when signing out in this tab', async () => {
+    const request = Promise.withResolvers<unknown>();
+    service.refreshOidcSession.mockReturnValue(request.promise);
+    await start(token('alice'));
+    const signal = service.refreshOidcSession.mock.calls[0][1];
+    act(() => auth.logout());
+    expect(signal.aborted).toBe(true);
+    await act(async () =>
+      request.resolve(renewedResponse(token('alice', now(), 300))),
+    );
+    expect(localStorage.getItem('authToken')).toBeNull();
+  });
+
+  it('resets the app if the provider subject changes under the same local account', async () => {
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    const original = token('alice', now(), 300, 'idp-sub-1');
+    const store = await start(original);
+    await act(async () =>
+      storeInOtherTab(token('alice', now(), 300, 'idp-sub-2')),
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(store.getState().preference.token).toBe(original);
+  });
+
+  it('checks for the other tab’s session after acquiring the browser lock', async () => {
+    const fresh = token('alice', now(), 3600);
+    const request = vi.fn(
+      async (_key: string, _options: unknown, run: () => Promise<void>) => {
+        localStorage.setItem('authToken', fresh);
+        await run();
+      },
+    );
+    const locks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request },
+    });
+    try {
+      const store = await start(token('alice'));
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(service.refreshOidcSession).not.toHaveBeenCalled();
+      expect(store.getState().preference.token).toBe(fresh);
+    } finally {
+      if (locks) Object.defineProperty(navigator, 'locks', locks);
+      else Reflect.deleteProperty(navigator, 'locks');
+    }
   });
 });
