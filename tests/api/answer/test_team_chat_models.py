@@ -144,8 +144,8 @@ class TestAgentChats:
         assert proc.model_id == world["ops_model"]
         assert proc.model_user_id == world["ops_p"]
 
-    @pytest.mark.parametrize("model_key, runs_on", [("ops_model", "ops_model"), ("vera_model", None)])
-    def test_a_headless_run_of_a_team_agent_runs_on_the_teams_model_only(self, monkeypatch, world, model_key, runs_on):
+    @pytest.mark.parametrize("model_key", ["ops_model", "vera_model"])
+    def test_a_headless_run_of_a_team_agent_runs_on_the_teams_model_only(self, monkeypatch, world, model_key):
         from docsgpt.agents import headless_runner as hr
 
         created: dict = {}
@@ -168,8 +168,15 @@ class TestAgentChats:
         with patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
                 patch("docsgpt.core.model_utils.get_default_model_id", return_value="docsgpt-local"), \
                 patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000):
+            if model_key == "vera_model":
+                from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+                with pytest.raises(ModelNotAvailableError):
+                    hr.run_agent_headless(config, "do the thing", payer="eddie")
+                assert not created
+                return
             hr.run_agent_headless(config, "do the thing", payer="eddie")
 
-        # The run's model resolves as the team (its token's ``sub``); a person's model falls back to the default.
-        assert created["model_id"] == (world[runs_on] if runs_on else "docsgpt-local")
+        assert created["model_id"] == world[model_key]
+        assert created["model_user_id"] == world["ops_p"]
         assert created["decoded_token"] == {"sub": world["ops_p"]}

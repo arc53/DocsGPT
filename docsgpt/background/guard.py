@@ -92,36 +92,28 @@ class _EngineOwner:
         self.retrieved_docs: list = []
         self.decoded_token = {"sub": user_id}
         self._agent_row = agent_row
-        self._model: Optional[Tuple[str, Optional[str], Optional[str], Any]] = None
+        self._model: Optional[Tuple[Optional[str], str, Optional[str], Any]] = None
 
-    def _resolved(self) -> Tuple[str, Optional[str], Optional[str], Any]:
+    def _resolved(self) -> Tuple[Optional[str], str, Optional[str], Any]:
         """``(model_id, model_user_id, llm_name, api_key)`` of the judge, looked up once."""
         if self._model is None:
             from docsgpt.core.model_utils import (
                 get_api_key_for_provider,
                 get_default_model_id,
                 get_provider_from_model_id,
-                validate_model_id,
             )
-            from docsgpt.core.settings import settings
 
-            user_id = self.user
-            # A judge check calls a model: the agent's default one, as a headless run of this agent would.
-            candidate = (self._agent_row or {}).get("default_model_id") or ""
-            model_user_id: Optional[str] = None
-            if candidate and validate_model_id(candidate, user_id=user_id):
-                model_id = candidate
-                model_user_id = user_id
-            else:
-                model_id = get_default_model_id()
-            llm_name = (
-                get_provider_from_model_id(model_id, user_id=user_id) if model_id else None
-            ) or settings.LLM_PROVIDER
-            self._model = (model_id, model_user_id, llm_name, get_api_key_for_provider(llm_name))
+            # Resolve a saved model in the agent owner's account. Leave an unavailable id
+            # intact for dispatch to refuse, while allowing a separately configured judge.
+            row = self._agent_row or {}
+            owner = row.get("user_id") or self.user
+            model_id = row.get("default_model_id") or get_default_model_id()
+            llm_name = get_provider_from_model_id(model_id, user_id=owner) if model_id else None
+            self._model = (model_id, owner, llm_name, get_api_key_for_provider(llm_name))
         return self._model
 
     @property
-    def model_id(self) -> str:
+    def model_id(self) -> Optional[str]:
         return self._resolved()[0]
 
     @property

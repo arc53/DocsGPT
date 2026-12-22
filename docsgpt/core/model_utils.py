@@ -226,17 +226,17 @@ def get_task_model_id(user_id: Optional[str]) -> Optional[str]:
 def get_provider_from_model_id(
     model_id: str, user_id: Optional[str] = None
 ) -> Optional[str]:
-    """Get the provider name for a given model_id.
+    """Return the current provider of an enabled registry model in its owner's account.
 
-    ``user_id`` enables resolution of per-user BYOM records (UUIDs).
-    Without it, BYOM model ids return ``None`` and the caller falls
-    back to the deployment default.
+    Args:
+        model_id: The selected registry id.
+        user_id: The owner of a custom model, including a team principal.
+
+    Returns:
+        The dispatch provider, or None for disabled, unknown or out-of-scope models.
     """
-    registry = ModelRegistry.get_instance()
-    model = registry.get_model(model_id, user_id=user_id)
-    if model:
-        return model.provider.value
-    return None
+    model = ModelRegistry.get_instance().get_model(model_id, user_id=user_id)
+    return model.provider.value if model and model.enabled else None
 
 
 def get_token_limit(model_id: str, user_id: Optional[str] = None) -> int:
