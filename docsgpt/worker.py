@@ -4529,6 +4529,7 @@ def _discard_orphan_index(source_id: str) -> None:
 
 def _write_remote_document_changes(
     source_id: str, records: List[DocumentRecord], loaded_keys: Iterable[str], kept_paths: Iterable[str],
+    *, require_parses: bool = False,
 ) -> None:
     """Record a remote sync's file-by-file changes in the catalog, after its chunk writes and deletes (D39).
 
@@ -4544,6 +4545,7 @@ def _write_remote_document_changes(
         records: The documents whose chunks were stored or rewritten.
         loaded_keys: The key of every document this sync loaded.
         kept_paths: The tree paths of the files kept with their earlier chunks.
+        require_parses: Retry before accepting fetch validators if a file's parse could not be recorded.
     """
     kept_paths = set(kept_paths)
     try:
@@ -4559,6 +4561,9 @@ def _write_remote_document_changes(
         # rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
         request_catalog_repair(source_id)
+        if require_parses and any(record.parse for record in records):
+            # A stamp can recover chunk metadata, but not the file-level OCR result.
+            raise
 
 
 def _sync_remote_changes(
@@ -4862,6 +4867,9 @@ def _sync_remote_changes(
                 [*refreshed, *_records([*plan.added, *plan.changed])],
                 {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
                 kept,
+                require_parses=loader == "s3" and bool(
+                    language_warning or _json_object(row.get("metadata")).get("ocr_language_warning")
+                ),
             )
             fields.update(store_totals(store))
     if plan.empty and (row.get("chunk_count") is None or row.get("byte_size") is None):

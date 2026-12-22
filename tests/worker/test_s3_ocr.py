@@ -136,13 +136,17 @@ def test_new_or_changed_pack_warning_updates_an_unchanged_document(
         assert not remote_world.embedded
 
 
+@pytest.mark.parametrize("other_change", [False, True])
 def test_failed_catalog_refresh_leaves_the_parse_retryable(
     remote_world: RemoteWorld, bucket: FakeBucket, packs: dict, monkeypatch: pytest.MonkeyPatch,
+    other_change: bool,
 ) -> None:
     """Chunk metadata cannot repair a lost file-level parse, so retry before accepting validators."""
     bucket.objects[SCAN] = b"scan"
     remote_world.ingest("s3", S3_DATA)
     packs.clear()
+    if other_change:
+        bucket.objects["notes.md"] = NOTES
 
     def fail(*args: Any) -> None:
         """Fail just the catalog update, after reading the repaired document."""
