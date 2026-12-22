@@ -2526,3 +2526,51 @@ class TestSessionAccess:
         assert response.status_code == 503
         assert self.redis.store == before
         assert self._refresh(client, token).status_code == 200
+
+    @pytest.mark.parametrize("promoting", [True, False])
+    def test_logout_during_role_write_cannot_be_escaped_with_a_new_sid(self, client, promoting):
+        from docsgpt.api.oidc import denylist
+        from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
+
+        member, admin = ["users"], ["users", "admins"]
+        token = self._login(client, member if promoting else admin)
+        reconcile = UserRolesRepository.reconcile_oidc_admin
+
+        def revoke_during_write(repo, user_id, is_admin):
+            result = reconcile(repo, user_id, is_admin)
+            assert denylist.deny_sid("first")
+            return result
+
+        with patch.object(UserRolesRepository, "reconcile_oidc_admin", revoke_during_write):
+            response = self._refresh(client, token, admin if promoting else member)
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "token_revoked"
+        assert not any(key.startswith("oidc:refresh:") for key in self.redis.store)
+        # A revoked session cannot promote the account. A confirmed removal
+        # still applies to all of its other sessions.
+        assert self.roles.list_for("oidc-user-1") == []
+        events = self.events.list_recent("oidc-user-1")
+        assert not any(row["event"] == "oidc_refresh" for row in events)
+        assert sum(row["event"] == "role_granted" for row in events) == (0 if promoting else 1)
+
+    @pytest.mark.parametrize("promoting", [True, False])
+    def test_lookup_outage_during_role_write_rolls_back_and_retains_rotation(self, client, monkeypatch, promoting):
+        from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
+
+        member, admin = ["users"], ["users", "admins"]
+        token = self._login(client, member if promoting else admin)
+        original = self.roles.list_for("oidc-user-1")
+        key = next(key for key in self.redis.store if key.startswith("oidc:refresh:"))
+        reconcile = UserRolesRepository.reconcile_oidc_admin
+
+        def outage_during_write(repo, user_id, is_admin):
+            result = reconcile(repo, user_id, is_admin)
+            monkeypatch.setattr(self.redis, "mget", Mock(side_effect=ConnectionError))
+            return result
+
+        with patch.object(UserRolesRepository, "reconcile_oidc_admin", outage_during_write):
+            response = self._refresh(client, token, admin if promoting else member)
+        assert response.status_code == 503
+        assert self.redis.store == {key: b"rt-2"}
+        assert self.roles.list_for("oidc-user-1") == original
+        assert not any(row["event"] == "oidc_refresh" for row in self.events.list_recent("oidc-user-1"))

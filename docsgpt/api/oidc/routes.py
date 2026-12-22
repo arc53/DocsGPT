@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode
 import jwt
 from flask import Blueprint, Response, jsonify, make_response, redirect, request
 from redis import Redis
+from sqlalchemy import Connection
 
 from docsgpt.api.oidc import denylist, provider
 from docsgpt.api.oidc.groups import GroupDecision, decide_groups, rules_enabled
@@ -52,6 +53,10 @@ STATE_COOKIE_PATH = "/api/auth/oidc/"
 
 class _IdentityChanged(provider.OIDCError):
     """The provider subject or the mapped DocsGPT account changed during authentication."""
+
+
+class _RoleUpdateCancelled(Exception):
+    """Roll back a pending role change and its audit when the final access check fails."""
 
 
 def _state_key(state: str) -> str:
@@ -117,15 +122,26 @@ def _no_store(payload, status: int = 200) -> Response:
     return response
 
 
-def _reconcile_oidc_admin(user_id: str, is_admin: bool | None) -> bool:
+def _reconcile_oidc_admin(
+    user_id: str,
+    is_admin: bool | None,
+    *,
+    session: dict | None = None,
+    additional_sid: str | None = None,
+) -> str | None:
     """Sync and audit only an explicit provider-derived grant in one transaction.
 
+    Args:
+        user_id: The verified local account.
+        is_admin: Whether fresh membership supports a grant, or None to keep the current grant.
+        session: At renewal, the original session to check before committing a promotion.
+        additional_sid: The provider session ID that the replacement would carry.
+
     Returns:
-        False if a required role change could not be committed. Callers must
-        withhold the session in that case.
+        A refusal code if no session may be issued, otherwise None.
     """
     if is_admin is None:
-        return True
+        return None
     try:
         with db_session() as conn:
             change = UserRolesRepository(conn).reconcile_oidc_admin(user_id, is_admin)
@@ -140,10 +156,20 @@ def _reconcile_oidc_admin(user_id: str, is_admin: bool | None) -> bool:
                     actor_id=SYSTEM_ACTOR_OIDC,
                     target_id=user_id,
                 )
-        return True
+            if session is not None:
+                # A concurrent logout can target the old sid alone. The new
+                # token's iat cannot protect it if that sid has been replaced.
+                refusal = _refresh_refusal(session, additional_sid, conn=conn)
+                if refusal and (is_admin or refusal == "refresh_unavailable"):
+                    raise _RoleUpdateCancelled(refusal)
+                # A confirmed removal still applies to the user's other sessions.
+                return refusal
+        return None
+    except _RoleUpdateCancelled as exc:
+        return str(exc)
     except Exception:
         logger.error("OIDC admin reconcile failed for %s", user_id, exc_info=True)
-        return False
+        return "role_update_failed"
 
 
 def _deny_for_groups(user_id: str, decision: GroupDecision, via: str | None = None) -> None:
@@ -158,7 +184,7 @@ def _deny_for_groups(user_id: str, decision: GroupDecision, via: str | None = No
         if not denylist.deny_user(user_id):
             metadata["revocation_failed"] = True
             logger.error("Failed to revoke OIDC sessions after group loss for %s", user_id)
-        if not _reconcile_oidc_admin(user_id, decision.admin):
+        if _reconcile_oidc_admin(user_id, decision.admin):
             metadata["role_update_failed"] = True
     if decision.overage:
         logger.info("OIDC %s denied for %s: groups overage", stage, user_id)
@@ -406,7 +432,7 @@ def oidc_callback() -> Response:
         reason = "account_not_a_person" if refusal == "not_authorized" else refusal
         _record_event(user_id, "oidc_login_denied", {"reason": reason})
         return _frontend_redirect(f"oidc_error={refusal}")
-    if not _reconcile_oidc_admin(user_id, decision.admin):
+    if _reconcile_oidc_admin(user_id, decision.admin):
         if decision.admin is False:
             denylist.deny_user(user_id)
         return _frontend_redirect("oidc_error=auth_unavailable")
@@ -462,23 +488,33 @@ def oidc_token() -> Response:
     return _no_store(jsonify({"token": token}))
 
 
-def _refresh_refusal(session: dict, additional_sid: str | None = None) -> str | None:
-    """Check the original session and account on both sides of the provider round trip.
+def _refresh_refusal(
+    session: dict, additional_sid: str | None = None, *, conn: Connection | None = None
+) -> str | None:
+    """Check the original session before and after the provider grant and during a role write.
+
+    Args:
+        session: The original signed session.
+        additional_sid: Also check a replacement provider session ID.
+        conn: Reuse the role transaction when checking access before commit.
 
     Returns:
-        A terminal error code, or None when renewal can proceed.
-
-    Raises:
-        Exception: A failed lookup must be retried before issuing a session.
+        None to proceed, refresh_unavailable to retry, or a terminal refusal code.
     """
     if session["exp"] <= time.time():
         return "token_expired"
     if is_principal_id(session["sub"]):
         return "not_authorized"
-    if denylist.is_denied(session, strict=True, additional_sid=additional_sid):
-        return "token_revoked"
-    with db_readonly() as conn:
-        return _account_refusal(UsersRepository(conn).get(session["sub"]))
+    try:
+        if denylist.is_denied(session, strict=True, additional_sid=additional_sid):
+            return "token_revoked"
+        if conn is not None:
+            return _account_refusal(UsersRepository(conn).get(session["sub"]))
+        with db_readonly() as reader:
+            return _account_refusal(UsersRepository(reader).get(session["sub"]))
+    except Exception:
+        logger.warning("OIDC account or revocation lookup unavailable", exc_info=True)
+        return "refresh_unavailable"
 
 
 def _retry_refresh(redis: Redis, session: dict, refresh_token: str) -> Response:
@@ -514,10 +550,10 @@ def oidc_refresh() -> Response:
     redis = get_redis_instance()
     if redis is None:
         return make_response(jsonify({"error": "redis_unavailable"}), 503)
+    refusal = _refresh_refusal(decoded)
+    if refusal:
+        return make_response(jsonify({"error": refusal}), 503 if refusal == "refresh_unavailable" else 401)
     try:
-        refusal = _refresh_refusal(decoded)
-        if refusal:
-            return make_response(jsonify({"error": refusal}), 401)
         raw = redis.getdel(_refresh_key(decoded["jti"]))
     except Exception:
         logger.warning("OIDC refresh preflight unavailable", exc_info=True)
@@ -564,20 +600,20 @@ def oidc_refresh() -> Response:
             identity["oidc_sid"] = effective["sid"]
 
     issued_at = time.time()
-    try:
-        refusal = _refresh_refusal(decoded, identity["oidc_sid"])
-    except Exception:
-        logger.warning("OIDC account or revocation lookup unavailable after grant", exc_info=True)
+    refusal = _refresh_refusal(decoded, identity["oidc_sid"])
+    if not refusal:
+        refusal = _reconcile_oidc_admin(
+            identity["sub"], decision.admin, session=decoded, additional_sid=identity["oidc_sid"]
+        )
+    if refusal == "role_update_failed" and decision.admin is False:
+        # Until the demotion commits, existing sessions could still use
+        # the old database grant. Never reuse it on a later silent retry.
+        denylist.deny_user(identity["sub"])
+        return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+    if refusal in ("role_update_failed", "refresh_unavailable"):
         return _retry_refresh(redis, decoded, refresh_token)
     if refusal:
         return make_response(jsonify({"error": refusal}), 401)
-    if not _reconcile_oidc_admin(identity["sub"], decision.admin):
-        if decision.admin is False:
-            # Until the demotion commits, existing sessions could still use
-            # the old database grant. Never reuse it on a later silent retry.
-            denylist.deny_user(identity["sub"])
-            return make_response(jsonify({"error": "refresh_unavailable"}), 503)
-        return _retry_refresh(redis, decoded, refresh_token)
 
     new_token, new_jti = _mint_session_token(identity, issued_at)
     try:
