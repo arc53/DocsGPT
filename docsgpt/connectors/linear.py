@@ -134,15 +134,18 @@ def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool,
     """
     if isinstance(payload, list):
         records, info = payload, {}
-    elif isinstance(payload, dict) and not payload.get("errors") and not payload.get("error"):
+    elif isinstance(payload, dict):
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         group = data.get(key, data)
+        envelopes = [item for item in (group, data, payload) if isinstance(item, dict)]
+        if any(item.get("errors") or item.get("error") for item in envelopes):
+            raise _incomplete(tool, "listing error")
         records = group
         if isinstance(group, dict):
             records = next((group[k] for k in _LIST_KEYS if isinstance(group.get(k), list)), None)
         info = {}
-        for envelope in (group, data, payload):
-            if isinstance(envelope, dict) and any(
+        for envelope in envelopes:
+            if any(
                 k in envelope for k in ("pageInfo", "hasNextPage", "hasMore", "nextCursor", "endCursor", "cursor")
             ):
                 info = envelope.get("pageInfo", envelope)
@@ -154,7 +157,7 @@ def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool,
     if not isinstance(info, dict):
         raise _incomplete(tool, "invalid page info")
     more = info.get("hasNextPage", info.get("hasMore"))
-    if more is not None and not isinstance(more, bool):
+    if ("hasNextPage" in info or "hasMore" in info) and not isinstance(more, bool):
         raise _incomplete(tool, "invalid page info")
     cursor = info.get("nextCursor") or info.get("endCursor") or info.get("cursor") or None
     if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):

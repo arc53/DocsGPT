@@ -29,7 +29,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 from unittest.mock import patch
 
 import pytest
@@ -53,6 +53,12 @@ from tests.parser.remote.test_linear_loader import ISSUE as LINEAR_ISSUE
 from tests.parser.remote.test_linear_loader import FakeLinear
 from tests.parser.remote.test_website_loader import FakeWeb, page
 from tests.worker.test_incremental_sync import MemoryStore as SyncStore
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from tests.worker.conftest import Published
+
 
 SOURCE_ID = "3f0c9b1e-8d2a-4c5b-9e6f-7a8b9c0d1e2f"
 OWNER = "tracer-user"
@@ -1379,20 +1385,66 @@ class TestLinearTracer:
         remote_world.delete()
 
     @staticmethod
-    def _prepare(world: RemoteWorld, mode: str) -> None:
+    def _prepare(world: RemoteWorld, mode: str, data: Optional[dict] = None) -> None:
         """Seed the same indexed source, with or without a usable incremental manifest."""
-        world.ingest("linear", LINEAR_DATA)
+        world.ingest("linear", data or LINEAR_DATA)
         world.staged = mode == "staged"
         if mode != "incremental":
             world.forget_manifest()
         world.embedded.clear()
 
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
+    def test_reordered_overlapping_picks_keep_both_later_page_winners(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str,
+    ) -> None:
+        """A reversed selection keeps the same catalog and only hydrates each winning issue once."""
+        world = remote_world
+        session = linear_workspace.session
+        session.schemas = {
+            **session.schemas,
+            "list_issues": {"properties": {"team": {}, "project": {}, "cursor": {}}},
+        }
+
+        def issues(args: dict) -> dict:
+            if args.get("cursor"):
+                return {"issues": [{
+                    "id": "issue-uuid", "identifier": "ENG-9", "descriptionTruncated": True, "updatedAt": "2026-10-11",
+                }]}
+            more = args.get("team") == "b" or args.get("project") == "q"
+            return {"issues": [LINEAR_ISSUE], "nextCursor": "later" if more else None}
+
+        def documents(args: dict) -> dict:
+            if args.get("cursor"):
+                return {"documents": [{"id": "doc-uuid", "title": "New plan", "updatedAt": "2026-10-11"}]}
+            cursor = "later" if args["projectId"] == "q" else None
+            return {"documents": linear_workspace.documents, "nextCursor": cursor}
+
+        session.handlers.update(
+            list_issues=issues, list_documents=documents, get_document=lambda args: {"content": "New plan."},
+            get_issue=lambda args: {"description": "New issue."}, list_comments=lambda args: [{"body": "New comment."}],
+        )
+        data = {**LINEAR_DATA, "include_comments": True, "teams": ["a", "b"], "projects": ["p", "q"]}
+        self._prepare(world, mode, data)
+        before = {key: row["id"] for key, row in world.rows().items()}
+        assert set(before) == {"linear:issue:issue-uuid", "linear:doc:doc-uuid"}
+        session.calls.clear()
+        result = world.sync("linear", {**data, "teams": ["b", "a"], "projects": ["q", "p"]})
+        assert result["limited"] is published[-1][1]["limited"] is True
+        assert {key: row["id"] for key, row in world.rows().items()} == before
+        assert {chunk["metadata"]["doc_key"] for chunk in world.store().get_chunks()} == set(before)
+        assert session.called("get_issue") == [{"id": "issue-uuid"}]
+        assert session.called("list_comments") == [{"issueId": "issue-uuid"}]
+        assert session.called("get_document") == [{"id": "doc-uuid"}]
+        if mode == "incremental":
+            assert result["incremental"] and not world.embedded
+
+    @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     @pytest.mark.parametrize("kind", ["issues", "documents"])
     @pytest.mark.parametrize("cause", ["cursor", "budget"])
     def test_incomplete_coverage_leaves_the_whole_index_unchanged(
-        self, remote_world, linear_workspace, published, monkeypatch, mode, kind, cause,
-    ):
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, cause: str,
+    ) -> None:
         """Even a successful listing of the other kind cannot authorize a partial replacement."""
         world = remote_world
         self._prepare(world, mode)
@@ -1419,8 +1471,8 @@ class TestLinearTracer:
 
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_newer_winners_evict_older_records_and_confirmed_deletions_remove_them(
-        self, remote_world, linear_workspace, published, mode,
-    ):
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str,
+    ) -> None:
         """An intentional cap is publishable. Removing the winner upstream also updates the index."""
         world = remote_world
         self._prepare(world, mode)
@@ -1446,8 +1498,9 @@ class TestLinearTracer:
 
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_confirmed_empty_listing_deletes_the_last_records(
-        self, remote_world, linear_workspace, published, monkeypatch, mode,
-    ):
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch, mode: str,
+    ) -> None:
         """The real embedding pipeline rejects empty batches. A confirmed deletion needs no embeddings."""
         world = remote_world
         self._prepare(world, mode)
@@ -1466,8 +1519,8 @@ class TestLinearTracer:
 
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_unreadable_items_backfill_and_report_partial_results(
-        self, remote_world, linear_workspace, published, mode,
-    ):
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published, mode: str,
+    ) -> None:
         """A missing document can be skipped and a clipped issue still supplies its listing."""
         world = remote_world
         self._prepare(world, mode)
@@ -1487,8 +1540,8 @@ class TestLinearTracer:
             assert fields["limited"] is False
 
     def test_locked_sync_reports_the_failure_and_keeps_the_catalog_trusted(
-        self, remote_world, linear_workspace, published,
-    ):
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+    ) -> None:
         """The task must also report a failed sync, leaving no catalog change to repair."""
         world = remote_world
         self._prepare(world, "incremental")
@@ -1502,9 +1555,34 @@ class TestLinearTracer:
         assert metadata["sync_failures"]["count"] == 1
         assert set(world.rows()) == {"linear:issue:ENG-1310", "linear:doc:d1"}
 
+    def test_the_task_reports_both_a_comment_cap_and_a_partial_read(
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An issue missing its full description can independently hit the comment cap."""
+        world = remote_world
+        data = {**LINEAR_DATA, "include_comments": True}
+        monkeypatch.setattr(settings, "LINEAR_MAX_COMMENTS", 1)
+        linear_workspace.session.handlers.update(
+            list_comments=lambda args: [{"body": "First comment."}, {"body": "Next comment."}],
+            get_issue=lambda args: {},
+        )
+        self._prepare(world, "incremental", data)
+        assert published[-1][1]["limited"] is True
+        assert "partial" not in published[-1][1]
+        linear_workspace.issues[0]["descriptionTruncated"] = True
+        result = worker.sync(
+            world.task, data, "tracer", OWNER, "linear", "daily", doc_id=SOURCE_ID, directory=world.directory,
+        )
+        assert result == {"status": "partial", "partial": True, "files_failed": 1, "limited": True}
+        assert published[-1][0] == "source.ingest.completed"
+        assert published[-1][1]["partial"] and published[-1][1]["limited"]
+        assert any("First comment." in text for text in _texts(world))
+        assert all("Next comment." not in text for text in _texts(world))
+
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_the_last_linear_deletion_keeps_manual_chunks(
-        self, remote_world, linear_workspace, mode,
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, mode: str,
     ) -> None:
         """The absence of Linear records cannot delete chunks the owner added independently."""
         world = remote_world
@@ -1517,7 +1595,8 @@ class TestLinearTracer:
         assert world.rows() == {}
 
     def test_an_empty_rebuild_persists_across_faiss_reopens(
-        self, remote_world, linear_workspace, monkeypatch, tmp_path,
+        self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         """A file-backed index stays searchable through a failed read, a final deletion and a new issue."""
         from docsgpt.parser import embedding_pipeline

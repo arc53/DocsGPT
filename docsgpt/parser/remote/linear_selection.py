@@ -93,6 +93,9 @@ async def newest(
         for names, pick in sorted(picks, key=lambda pair: (pair[0][0] != "team", pair[1]["id"]))
     ]
     pool: dict[str, Candidate] = {}
+    # A later page may use only the display ID of a discarded preview.
+    # Retain its ID mapping without keeping the preview or its body.
+    aliases: dict[str, str] = {}
     limited = False
     ordered = True
 
@@ -127,18 +130,15 @@ async def newest(
                 f"Incomplete Linear listing (list_{kind} failed). Check the selection and retry."
             ) from exc
         ordered = ordered and page.ordered_by_update
-        aliases = {
-            str(item.record["identifier"]): item.key for item in pool.values() if item.record.get("identifier")
-        }
         for record in page.records:
             updated = upstream_time(record.get("updatedAt"))
             if updated is None or (listing.bound and updated > listing.bound):
                 ordered = False
             listing.bound = updated
             _add(pool, aliases, record, listing.pick, updated)
+            if len(pool) > limit + linear.PAGE_SIZE:
+                await trim()
         if page.has_more:
             pending.append(listing)
-        if len(pool) > limit + linear.PAGE_SIZE:
-            await trim()
     await trim()
     return list(pool.values()), limited

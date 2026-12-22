@@ -133,6 +133,23 @@ class TestIssues:
         [doc] = _collect(session, teams=["team-1"])
         assert "First." in doc.text and "Second." in doc.text
 
+    def test_a_failed_comment_page_keeps_the_first_page_and_marks_just_one_partial_issue(self) -> None:
+        """A missing description and missing comments concern the same indexed issue."""
+        schemas = {**SCHEMAS, "list_comments": {"properties": {"issueId": {}, "cursor": {}}}}
+        session = FakeLinear({
+            "list_issues": lambda args: [{**ISSUE, "descriptionTruncated": True}],
+            "get_issue": lambda args: {},
+            "list_comments": lambda args: (
+                {"comments": [{"body": "First."}], "nextCursor": "more"}
+                if "cursor" not in args else {"comments": [], "nextCursor": "more"}
+            ),
+        }, schemas)
+        loader = LinearLoader()
+        [doc] = asyncio.run(loader.collect(session, linear.normalize_selection({"teams": ["t"]})))
+        assert "First." in doc.text
+        assert loader.files_failed == 1 and not loader.limited
+        assert loader.listing_complete
+
     def test_comments_stop_at_the_configured_cap(self, monkeypatch):
         """``LINEAR_MAX_COMMENTS`` bounds each issue's comments, and no further page is read."""
         monkeypatch.setattr(settings, "LINEAR_MAX_COMMENTS", 2)
@@ -190,10 +207,10 @@ class TestIssues:
         assert [doc.extra_info["linear_id"] for doc in docs] == ["ENG-1", "ENG-2", "ENG-3"]
         assert [args.get("cursor") for args in session.called("list_issues")] == [None, None, "page-2"]
 
-    def test_stops_once_all_ordered_lists_are_past_the_cutoff(self, monkeypatch):
+    def test_stops_once_all_ordered_lists_are_past_the_cutoff(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
 
-        def issues(args):
+        def issues(args: dict) -> dict:
             assert "cursor" not in args
             if args.get("team"):
                 return {"issues": [{"id": "old", "updatedAt": "2026-01-01"}], "cursor": "older"}
@@ -208,7 +225,7 @@ class TestIssues:
         assert [doc.extra_info["linear_id"] for doc in docs] == ["new", "second"]
         assert len(session.called("list_issues")) == 2
 
-    def test_a_repeated_cursor_is_not_the_end_of_a_listing(self):
+    def test_a_repeated_cursor_is_not_the_end_of_a_listing(self) -> None:
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "hasNextPage": True, "cursor": "same"}})
         with pytest.raises(linear.LinearSyncError, match="repeated cursor"):
             _collect(session, teams=["team-1"], include_comments=False)
@@ -254,15 +271,17 @@ class TestListingCoverage:
 
     @pytest.mark.parametrize("payload", [
         None, "try later", {}, {"issues": None}, {"errors": [{"message": "denied"}], "issues": []},
+        {"issues": {"nodes": [], "error": "denied"}}, {"data": {"issues": [], "errors": ["denied"]}},
+        {"issues": [], "hasNextPage": None},
         {"issues": [ISSUE, None]}, {"issues": [], "hasNextPage": True},
         {"issues": {"nodes": [], "pageInfo": {"hasNextPage": True}}},
     ])
-    def test_bad_pages_do_not_look_like_deletions(self, payload):
+    def test_bad_pages_do_not_look_like_deletions(self, payload: object) -> None:
         session = FakeLinear({"list_issues": lambda args: payload})
         with pytest.raises(linear.LinearSyncError, match="Incomplete Linear"):
             _collect(session, teams=["team-1"], include_comments=False)
 
-    def test_a_cursor_the_tool_cannot_take_is_incomplete(self):
+    def test_a_cursor_the_tool_cannot_take_is_incomplete(self) -> None:
         schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}}}}
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "more"}}, schemas)
         with pytest.raises(linear.LinearSyncError, match="cursor"):
@@ -289,7 +308,7 @@ class TestListingCoverage:
         with pytest.raises(linear.IncompleteListing):
             _collect(session, teams=["a"], include_comments=False)
 
-    def test_nested_page_info_belongs_to_its_listing(self):
+    def test_nested_page_info_belongs_to_its_listing(self) -> None:
         session = FakeLinear({"list_issues": lambda args: {"issues": {
             "nodes": [ISSUE] if args.get("cursor") else [],
             "pageInfo": {"hasNextPage": not args.get("cursor"), "endCursor": "next"},
@@ -298,7 +317,7 @@ class TestListingCoverage:
         assert doc.extra_info["linear_id"] == ISSUE["id"]
         assert len(session.calls) == 2
 
-    def test_a_document_listing_cut_short_fails_the_whole_read(self, monkeypatch):
+    def test_a_document_listing_cut_short_fails_the_whole_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(linear, "_MAX_PAGES", 2)
         session = FakeLinear({
             "list_issues": lambda args: [ISSUE],
@@ -308,7 +327,7 @@ class TestListingCoverage:
             _collect(session, projects=["p"], include_comments=False, include_documents=True)
         assert len(session.called("list_documents")) == 2
 
-    def test_a_confirmed_empty_listing_can_remove_the_last_record(self):
+    def test_a_confirmed_empty_listing_can_remove_the_last_record(self) -> None:
         loader = LinearLoader()
         session = FakeLinear({"list_issues": lambda args: [], "list_documents": lambda args: {"documents": []}})
         selection = linear.normalize_selection({"projects": ["p"], "include_documents": True})
@@ -479,10 +498,12 @@ class TestOneBadItemDoesNotStopTheSync:
         )
         assert [d.text.splitlines()[0] for d in docs] == ["# Plan"]
 
-    def test_a_skipped_document_is_backfilled_from_a_later_page_and_project(self, monkeypatch):
+    def test_a_skipped_document_is_backfilled_from_a_later_page_and_project(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
 
-        def documents(args):
+        def documents(args: dict) -> dict | list[dict]:
             if args["projectId"] == "p1":
                 return [
                     {"id": "gone", "updatedAt": "2026-05-01"},
@@ -500,7 +521,9 @@ class TestOneBadItemDoesNotStopTheSync:
         assert session.called("get_document") == [{"id": "gone"}]
 
     @pytest.mark.parametrize("missing", [None, {}, {"document": {}}, {"content": "   "}, {"content": "(truncated)"}])
-    def test_missing_or_still_clipped_document_body_does_not_use_a_slot(self, monkeypatch, missing):
+    def test_missing_or_still_clipped_document_body_does_not_use_a_slot(
+        self, monkeypatch: pytest.MonkeyPatch, missing: dict | None,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         session = FakeLinear({
             "list_issues": lambda args: [],
@@ -513,7 +536,7 @@ class TestOneBadItemDoesNotStopTheSync:
         [doc] = _collect(session, projects=["p"], include_documents=True)
         assert doc.extra_info["linear_id"] == "next"
 
-    def test_a_missing_get_document_tool_uses_the_next_complete_body(self, monkeypatch):
+    def test_a_missing_get_document_tool_uses_the_next_complete_body(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         session = FakeLinear({
             "list_issues": lambda args: [],
@@ -527,7 +550,9 @@ class TestNewestAcrossPicks:
     """Rank all picks independently per kind, then read the selected records."""
 
     @pytest.mark.parametrize("reverse", [False, True])
-    def test_reversing_picks_keeps_both_winners_and_only_hydrates_those(self, reverse, monkeypatch):
+    def test_reversing_picks_keeps_both_winners_and_only_hydrates_those(
+        self, reverse: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         teams, projects = ["t1", "t2"], ["p1", "p2"]
@@ -535,7 +560,7 @@ class TestNewestAcrossPicks:
             teams.reverse()
             projects.reverse()
 
-        def issues(args):
+        def issues(args: dict) -> list[dict]:
             key = args.get("team") or args["project"]
             return [{"id": key, "descriptionTruncated": True,
                      "updatedAt": "2026-10-01T00:00:00Z" if key == "t2" else "2026-10-01T01:30:00+02:00"}]
@@ -557,7 +582,9 @@ class TestNewestAcrossPicks:
         assert [tool for tool, _ in session.calls[:4]] == ["list_issues"] * 4
 
     @pytest.mark.parametrize("reverse", [False, True])
-    def test_uuid_wins_over_identifier_and_overlap_does_not_spend_a_slot(self, reverse, monkeypatch):
+    def test_uuid_wins_over_identifier_and_overlap_does_not_spend_a_slot(
+        self, reverse: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 3)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
         picks = ["a", "b"] if not reverse else ["b", "a"]
@@ -595,11 +622,45 @@ class TestNewestAcrossPicks:
         assert "# ENG-1: Latest" in doc.text
         assert session.called("list_comments") == [{"issueId": "uuid"}]
 
+    def test_a_detail_returning_the_identifier_keeps_the_uuid_in_the_index(self) -> None:
+        """A detail read for a preview cannot demote a known UUID to a display ID."""
+        session = FakeLinear({
+            "list_issues": lambda args: [{"id": "uuid", "identifier": "ENG-1", "descriptionTruncated": True}],
+            "get_issue": lambda args: {"id": "ENG-1", "description": "Complete."},
+            "list_documents": lambda args: [{"id": "doc-uuid", "identifier": "PLAN"}],
+            "get_document": lambda args: {"id": "PLAN", "content": "Complete."},
+        })
+        docs = _collect(session, projects=["p"], include_documents=True, include_comments=False)
+        assert [doc.extra_info["doc_key"] for doc in docs] == ["linear:issue:uuid", "linear:doc:doc-uuid"]
+        assert all("Complete." in doc.text for doc in docs)
+
+    def test_a_later_page_can_use_the_identifier_of_an_older_trimmed_copy(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Keep enough identity information to recognize a later winner without keeping old previews."""
+        monkeypatch.setattr(linear, "PAGE_SIZE", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        records = [
+            {"id": "uuid", "identifier": "ENG-1", "updatedAt": 1},
+            {"id": "other", "updatedAt": 2},
+            {"id": "newer", "updatedAt": 3},
+            {"id": "ENG-1", "updatedAt": 4},
+        ]
+
+        def page(args: dict) -> dict:
+            index = int(args.get("cursor", 0))
+            return {"issues": [records[index]], "nextCursor": str(index + 1) if index < 3 else None}
+
+        session = FakeLinear({"list_issues": page})
+        [doc] = _collect(session, teams=["t"], include_comments=False)
+        assert doc.extra_info["doc_key"] == "linear:issue:uuid"
+        assert doc.extra_info["updated_at"] == "4"
+
     @pytest.mark.parametrize("schema", [
         {}, {"orderBy": {"enum": ["createdAt"]}}, {"orderBy": {"const": "createdAt"}},
         {"orderBy": {"type": "object"}},
     ])
-    def test_unsupported_ordering_scans_for_a_later_winner(self, schema, monkeypatch):
+    def test_unsupported_ordering_scans_for_a_later_winner(self, schema: dict, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}, "cursor": {}, **schema}}}
         pages = {
@@ -612,7 +673,7 @@ class TestNewestAcrossPicks:
         assert doc.extra_info["linear_id"] == "z"
         assert all("orderBy" not in args for args in session.called("list_issues"))
 
-    def test_observed_out_of_order_results_disable_early_stopping(self, monkeypatch):
+    def test_observed_out_of_order_results_disable_early_stopping(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         pages = {
             None: {"issues": [{"id": "a", "updatedAt": "2026-01-01"}, {"id": "b", "updatedAt": "2026-02-01"},
@@ -623,12 +684,14 @@ class TestNewestAcrossPicks:
         [doc] = _collect(session, teams=["t"], include_comments=False)
         assert doc.extra_info["linear_id"] == "z"
 
-    def test_ties_at_the_boundary_are_finished_on_the_next_page_for_both_kinds(self, monkeypatch):
+    def test_ties_at_the_boundary_are_finished_on_the_next_page_for_both_kinds(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         schemas = {**SCHEMAS, "list_documents": {"properties": {"projectId": {}, "orderBy": {}, "cursor": {}}}}
 
-        def records(args):
+        def records(args: dict) -> dict:
             assert args["orderBy"] == "updatedAt"
             if args.get("cursor") == "next":
                 return {"nodes": [
@@ -643,22 +706,22 @@ class TestNewestAcrossPicks:
         docs = _collect(session, projects=["p"], include_comments=False, include_documents=True)
         assert [doc.extra_info["doc_key"] for doc in docs] == ["linear:issue:a", "linear:doc:a"]
 
-    def test_missing_or_bad_dates_are_last_and_tie_by_id(self):
+    def test_missing_or_bad_dates_are_last_and_tie_by_id(self) -> None:
         session = FakeLinear({"list_issues": lambda args: [
             {"id": "b"}, {"id": "a", "updatedAt": "invalid"}, {"id": "c", "updatedAt": "1969-01-01"},
         ]})
         docs = _collect(session, teams=["t"], include_comments=False)
         assert [doc.extra_info["linear_id"] for doc in docs] == ["c", "a", "b"]
 
-    def test_a_tie_cut_by_the_page_budget_is_incomplete(self, monkeypatch):
+    def test_a_tie_cut_by_the_page_budget_is_incomplete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(linear, "_MAX_PAGES", 1)
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "tie"}})
         with pytest.raises(linear.IncompleteListing):
             _collect(session, teams=["t"], include_comments=False)
 
-    def test_overlap_prefers_a_complete_copy_before_requesting_details(self):
-        def records(args):
+    def test_overlap_prefers_a_complete_copy_before_requesting_details(self) -> None:
+        def records(args: dict) -> list[dict]:
             if args.get("projectId", args.get("project")) == "b":
                 body = {"content": "Complete", "description": "Complete"}
             else:
@@ -669,7 +732,7 @@ class TestNewestAcrossPicks:
         docs = _collect(session, projects=["a", "b"], include_comments=False, include_documents=True)
         assert len(docs) == 2 and all("Complete" in doc.text for doc in docs)
 
-    def test_distinct_uuids_with_the_same_name_remain_distinct_files(self):
+    def test_distinct_uuids_with_the_same_name_remain_distinct_files(self) -> None:
         session = FakeLinear({
             "list_issues": lambda args: [{"id": f"uuid-{n}", "identifier": "ENG-1"} for n in range(2)],
             "list_documents": lambda args: [
@@ -680,7 +743,9 @@ class TestNewestAcrossPicks:
         assert len({doc.extra_info["file_path"] for doc in docs}) == 5
         assert len({doc.extra_info["doc_key"] for doc in docs}) == 5
 
-    def test_an_ordered_document_listing_cannot_stop_on_an_unreadable_winner(self, monkeypatch):
+    def test_an_ordered_document_listing_cannot_stop_on_an_unreadable_winner(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         schemas = {**SCHEMAS, "list_documents": {"properties": {"projectId": {}, "orderBy": {}, "cursor": {}}}}
         pages = {
@@ -698,11 +763,11 @@ class TestNewestAcrossPicks:
         assert doc.extra_info["linear_id"] == "last"
         assert session.called("get_document") == [{"id": "bad"}, {"id": "also-bad"}]
 
-    def test_backfills_past_multiple_pages_without_retaining_every_body(self, monkeypatch):
+    def test_backfills_past_multiple_pages_without_retaining_every_body(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(linear, "PAGE_SIZE", 2)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 2)
 
-        def documents(args):
+        def documents(args: dict) -> dict:
             start = int(args.get("cursor", 0))
             return {
                 "documents": [{"id": str(n), "updatedAt": n} for n in range(start, start + 2)],

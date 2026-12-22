@@ -181,7 +181,9 @@ class LinearLoader(BaseRemote):
         except MCPToolError:
             logger.warning("Linear sync could not read %s %s", kind, key)
             return {}
-        return {k: v for k, v in full.items() if v not in (None, "")}
+        # A detail tool can use a display identifier as its id. Keep the
+        # stable key already selected across the listings.
+        return {k: v for k, v in full.items() if k != "id" and v not in (None, "")}
 
     async def _comments(self, session: Any, key: str) -> tuple[list[dict], bool]:
         """Keep the comments read so far if the issue's remaining comments are unavailable."""
