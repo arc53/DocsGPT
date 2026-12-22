@@ -1260,6 +1260,24 @@ def _over_count_bound(spec: dict) -> Optional[tuple[str, int, int]]:
     return None
 
 
+def _check_import_counts(spec: dict) -> None:
+    """Check file counts at parse and before applying an already parsed import.
+
+    Args:
+        spec: The agent document's ``spec``.
+
+    Raises:
+        AgentImportError: A section is over its current limit.
+    """
+    if over := _over_count_bound(spec):
+        what, count, bound = over
+        if what == "workflow nodes":
+            raise AgentImportError(
+                f"This file contains {count} workflow nodes across all branches. An import accepts at most {bound}."
+            )
+        raise AgentImportError(f"Too many {what} (max {bound})")
+
+
 def _check_export_bounds(spec: dict) -> None:
     """Refuse an export whose counts an import of the file would refuse.
 
@@ -1377,9 +1395,7 @@ def parse_agent_yaml(text: str) -> dict:
         raise AgentImportError("Missing or invalid 'spec'")
     if not spec.get("name"):
         raise AgentImportError("spec.name is required")
-    if over := _over_count_bound(spec):
-        what, _, bound = over
-        raise AgentImportError(f"Too many {what} (max {bound})")
+    _check_import_counts(spec)
     if spec.get("agent_type") == "workflow":
         _validate_workflow_shape(spec)
     # Held to the same rules as the agent routes; a file without them has none.
@@ -2781,6 +2797,7 @@ def apply_import(
     ws = workspace or _personal_workspace(user)
     owner, created_by = ws.owner_for_create(user)
     spec = doc["spec"]
+    _check_import_counts(spec)
     metadata = doc.get("metadata") or {}
     warnings: list[str] = []
 

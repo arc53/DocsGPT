@@ -72,6 +72,7 @@ from docsgpt.core.json_schema_utils import (
 from docsgpt.activity.flags import stream_cancelled
 from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.error import sanitize_api_error, user_facing_error
 from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
@@ -447,7 +448,7 @@ def _fit_text(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class WorkflowEngine:
-    MAX_EXECUTION_STEPS = 50
+    MAX_EXECUTION_STEPS = WORKFLOW_MAX_VISITS
 
     def __init__(
         self,

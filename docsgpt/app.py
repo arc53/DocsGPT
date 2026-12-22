@@ -36,6 +36,7 @@ from docsgpt.api.v1 import v1_bp  # noqa: E402
 from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS  # noqa: E402
 from docsgpt.storage.db import request_memo  # noqa: E402
 from docsgpt.storage.db.bootstrap import (  # noqa: E402
     ensure_database_ready,
@@ -325,6 +326,9 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # A run follows one path. An agent file carries every branch.
+        "workflow_max_visits": WORKFLOW_MAX_VISITS,
+        "agent_import_max_workflow_nodes": int(settings.AGENT_IMPORT_MAX_WORKFLOW_NODES),
         # The upload dialog refuses a file, or an audio file, over the cap
         # the server enforces.
         "upload_max_file_bytes": upload_max_file_bytes,

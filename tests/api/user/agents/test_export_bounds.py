@@ -14,14 +14,18 @@ from unittest.mock import Mock, patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
+from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.agents.portability import (
     AgentExportError,
     AgentImportError,
     ExportAgent,
     ImportAgent,
+    ImportAgentPlan,
     _read_import_payload,
     agent_to_yaml,
+    apply_import,
     ensure_agent_slug,
     parse_agent_yaml,
     serialize_agent,
@@ -117,11 +121,12 @@ def _agent_of_size(conn, target: int, line: str = 'Say "hello" to the customer.'
 
 @pytest.mark.unit
 class TestDefaults:
-    def test_bounds_default_to_the_values_import_had(self):
+    def test_file_bounds(self) -> None:
+        """Execution and portability start at 50. The other import limits are unchanged."""
         assert settings.AGENT_IMPORT_MAX_BYTES == DOC_BOUND
         assert settings.AGENT_IMPORT_MAX_REFERENCES == 100
         assert settings.AGENT_IMPORT_MAX_API_ACTIONS == 100
-        assert settings.AGENT_IMPORT_MAX_WORKFLOW_NODES == 200
+        assert settings.AGENT_IMPORT_MAX_WORKFLOW_NODES == WorkflowEngine.MAX_EXECUTION_STEPS == 50
         assert settings.AGENT_IMPORT_MAX_WORKFLOW_EDGES == 400
 
     def test_the_request_body_bound_leaves_room_for_the_apps_json(self):
@@ -281,6 +286,48 @@ CASES = [
 
 @pytest.mark.integration
 class TestExportCountBounds:
+    @pytest.mark.parametrize("count", [50, 51, 125, 200])
+    def test_workflow_files_from_the_previous_release(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, count: int
+    ) -> None:
+        """The old file limit restores round trips without rewriting the graph or its YAML."""
+        agent = _workflow(pg_conn, n_agent_nodes=count - 2)
+        agent_id = str(agent["id"])
+        with monkeypatch.context() as previous:
+            previous.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+            old_export = _export(app, pg_conn, agent_id)
+            assert old_export.status_code == 200
+            document = old_export.get_data(as_text=True)
+            parsed = parse_agent_yaml(document)
+            assert len(parsed["spec"]["workflow"]["nodes"]) == count
+
+        if count > 50:
+            refused = _export(app, pg_conn, agent_id)
+            assert refused.status_code == 400
+            assert f"{count} workflow nodes" in refused.get_json()["message"]
+            incoming = _import(app, pg_conn, "recipient", json={"yaml": document})
+            assert incoming.status_code == 400
+            message = incoming.get_json()["message"]
+            assert "workflow nodes" in message and str(count) in message and "50" in message
+            with app.test_request_context("/api/import_agent/plan", method="POST", json={"yaml": document}):
+                from flask import request
+
+                request.decoded_token = {"sub": "recipient"}
+                plan = ImportAgentPlan().post()
+            assert plan.status_code == 400 and plan.get_json()["message"] == message
+            with pytest.raises(AgentImportError, match="workflow nodes"):
+                apply_import(pg_conn, "recipient", parsed)
+            assert AgentsRepository(pg_conn).list_for_user("recipient") == []
+            monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+
+        assert _export(app, pg_conn, agent_id).status_code == 200
+        imported = _import(app, pg_conn, "recipient", json={"yaml": document})
+        assert imported.status_code == 200, imported.get_json()
+        row = AgentsRepository(pg_conn).get(imported.get_json()["agent_id"], "recipient")
+        assert row["status"] == "draft"
+        saved = serialize_agent(pg_conn, row, "recipient")["spec"]["workflow"]
+        assert len(saved["nodes"]) == count and len(saved["edges"]) == count - 1
+
     @pytest.mark.parametrize(("setting", "count", "what", "build"), CASES, ids=[c[2] for c in CASES])
     def test_refused_just_over_the_bound(self, pg_conn, monkeypatch, setting, count, what, build):
         monkeypatch.setattr(f"{PORT}.validate_url", lambda url: url)
@@ -310,8 +357,6 @@ class TestExportCountBounds:
 @pytest.mark.integration
 def test_import_refuses_an_api_tool_over_the_action_bound(pg_conn, monkeypatch):
     """The action bound the export check mirrors is the one import enforces when it creates the tool."""
-    from docsgpt.api.user.agents.portability import apply_import
-
     fake = Mock()
     fake.get_config_requirements.return_value = {}
     fake.get_actions_metadata.return_value = []
