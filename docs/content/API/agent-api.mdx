@@ -705,7 +705,9 @@ The response reports `agent_id`, `action` (`created` or `updated`), `status`, `a
 
 Each tool has a `key` such as `tool-0` or `tool-1` in file order. Use it in the resolution.
 
-Team models match by base URL and upstream model ID. A team Editor's export omits the endpoint, so the model's `ref` resolves only in its own workspace. A custom model used only as the agent's default appears in `spec.model.available` with `default_only: true`. This carries its definition without limiting which other models the agent can use.
+If the destination owns the custom model and its description still matches, import uses the exact `ref`. This keeps the same credentials when several models share an endpoint. Otherwise a team can match by base URL and upstream model ID. A team Editor's export omits the endpoint, so only a matching `ref` in the original workspace can resolve it.
+
+A custom model used only as the agent's default appears in `spec.model.available` with `default_only: true`. This carries its definition without limiting which other models the agent can use.
 
 ### Review an update
 

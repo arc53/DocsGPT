@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 import docsgpt.api.user  # noqa: F401  (import order: avoids the tools/tasks cycle)
 from docsgpt.api.user.agents.portability import (
@@ -25,7 +25,9 @@ from docsgpt.api.user.agents.portability import (
     ImportRefused,
     agent_to_yaml,
     apply_import,
+    parse_agent_yaml,
     plan_import,
+    serialize_agent,
 )
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -156,6 +158,64 @@ class TestTeamPlan:
 
 
 class TestTeamApply:
+    @pytest.mark.parametrize("workflow", [False, True])
+    def test_an_admin_export_keeps_the_exact_model_at_a_shared_endpoint(
+        self, pg_conn: Connection, workflow: bool,
+    ) -> None:
+        """An older model using the same deployment can charge a different account."""
+        tid, owner = _team(pg_conn)
+        ws = _team_ws(tid, owner, "admin")
+        older = _model(pg_conn, owner, "Llama")
+        pg_conn.execute(
+            text("UPDATE user_custom_models SET created_at = now() - interval '1 day' WHERE id = :id"),
+            {"id": older},
+        )
+        selected = str(UserCustomModelsRepository(pg_conn).create(
+            owner, "llama-3", "Llama", BASE, "sk-second-account", created_by=ADMIN,
+        )["id"])
+        if workflow:
+            agent = _workflow_agent(pg_conn, owner, {"model_id": selected})
+        else:
+            agent = AgentsRepository(pg_conn).create(
+                owner, "Helper", "draft", models=[selected], default_model_id=selected, created_by=ADMIN,
+            )
+        body = agent_to_yaml(serialize_agent(pg_conn, agent, owner, exporter=ADMIN))
+        assert BASE in body and "sk-second-account" not in body
+        doc = parse_agent_yaml(body)
+        plan = plan_import(pg_conn, ADMIN, doc, workspace=ws)
+        assert plan["review"]["removals"] == []
+        result = apply_import(pg_conn, ADMIN, doc, {"review_token": plan["review"]["token"]}, workspace=ws)
+        updated = _agent(pg_conn, result["agent_id"], owner)
+        if workflow:
+            assert _node_config(pg_conn, updated["workflow_id"], owner)["model_id"] == selected
+        else:
+            assert updated["models"] == [selected] and updated["default_model_id"] == selected
+
+    @pytest.mark.parametrize("mismatch", ["owner", "endpoint", "upstream"])
+    def test_an_unrelated_ref_cannot_override_the_described_team_model(
+        self, pg_conn: Connection, mismatch: str,
+    ) -> None:
+        """A stale or foreign reference never wins over the destination's endpoint match."""
+        tid, owner = _team(pg_conn)
+        correct = _model(pg_conn, owner, "Team copy")
+        unrelated = _model(
+            pg_conn, EDITOR if mismatch == "owner" else owner, "Llama",
+            base_url="https://other.example.com/v1" if mismatch == "endpoint" else BASE,
+            upstream="different" if mismatch == "upstream" else "llama-3",
+        )
+        doc = _models_doc({**SPEC, "ref": unrelated})
+        result = apply_import(pg_conn, ADMIN, doc, workspace=_team_ws(tid, owner, "admin"))
+        updated = _agent(pg_conn, result["agent_id"], owner)
+        assert updated["models"] == [correct] and updated["default_model_id"] == correct
+
+    def test_a_redacted_entry_requires_a_matching_description(self, pg_conn: Connection) -> None:
+        """A hidden endpoint offers no fallback when the ref's upstream model has changed."""
+        tid, owner = _team(pg_conn)
+        mid = _model(pg_conn, owner, "Llama", upstream="different")
+        entry = {k: v for k, v in SPEC.items() if k != "base_url"} | {"ref": mid}
+        plan = plan_import(pg_conn, EDITOR, _models_doc(entry), workspace=_team_ws(tid, owner))
+        assert plan["models"][0]["status"] == "unavailable"
+
     def test_an_admin_adds_the_teams_model_with_a_key(self, pg_conn):
         tid, principal = _team(pg_conn)
         resolution = {"models": {"Llama": {"api_key": "sk-new"}}}
@@ -197,7 +257,6 @@ class TestTeamApply:
         theirs = _model(pg_conn, principal)
         mine = _model(pg_conn, EDITOR, "Mine")
         source = _workflow_agent(pg_conn, principal, {"model_id": theirs})
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal)))
         doc["metadata"] = {}
@@ -226,7 +285,6 @@ class TestEditorsExportBack:
         theirs = _model(pg_conn, principal)
         source = AgentsRepository(pg_conn).create(principal, "Helper", "draft", models=[theirs],
                                                   default_model_id=theirs, created_by=EDITOR)
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal, model_endpoints=False)))
         doc["metadata"] = {}
@@ -242,7 +300,6 @@ class TestEditorsExportBack:
         tid, principal = _team(pg_conn)
         theirs = _model(pg_conn, principal)
         source = _workflow_agent(pg_conn, principal, {"model_id": theirs})
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal, model_endpoints=False)))
         doc["metadata"] = {}

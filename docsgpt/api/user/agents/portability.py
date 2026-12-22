@@ -8,7 +8,8 @@ team every row an import writes is the team's (owned by its principal, with
 the importer as creator, secrets sealed to the team). New references resolve
 among the destination's own items. Only an exact round trip can retain a
 shared item already in use on that agent and step, subject to current access.
-A team agent reuses the team's custom model at the same endpoint. Only a team Admin
+A matching model ref keeps the destination's exact record and its credentials.
+Otherwise a team agent reuses the team's model at the same endpoint. Only a team Admin
 adds a missing one (in the app, never with a token). An export shows a
 team model's endpoint only to the team's Admins.
 
@@ -117,6 +118,7 @@ from docsgpt.workspaces.team_models import (
     CODE_CUSTOM_MODEL_ADMIN_REQUIRED,
     CODE_NOT_AVAILABLE_TO_TOKENS,
     MODEL_ACTIONS,
+    endpoint_key,
     matching_model,
     unowned_custom_models,
 )
@@ -1489,8 +1491,12 @@ def _find_user_tool(user_tools: list, tool_type: str, custom_name: str):
     return None
 
 
-def _find_custom_model(customs: list, spec_model: dict, *, by_endpoint: bool = False):
+def _find_custom_model(customs: list[dict], spec_model: dict, *, by_endpoint: bool = False) -> Optional[dict]:
     """The stored model a file's custom model entry names, or None.
+
+    Two models at the same endpoint can use different credentials. Prefer
+    the exact destination-owned ref when its visible description matches.
+    Without a base URL, only that exact match can resolve the entry.
 
     Args:
         customs: The workspace owner's models.
@@ -1498,25 +1504,27 @@ def _find_custom_model(customs: list, spec_model: dict, *, by_endpoint: bool = F
         by_endpoint: Match on the endpoint and upstream id alone (case and trailing slash aside), so a team
             reuses its model whatever it is called; otherwise the name must match too.
 
-    An entry without a base URL (an export by someone who may not see the team model's endpoint) is matched by
-    its ``ref`` among ``customs`` alone, so it comes back into the workspace that owns the model and nowhere else.
-
     Returns:
         The matching row, or None.
     """
-    if not spec_model.get("base_url"):
-        ref = str(spec_model.get("ref") or "").strip().lower()
-        return next((dict(row) for row in customs if ref and str(row.get("id")).lower() == ref), None)
-    if by_endpoint:
-        return matching_model(customs, spec_model.get("base_url"), spec_model.get("upstream_model_id"))
+    ref = str(spec_model.get("ref") or "").strip().lower()
+    base_url = spec_model.get("base_url") or ""
+    upstream = spec_model.get("upstream_model_id") or ""
+    name = spec_model.get("display_name") or ""
+    fallback = None
     for row in customs:
-        if (
-            (row.get("display_name") or "") == (spec_model.get("display_name") or "")
-            and (row.get("upstream_model_id") or "") == (spec_model.get("upstream_model_id") or "")
-            and (row.get("base_url") or "") == (spec_model.get("base_url") or "")
-        ):
+        if row["display_name"] != name or row["upstream_model_id"] != upstream:
+            continue
+        if base_url and row["base_url"] != base_url:
+            if not by_endpoint or endpoint_key(row["base_url"], upstream) != endpoint_key(base_url, upstream):
+                continue
+        if ref and str(row["id"]).lower() == ref:
             return row
-    return None
+        if fallback is None:
+            fallback = row
+    if not base_url:
+        return None
+    return matching_model(customs, base_url, upstream) if by_endpoint else fallback
 
 
 def _tool_key(index: int) -> str:
