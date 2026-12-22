@@ -80,6 +80,8 @@ interface WorkflowPreviewProps {
   chooseModel?: boolean;
   /** A preview runs as the caller. Its explicit steps can use the owner's models. */
   runModels: Model[];
+  /** The same owner-scoped display names as the canvas, including hosted aliases. */
+  modelNames: Record<string, string>;
   // Saved workflow id (when the draft has been persisted); enables run-artifact
   // listing by persisting a ``workflow_runs`` row for the preview run.
   workflowId?: string | null;
@@ -459,11 +461,13 @@ export function ExecutionDetails({
 
 export function WorkflowMiniMap({
   nodes,
+  modelNames = {},
   activeNodeId,
   executionSteps,
   onNodeClick,
 }: {
   nodes: WorkflowNode[];
+  modelNames?: Record<string, string>;
   activeNodeId: string | null;
   executionSteps: WorkflowExecutionStep[];
   onNodeClick?: (nodeId: string) => void;
@@ -500,8 +504,14 @@ export function WorkflowMiniMap({
         }),
       );
     }
-    if (node.type === 'agent' && node.data?.model_id) {
-      parts.push(node.data.model_id);
+    const modelId = node.data?.model_id;
+    if (node.type === 'agent' && modelId) {
+      parts.push(
+        modelNames[modelId] ||
+          (modelId === 'docsgpt-local'
+            ? t('conversation.models.hostedDocsGPT')
+            : modelId),
+      );
     }
     return parts.join(' · ');
   };
@@ -603,6 +613,7 @@ export default function WorkflowPreview({
   starters,
   chooseModel = false,
   runModels,
+  modelNames,
 }: WorkflowPreviewProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
@@ -827,6 +838,7 @@ export default function WorkflowPreview({
           <div className="flex-1 overflow-y-auto p-3">
             <WorkflowMiniMap
               nodes={workflowData.nodes}
+              modelNames={modelNames}
               activeNodeId={activeNodeId}
               executionSteps={
                 lastQuerySteps.length > 0 ? lastQuerySteps : executionSteps

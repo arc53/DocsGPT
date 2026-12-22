@@ -238,6 +238,7 @@ describe('WorkflowPreview starters', () => {
           workflowId={workflowId}
           chooseModel={chooseModel}
           runModels={runModels}
+          modelNames={{}}
           starters={starters}
         />,
       );
