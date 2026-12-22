@@ -474,7 +474,7 @@ class TestBatchedJournalWriter:
             writer.record(0, "answer", {"text": "a"})
             writer.record(1, "answer", {"text": "b"})
             mock_repo.bulk_record.assert_not_called()
-            assert mock_topic.publish.call_count == 0
+            mock_topic.publish_all.assert_not_called()
             # Third record: triggers a size-based flush.
             writer.record(2, "answer", {"text": "c"})
             mock_repo.bulk_record.assert_called_once()
@@ -484,10 +484,10 @@ class TestBatchedJournalWriter:
             assert len(buffered) == 3
             assert [seq for seq, _, _ in buffered] == [0, 1, 2]
             # Publishes fire after the bulk commit, one per row in order.
-            assert mock_topic.publish.call_count == 3
+            mock_topic.publish_all.assert_called_once()
             published_seqs = [
-                json.loads(call.args[0])["sequence_no"]
-                for call in mock_topic.publish.call_args_list
+                json.loads(wire)["sequence_no"]
+                for wire in mock_topic.publish_all.call_args.args[0]
             ]
             assert published_seqs == [0, 1, 2]
 
@@ -578,7 +578,7 @@ class TestBatchedJournalWriter:
             writer = BatchedJournalWriter("msg-1")
             assert writer.record(0, "answer", ["bad", "list"]) is False
             # Nothing publishes either — the gate fires before the wire.
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_bulk_collision_falls_back_to_per_row(self):
         """Bulk INSERT fails with IntegrityError → writer retries each
@@ -644,7 +644,7 @@ class TestBatchedJournalWriter:
             # No per-row fallback: the parent is missing for the whole batch.
             mock_readonly.assert_not_called()
             per_row_repo.record.assert_not_called()
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
             # Buffer cleared so close() is a no-op and memory stays bounded.
             assert writer._buffer == []
 
@@ -762,7 +762,7 @@ class TestBatchedJournalWriter:
             writer = BatchedJournalWriter("msg-1", batch_size=100)
             for i in range(5):
                 writer.record(i, "answer", {"text": str(i)})
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_flush_publishes_each_buffered_event_after_bulk_insert_in_order(
         self,
@@ -783,14 +783,14 @@ class TestBatchedJournalWriter:
             )
             for i in range(4):
                 writer.record(i, "answer", {"text": str(i)})
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
             writer.flush()
             mock_repo.bulk_record.assert_called_once()
-            assert mock_topic.publish.call_count == 4
+            mock_topic.publish_all.assert_called_once()
             published_seqs = [
-                json.loads(call.args[0])["sequence_no"]
-                for call in mock_topic.publish.call_args_list
+                json.loads(wire)["sequence_no"]
+                for wire in mock_topic.publish_all.call_args.args[0]
             ]
             assert published_seqs == [0, 1, 2, 3]
 
@@ -814,7 +814,7 @@ class TestBatchedJournalWriter:
             writer.record(1, "answer", {"text": "b"})
 
             mock_repo.bulk_record.assert_called_once()
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_flush_per_row_publishes_on_commit_skips_on_persistent_drop(self):
         """IntegrityError-after-retry path: per-row fallback publishes
@@ -893,3 +893,94 @@ class TestBatchedJournalWriter:
             buffered = mock_repo.bulk_record.call_args.args[1]
             assert buffered[0][2] == {"answer": "hello"}
             assert buffered[1][2] == {"nested": {"k": ["ab", "ok"]}}
+
+
+@pytest.mark.unit
+class TestBackgroundWrites:
+    """The stream's thread hands batches to the writer's thread and never waits for them itself."""
+
+    @pytest.fixture()
+    def journal(self, monkeypatch):
+        """The journal on a real thread, over a database whose writes wait for ``release``."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+
+        state = SimpleNamespace(
+            batches=[], published=[], threads=set(), started=threading.Event(), release=threading.Event()
+        )
+
+        def bulk_record(message_id, pending):
+            state.threads.add(threading.current_thread())
+            state.started.set()
+            assert state.release.wait(5)
+            state.batches.append([seq for seq, _, _ in pending])
+
+        module = "docsgpt.streaming.message_journal"
+        monkeypatch.setattr(f"{module}.ThreadPoolExecutor", ThreadPoolExecutor)
+        monkeypatch.setattr(f"{module}.db_session", MagicMock())
+        monkeypatch.setattr(f"{module}.MessageEventsRepository", lambda conn: MagicMock(bulk_record=bulk_record))
+        monkeypatch.setattr(
+            f"{module}.Topic",
+            lambda name: MagicMock(
+                publish_all=lambda wires: state.published.extend(json.loads(w)["sequence_no"] for w in wires)
+            ),
+        )
+        yield state
+        state.release.set()
+
+    def test_record_returns_while_the_database_is_still_writing(self, journal):
+        import threading
+
+        writer = BatchedJournalWriter("msg-1", batch_size=2, batch_interval_ms=60_000)
+        for seq in range(5):
+            assert writer.record(seq, "answer", {"answer": str(seq)})
+        assert journal.started.wait(5)
+        assert journal.batches == []
+
+        journal.release.set()
+        writer.close()
+
+        assert [seq for batch in journal.batches for seq in batch] == [0, 1, 2, 3, 4]
+        assert journal.published == [0, 1, 2, 3, 4]
+        assert threading.current_thread() not in journal.threads
+
+    def test_an_event_that_arrives_during_a_write_is_written_without_another_event(self, journal):
+        """The last event before a long tool call must not wait for the call to end."""
+        import time
+
+        writer = BatchedJournalWriter("msg-1", batch_size=2, batch_interval_ms=60_000)
+        writer.record(0, "answer", {})
+        writer.record(1, "answer", {})
+        assert journal.started.wait(5)
+        writer.record(2, "tool_call", {})
+        journal.release.set()
+
+        deadline = time.monotonic() + 5
+        while journal.published != [0, 1, 2] and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert journal.published == [0, 1, 2]
+        writer.close()
+
+    def test_a_full_buffer_makes_the_stream_wait(self, journal, monkeypatch):
+        import threading
+
+        monkeypatch.setattr("docsgpt.streaming.message_journal.MAX_BUFFERED_EVENTS", 3)
+        writer = BatchedJournalWriter("msg-1", batch_size=1, batch_interval_ms=60_000)
+        writer.record(0, "answer", {})
+        assert journal.started.wait(5)
+
+        def fill():
+            for seq in range(1, 4):
+                writer.record(seq, "answer", {})
+
+        stream = threading.Thread(target=fill)
+        stream.start()
+        stream.join(0.1)
+        assert stream.is_alive()
+
+        journal.release.set()
+        stream.join(5)
+        assert not stream.is_alive()
+        writer.close()
+        assert journal.published == [0, 1, 2, 3]

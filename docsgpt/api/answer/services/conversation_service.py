@@ -425,6 +425,8 @@ class ConversationService:
                 status=status,
                 attachments=attachment_ids,
                 model_id=model_id,
+                # Live from its first moment: the reconciler sweeps rows without a recent heartbeat.
+                heartbeat=True,
             )
             message_id = str(row["id"])
             timestamp = row.get("timestamp")
@@ -445,6 +447,16 @@ class ConversationService:
             return ConversationsRepository(conn).update_message_status(
                 message_id, status,
             )
+
+    def mark_streaming(self, message_id: str) -> bool:
+        """``pending → streaming`` and a fresh heartbeat, in one transaction."""
+        if not message_id:
+            return False
+        with db_session() as conn:
+            repo = ConversationsRepository(conn)
+            changed = repo.update_message_status(message_id, "streaming")
+            repo.heartbeat_message(message_id)
+            return changed
 
     def was_superseded(self, message_id: str) -> bool:
         """True when a retry/edit truncation deleted this message's row.

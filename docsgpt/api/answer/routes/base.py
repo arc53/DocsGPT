@@ -59,6 +59,7 @@ from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
+from docsgpt.storage.db.deferred import run_later
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
     record_event,
@@ -728,18 +729,23 @@ class BaseAnswerResource:
         for key, value in log_data.items():
             if isinstance(value, str) and len(value) > 10000:
                 log_data[key] = value[:10000]
-        try:
-            with db_session() as conn:
-                UserLogsRepository(conn).insert(
-                    user_id=log_data.get("user"),
-                    endpoint="stream_answer",
-                    data=log_data,
+
+        def write() -> None:
+            try:
+                with db_session() as conn:
+                    UserLogsRepository(conn).insert(
+                        user_id=log_data.get("user"),
+                        endpoint="stream_answer",
+                        data=log_data,
+                    )
+            except Exception as log_err:
+                logger.error(
+                    f"Failed to persist stream_answer user log: {log_err}",
+                    exc_info=True,
                 )
-        except Exception as log_err:
-            logger.error(
-                f"Failed to persist stream_answer user log: {log_err}",
-                exc_info=True,
-            )
+
+        # The row is built above; the client's ``end`` event does not wait for the insert.
+        run_later(write)
 
     @staticmethod
     def _prepare_tool_calls_for_logging(
@@ -1073,6 +1079,8 @@ class BaseAnswerResource:
                     "Input guardrail scan failed; persisting the question unredacted"
                 )
 
+        # A conversation this turn creates has no background results to fold in.
+        continues_conversation = bool(conversation_id)
         # The workspace a new conversation is created in; without it the agent's applies.
         team_kwargs: Dict[str, Any] = {"team_id": workspace_team_id} if workspace_team_id else {}
         wal_eligible = should_persist and not _continuation
@@ -1179,23 +1187,10 @@ class BaseAnswerResource:
             if streaming_marked or not reserved_message_id:
                 return
             try:
-                self.conversation_service.update_message_status(
-                    reserved_message_id, "streaming",
-                )
+                self.conversation_service.mark_streaming(reserved_message_id)
             except Exception:
                 logger.exception(
-                    "update_message_status streaming failed for %s",
-                    reserved_message_id,
-                )
-            # Re-stamp last_heartbeat_at on the transition too; harmless given
-            # the seed at generation start and the background ticker below.
-            try:
-                self.conversation_service.heartbeat_message(
-                    reserved_message_id,
-                )
-            except Exception:
-                logger.exception(
-                    "initial heartbeat seed failed for %s",
+                    "mark_streaming failed for %s",
                     reserved_message_id,
                 )
             streaming_marked = True
@@ -1467,7 +1462,7 @@ class BaseAnswerResource:
                 # over different text, and a remote check would be paid twice.
                 # Background results that finished unseen go in front of it.
                 model_question = raw_question
-                if wal_eligible and conversation_id:
+                if wal_eligible and conversation_id and continues_conversation:
                     model_question, folded = fold_background_turn(
                         str(conversation_id), (decoded_token or {}).get("sub"), raw_question
                     )
@@ -1488,13 +1483,13 @@ class BaseAnswerResource:
             # any depth; a supersede still waits for the next chunk or boundary.
             gen_iter = interruptible(gen_iter, lambda: StreamStopped() if stop_asked.is_set() else None)
 
-            # Seed a liveness heartbeat the moment generation starts, before
-            # the first chunk. The row is still ``pending`` here; this stamps a
-            # fresh ``last_heartbeat_at`` so a model that takes a while to emit
-            # its first token (or only streams ``thought`` chunks) is protected
-            # from the reconciler's staleness sweep from t=0 — not only from the
-            # first interval tick after the first answer chunk.
-            if reserved_message_id:
+            # A liveness heartbeat from the moment generation starts, so a model
+            # that takes a while to emit its first token (or only streams
+            # ``thought`` chunks) is protected from the reconciler's staleness
+            # sweep from t=0 — not only from the first interval tick on. A row
+            # this turn reserved got it with its insert, moments ago; a
+            # resumed turn's older row gets it here.
+            if reserved_message_id and not wal_eligible:
                 try:
                     self.conversation_service.heartbeat_message(
                         reserved_message_id,

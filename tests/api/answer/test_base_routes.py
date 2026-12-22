@@ -1511,13 +1511,12 @@ class TestStreamingHeartbeatSeed:
     """Regression guard: the reserved row must carry a fresh
     ``last_heartbeat_at`` from generation start so the reconciler doesn't fall
     back to ``timestamp`` (creation time) on slow LLM cold-starts or while a
-    reasoning model streams only ``thought`` chunks. The heartbeat is seeded
-    once before the first chunk and re-stamped when the row flips to
-    ``streaming``; the ``pending → streaming`` status transition itself still
+    reasoning model streams only ``thought`` chunks. The heartbeat is stamped
+    with the reservation and again when the row flips to ``streaming``; the ``pending → streaming`` status transition itself still
     fires exactly once on the first ``answer``/``sources`` chunk.
     """
 
-    def test_heartbeat_seeded_at_generation_start_and_on_first_chunk(
+    def test_first_chunk_marks_the_row_streaming_once(
         self, mock_mongo_db, flask_app,
     ):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
@@ -1553,28 +1552,12 @@ class TestStreamingHeartbeatSeed:
                 )
             )
 
-            # update_message_status flips the row to ``streaming`` exactly
-            # once (idempotent via streaming_marked) on the first answer chunk.
-            status_calls = [
-                c for c in resource.conversation_service
-                .update_message_status.call_args_list
-                if c.args[1] == "streaming"
-            ]
-            assert len(status_calls) == 1
-            assert status_calls[0].args[0] == "msg1"
-
-            # Heartbeat is stamped twice for this 2-answer-chunk stream: once at
-            # the generation-start seed (before the first chunk, while still
-            # ``pending``) and once when the first answer chunk flips the row to
-            # ``streaming``. The second answer chunk does NOT re-stamp — the
-            # per-chunk ``_heartbeat_streaming`` pump is throttled by
-            # STREAM_HEARTBEAT_INTERVAL and the two chunks fall inside one
-            # interval under real ``time.monotonic``.
-            hb_calls = (
-                resource.conversation_service.heartbeat_message.call_args_list
-            )
-            assert len(hb_calls) == 2
-            assert all(c.args[0] == "msg1" for c in hb_calls)
+            # The row was reserved with a heartbeat, so nothing stamps it again
+            # before the first chunk; that chunk flips it to ``streaming`` and
+            # re-stamps it, once, in one call.
+            service = resource.conversation_service
+            service.mark_streaming.assert_called_once_with("msg1")
+            service.heartbeat_message.assert_not_called()
 
     def test_heartbeat_seed_skipped_without_reserved_message_id(
         self, mock_mongo_db, flask_app,

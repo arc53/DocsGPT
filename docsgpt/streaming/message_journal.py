@@ -8,8 +8,11 @@ before the publish so a fast reconnect sees the row. See
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Optional
 
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +36,9 @@ logger = logging.getLogger(__name__)
 # any event still sitting in the buffer.
 DEFAULT_BATCH_SIZE = 16
 DEFAULT_BATCH_INTERVAL_MS = 100
+# Events that may wait behind a write before the stream waits for it too, so a
+# slow database can't grow the buffer without bound.
+MAX_BUFFERED_EVENTS = 512
 
 
 # NUL stripping lives in ``docsgpt.utils.strip_null_bytes`` (shared
@@ -215,9 +221,14 @@ def record_event(
 class BatchedJournalWriter:
     """Per-stream journal writer that batches PG INSERTs.
 
-    One writer per ``message_id``; ``record()`` buffers events and flushes
-    on size/time/``close()`` triggers. Pubsub publishes fire only after the
-    INSERT commits. On ``IntegrityError`` falls back to per-row writes.
+    One writer per ``message_id``; ``record()`` buffers events and starts a
+    write on size/time triggers. The write runs on the writer's own thread, so
+    the stream sends its next chunk without waiting for Postgres and Redis.
+    Writes never overlap: events that arrive during one go out right after it,
+    in order. ``flush()`` and ``close()`` return once everything is written.
+
+    Pubsub publishes fire only after the INSERT commits. On
+    ``IntegrityError`` falls back to per-row writes.
     """
 
     def __init__(
@@ -233,6 +244,12 @@ class BatchedJournalWriter:
         self._buffer: list[tuple[int, str, dict[str, Any]]] = []
         self._last_flush_mono_ms = time.monotonic() * 1000.0
         self._closed = False
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._writer: Optional[Future] = None
+        # Guards the buffer and ``_writing``, which the stream and the writer
+        # thread share.
+        self._lock = threading.Lock()
+        self._writing = False
         # Latched once the parent row is found to be gone. A deleted parent
         # never returns, so every subsequent write would FK-fail identically.
         self._parent_missing = False
@@ -243,7 +260,7 @@ class BatchedJournalWriter:
         event_type: str,
         payload: Optional[dict[str, Any]] = None,
     ) -> bool:
-        """Buffer one event; maybe flush. Publish happens after journal commit."""
+        """Buffer one event; maybe start a write. Publish happens after journal commit."""
         if self._closed:
             logger.warning(
                 "BatchedJournalWriter.record after close: "
@@ -283,11 +300,50 @@ class BatchedJournalWriter:
             )
             return False
 
-        self._buffer.append((sequence_no, event_type, materialised))
-
-        if self._should_flush():
+        with self._lock:
+            self._buffer.append((sequence_no, event_type, materialised))
+            start = not self._writing and self._should_flush()
+            if start:
+                self._writing = True
+            full = len(self._buffer) >= MAX_BUFFERED_EVENTS
+        if start:
+            self._start_writer()
+        elif full:
             self.flush()
         return True
+
+    def _start_writer(self) -> None:
+        """Write what is buffered on the writer's thread."""
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="journal")
+        try:
+            self._writer = self._executor.submit(contextvars.copy_context().run, self._write_buffered)
+        except RuntimeError:  # the interpreter is shutting down
+            self._write_buffered()
+
+    def _write_buffered(self) -> None:
+        """Write batches until the buffer is empty.
+
+        Until empty, not just once: an event that arrived during a write may be
+        the last before a long tool call, and a reconnecting client must see it.
+        """
+        try:
+            while pending := self._take_buffer():
+                self._write(pending)
+        except BaseException:
+            with self._lock:
+                self._writing = False
+            raise
+
+    def _take_buffer(self) -> list[tuple[int, str, dict[str, Any]]]:
+        """Empty the buffer and restart the batch interval; an empty one ends the writer's run."""
+        with self._lock:
+            pending, self._buffer = self._buffer, []
+            self._last_flush_mono_ms = time.monotonic() * 1000.0
+            if not pending or self._parent_missing:
+                self._writing = False
+                return []
+            return pending
 
     def _should_flush(self) -> bool:
         if len(self._buffer) >= self._batch_size:
@@ -296,27 +352,25 @@ class BatchedJournalWriter:
         return elapsed_ms >= self._batch_interval_ms and len(self._buffer) > 0
 
     def flush(self) -> None:
-        """Commit buffered events to PG. Best-effort.
+        """Wait for the writer thread, then commit what is still buffered. Best-effort."""
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            try:
+                writer.result()
+            except Exception:
+                logger.exception("BatchedJournalWriter: write failed for message_id=%s", self._message_id)
+        self._write_buffered()
+
+    def _write(self, pending: list[tuple[int, str, dict[str, Any]]]) -> None:
+        """Commit ``pending`` to PG and publish it.
 
         Tries one bulk INSERT first; on ``IntegrityError`` (composite
         PK collision — typically a stale continuation seed) falls back
         to per-row ``record_event`` so one bad seq doesn't drop the
-        rest of the batch. Always clears the buffer to bound memory,
-        even on failure — a journaled event missing from a snapshot
-        is degraded UX, but a runaway buffer is corruption.
+        rest of the batch. A batch that fails is dropped, never put back —
+        a journaled event missing from a snapshot is degraded UX, but a
+        runaway buffer is corruption.
         """
-        if not self._buffer:
-            self._last_flush_mono_ms = time.monotonic() * 1000.0
-            return
-
-        # Snapshot and clear before the I/O so a concurrent record()
-        # call would land in a fresh buffer rather than racing the
-        # flush. ``complete_stream`` is single-threaded per stream, so
-        # this is belt-and-suspenders for any future change.
-        pending = self._buffer
-        self._buffer = []
-        self._last_flush_mono_ms = time.monotonic() * 1000.0
-
         try:
             with db_session() as conn:
                 MessageEventsRepository(conn).bulk_record(
@@ -362,10 +416,18 @@ class BatchedJournalWriter:
             )
             return
 
-        # Bulk INSERT committed — publish each frame in order. Best-effort:
-        # one failed publish must not poison the rest of the batch.
+        # Bulk INSERT committed — publish the frames in order. Best-effort:
+        # one frame that can't be encoded must not poison the rest.
+        wires = []
         for seq, event_type, payload in pending:
-            self._publish(seq, event_type, payload)
+            try:
+                wires.append(encode_pubsub_message(self._message_id, seq, event_type, payload))
+            except Exception:
+                logger.exception("channel:%s encode failed: seq=%s type=%s", self._message_id, seq, event_type)
+        try:
+            Topic(message_topic_name(self._message_id)).publish_all(wires)
+        except Exception:
+            logger.exception("channel:%s publish failed: n=%d", self._message_id, len(wires))
 
     def _flush_per_row(
         self, pending: list[tuple[int, str, dict[str, Any]]]
@@ -445,3 +507,5 @@ class BatchedJournalWriter:
             return
         self.flush()
         self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)

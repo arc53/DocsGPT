@@ -60,6 +60,7 @@ from docsgpt.api.v1.translator import (
     translate_response,
     translate_stream_event,
 )
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.error import CONTEXT_LENGTH_EXCEEDED, bounded_error_text, user_facing_error
@@ -709,7 +710,7 @@ def chat_completions():
             # claims a key. This is a known, accepted limitation.
             # The stream writes the trace once it runs, after this returns.
             processor.handoff_trace()
-            frames = _stream_response(
+            frames = request_memo.carry(_stream_response(
                 helper,
                 question,
                 agent,
@@ -723,7 +724,7 @@ def chat_completions():
                 client_session,
                 finalize_stateless_tool_pause,
                 attachment_ids=internal_data.get("attachments") or None,
-            )
+            ))
             return Response(
                 with_sse_keepalive(frames, on_disconnect=client_gone.set) if keepalive else frames,
                 mimetype="text/event-stream",
@@ -849,14 +850,14 @@ def chat_completions():
             processor.handoff_trace()
             return Response(
                 with_sse_keepalive(
-                    _stream_after_parsing(
+                    request_memo.carry(_stream_after_parsing(
                         current_app._get_current_object(),
                         ingest,
                         internal_data,
                         processor,
                         _serve,
                         _error_response,
-                    ),
+                    )),
                     on_disconnect=client_gone.set,
                 ),
                 mimetype="text/event-stream",

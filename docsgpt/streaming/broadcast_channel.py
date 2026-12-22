@@ -17,7 +17,7 @@ emit SSE keepalive comments without spawning a separate timer thread.
 from __future__ import annotations
 
 import logging
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 import redis as redis_lib
 
@@ -48,6 +48,22 @@ class Topic:
         except Exception:
             logger.exception("Topic.publish failed for %s", self.name)
             return 0
+
+    def publish_all(self, payloads: Sequence[str | bytes]) -> None:
+        """Fan out several payloads, in order, in one round trip to Redis. Never raises."""
+        if not payloads:
+            return
+        redis = get_redis_instance()
+        if redis is None:
+            logger.debug("Redis unavailable; dropping %d publishes to %s", len(payloads), self.name)
+            return
+        try:
+            pipeline = redis.pipeline(transaction=False)
+            for payload in payloads:
+                pipeline.publish(self.name, payload)
+            pipeline.execute()
+        except Exception:
+            logger.exception("Topic.publish_all failed for %s", self.name)
 
     def subscribe(
         self,
