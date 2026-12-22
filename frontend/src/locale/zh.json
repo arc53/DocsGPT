@@ -1762,6 +1762,7 @@
       "serverError": "请稍后再试。给您带来不便，敬请谅解。",
       "stopped": "你在回复写出任何内容之前停止了它。请重试以获取回复。",
       "timeLimit": "已停止：达到时间限制。当前进度已保存。",
+      "workflowLoopModelUnavailable": "循环“{{loop}}”中的第 {{item}} 项（共 {{total}} 项）处理失败。步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。",
       "workflowModelUnavailable": "步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。"
     },
     "exportMarkdown": "导出为 Markdown",

@@ -104,6 +104,19 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('keeps the loop and item when translating an unavailable step model', () => {
+    expect(
+      curatedErrorText(t, 'fallback', 'workflow_model_unavailable', {
+        step: 'Review invoice',
+        loop: 'Invoices',
+        item: 2,
+        total: 4,
+      }),
+    ).toBe(
+      'conversation.errors.workflowLoopModelUnavailable {"step":"Review invoice","loop":"Invoices","item":2,"total":4,"interpolation":{"escapeValue":false}}',
+    );
+  });
+
   it("keeps the server's text for an unknown code or none", () => {
     expect(curatedErrorText(t, 'Quota used up.', 'quota_exceeded')).toBe(
       'Quota used up.',

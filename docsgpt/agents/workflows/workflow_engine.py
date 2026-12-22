@@ -173,6 +173,11 @@ _INVALID_OUTPUT_FEEDBACK = (
 class WorkflowLoopError(ValueError):
     """A loop node is misconfigured or one of its items failed; the message is safe to show."""
 
+    def __init__(self, message: str, *, model_params: Optional[Dict[str, Any]] = None) -> None:
+        """Keep a failed model step's location for translated chat errors."""
+        super().__init__(message)
+        self.model_params = model_params
+
 
 class WorkflowDecisionError(ValueError):
     """An AI decision is misconfigured or the decision model is off; the message is safe to show."""
@@ -318,11 +323,16 @@ class _LoopItemFailed(Exception):
     ``prompt_id`` names the saved prompt it describes, if any.
     """
 
-    def __init__(self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None):
+    def __init__(
+        self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None,
+        *, model_step: Optional[str] = None,
+    ) -> None:
+        """Pass the public failure and any step-specific details to the loop."""
         super().__init__(message)
         self.message = message
         self.detail = detail
         self.prompt_id = prompt_id
+        self.model_step = model_step
 
 
 class _LoopItemCancelled(Exception):
@@ -809,10 +819,15 @@ class WorkflowEngine:
                     ),
                 )
                 curated: Dict[str, Any] = {}
+                model_step = None
                 if isinstance(e, ModelNotAvailableError):
                     # Digits in a model UUID can look like an HTTP status to the sanitizer.
                     user_friendly_error = log_entry["error"]
-                    curated = {"code": "workflow_model_unavailable", "params": {"step": node.title or node.type.value}}
+                    model_step = node.title or node.type.value
+                    curated = {"code": "workflow_model_unavailable", "params": {"step": model_step}}
+                elif isinstance(e, WorkflowLoopError) and e.model_params:
+                    user_friendly_error = str(e)
+                    curated = {"code": "workflow_model_unavailable", "params": e.model_params}
                 elif is_config_error:
                     user_friendly_error = f"{node.title or node.type.value}: {e}"
                 elif is_context_length_error(e):
@@ -844,7 +859,9 @@ class WorkflowEngine:
                     # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
                     raise
                 if self._loop_item is not None:
-                    raise _LoopItemFailed(user_friendly_error, detail=prompt_detail, prompt_id=prompt_id) from e
+                    raise _LoopItemFailed(
+                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step
+                    ) from e
                 yield {
                     "type": "error",
                     "error": shown_error,
@@ -2690,8 +2707,11 @@ class WorkflowEngine:
             # Name the item that failed, not one the failure only stopped.
             causes = [i for i, message in failures.items() if message != _ITEM_STOPPED_MESSAGE]
             index = min(causes or failures)
+            model_step = (item_logs[index] or {}).get("model_step")
             raise WorkflowLoopError(
-                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}'
+                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}',
+                model_params={"step": model_step, "loop": title, "item": index + 1, "total": len(items)}
+                if model_step else None,
             )
         if config.on_item_error == "skip":
             output: List[Any] = [result for index, result in enumerate(results) if index not in failures]
@@ -2735,6 +2755,7 @@ class WorkflowEngine:
             status, error, result = ExecutionStatus.COMPLETED, None, None
             error_detail: Optional[str] = None
             error_prompt_id: Optional[str] = None
+            model_step: Optional[str] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
@@ -2746,6 +2767,7 @@ class WorkflowEngine:
             except _LoopItemFailed as exc:
                 status, error = ExecutionStatus.FAILED, exc.message
                 error_detail, error_prompt_id = exc.detail, exc.prompt_id
+                model_step = exc.model_step
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2773,6 +2795,8 @@ class WorkflowEngine:
                     log["error_detail"] = error_detail
                     if error_prompt_id is not None:
                         log["error_prompt_id"] = error_prompt_id
+                if model_step is not None:
+                    log["model_step"] = model_step
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))

@@ -1796,6 +1796,7 @@
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
       "timeLimit": "Stopped: time limit. Progress so far is saved.",
+      "workflowLoopModelUnavailable": "Item {{item}} of {{total}} failed in the “{{loop}}” loop. The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow.",
       "workflowModelUnavailable": "The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow."
     },
     "exportMarkdown": "Export as Markdown",

@@ -1775,6 +1775,7 @@
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
       "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert.",
+      "workflowLoopModelUnavailable": "In der Schleife „{{loop}}“ ist Element {{item}} von {{total}} fehlgeschlagen. Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow.",
       "workflowModelUnavailable": "Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow."
     },
     "exportMarkdown": "Als Markdown exportieren",

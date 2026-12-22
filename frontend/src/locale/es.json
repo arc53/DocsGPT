@@ -1826,6 +1826,7 @@
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado.",
+      "workflowLoopModelUnavailable": "El elemento {{item}} de {{total}} ha fallado en el bucle «{{loop}}». El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo.",
       "workflowModelUnavailable": "El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo."
     },
     "exportMarkdown": "Exportar como Markdown",

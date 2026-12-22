@@ -1826,6 +1826,7 @@
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
       "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée.",
+      "workflowLoopModelUnavailable": "L’élément {{item}} sur {{total}} a échoué dans la boucle « {{loop}} ». Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow.",
       "workflowModelUnavailable": "Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow."
     },
     "exportMarkdown": "Exporter en Markdown",

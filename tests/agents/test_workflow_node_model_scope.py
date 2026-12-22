@@ -263,9 +263,11 @@ def test_deleted_model_names_the_step_in_the_run_and_chat(
         )
     (streamed,) = [json.loads(line.split("data: ", 1)[1]) for line in stream if '"type": "error"' in line]
     assert streamed["error"] == error["error"]
-    if not in_loop:
-        assert streamed["code"] == "workflow_model_unavailable"
-        assert streamed["params"] == {"step": step.title}
+    assert streamed["code"] == "workflow_model_unavailable"
+    context = {"loop": "Invoices", "item": 1, "total": 1} if in_loop else {}
+    assert streamed["params"] == {"step": step.title, **context}
+    if in_loop:
+        assert streamed["error"].count("Invoices") == 1
 
 
 def test_a_node_without_a_model_still_runs_in_the_callers_scope(user_models, built_agents):
