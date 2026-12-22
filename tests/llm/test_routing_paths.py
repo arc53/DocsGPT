@@ -121,6 +121,22 @@ def test_inherited_agent_default_keeps_the_owners_backup_scope(client, monkeypat
     assert llm._backup_models == ["owner-backup"]
 
 
+@pytest.mark.parametrize("requested", [None, ALTERNATIVE])
+def test_inheriting_a_team_default_preserves_team_scope_for_backups_and_search(
+    client, monkeypatch, requested: str | None,
+) -> None:
+    """Choosing the default explicitly and inheriting it must use the same team credentials."""
+    from docsgpt.workspaces.principal import principal_id
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    chat = _chat(monkeypatch, requested=requested)
+    chat.workspace_team_id = "10000000-0000-0000-0000-000000000001"
+    agent = chat.build_agent("Hello")
+    assert agent.model_id == ALTERNATIVE
+    assert agent.llm.model_user_id == principal_id(chat.workspace_team_id)
+    assert agent.model_user_id == agent.llm.model_user_id
+
+
 @pytest.mark.parametrize("selected", [None, "docsgpt-local", "removed"])
 def test_schedule_without_its_model_does_not_switch_to_another_client(client, monkeypatch, selected):
     from docsgpt.agents import headless_runner

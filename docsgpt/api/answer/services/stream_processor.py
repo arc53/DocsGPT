@@ -1655,7 +1655,9 @@ class StreamProcessor:
         self.model_id = requested or get_default_model_id()
         if not self.model_id:
             raise ModelNotAvailableError(None, "Choose an enabled model or ask an administrator to set a default.")
-        self.model_user_id = owner if agent_bound or requested else None
+        # The chosen model can be a shared default while backups and search
+        # screening still resolve custom ids inside the selected workspace.
+        self.model_user_id = owner if agent_bound or requested or team_id else None
 
     def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
         """Get the live key after checking access, optionally recording a new use."""
