@@ -47,6 +47,20 @@ DATE_KEYS = (
 _AUTHOR_MAX = 200
 
 
+def source_label(metadata: Dict[str, Any], fallback_source: str) -> str:
+    """Take only a string source, since a browser can coerce an array into a web address.
+
+    Args:
+        metadata: The chunk's original metadata.
+        fallback_source: The id of the store the chunk was retrieved from.
+
+    Returns:
+        The chunk's source when it is a nonempty string, otherwise the store id.
+    """
+    value = metadata.get("source") if isinstance(metadata, dict) else None
+    return value if isinstance(value, str) and value else fallback_source
+
+
 def labels_from_metadata(
     metadata: Dict[str, Any], text: str, fallback_source: str
 ) -> Dict[str, Any]:
@@ -86,10 +100,9 @@ def labels_from_metadata(
     metadata = metadata if isinstance(metadata, dict) else {}
 
     title = display_title(metadata)
-    source = metadata.get("source") or fallback_source
     labels = {
         "title": title,
-        "source": source,
+        "source": source_label(metadata, fallback_source),
         "filename": file_label(metadata) or title,
         # The store's id, not the chunk's own: chunk metadata can be written through the chunk API, and a
         # ``source_id`` in it would hand the citation (and the analytics keyed on it) another user's source.

@@ -237,15 +237,22 @@ class TestNumberingWithLinksHidden:
         assert '[3] "doc3.pdf"' in out
         assert [doc["source"] for doc in resumed] == ["doc1.pdf", "install.md", "doc3.pdf"]
 
-    @pytest.mark.parametrize("paused_with, resumed_with", [(True, False), (False, True)])
-    def test_a_switch_turned_during_a_pause_keeps_the_number(self, paused_with, resumed_with):
-        # One document: its ``source`` was its address when the turn paused and is its path now, or the reverse.
+    @pytest.mark.parametrize("paused_with", [True, False])
+    @pytest.mark.parametrize("title", ["Install", "HTTPS://docs.example.com/install"])
+    def test_a_switch_turned_during_a_pause_keeps_the_citation(self, paused_with: bool, title: str) -> None:
+        """The saved passage keeps its number and labels. Only new hits use the new setting."""
         from docsgpt.connectors.attribution import client_sources
 
-        resumed = client_sources([_doc(1), _retrieved(paused_with)])
-        out = _internal_tool([_retrieved(resumed_with)], resumed).execute_action("search", query="q")
-        assert '[2] "Install"' in out
-        assert len(resumed) == 2
+        page = {**PAGE, "title": title}
+        before = client_sources([_doc(1), _retrieved(paused_with, page)])
+        resumed = [doc.copy() for doc in before]
+        repeat = _retrieved(not paused_with, page)
+        new = _retrieved(not paused_with, page, text="Next step.")
+        out = _internal_tool([repeat, new], resumed).execute_action("search", query="q")
+        assert '[2] "' in out and '[3] "' in out
+        assert client_sources(resumed) == [*before, *client_sources([new])]
+        assert ("url" in resumed[1]) is paused_with
+        assert ("url" in resumed[2]) is not paused_with
 
     def test_a_legacy_page_keeps_its_number(self):
         # Crawled before pages had a path or a document id: its title stands in for its address.
