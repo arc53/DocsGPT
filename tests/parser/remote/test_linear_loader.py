@@ -260,6 +260,35 @@ class TestIssues:
             {"teamId": "team-1", "first": 50}, {"teamId": "team-1", "first": 50, "after": "p2"},
         ]
 
+    @pytest.mark.parametrize(("archive_schema", "supported"), [
+        ({"anyOf": [{"type": "boolean"}, {"type": "null"}]}, True),
+        ({"oneOf": [{"type": "null"}, {"type": "boolean"}]}, True),
+        ({"allOf": [{"type": "boolean"}, {"enum": [False]}]}, True),
+        ({"type": ["boolean", "null"]}, True),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, False),
+        ({"anyOf": [{"type": "boolean"}], "const": True}, False),
+        ({"enum": [0, 1]}, False),
+    ])
+    def test_archived_filter_is_independent_of_restricted_sort_support(
+        self, archive_schema: dict, supported: bool,
+    ) -> None:
+        """Keep excluding archived records when tools accept nullable boolean filters."""
+        tools = ("list_projects", "list_issues", "list_documents")
+        options = {"includeArchived": archive_schema, "orderBy": {"anyOf": [{"type": "string"}, {"type": "null"}]}}
+        schemas = {**SCHEMAS, **{
+            tool: {"properties": {**SCHEMAS[tool]["properties"], **options}} for tool in tools
+        }}
+        session = FakeLinear({tool: lambda args: [] for tool in (*tools, "list_teams")}, schemas)
+        asyncio.run(linear.list_workspace(session))
+        _collect(session, projects=["p"], include_documents=True)
+        for tool in tools:
+            [arguments] = session.called(tool)
+            assert "orderBy" not in arguments
+            if supported:
+                assert arguments["includeArchived"] is False
+            else:
+                assert "includeArchived" not in arguments
+
     def test_a_tool_that_cannot_filter_by_team_syncs_nothing(self):
         schemas = {**SCHEMAS, "list_issues": {"properties": {"query": {}, "limit": {}}}}
         session = FakeLinear({"list_issues": lambda args: pytest.fail("must not list the whole workspace")}, schemas)

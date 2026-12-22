@@ -264,13 +264,24 @@ def _page_size(schema: dict, name: str) -> int:
 
 
 def _accepts_option(spec: Any, value: str | bool) -> bool:
-    """Check whether the tool advertises support for this option."""
-    if not isinstance(spec, dict) or any(k in spec for k in ("$ref", "oneOf", "anyOf", "allOf")):
+    """Allow nullable boolean filters while requiring a simple schema for sort options."""
+    if not isinstance(spec, dict) or "$ref" in spec:
         return False
-    if "enum" in spec and (not isinstance(spec["enum"], list) or value not in spec["enum"]):
+    choices = spec.get("enum", [value])
+    # JSON booleans are distinct from 0 and 1, unlike Python's False and True.
+    if not isinstance(choices, list) or not any(type(v) is type(value) and v == value for v in choices):
         return False
-    if "const" in spec and spec["const"] != value:
+    if "const" in spec and (type(spec["const"]) is not type(value) or spec["const"] != value):
         return False
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        if keyword not in spec:
+            continue
+        branches = spec[keyword]
+        if not isinstance(value, bool) or not isinstance(branches, list) or not branches:
+            return False
+        matches = sum(_accepts_option(branch, value) for branch in branches)
+        if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(branches)):
+            return False
     expected = "string" if isinstance(value, str) else "boolean"
     allowed = spec.get("type", expected)
     return expected in allowed if isinstance(allowed, list) else allowed == expected
