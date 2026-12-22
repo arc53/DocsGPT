@@ -192,7 +192,7 @@ Each `data:` frame is JSON with `type`:
 | `message_id` | `message_id`, `conversation_id`, `request_id` | First event of the stream. `message_id` identifies the answer being written; use it to [reconnect](#reconnecting-to-an-interrupted-stream). `conversation_id` is `null` for a new conversation until the `id` event. |
 | `answer` | `answer` | Incremental answer chunk. |
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
-| `source` | `source` | The retrieved sources and chunks. A chunk from a source whose **Link to the original files** is off carries no `url`, and its `source` is the document's path in the source, not its web address (see [Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). |
+| `source` | `source` | The retrieved sources and chunks. With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new citations omit `url` and use a path or label for `source` in place of a web address. Reconnecting or resuming a paused answer preserves the citations already sent. |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused for approval, a client result or clarifying questions. Each pending call includes the same `expires_at` [deadline](#when-a-pause-ends). |
@@ -511,7 +511,9 @@ The response is a JSON list, empty when the agent has no sources:
 ]
 ```
 
-`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. `url` is the document's link while the source's **Link to the original files** is on: the page's web address, or a synced file's link in the service it came from (Google Drive, SharePoint, Confluence). A result whose document has no link of its own, such as an uploaded file, has no `url`. When the switch is off there is no `url`, and `source` is the document's path for web documents too (its title for a page stored without one), so no address is returned.
+With **Link to the original files** on, `source` is a web address for a Website page, GitHub file, Reddit post or Linear issue, and a path for a synced or uploaded file. When available, `url` opens the original page or the file in its service (Google Drive, SharePoint or Confluence). Uploaded files have no `url`.
+
+With the switch off, results omit `url`. A web address in `source` becomes the document's path or, if no path was stored, its title. A title that is itself a web address becomes the file name or `Untitled`. The passage in `text` can still contain links.
 
 The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
 

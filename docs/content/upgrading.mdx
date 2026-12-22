@@ -253,6 +253,13 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### Saved citations keep their original links
+
+With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new
+answers and search results now also hide addresses with uppercase schemes such as `HTTPS://` and use a
+file name or `Untitled` for titles that are web addresses. Upgrading leaves earlier citations intact.
+Review links in existing answers before sharing them publicly.
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
