@@ -4492,6 +4492,7 @@
         "baseUrlScheme": "La URL base debe empezar por http:// o https://",
         "contextWindowRange": "La ventana de contexto debe estar entre 1.000 y 10.000.000",
         "displayNameRequired": "El nombre para mostrar es obligatorio",
+        "hostedDisabled": "DocsGPT alojado está desactivado. Elige otro punto de conexión o contacta con tu administrador.",
         "modelIdRequired": "El ID del modelo es obligatorio",
         "saveFailed": "No se pudo guardar el modelo personalizado",
         "testFailed": "La prueba de conexión falló"
@@ -4547,8 +4548,8 @@
         },
         "delete": {
           "fellBack": "Revisa el modelo en: {{names}}",
-          "mayBeUsed": "Los agentes del equipo que lo usan funcionarán con el modelo predeterminado, y los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer.",
-          "usedBy": "Lo usan {{names}}. Los agentes funcionarán con el modelo predeterminado; los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer."
+          "mayBeUsed": "Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer.",
+          "usedBy": "Lo usan {{names}}. Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer."
         },
         "emptyAdmin": "Aún no hay modelos añadidos para el equipo. Añade uno y todo el equipo podrá usarlo.",
         "emptyMember": "Aún no hay modelos añadidos para el equipo. Un administrador del equipo puede añadir uno.",

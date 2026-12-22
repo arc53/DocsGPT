@@ -392,6 +392,12 @@ export default function CustomModels() {
                         >
                           {model.display_name}
                         </CardTitle>
+                        {model.hosted_docsgpt && (
+                          <StatusTag
+                            level="neutral"
+                            label={t('conversation.models.hostedDocsGPT')}
+                          />
+                        )}
                         {!model.enabled && (
                           <StatusTag
                             level="neutral"

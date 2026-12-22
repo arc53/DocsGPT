@@ -78,7 +78,7 @@ def is_custom_source(model: object) -> bool:
     return getattr(model, "source", "builtin") in CUSTOM_MODEL_SOURCES
 
 
-def _hidden_hosted_endpoint(url: str) -> bool:
+def hosted_endpoint_disabled(url: str) -> bool:
     """Apply the instance's hosted-model policy to custom model aliases too."""
     from docsgpt.core.settings import settings
     from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
@@ -285,7 +285,7 @@ class ModelRegistry:
                 repo = UserCustomModelsRepository(conn)
                 rows = repo.list_for_user(user_id)
                 for row in rows:
-                    if _hidden_hosted_endpoint(row["base_url"]):
+                    if hosted_endpoint_disabled(row["base_url"]):
                         continue
                     api_key = repo._decrypt_api_key(
                         row.get("api_key_encrypted", ""), user_id

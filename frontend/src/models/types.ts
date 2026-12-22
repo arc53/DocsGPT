@@ -63,6 +63,7 @@ export type CustomModelAddedBy = { user_id: string; label: string };
 
 export interface CustomModel {
   id: string;
+  hosted_docsgpt?: boolean;
   upstream_model_id: string;
   display_name: string;
   description?: string;

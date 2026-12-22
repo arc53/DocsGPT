@@ -4492,6 +4492,7 @@
         "baseUrlScheme": "L’URL de base doit commencer par http:// ou https://",
         "contextWindowRange": "La fenêtre de contexte doit être comprise entre 1 000 et 10 000 000",
         "displayNameRequired": "Le nom d’affichage est obligatoire",
+        "hostedDisabled": "La version hébergée de DocsGPT est désactivée. Choisissez un autre point de terminaison ou contactez votre administrateur.",
         "modelIdRequired": "L’ID du modèle est obligatoire",
         "saveFailed": "Échec de l’enregistrement du modèle personnalisé",
         "testFailed": "Échec du test de connexion"
@@ -4547,8 +4548,8 @@
         },
         "delete": {
           "fellBack": "Vérifiez le modèle de : {{names}}",
-          "mayBeUsed": "Les agents de l’équipe qui l’utilisent fonctionneront avec le modèle par défaut, et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible.",
-          "usedBy": "Utilisé par {{names}}. Les agents fonctionneront avec le modèle par défaut ; les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible."
+          "mayBeUsed": "Les agents qui utilisent ce modèle par défaut et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que vous choisissiez un autre modèle. La suppression est définitive.",
+          "usedBy": "Modèle utilisé par {{names}}. Les agents qui utilisent ce modèle par défaut et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que vous choisissiez un autre modèle. La suppression est définitive."
         },
         "emptyAdmin": "Aucun modèle n’est encore ajouté pour l’équipe. Ajoutez-en un et toute l’équipe pourra l’utiliser.",
         "emptyMember": "Aucun modèle n’est encore ajouté pour l’équipe. Un administrateur de l’équipe peut en ajouter un.",
