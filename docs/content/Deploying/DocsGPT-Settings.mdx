@@ -263,8 +263,8 @@ for the engines and flows.
 | `MARKUP_MAX_BYTES` | `8000000` | anydoc engine: HTML/XHTML larger than this are head-truncated before the `markdownify` parser runs (its tree costs ~50x the input). `0` disables the gate. |
 | `PDF_TRUST_CHECK` | `true` | Trust-check anydoc's PDF output for the two silent-loss classes (Type0 fonts without ToUnicode, CJK-declaring PDFs with CJK-less text). Flagged files re-parse on Docling when installed, else the findings go to the document's parse record (`warnings`). |
 | `ANYDOC_TABLEIZE` | `false` | Rewrite dot-leader / whitespace-aligned table runs in anydoc's PDF markdown into GFM tables. |
-| `OCR_ENGINE` | `tesseract` | OCR engine when OCR is on: `tesseract` (recommended, both backends; optional system package — build with `INSTALL_TESSERACT=true` or `apt`/`brew` install it), `deepseek` (DeepSeek-OCR on a local or hosted endpoint; always the native backend), or the Docling-only `auto`, `ocrmac`, `rapidocr`. Unavailable engines degrade with a warning. See the [OCR guide](/Sources/ocr). |
-| `OCR_LANGS` | `eng` | Tesseract language packs, `+`-separated (e.g. `eng+chi_sim+deu`). |
+| `OCR_ENGINE` | `tesseract` | Choose `tesseract` (recommended on both backends, install with `apt` or `brew` or build with `INSTALL_TESSERACT=true`), `deepseek` (local or hosted, always native), or Docling's `auto`, `ocrmac` or `rapidocr`. A Tesseract failure never changes engines. See the [OCR guide](/Sources/ocr). |
+| `OCR_LANGS` | `eng` | Tesseract languages to use at runtime, separated by `+` (e.g. `eng+chi_sim+deu`). Local Docker builds install the packs in `TESSERACT_LANGS`. DocsGPT uses the requested packs that load and [warns about incomplete reads](/Sources/ocr#missing-or-damaged-language-packs). |
 | `OCR_DEEPSEEK_PROVIDER` | `ollama` | Where DeepSeek-OCR runs: `ollama`, `vllm`, `novita`, `deepinfra` or `custom`. Each preset supplies the URL, model and concurrency. See [DeepSeek-OCR](/Sources/ocr#deepseek-ocr). |
 | `OCR_DEEPSEEK_URL` | preset | Chat-completions URL; overrides the preset's. |
 | `OCR_DEEPSEEK_MODEL` | preset | Model name at that endpoint; overrides the preset's. |

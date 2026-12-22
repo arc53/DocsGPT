@@ -207,6 +207,8 @@ Each file in an open source has its own ⋯ menu, on its row and on the bar abov
 
 Adding, removing or replacing files in an uploaded source, or choosing **Reingest**, re-embeds only what changed. Each file's content hash is stored when it is ingested, so a file is re-embedded when it was added or its content changed, and its chunks are deleted when it was removed. Files with unchanged content keep their chunks, including chunks you edited. When nothing changed, nothing is embedded.
 
+An **OCR incomplete** warning names the affected files and Tesseract languages. DocsGPT keeps the text it could read and retries those files even if their contents have stayed the same. After an administrator [repairs the packs](/Sources/ocr#missing-or-damaged-language-packs), choose **Reingest** for an upload or **Sync now** for a synced source.
+
 Chunks you added by hand (**Add chunk** in **View**) are kept by every reingest and sync, also when the file they were added under is removed. When the source's **Settings** ask you to reingest, after a chunking change for example, tick **Also remove chunks added by hand** to delete them as well. If some can't be removed, a warning says so, and those left stay in the source.
 
 Two cases re-embed every file once:

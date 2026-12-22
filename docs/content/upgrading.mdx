@@ -318,6 +318,22 @@ key, widget or share link are kept, with their traces and artifacts, in that age
 personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
 an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
 
+#### Check Tesseract packs before reprocessing scans
+
+If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf` on the worker
+with a representative scan. Both native OCR and Docling now use only requested languages that
+load. If a pack is missing or damaged, DocsGPT keeps readable text and warns about incomplete
+extraction. Docling no longer switches engines or substitutes English when Tesseract fails.
+For local Docker builds, keep `INSTALL_TESSERACT=true` and set `TESSERACT_LANGS` to the packs
+you request at runtime in `OCR_LANGS`. See [repair steps](/Sources/ocr#missing-or-damaged-language-packs).
+
+Upgrading leaves existing indexes alone. To recover text missed before the upgrade, reprocess the
+affected files. An ordinary reingest or sync can skip unchanged files from an old index. You can
+import the originals into a new source or rebuild the index after a chunking change. The updated
+PDF and image parsers ignore their older cached results. Allow for a fresh OCR charge if you use
+a paid engine. For new incomplete reads, retry after repair with **Reingest**, **Sync now** or
+by attaching the original again in chat.
+
 #### `openai_text-embedding-3-small` is a built-in model
 
 With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
