@@ -138,6 +138,8 @@ def _extract_actions(
     paths = spec.get("paths", {})
     base_url = _get_base_url(spec, is_swagger)
     schema_budget = [SPEC_SCHEMA_NODES]
+    # Bound nested input expansion separately so importing inputs cannot starve response schemas.
+    input_budget = [SPEC_SCHEMA_NODES]
     anonymous_by_list: Dict[int, bool] = {}
 
     for path, path_item in paths.items():
@@ -159,6 +161,7 @@ def _extract_actions(
                     spec=spec,
                     is_swagger=is_swagger,
                     anonymous_by_list=anonymous_by_list,
+                    input_budget=input_budget,
                 )
                 returns = _response_schema(operation, spec, is_swagger, schema_budget)
                 if returns:
@@ -185,6 +188,7 @@ def _build_action(
     spec: Dict[str, Any],
     is_swagger: bool,
     anonymous_by_list: Dict[int, bool],
+    input_budget: List[int],
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
     """Build a single action from an API operation.
 
@@ -202,6 +206,7 @@ def _build_action(
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
+        input_budget: Remaining nodes for nested request schemas across this import.
 
     Returns:
         The action definition and any conflict that prevented importing required credentials.
@@ -219,7 +224,7 @@ def _build_action(
     headers.update(auth_headers)
     query_params.update({name: entry for name, entry in auth_query.items() if name not in reserved})
 
-    body, body_content_type = _extract_request_body(operation, spec, is_swagger)
+    body, body_content_type = _extract_request_body(operation, spec, is_swagger, input_budget)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
@@ -230,7 +235,7 @@ def _build_action(
         "description": (description or "")[:500],
         "query_params": {"type": "object", "properties": query_params},
         "headers": {"type": "object", "properties": headers},
-        "body": {"type": "object", "properties": body},
+        "body": body,
         "body_content_type": body_content_type,
         "active": True,
     }
@@ -313,7 +318,7 @@ def _categorize_parameters(parameters: List[Dict], spec: Dict[str, Any]) -> Tupl
         if not resolved or "name" not in resolved:
             continue
         location = resolved.get("in", "query")
-        prop = _param_to_property(resolved)
+        prop = _param_to_property(resolved, spec)
 
         if location in ("query", "path"):
             query_params[resolved["name"]] = prop
@@ -340,15 +345,29 @@ def _path_parameter_names(parameters: List[Dict], spec: Dict[str, Any]) -> Set[s
     return names
 
 
-def _param_to_property(param: Dict) -> Dict[str, Any]:
-    """Convert an API parameter to an action property definition."""
-    schema = param.get("schema", {})
-    param_type = schema.get("type", param.get("type", "string"))
+def _input_type(schema: dict, *, structured: bool = False) -> str:
+    """Keep a single non-null type. Complex HTTP parameters still need pre-encoded text."""
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kinds = [item for item in kind if item != "null"]
+        kind = kinds[0] if len(kinds) == 1 else None
+    if structured:
+        if kind in ("object", "array"):
+            return kind
+        if "type" not in schema:
+            if "properties" in schema:
+                return "object"
+            if "items" in schema:
+                return "array"
+    return kind if kind in ("boolean", "integer", "number") else "string"
 
-    mapped_type = "integer" if param_type in ("integer", "number") else "string"
+
+def _param_to_property(param: Dict, spec: Optional[dict] = None) -> Dict[str, Any]:
+    """Convert an API parameter to an action property definition."""
+    schema = _resolve_ref(param.get("schema"), spec or {}) or param
 
     return {
-        "type": mapped_type,
+        "type": _input_type(schema),
         "description": (param.get("description", "") or "")[:200],
         "value": "",
         "filled_by_llm": param.get("required", False),
@@ -475,8 +494,10 @@ def _extract_request_body(
     operation: Dict[str, Any],
     spec: Dict[str, Any],
     is_swagger: bool,
+    input_budget: List[int],
 ) -> Tuple[Dict, str]:
-    """Extract request body schema and content type."""
+    """Extract the body parameter group and its content type."""
+    empty = {"type": "object", "properties": {}}
     content_types = [
         "application/json",
         "application/x-www-form-urlencoded",
@@ -490,13 +511,13 @@ def _extract_request_body(
         params = (_resolve_ref(p, spec) for p in operation.get("parameters", []))
         body_param = next((p for p in params if p and p.get("in") == "body"), None)
         if not body_param:
-            return {}, "application/json"
+            return empty, "application/json"
         selected_type = consumes[0] if consumes else "application/json"
         schema = body_param.get("schema", {})
     else:
         request_body = operation.get("requestBody", {})
         if not request_body:
-            return {}, "application/json"
+            return empty, "application/json"
         request_body = _resolve_ref(request_body, spec) or {}
         content = request_body.get("content", {})
 
@@ -512,37 +533,54 @@ def _extract_request_body(
             first_type = next(iter(content))
             selected_type = first_type
             schema = content[first_type].get("schema", {})
-    properties = _schema_to_properties(schema, spec)
-    return properties, selected_type
+    return _body_parameters(schema, spec, input_budget), selected_type
 
 
-def _schema_to_properties(schema: Dict, spec: Dict[str, Any], depth: int = 0) -> Dict[str, Any]:
-    """Convert schema to action body properties (limited depth to prevent recursion)."""
-    if depth > 3:
-        return {}
-    schema = _resolve_ref(schema, spec)
-    if not schema or not isinstance(schema, dict):
-        return {}
-    properties = {}
-    schema_type = schema.get("type", "object")
+def _body_parameters(schema: dict, spec: dict, budget: list[int]) -> dict:
+    """Keep an object's own required children separate from its presence in the request.
 
-    if schema_type == "object":
-        required_fields = set(schema.get("required", []))
-        for prop_name, prop_schema in schema.get("properties", {}).items():
-            resolved = _resolve_ref(prop_schema, spec)
-            if not isinstance(resolved, dict):
-                continue
-            prop_type = resolved.get("type", "string")
-            mapped_type = "integer" if prop_type in ("integer", "number") else "string"
+    Args:
+        schema: The body schema, possibly a local reference.
+        spec: The document containing referenced definitions.
+        budget: Shared node allowance for expanding structured fields.
 
-            properties[prop_name] = {
-                "type": mapped_type,
-                "description": (resolved.get("description", "") or "")[:200],
-                "value": "",
-                "filled_by_llm": prop_name in required_fields,
-                "required": prop_name in required_fields,
-            }
-    return properties
+    Returns:
+        The action's body section. A nested required list belongs to the object,
+        so its own required flag goes on the enclosing section instead.
+    """
+    schema = _resolve_ref(schema, spec) or {}
+    body: dict = {"type": "object", "properties": {}}
+    if _input_type(schema, structured=True) != "object":
+        return body
+    required = set(schema.get("required", []))
+    for name, raw in schema.get("properties", {}).items():
+        field = _resolve_ref(raw, spec)
+        if field is None:
+            continue
+        prop = {
+            "type": _input_type(field, structured=True),
+            "description": (field.get("description") or "")[:200],
+            "value": "",
+            "filled_by_llm": name in required,
+            "required": name in required,
+        }
+        kind = prop["type"]
+        if kind in ("array", "object"):
+            nested = bounded_schema(field, root=spec, budget=budget) or {}
+            if kind == "array":
+                prop["items"] = nested.get("items", {})
+            else:
+                prop["properties"] = nested.get("properties", {})
+                if isinstance(field.get("additionalProperties"), bool):
+                    prop["additionalProperties"] = field["additionalProperties"]
+                elif "additionalProperties" in nested:
+                    prop["additionalProperties"] = nested["additionalProperties"]
+                if nested.get("required"):
+                    prop["required"] = nested["required"]
+                    if name in required:
+                        body.setdefault("required", []).append(name)
+        body["properties"][name] = prop
+    return body
 
 
 def _resolve_ref(obj: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:

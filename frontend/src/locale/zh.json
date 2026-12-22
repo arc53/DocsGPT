@@ -6186,9 +6186,14 @@
       "parameterAlreadyExists": "此部分已存在同名参数。",
       "parameterField": "{{section}}，{{name}} 的{{field}}",
       "parameterTypes": {
+        "array": "数组",
+        "boolean": "布尔值",
         "integer": "整数",
+        "number": "数值",
+        "object": "对象",
         "string": "字符串"
       },
+      "parameterValueInvalid": "请为 {{name}} 输入有效的 JSON 值（{{type}}）。",
       "parameters": "参数",
       "propertyName": "新属性键",
       "queryParameters": "查询参数",

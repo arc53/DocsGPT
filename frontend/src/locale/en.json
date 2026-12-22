@@ -6258,9 +6258,14 @@
       "parameterAlreadyExists": "A parameter with this name already exists in this section.",
       "parameterField": "{{section}}, {{field}} for {{name}}",
       "parameterTypes": {
+        "array": "Array",
+        "boolean": "Boolean",
         "integer": "Integer",
+        "number": "Number",
+        "object": "Object",
         "string": "String"
       },
+      "parameterValueInvalid": "Enter a valid JSON value for {{name}} ({{type}}).",
       "parameters": "Parameters",
       "propertyName": "New property key",
       "queryParameters": "Query Parameters",

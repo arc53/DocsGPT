@@ -203,10 +203,10 @@ class TestParamToProperty:
         assert prop["required"] is True
         assert prop["filled_by_llm"] is True
 
-    def test_number_maps_to_integer(self):
+    def test_number_allows_fractions(self):
         param = {"name": "score", "in": "query", "schema": {"type": "number"}}
         prop = _param_to_property(param)
-        assert prop["type"] == "integer"
+        assert prop["type"] == "number"
 
 
 @pytest.mark.unit
@@ -597,16 +597,16 @@ class TestSpecParserAdditionalCoverage:
         assert prop["filled_by_llm"] is True
 
     def test_param_to_property_number_type(self):
-        """Cover line 222: number type mapped to integer."""
+        """A Swagger parameter declares its type directly."""
         from docsgpt.agents.tools.spec_parser import _param_to_property
 
         param = {
-            "schema": {"type": "number"},
+            "type": "number",
             "description": "A number",
             "required": False,
         }
         prop = _param_to_property(param)
-        assert prop["type"] == "integer"
+        assert prop["type"] == "number"
 
     def test_param_to_property_string_default(self):
         """Cover line 222: unknown type defaults to string."""

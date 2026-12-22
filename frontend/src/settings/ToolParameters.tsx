@@ -159,10 +159,12 @@ function FilledBySelect({
 function TypeSelect({
   label,
   value,
+  body,
   onChange,
 }: {
   label: string;
   value: Parameter['type'];
+  body: boolean;
   onChange: (value: Parameter['type']) => void;
 }) {
   const { t } = useTranslation();
@@ -175,18 +177,54 @@ function TypeSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="string">
-          {t('settings.tools.parameterTypes.string')}
-        </SelectItem>
-        <SelectItem value="integer">
-          {t('settings.tools.parameterTypes.integer')}
-        </SelectItem>
+        {[
+          'string',
+          'integer',
+          'number',
+          'boolean',
+          ...(body ? ['array', 'object'] : []),
+        ].map((kind) => (
+          <SelectItem key={kind} value={kind}>
+            {t(`settings.tools.parameterTypes.${kind}`)}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
   );
 }
 
 const interpolation = { escapeValue: false };
+
+function valueText(value: Parameter['value']) {
+  return value != null && typeof value === 'object'
+    ? JSON.stringify(value)
+    : String(value ?? '');
+}
+
+/** Validate the editor text without replacing it while the user types. Empty means unset, including for optional fields. */
+export function bodyValue({
+  type,
+  value,
+}: Parameter): Parameter['value'] | undefined {
+  if (
+    value == null ||
+    value === '' ||
+    !['boolean', 'number', 'array', 'object'].includes(type)
+  )
+    return value ?? '';
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    if (type === 'array') return Array.isArray(parsed) ? parsed : undefined;
+    if (type === 'object')
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : undefined;
+    if (type === 'number') return Number.isFinite(parsed) ? parsed : undefined;
+    return typeof parsed === 'boolean' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Whether an action has a fixed, required header or query value that nobody
@@ -327,16 +365,40 @@ export function ApiParameters({
     : Object.values(columns);
   type Properties = ParameterGroupType['properties'];
   const update = (apply: (fields: Properties) => Properties) => {
-    onChange((prev) => ({
-      ...prev,
-      [section]: {
-        ...prev[section],
-        properties: apply(prev[section].properties),
-      },
-    }));
+    onChange((prev) => {
+      const group = prev[section];
+      const properties = apply(group.properties);
+      // An object's own required list is reserved for its children. Track
+      // its outer name across renames, removal and changes of "Filled by".
+      const required = Object.keys(properties).filter((name) =>
+        Array.isArray(properties[name].required)
+          ? properties[name].filled_by_llm
+          : group.required?.includes(name),
+      );
+      return {
+        ...prev,
+        [section]: {
+          ...group,
+          properties,
+          ...(group.required || required.length ? { required } : {}),
+        },
+      };
+    });
   };
   const change = (key: string, patch: Partial<Parameter>) =>
     update((fields) => ({ ...fields, [key]: { ...fields[key], ...patch } }));
+  const changeType = (key: string, type: Parameter['type']) =>
+    update((fields) => {
+      if (fields[key].type === type) return fields;
+      const next = { ...fields[key], type };
+      delete next.items;
+      delete next.properties;
+      delete next.additionalProperties;
+      if (type === 'array') next.items = {};
+      if (Array.isArray(next.required)) next.required = next.filled_by_llm;
+      next.value = valueText(next.value);
+      return { ...fields, [key]: next };
+    });
   const submit = () => {
     if (!edit || !name || duplicate || name === edit.original) return;
     const { original, type } = edit;
@@ -346,6 +408,7 @@ export function ApiParameters({
           ...fields,
           [name]: {
             type,
+            ...(type === 'array' ? { items: {} } : {}),
             description: '',
             value: '',
             filled_by_llm: false,
@@ -441,11 +504,14 @@ export function ApiParameters({
                 (!param.has_value &&
                   (param.value === '' || param.value == null)));
             const secret = section !== 'body' && param.has_value;
+            const invalid =
+              section === 'body' && bodyValue(param) === undefined;
             const value = (
               <FieldCell layout={layout} label={columns.value}>
                 <Input
                   size="sm"
                   aria-label={label(columns.value)}
+                  aria-invalid={invalid || undefined}
                   type={secret ? 'password' : 'text'}
                   placeholder={
                     secret
@@ -459,9 +525,18 @@ export function ApiParameters({
                     (!headers && param.filled_by_llm) ||
                     (section !== 'body' && !canEditCredentials)
                   }
-                  value={param.value ?? ''}
+                  value={valueText(param.value)}
                   onChange={(e) => change(key, { value: e.target.value })}
                 />
+                {invalid && (
+                  <InlineMessage level="danger">
+                    {t('settings.tools.parameterValueInvalid', {
+                      name: key,
+                      type: t(`settings.tools.parameterTypes.${param.type}`),
+                      interpolation,
+                    })}
+                  </InlineMessage>
+                )}
               </FieldCell>
             );
             return (
@@ -518,8 +593,9 @@ export function ApiParameters({
                     <FieldCell layout={layout} label={columns.type}>
                       <TypeSelect
                         label={label(columns.type)}
+                        body={section === 'body'}
                         value={param.type}
-                        onChange={(type) => change(key, { type })}
+                        onChange={(type) => changeType(key, type)}
                       />
                     </FieldCell>
                     <FieldCell layout={layout} label={columns.filled}>
@@ -530,7 +606,9 @@ export function ApiParameters({
                         onChange={(filled) =>
                           change(key, {
                             filled_by_llm: filled,
-                            required: filled,
+                            required: Array.isArray(param.required)
+                              ? param.required
+                              : filled,
                           })
                         }
                       />
@@ -582,6 +660,7 @@ export function ApiParameters({
           {!headers && (
             <div className="min-w-0 basis-36">
               <TypeSelect
+                body={section === 'body'}
                 label={t('settings.tools.parameterField', {
                   section: title,
                   field: columns.type,
