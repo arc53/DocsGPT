@@ -1,4 +1,3 @@
-// Run with Node 22 using node --experimental-strip-types --test tests/citationHistory.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
