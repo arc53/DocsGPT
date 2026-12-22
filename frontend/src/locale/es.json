@@ -1363,6 +1363,13 @@
         "native": "Nativo"
       },
       "fitView": "Ajustar vista",
+      "limits": {
+        "file": "Nodos del archivo en todas las ramas · {{nodes}} / {{limit}}",
+        "fileOver": "Este flujo de trabajo tiene {{nodes}} nodos entre todas las ramas. Los archivos de agente admiten hasta {{limit}}. Elimina nodos o pide a un administrador que aumente el límite del archivo.",
+        "loopOver": "Un elemento de «{{loop}}» puede requerir {{visits}} visitas a nodos. Acorta su ruta a un máximo de {{limit}}.",
+        "pathOver": "Una ruta puede requerir {{visits}} visitas a nodos. Acórtala a un máximo de {{limit}}, contando Inicio, Fin y las visitas repetidas.",
+        "visits": "Hasta {{limit}} visitas a nodos por ruta y por elemento de Bucle. Se cuentan Inicio, Fin y las visitas repetidas."
+      },
       "mobileBlocker": {
         "body": "El creador de flujos de trabajo necesita una pantalla más ancha. Usa un ordenador o gira la tableta en horizontal.",
         "title": "Ábrelo en una pantalla más grande"

@@ -42,7 +42,11 @@ import {
   selectWorkspaceRoleOrNull,
   selectWorkspaces,
 } from '../../workspace/workspaceSlice';
-import { selectPrompts, selectToken } from '../../preferences/preferenceSlice';
+import {
+  selectPrompts,
+  selectToken,
+  selectWorkflowLimits,
+} from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
 import AgentPageHeader from '../AgentPageHeader';
 import AgentPreviewSheet from '../components/AgentPreviewSheet';
@@ -113,6 +117,7 @@ import {
 } from './nodes';
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
+import { overlongPath, pathLimitMessage } from './limits';
 import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
@@ -246,21 +251,6 @@ function createEmptyWorkflowAgent(): Agent {
     agent_type: 'workflow',
     status: 'published',
   };
-}
-
-function canReachEnd(
-  nodeId: string,
-  edges: Edge[],
-  nodeIds: Set<string>,
-  endIds: Set<string>,
-  visited: Set<string> = new Set(),
-): boolean {
-  if (endIds.has(nodeId)) return true;
-  if (visited.has(nodeId) || !nodeIds.has(nodeId)) return false;
-  visited.add(nodeId);
-  return edges
-    .filter((e) => e.source === nodeId)
-    .some((e) => canReachEnd(e.target, edges, nodeIds, endIds, visited));
 }
 
 // Types whose saved ``data`` is the node's config rather than its canvas data.
@@ -408,6 +398,7 @@ function WorkflowBuilderInner() {
   const workspaceRows = useSelector(selectWorkspaces);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const previewStatus = useSelector(selectWorkflowPreviewStatus);
+  const limits = useSelector(selectWorkflowLimits);
   const { agentId } = useParams<{ agentId?: string }>();
   const [searchParams] = useSearchParams();
   const folderId = searchParams.get('folder_id');
@@ -1823,7 +1814,7 @@ function WorkflowBuilderInner() {
     loadAttempt,
   ]);
 
-  const validateWorkflow = useCallback((): string[] => {
+  const validateGraph = useCallback((): string[] => {
     const errors: string[] = [];
 
     if (!workflowName.trim()) {
@@ -1836,7 +1827,7 @@ function WorkflowBuilderInner() {
     }
 
     const endNodes = nodes.filter((n) => n.type === 'end');
-    const endNodeIds = new Set(endNodes.map((n) => n.id));
+    const reachesEnd = new Set(endNodes.map((n) => n.id));
     if (endNodes.length === 0) {
       errors.push(t('agents.workflow.validation.needEnd'));
     }
@@ -1930,6 +1921,7 @@ function WorkflowBuilderInner() {
     });
 
     const nodeIds = new Set(nodes.map((n) => n.id));
+    const incoming = new Map<string, string[]>();
     edges.forEach((edge) => {
       if (!nodeIds.has(edge.source)) {
         errors.push(t('agents.workflow.validation.edgeSource'));
@@ -1937,7 +1929,22 @@ function WorkflowBuilderInner() {
       if (!nodeIds.has(edge.target)) {
         errors.push(t('agents.workflow.validation.edgeTarget'));
       }
+      if (nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
+        const sources = incoming.get(edge.target) ?? [];
+        sources.push(edge.source);
+        incoming.set(edge.target, sources);
+      }
     });
+    // One reverse walk checks all exits, even on paths too deep for recursion.
+    const pending = [...reachesEnd];
+    while (pending.length) {
+      for (const source of incoming.get(pending.pop()!) ?? []) {
+        if (!reachesEnd.has(source)) {
+          reachesEnd.add(source);
+          pending.push(source);
+        }
+      }
+    }
 
     const conditionNodes = nodes.filter((n) => n.type === 'condition');
     conditionNodes.forEach((node) => {
@@ -2103,7 +2110,7 @@ function WorkflowBuilderInner() {
       outgoing.forEach((edge) => {
         // In a loop body a branch ends the item where it stops.
         if (node.parentNode) return;
-        if (!canReachEnd(edge.target, edges, nodeIds, endNodeIds)) {
+        if (!reachesEnd.has(edge.target)) {
           const handle = edge.sourceHandle || 'branch';
           errors.push(
             t('agents.workflow.validation.branchReachEnd', {
@@ -2158,7 +2165,7 @@ function WorkflowBuilderInner() {
         edges
           .filter((edge) => edge.source === node.id)
           .forEach((edge) => {
-            if (canReachEnd(edge.target, edges, nodeIds, endNodeIds)) return;
+            if (reachesEnd.has(edge.target)) return;
             const answer =
               edge.sourceHandle === NO_ANSWER_HANDLE
                 ? t('agents.workflow.askPerson.noAnswer')
@@ -2215,6 +2222,16 @@ function WorkflowBuilderInner() {
     t,
   ]);
 
+  const validateWorkflow = useCallback(
+    (action: 'preview' | 'publish') => {
+      const path = overlongPath(nodes, edges, limits.visits, action);
+      const errors = validateGraph();
+      if (path) errors.unshift(pathLimitMessage(t, path, limits.visits));
+      return errors;
+    },
+    [nodes, edges, limits.visits, validateGraph, t],
+  );
+
   const canManageAgent = Boolean(currentAgentId || currentAgent.id);
   const effectiveAgentId = currentAgentId || currentAgent.id || '';
   const currentAgentImage = currentAgent.image || '';
@@ -2260,7 +2277,7 @@ function WorkflowBuilderInner() {
 
       const validationErrors =
         status === 'published'
-          ? validateWorkflow()
+          ? validateWorkflow('publish')
           : [
               ...(workflowName.trim()
                 ? []
@@ -2832,7 +2849,7 @@ function WorkflowBuilderInner() {
                   icon: ACTIONS.preview.icon,
                   label: t('agents.form.sections.preview'),
                   onClick: () => {
-                    const validationErrors = validateWorkflow();
+                    const validationErrors = validateWorkflow('preview');
                     if (validationErrors.length > 0) {
                       setErrorContext('preview');
                       setPublishErrors(validationErrors);
@@ -2921,6 +2938,8 @@ function WorkflowBuilderInner() {
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
             ref={paletteRef}
+            nodeCount={nodes.length}
+            limits={limits}
             disabled={canvasCovered}
             onAdd={handleAddNodeFromPalette}
             onDragStart={handleNodeDragStart}

@@ -1345,6 +1345,13 @@
         "native": "Native"
       },
       "fitView": "Fit view",
+      "limits": {
+        "file": "File nodes across all branches · {{nodes}} / {{limit}}",
+        "fileOver": "This workflow has {{nodes}} nodes across all branches. Agent files allow up to {{limit}}. Remove nodes or ask an admin to raise the file limit.",
+        "loopOver": "An item in “{{loop}}” can take {{visits}} node visits. Shorten its path to {{limit}} or fewer.",
+        "pathOver": "A path can take {{visits}} node visits. Shorten it to {{limit}} or fewer, including Start, End and repeat visits.",
+        "visits": "Up to {{limit}} node visits per path and per Loop item. Start, End and repeat visits count."
+      },
       "mobileBlocker": {
         "body": "The workflow builder needs a wider screen. Use a computer, or turn your tablet sideways.",
         "title": "Open on a larger screen"

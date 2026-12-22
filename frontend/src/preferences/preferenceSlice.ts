@@ -9,6 +9,10 @@ import { MAX_OVERLAPPING, MAX_TOPICS } from '../agents/analyticsConfig';
 import { loadFolders } from '../components/folders/foldersSlice';
 import { Agent } from '../agents/types';
 import type { TurnLimitDefaults } from '../agents/turnLimits';
+import {
+  DEFAULT_WORKFLOW_LIMITS,
+  type WorkflowLimits,
+} from '../agents/workflow/limits';
 import { ActiveState, Doc, Prompt } from '../models/misc';
 import { presetPrompts } from '../prompts/promptAccess';
 import { RootState } from '../store';
@@ -122,6 +126,8 @@ export interface Preference {
   // time limit and Knowledge searches rows switch on at (/api/config
   // ``max_tool_iterations`` and the rest); null until the config loads.
   turnLimitDefaults: TurnLimitDefaults | null;
+  /** Execution and file limits from /api/config, once loaded. */
+  workflowLimits?: WorkflowLimits;
   // The vector store and what it can do (/api/config ``vector_store``); null
   // until the config loads, or from a backend that doesn't say.
   vectorStore: VectorStoreInfo | null;
@@ -341,6 +347,9 @@ export const prefSlice = createSlice({
     setTurnLimitDefaults: (state, action: PayloadAction<TurnLimitDefaults>) => {
       state.turnLimitDefaults = action.payload;
     },
+    setWorkflowLimits: (state, action: PayloadAction<WorkflowLimits>) => {
+      state.workflowLimits = action.payload;
+    },
   },
   extraReducers: (builder) => {
     // Lists and picks from the old workspace go; the next loads fill them
@@ -397,6 +406,7 @@ export const {
   setAttachmentBudgetShare,
   setAnalyticsAvailability,
   setTurnLimitDefaults,
+  setWorkflowLimits,
   setVectorStore,
 } = prefSlice.actions;
 export default prefSlice.reducer;
@@ -574,3 +584,5 @@ export const selectAnalyticsMaxOverlapping = (state: RootState) =>
   state.preference.analyticsMaxOverlapping;
 export const selectTurnLimitDefaults = (state: RootState) =>
   state.preference?.turnLimitDefaults ?? null;
+export const selectWorkflowLimits = (state: RootState) =>
+  state.preference?.workflowLimits ?? DEFAULT_WORKFLOW_LIMITS;

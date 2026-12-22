@@ -1324,6 +1324,13 @@
         "native": "Nativ"
       },
       "fitView": "Ansicht anpassen",
+      "limits": {
+        "file": "Knoten in der Datei über alle Zweige · {{nodes}} / {{limit}}",
+        "fileOver": "Dieser Workflow hat über alle Zweige hinweg {{nodes}} Knoten. Agentendateien dürfen höchstens {{limit}} enthalten. Entferne Knoten oder bitte einen Admin, das Dateilimit zu erhöhen.",
+        "loopOver": "Ein Element in „{{loop}}“ kann {{visits}} Knotenbesuche erfordern. Kürze den Pfad auf höchstens {{limit}}.",
+        "pathOver": "Ein Pfad kann {{visits}} Knotenbesuche erfordern. Kürze ihn auf höchstens {{limit}}. Start, Ende und wiederholte Besuche zählen mit.",
+        "visits": "Bis zu {{limit}} Knotenbesuche pro Pfad und pro Element einer Schleife. Start, Ende und wiederholte Besuche zählen mit."
+      },
       "mobileBlocker": {
         "body": "Der Workflow-Builder braucht einen breiteren Bildschirm. Nutze einen Computer oder dreh dein Tablet ins Querformat.",
         "title": "Auf einem größeren Bildschirm öffnen"

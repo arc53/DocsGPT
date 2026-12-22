@@ -7,11 +7,13 @@ const mockWorkspace: { role: string | null } = { role: null };
 vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
   useSelector: (selector: { name?: string }) =>
-    selector.name === 'selectToken'
-      ? 'token'
-      : selector.name === 'selectWorkspaceRoleOrNull'
-        ? mockWorkspace.role
-        : [],
+    selector.name === 'selectWorkflowLimits'
+      ? api.limits
+      : selector.name === 'selectToken'
+        ? 'token'
+        : selector.name === 'selectWorkspaceRoleOrNull'
+          ? mockWorkspace.role
+          : [],
 }));
 
 const mockT = (key: string) => key;
@@ -239,6 +241,7 @@ const workflowWith = (agentData: Record<string, unknown>) => ({
   ],
 });
 const api = vi.hoisted(() => ({
+  limits: { visits: 50, fileNodes: 50 },
   workflow: null as unknown,
   tools: [] as unknown[],
   agentStatus: undefined as string | undefined,
@@ -288,6 +291,7 @@ describe('WorkflowBuilder canvas', () => {
   let root: Root;
 
   beforeEach(() => {
+    api.limits = { visits: 50, fileNodes: 50 };
     api.workflow = workflowWith({
       model_id: 'm1',
       llm_name: 'openai',
@@ -920,7 +924,32 @@ describe('WorkflowBuilder canvas', () => {
       expect(api.getWorkflow).toHaveBeenCalledWith('w9', 'token');
     });
 
-    it('publishes a draft without another change, in one request', async () => {
+    it('checks visits before Preview and Publish while allowing a draft save', async () => {
+      api.agentStatus = 'draft';
+      api.limits = { visits: 2, fileNodes: 200 };
+      await render();
+      await act(async () => button('agents.form.sections.preview')!.click());
+      expect(container.textContent).toContain(
+        'agents.workflow.builder.unablePreview',
+      );
+      expect(container.textContent).toContain(
+        'agents.workflow.limits.pathOver',
+      );
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      expect(container.textContent).toContain(
+        'agents.workflow.builder.unablePublish',
+      );
+      expect(container.textContent).toContain(
+        'agents.workflow.limits.pathOver',
+      );
+      expect(api.updateAgent).not.toHaveBeenCalled();
+      await act(async () => button('agents.form.buttons.saveDraft')!.click());
+      expect(api.updateAgent).toHaveBeenCalledTimes(1);
+      expect(api.updateAgent.mock.calls[0][1].get('status')).toBe('draft');
+    });
+
+    it('publishes a draft at the visit limit even when its file would be too large', async () => {
+      api.limits = { visits: 3, fileNodes: 2 };
       api.agentStatus = 'draft';
       api.updateAgent.mockImplementation(async () =>
         json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),

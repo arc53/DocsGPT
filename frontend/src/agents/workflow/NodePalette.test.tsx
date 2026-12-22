@@ -2,7 +2,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: Record<string, unknown>) =>
+      values ? `${key} ${JSON.stringify(values)}` : key,
+  }),
 }));
 
 import NodePalette from './NodePalette';
@@ -24,9 +27,16 @@ describe('NodePalette', () => {
     container.remove();
   });
 
-  const render = (onAdd = vi.fn(), onDragStart = vi.fn()) => {
+  const render = (onAdd = vi.fn(), onDragStart = vi.fn(), nodeCount = 51) => {
     act(() => {
-      root.render(<NodePalette onAdd={onAdd} onDragStart={onDragStart} />);
+      root.render(
+        <NodePalette
+          onAdd={onAdd}
+          onDragStart={onDragStart}
+          limits={{ visits: 50, fileNodes: 120 }}
+          nodeCount={nodeCount}
+        />,
+      );
     });
     return { onAdd, onDragStart };
   };
@@ -35,6 +45,23 @@ describe('NodePalette', () => {
     Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes(labelKey),
     ) as HTMLButtonElement;
+
+  it('shows both limits and warns about files without locking a large canvas', () => {
+    render();
+    expect(container.textContent).toContain(
+      'agents.workflow.limits.visits {"limit":50}',
+    );
+    expect(container.textContent).toContain(
+      'agents.workflow.limits.file {"nodes":51,"limit":120}',
+    );
+    expect(container.querySelector('[data-level="warning"]')).toBeNull();
+    const { onAdd } = render(vi.fn(), vi.fn(), 121);
+    expect(
+      container.querySelector('[data-level="warning"]')?.textContent,
+    ).toContain('agents.workflow.limits.fileOver {"nodes":121,"limit":120}');
+    act(() => pill('agents.workflow.nodes.condition').click());
+    expect(onAdd).toHaveBeenCalledWith('condition');
+  });
 
   it('renders each node type as a draggable button', () => {
     render();
