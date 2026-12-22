@@ -27,7 +27,7 @@ from docsgpt.api.user.sources import duplicates
 from docsgpt.api.user.tasks import ingest, ingest_connector_task, ingest_remote
 from docsgpt.api.user.resource_access import AccessDenied, workspace_mismatch_refusal, workspace_mismatches
 from docsgpt.api.user.task_owners import TaskOwnersUnavailable, get_task_owner
-from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source
+from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source, store_refusal
 from docsgpt.api.user.sources import sync_manifest
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
@@ -2194,6 +2194,9 @@ class ManageSourceFiles(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Database error"}), 500
             )
+        refusal = store_refusal(source)
+        if refusal is not None:
+            return refusal
         resolved_source_id = str(source["id"])
         # Flips to True after each branch's ``apply_async`` returns
         # successfully — at that point the worker owns the predetermined

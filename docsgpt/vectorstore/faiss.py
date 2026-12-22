@@ -409,7 +409,7 @@ class FaissStore(BaseVectorStore):
                     ids=ids,
                     batch_size=batch_size,
                 )
-            elif not (create_if_missing and self._nothing_stored()):
+            elif not (create_if_missing and self.index_files_missing(self.storage, source_id)):
                 self._load_from_storage()
         except Exception as e:
             raise Exception(f"Error loading FAISS index: {str(e)}")
@@ -458,10 +458,12 @@ class FaissStore(BaseVectorStore):
                 ids[start:stop] if ids else None,
             )
 
-    def _nothing_stored(self) -> bool:
-        """Whether storage holds none of this source's index files."""
+    @classmethod
+    def index_files_missing(cls, storage: Any, source_id: str) -> bool:
+        """Whether storage holds none of this source's index files, including legacy sidecars."""
+        directory = get_vectorstore(source_id)
         names = (FAISS_INDEX, JSON_SIDECAR, PICKLE_SIDECAR)
-        return not any(self.storage.file_exists(f"{self.path}/{name}") for name in names)
+        return not any(storage.file_exists(f"{directory}/{name}") for name in names)
 
     def _load_from_storage(self) -> None:
         """Load the index and a sidecar that belongs to it, preferring JSON over the pickle.

@@ -1,0 +1,358 @@
+"""A store change is checked on delivery before any shortcut, provider call or vector write."""
+
+import datetime
+from unittest.mock import MagicMock
+
+import pytest
+
+from docsgpt import worker
+from docsgpt.core.settings import settings
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from tests.worker.test_incremental_sync import harness, remote, staged  # noqa: F401 - pytest fixtures
+
+_UPLOAD = worker.upload_index
+
+OWNER = "owner"
+PAUSED = {"status": "skipped", "reason": "vector_store_mismatch"}
+TOKEN = {"token": "confirmed", "remove_manual": False}
+PENDING = {"indexed": "qdrant", "configured": "faiss", "token": "confirmed"}
+
+
+@pytest.fixture
+def changed(pg_conn, patch_worker_db, published, monkeypatch):
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    repo = SourcesRepository(pg_conn)
+    return repo.create(
+        "Docs", user_id=OWNER, type="crawler", file_path="files",
+        remote_data={"url": "https://example.com", "sync_fingerprint": "unchanged"},
+        metadata={"vector_store": "qdrant", "store_rebuild": PENDING, "rechunk_pending": True},
+    )
+
+
+def _unexpected(*args, **kwargs):
+    pytest.fail("a mismatched source must pause before work starts")
+
+
+def test_scheduled_checks_precede_account_or_credential_resolution(changed, task_self, monkeypatch):
+    monkeypatch.setattr(worker, "_sync_pause_holds", _unexpected)
+    monkeypatch.setattr(worker, "_scheduled_sync_payer", _unexpected)
+    monkeypatch.setattr(worker, "_dispatch_scheduled_sync", _unexpected)
+    assert worker._queue_scheduled_sync(changed, datetime.datetime.now(datetime.timezone.utc), None, {}) == "skipped"
+    assert worker.sync_connector_source(task_self, str(changed["id"])) == PAUSED
+
+
+@pytest.mark.parametrize("confirmation", [None, {"token": "stale"}, TOKEN])
+def test_delivery_checks_the_locked_row_and_actual_destination(changed, task_self, monkeypatch, confirmation):
+    if confirmation == TOKEN:
+        monkeypatch.setattr(settings, "VECTOR_STORE", "milvus")
+    monkeypatch.setattr(worker, "begin_catalog_write", _unexpected)
+    monkeypatch.setattr(worker, "_reembed_for_current_model", _unexpected)
+    source_id = str(changed["id"])
+    option = {"store_rebuild": confirmation} if confirmation else {}
+    assert worker.sync(task_self, {}, "Docs", OWNER, "crawler", "daily", doc_id=source_id, **option) == PAUSED
+    assert worker.ingest_connector(
+        task_self, "Docs", OWNER, "google_drive", operation_mode="sync", doc_id=source_id, **option,
+    ) == PAUSED
+    result = worker.reingest_source_worker(task_self, source_id, OWNER, **option)
+    assert {key: result[key] for key in PAUSED} == PAUSED
+    assert not worker._can_edit_index_in_place({**changed, "model": settings.EMBEDDINGS_NAME})
+
+
+@pytest.mark.parametrize("kind", ["file", "remote", "connector", "direct_sync"])
+def test_retried_ingest_does_not_overwrite_a_published_source(changed, task_self, tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(worker, "_ocr_billed", _unexpected)
+    monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+    monkeypatch.setattr(worker.RemoteCreator, "create_loader", _unexpected)
+    monkeypatch.setattr(worker.ConnectorCreator, "create_connector", _unexpected)
+    storage = MagicMock()
+    storage.is_directory.side_effect = _unexpected
+    monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+    source_id = str(changed["id"])
+    task_self.request.retries = 1
+    if kind == "file":
+        result = worker.ingest_worker(
+            task_self, "inputs", [".txt"], "Docs", "files", "a.txt", OWNER, source_id=source_id,
+        )
+    elif kind in {"remote", "direct_sync"}:
+        options = {"operation_mode": "sync", "doc_id": source_id} if kind == "direct_sync" else {"source_id": source_id}
+        result = worker.remote_worker(task_self, {}, "Docs", OWNER, "crawler", directory=str(tmp_path), **options)
+    else:
+        result = worker.ingest_connector(
+            task_self, "Docs", OWNER, "google_drive", session_token="x", source_id=source_id,
+        )
+    assert {key: result[key] for key in PAUSED} == PAUSED
+
+
+@pytest.fixture
+def publish_to_api(pg_conn, monkeypatch):
+    """Upload through the Flask endpoint in-process, including the actual FAISS files."""
+    import io
+
+    from tests.api.test_internal_routes import _make_app, _patch_db, _TEST_KEY
+
+    monkeypatch.setattr(settings, "INTERNAL_KEY", _TEST_KEY)
+
+    def post(url, data, headers, files=None, **kwargs):
+        form = dict(data)
+        for name, file in (files or {}).items():
+            form[name] = (io.BytesIO(file.read()), file.name)
+        with _patch_db(pg_conn), _make_app().test_client() as client:
+            response = client.post("/api/upload_index", headers=headers, data=form)
+        assert response.status_code == 200, response.json
+        answer = MagicMock()
+        answer.json.return_value = response.json
+        return answer
+
+    monkeypatch.setattr(worker.requests, "post", post)
+
+
+@pytest.fixture
+def uploaded(changed, pg_conn, publish_to_api, tmp_path, monkeypatch):
+    """An existing three-file source with matching hashes and no index in the destination."""
+    import hashlib
+    import io
+
+    from docsgpt.storage.local import LocalStorage
+    from docsgpt.vectorstore.base import BaseVectorStore
+    from tests.vectorstore.test_faiss import _FakeEmbeddings
+
+    storage = LocalStorage(base_dir=str(tmp_path))
+    monkeypatch.setattr(settings, "EMBEDDINGS_BATCH_SIZE", 1)
+    monkeypatch.setattr(BaseVectorStore, "_get_embeddings", lambda *args: _FakeEmbeddings())
+    monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+    monkeypatch.setattr("docsgpt.parser.embedding_pipeline.db_session", worker.db_session)
+    tree = {}
+    for word in ("Paris", "Database", "Celery"):
+        data = (word + " handbook").encode()
+        storage.save_file(io.BytesIO(data), f"files/{word}.txt")
+        tree[f"{word}.txt"] = {
+            "type": "text/plain", "size_bytes": len(data), "token_count": 4, "sha256": hashlib.sha256(data).hexdigest(),
+        }
+    source_id = str(changed["id"])
+    repo = SourcesRepository(pg_conn)
+    repo.update(source_id, OWNER, {
+        "directory_structure": tree, "type": "local", "model": "old-model", "chunk_count": 3,
+        "config": {"chunking": {"max_tokens": 810}},
+    })
+    return source_id, storage
+
+
+def test_confirmed_upload_builds_all_files_in_empty_faiss_and_switching_back_pauses(
+    uploaded, task_self, pg_conn, monkeypatch,
+):
+    from docsgpt.vectorstore.faiss import FaissStore
+
+    source_id, storage = uploaded
+    monkeypatch.setattr(worker, "_reembed_for_current_model", _unexpected)
+    assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
+    result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    assert result["status"] == "completed" and result["chunks_added"] == 3
+    row = SourcesRepository(pg_conn).get(source_id, OWNER)
+    assert row["metadata"]["vector_store"] == "faiss" and "store_rebuild" not in row["metadata"]
+    assert "rechunk_pending" not in row["metadata"]
+    assert row["model"] == settings.EMBEDDINGS_NAME
+    assert {chunk["text"].strip() for chunk in FaissStore(source_id, "key").get_chunks()} == {
+        "Paris handbook", "Database handbook", "Celery handbook",
+    }
+    assert worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)["status"] == "skipped"
+    monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
+    assert worker.reingest_source_worker(task_self, source_id, OWNER)["reason"] == "vector_store_mismatch"
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_confirmed_rechunk_recovers_an_empty_faiss_directory_under_the_same_name(
+    uploaded, task_self, pg_conn, monkeypatch, marked,
+):
+    from docsgpt.vectorstore.faiss import FaissStore
+
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    metadata = {"rechunk_pending": True}
+    if marked:
+        metadata["vector_store"] = "faiss"
+    repo.update(source_id, OWNER, {"metadata": metadata})
+    monkeypatch.setattr(worker, "_reembed_for_current_model", _unexpected)
+    result = worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert result["status"] == "completed"
+    assert repo.get(source_id, OWNER)["metadata"]["vector_store"] == "faiss"
+    assert "rechunk_pending" not in repo.get(source_id, OWNER)["metadata"]
+    assert {chunk["text"].strip() for chunk in FaissStore(source_id, "key").get_chunks()} == {
+        "Paris handbook", "Database handbook", "Celery handbook",
+    }
+
+
+def test_missing_faiss_cannot_silently_drop_manual_chunks_on_a_rechunk(uploaded, task_self, pg_conn, monkeypatch):
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    metadata = {"rechunk_pending": True, "manual_chunks": True, "vector_store": "faiss"}
+    repo.update(source_id, OWNER, {"metadata": metadata})
+    monkeypatch.setattr(worker, "_ocr_billed", _unexpected)
+    monkeypatch.setattr(worker, "_reembed_for_current_model", _unexpected)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert repo.get(source_id, OWNER)["metadata"] == metadata
+
+
+def test_missing_original_refuses_recovery_before_billing_or_writing(uploaded, task_self, pg_conn, monkeypatch):
+    source_id, storage = uploaded
+    storage.delete_file("files/Paris.txt")
+    monkeypatch.setattr(worker, "_reembed_for_current_model", _unexpected)
+    monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+    monkeypatch.setattr(worker, "_ocr_billed", _unexpected)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    assert SourcesRepository(pg_conn).get(source_id, OWNER)["metadata"]["vector_store"] == "qdrant"
+    assert not storage.file_exists(f"indexes/{source_id}/index.faiss")
+
+
+def _change_store(world, monkeypatch, destination="mongodb"):
+    """Leave a valid manifest from one backend in front of an empty destination."""
+    row = world.row()
+    repo = SourcesRepository(world.pg)
+    source_id = str(row["id"])
+    repo.set_metadata_key(source_id, "dave", "vector_store", "qdrant")
+    repo.set_metadata_key(source_id, "dave", "store_rebuild", {**PENDING, "configured": destination})
+    monkeypatch.setattr(settings, "VECTOR_STORE", destination)
+    monkeypatch.setattr(worker, "upload_index", _UPLOAD)
+    return source_id
+
+
+def _rebuild_remote(world, task, tmp_path):
+    return worker.remote_worker(
+        task, "https://x", "crawl", "dave", "crawler", directory=str(tmp_path),
+        operation_mode="sync", doc_id=str(world.row()["id"]), store_rebuild=TOKEN,
+    )
+
+
+def _rebuild_drive(world, task):
+    return worker.ingest_connector(
+        task, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+        operation_mode="sync", doc_id=world.source_id, sync_frequency="daily", store_rebuild=TOKEN,
+    )
+
+
+@pytest.mark.usefixtures("patch_worker_db")
+class TestRemoteRecovery:
+    def test_an_unchanged_remote_is_rebuilt_without_fetch_validators(
+        self, remote, publish_to_api, task_self, tmp_path, monkeypatch,  # noqa: F811
+    ):
+        remote.sync()
+        _change_store(remote, monkeypatch)
+        remote.store.delete_index()
+        monkeypatch.setattr(worker, "_conditional_sync", _unexpected)
+        monkeypatch.setattr(worker, "_sync_remote_changes", _unexpected)
+        monkeypatch.setattr(worker, "_carry_into_rebuild", _unexpected)
+        _rebuild_remote(remote, task_self, tmp_path)
+        assert remote.row()["metadata"]["vector_store"] == "mongodb"
+        assert len(remote.store.get_chunks()) == 4
+        assert remote.full_embeds == [4, 4]
+        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
+        assert remote.sync() == PAUSED
+
+    @pytest.mark.parametrize("loss", ["empty", "partial", "failed", "ocr", "retained", "crawl_limit", "website_limit"])
+    def test_a_remote_that_cannot_be_read_whole_keeps_its_last_publication(
+        self, remote, publish_to_api, task_self, tmp_path, monkeypatch, loss,  # noqa: F811
+    ):
+        remote.sync()
+        remote.sync()
+        _change_store(remote, monkeypatch)
+        before = remote.row()
+        remote.loader.pages.pop("guide/p3.md")
+        if loss == "empty":
+            remote.loader.pages.clear()
+        elif loss == "partial":
+            remote.loader.listing_complete = False
+        elif loss == "failed":
+            remote.loader.fetch_failed = {"https://x/guide/p3.md": "403 Forbidden"}
+        elif loss == "crawl_limit":
+            remote.loader.limit_reached = True
+        elif loss == "website_limit":
+            remote.loader.report = {"limit_reached": True}
+        elif loss == "ocr":
+            remote.loader.ocr_refused = {"guide/p3.md": "quota"}
+        else:
+            # A retained object needs chunks in the previous store. A different
+            # destination must not invent them from whatever it already holds.
+            monkeypatch.setattr(worker, "_kept_on_rebuild", lambda *a, **kw: {"guide/p3.md": "too large"})
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        monkeypatch.setattr(worker, "_carry_into_rebuild", _unexpected)
+        with pytest.raises(RuntimeError, match="incomplete"):
+            _rebuild_remote(remote, task_self, tmp_path)
+        assert remote.row()["metadata"]["vector_store"] == "qdrant"
+        assert remote.row()["remote_files"] == before["remote_files"]
+        assert remote.row()["directory_structure"] == before["directory_structure"]
+
+    def test_interruption_keeps_the_previous_manifest_until_a_confirmed_retry(
+        self, remote, publish_to_api, task_self, tmp_path, monkeypatch,  # noqa: F811
+    ):
+        remote.sync()
+        before = remote.row()["remote_files"]
+        _change_store(remote, monkeypatch)
+        embed = worker.embed_and_store_documents
+        monkeypatch.setattr(worker, "embed_and_store_documents", MagicMock(side_effect=RuntimeError("outage")))
+        with pytest.raises(RuntimeError, match="outage"):
+            _rebuild_remote(remote, task_self, tmp_path)
+        assert remote.row()["metadata"]["vector_store"] == "qdrant"
+        assert remote.row()["remote_files"] == before
+        assert remote.sync() == PAUSED
+        monkeypatch.setattr(worker, "embed_and_store_documents", embed)
+        _rebuild_remote(remote, task_self, tmp_path)
+        assert remote.row()["metadata"]["vector_store"] == "mongodb"
+        assert len(remote.store.get_chunks()) == 4
+
+
+class TestConnectorRecovery:
+    def test_an_unchanged_selection_downloads_all_files(
+        self, harness, publish_to_api, task_self, monkeypatch,  # noqa: F811
+    ):
+        harness.sync()
+        harness.reset()
+        harness.store.delete_index()
+        _change_store(harness, monkeypatch)
+        monkeypatch.setattr(worker, "_sync_connector_changes", _unexpected)
+        monkeypatch.setattr(worker, "_carry_into_rebuild", _unexpected)
+        assert _rebuild_drive(harness, task_self)["status"] == "complete"
+        assert harness.loader.full_downloads == 1
+        assert len(harness.store.by_source()) == 5
+        assert harness.row()["metadata"]["vector_store"] == "mongodb"
+        assert "store_rebuild" not in harness.row()["metadata"]
+
+    @pytest.mark.parametrize("loss", ["empty", "partial", "failed", "parse"])
+    def test_an_incomplete_connector_cannot_replace_the_previous_index(
+        self, harness, publish_to_api, task_self, monkeypatch, loss,  # noqa: F811
+    ):
+        harness.sync()
+        _change_store(harness, monkeypatch)
+        before = harness.row()["remote_files"]
+        if loss == "empty":
+            harness.loader.files.clear()
+        elif loss == "partial":
+            harness.loader.hidden = {"id1"}
+        elif loss == "parse":
+            harness.loader.files["id2"]["path"] = ".hidden.md"
+        else:
+            harness.loader.download_failures["id1"] = "temporary"
+        monkeypatch.setattr(worker, "embed_and_store_documents", _unexpected)
+        with pytest.raises(RuntimeError, match="incomplete"):
+            _rebuild_drive(harness, task_self)
+        assert harness.row()["metadata"]["vector_store"] == "qdrant"
+        assert harness.row()["remote_files"] == before
+
+    def test_a_failed_swap_preserves_the_old_marker_and_manifest_until_the_retry(
+        self, staged, publish_to_api, task_self, monkeypatch,  # noqa: F811
+    ):
+        staged.sync()
+        _change_store(staged, monkeypatch, destination="pgvector")
+        previous = staged.row()
+        promote = worker.promote_staged_index
+        monkeypatch.setattr(worker, "promote_staged_index", MagicMock(side_effect=RuntimeError("failed swap")))
+        with pytest.raises(RuntimeError, match="failed swap"):
+            _rebuild_drive(staged, task_self)
+        assert staged.row()["metadata"]["vector_store"] == "qdrant"
+        assert staged.row()["remote_files"] == previous["remote_files"]
+        assert staged.row()["remote_data"] == previous["remote_data"]
+        monkeypatch.setattr(worker, "promote_staged_index", promote)
+        _rebuild_drive(staged, task_self)
+        assert staged.row()["metadata"]["vector_store"] == "pgvector"
+        assert "store_rebuild" not in staged.row()["metadata"]
+        assert len(staged.table.texts(staged.source_id)) == 5

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from typing import ContextManager, Optional
 
-from flask import jsonify, make_response
+from flask import Response, jsonify, make_response
 from sqlalchemy import Connection
 
 from docsgpt.api.user.resource_access import AccessDenied, ResourceAccess, require
+from docsgpt.api.user.utils import error_response
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.vectorstore.index_lock import source_index_lock
 
@@ -70,6 +72,21 @@ def load_source(
     if doc is None:
         raise AccessDenied(404, "Source not found")
     return doc, ra
+
+
+def store_refusal(row: dict, confirmation: dict | None = None) -> Response | None:
+    """Refuse a mismatched destination before any source changes, uploads or billing."""
+    if source_store.can_write(row, confirmation):
+        return None
+    change = source_store.mismatch(row)
+    message = (
+        f"This source was indexed in {change['indexed']}. The configured store is {change['configured']}. "
+        "Change a chunking setting in source settings, save and confirm reingestion to rebuild the index."
+        if change else "The vector store changed since confirmation. Reopen source settings."
+    )
+    return error_response(
+        message, 409, code="vector_store_mismatch", message=message, vector_store_mismatch=change,
+    )
 
 
 def denied_response(err: AccessDenied):

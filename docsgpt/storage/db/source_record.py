@@ -204,7 +204,9 @@ class SourceOperationalState(BaseModel):
     """The keys of ``sources.metadata``: a source's operational state, not display or provenance.
 
     What the workers and routes keep about running a source, each key owned
-    by its writer: ``vector_store`` (the last published index's backend), ``ocr`` (remote OCR billed: last run and period totals,
+    by its writer: ``vector_store`` (the last published index's backend),
+    ``store_rebuild`` (a pending chunk-setting confirmation for a store change),
+    ``ocr`` (remote OCR billed: last run and period totals,
     ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
     reason, files, since), ``s3_skipped`` (policy skips and retained copies),
     ``ingest_limit`` (partly indexed under the token
@@ -232,6 +234,7 @@ class SourceOperationalState(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     vector_store: Optional[str] = None
+    store_rebuild: Optional[Dict[str, str]] = None
     ocr: Optional[Dict[str, Any]] = None
     ocr_skipped: Optional[Dict[str, Any]] = None
     s3_skipped: Optional[Dict[str, int]] = None

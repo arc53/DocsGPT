@@ -632,6 +632,11 @@ class BaseVectorStore(ABC):
         return bool(cls.index_file_fields)
 
     @classmethod
+    def index_files_missing(cls, storage: Any, source_id: str) -> bool:
+        """Whether all the source's index files are absent. Stores writing directly have none to lose."""
+        return False
+
+    @classmethod
     def index_files(cls, directory: str) -> Dict[str, str]:
         """The files of an index built in ``directory``, by upload field; none for a store that writes in place.
 

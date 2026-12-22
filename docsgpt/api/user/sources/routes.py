@@ -40,6 +40,7 @@ from docsgpt.api.user.sources.access import (
     denied_response,
     edit_lock,
     load_source,
+    store_refusal,
 )
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
@@ -95,7 +96,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
 )
-from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
@@ -1221,6 +1222,9 @@ class SyncSource(Resource):
         try:
             with db_readonly() as conn:
                 doc, ra = load_source(conn, source_id, user, "edit")
+                refusal = store_refusal(doc)
+                if refusal is not None:
+                    return refusal
                 refusal = team_connection_sync_refusal(conn, doc, ra.owner_id, user)
         except AccessDenied as err:
             return denied_response(err)
@@ -1386,7 +1390,9 @@ class _Rebuild(NamedTuple):
     queue: Callable[[Optional[str], str], Any]
 
 
-def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | Response:
+def _remote_rebuild(
+    doc: dict, owner: str, actor: str, *, store_rebuild: dict | None = None,
+) -> Optional[_Rebuild] | Response:
     """How a source with no stored files is rebuilt instead of re-ingested: a sync of its stored config.
 
     Reingest re-reads the files a source keeps in storage; a Website,
@@ -1407,6 +1413,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
         team account is paused, 409 ``connection_paused``); or ``None`` when the
         source has nothing to sync, so the reingest task runs and reports that.
     """
+    options = {"store_rebuild": store_rebuild} if store_rebuild else {}
     source_id = str(doc["id"])
     source_type = doc.get("type") or ""
     if source_type.startswith("connector"):
@@ -1419,7 +1426,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
         return _Rebuild(
             "ingest_connector_task",
             lambda task_id, key: ingest_connector_task.apply_async(
-                kwargs={**connector_kwargs, "idempotency_key": key}, task_id=task_id,
+                kwargs={**connector_kwargs, **options, "idempotency_key": key}, task_id=task_id,
             ),
         )
     source_data = normalize_remote_data(source_type, doc.get("remote_data"))
@@ -1430,6 +1437,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     if refusal is not None:
         return refusal
     sync_kwargs = {
+        **options,
         "source_data": source_data,
         "job_name": doc.get("name", ""),
         "user": owner,
@@ -1507,9 +1515,13 @@ class ReingestSource(Resource):
         "ReingestSourceModel",
         {
             "source_id": fields.String(required=True, description="Source ID"),
+            "store_rebuild": fields.String(
+                description="Confirm the store change offered by a chunking change in the source config response.",
+            ),
             "remove_manual": fields.Boolean(
                 required=False,
-                description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
+                description="With store_rebuild, agree to leave hand-added chunks in the previous store. "
+                "Otherwise delete chunks added by hand (kept by default). 409 source_busy while "
                 "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
                 "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
                 "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
@@ -1529,7 +1541,10 @@ class ReingestSource(Resource):
         "change. A source with no stored files (Website, crawler, connector) "
         "is synced from its stored config instead; either way the answer is "
         "``{success, task_id}`` and the task's source.ingest events carry that "
-        "task_id. A connector source can be refused with a 409: code "
+        "task_id. A source indexed in another store answers 409 vector_store_mismatch. "
+        "To confirm a full rebuild, pass store_rebuild from a chunking change in the source config response, "
+        "and remove_manual=true if that response said has_manual_chunks. "
+        "A connector source can be refused with a 409: code "
         "connection_missing when its connection was removed, reconnect_needed "
         "when the owner must sign it in again, connection_paused (with paused_for) when a team's account it "
         "reads through is paused. Honours an Idempotency-Key "
@@ -1570,22 +1585,31 @@ class ReingestSource(Resource):
         # the files it was converted from may replace them.
         if _is_wiki(doc):
             return _sync_refusal("A wiki is edited in place and can't be re-ingested.", "wiki")
+        confirmation = None
+        if "store_rebuild" in data:
+            confirmation = {"token": data["store_rebuild"], "remove_manual": data.get("remove_manual") is True}
+        refusal = store_refusal(doc, confirmation)
+        if refusal is not None:
+            return refusal
+        options = {"store_rebuild": confirmation} if confirmation else {}
         rebuild = None
         if not doc.get("file_path"):
             # Nothing stored to read back: a Website, crawler or connector
             # source is rebuilt by syncing it with its stored config.
-            rebuild = _remote_rebuild(doc, owner, user)
+            rebuild = _remote_rebuild(doc, owner, user, **options)
             if isinstance(rebuild, Response):
                 return rebuild
         # One key per request (or per client Idempotency-Key): a key per
         # source would replay the last completed reingest for 24h.
         idempotency_key = reingest_idempotency_key(owner, resolved_source_id, client_key)
-        remove_manual = data.get("remove_manual") is True
+        # A store change never deletes from the destination before the
+        # rebuild. Its manual mark clears only when the new index is live.
+        remove_manual = confirmation is None and data.get("remove_manual") is True
         # A client's repeat is answered with the first request's task, not a
         # second run: a rebuild's key is claimed here, before anything is
         # queued, and so is a reingest's that removes the hand-added chunks,
         # whose repeat must find it before a worker takes the task.
-        claim = bool(client_key) and (rebuild is not None or remove_manual)
+        claim = bool(client_key) and (rebuild is not None or remove_manual or confirmation is not None)
         task_name = rebuild.task_name if rebuild is not None else "reingest_source_task"
         claimed_task_id = None
         cached = None
@@ -1681,6 +1705,7 @@ class ReingestSource(Resource):
             elif claimed_task_id is not None:
                 # Under the claimed id: the worker's lease takes over the route's pending row.
                 task = reingest_source_task.apply_async(kwargs={
+                    **options,
                     "source_id": resolved_source_id,
                     "user": owner,
                     "idempotency_key": idempotency_key,
@@ -1692,6 +1717,7 @@ class ReingestSource(Resource):
                     user=owner,
                     idempotency_key=idempotency_key,
                     actor_id=user,
+                    **options,
                 )
         except Exception as err:
             current_app.logger.error(
@@ -1744,7 +1770,7 @@ def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
     if isinstance(state.manual_chunks, list):
         entries: Optional[List[Any]] = state.manual_chunks
     elif state.manual_chunks:
-        entries = _upgrade_manual_mark(doc)
+        entries = None if source_store.mismatch(doc) else _upgrade_manual_mark(doc)
     else:
         entries = []
     return manual_chunk_counts(entries, structure) if entries is not None else None
@@ -1924,7 +1950,10 @@ class SourceConfigResource(Resource):
     @api.doc(
         description="Edit a source's behavior config. Retrieval-time fields "
         "take effect live; chunking changes require an explicit re-ingest "
-        "(surfaced as requires_reingest). A section the body leaves out "
+        "(surfaced as requires_reingest). For a source indexed in another store, a chunking change also "
+        "returns vector_store_mismatch (indexed and configured stores), has_manual_chunks and a store_rebuild "
+        "value to send to POST /api/sources/reingest after confirmation. Saving alone starts no job. "
+        "A section the body leaves out "
         "(chunking, retrieval, graph, parsing) keeps its saved value, so a body with "
         "only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no "
         "re-ingest: off keeps the text already extracted, and auto reads the "
@@ -1963,6 +1992,11 @@ class SourceConfigResource(Resource):
                 # Owner or team editor; the write lands as the owner.
                 doc, ra = load_source(conn, source_id, user, "edit")
                 owner = ra.owner_id
+                # Compare and save against the same publication, including
+                # the pending confirmation a newer chunking change replaces.
+                doc = repo.get_for_update(str(doc["id"]), owner)
+                if doc is None:
+                    raise AccessDenied(404, "Source not found")
                 # Ingest-time fields (config.chunking) only take effect after a
                 # re-ingest (D8); compare against the current config to decide.
                 current_config = SourceConfig.parse(doc.get("config"))
@@ -2006,6 +2040,7 @@ class SourceConfigResource(Resource):
                 repo.update(
                     str(doc["id"]), owner, {"config": new_config.model_dump()}
                 )
+                offer = source_store.offer_rebuild(repo, doc) if requires_reingest else {}
                 if requires_reingest and doc.get("file_path"):
                     # A reingest of stored files re-embeds only edited ones;
                     # this makes the next one re-chunk them all.
@@ -2030,6 +2065,7 @@ class SourceConfigResource(Resource):
                     "success": True,
                     "config": new_config.model_dump(),
                     "requires_reingest": requires_reingest,
+                    **offer,
                     "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
                     **(

@@ -561,6 +561,7 @@ def filename_metadata(name: str) -> Dict[str, str]:
 
 def _upload_documents(
     docs: List[Any], source_id: Any, structure: Any, sync_manifest: Any, file_name_map: Any,
+    previous: dict[str, str] | None = None,
 ) -> Dict[str, Any]:
     """Stamp document identity on an upload source's parsed files; returns their content hashes by key.
 
@@ -569,6 +570,7 @@ def _upload_documents(
         source_id: The source.
         structure: The source's ``directory_structure`` as this run built it.
         sync_manifest: The source's ``sync_manifest`` (or the one the upload built).
+        previous: Each file's original document path before a full rebuild.
         file_name_map: The source's ``file_name_map``.
 
     Returns:
@@ -578,7 +580,7 @@ def _upload_documents(
     sources = {
         doc.extra_info.get("source") for doc in docs if isinstance(getattr(doc, "extra_info", None), dict)
     }
-    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
+    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map, previous=previous)
     stamp_upload_documents(docs, source_id, paths, entries)
     # Each entry keeps its key, which a later reingest keeps it at.
     note_original_paths(entries, paths)
@@ -1138,9 +1140,13 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
     try:
         answer = response.json()
     except ValueError:
-        return {}
-    if isinstance(answer, dict) and answer.get("status") not in {"ok", "skipped", None}:
-        raise RuntimeError(f"The API could not store the index: {answer['status']}")
+        answer = None
+    status = answer.get("status") if isinstance(answer, dict) else None
+    if status not in ("ok", "skipped"):
+        if status is not None:
+            raise RuntimeError(f"The API could not store the index: {status}")
+        if file_data.get("store_rebuild"):
+            raise RuntimeError("The API did not confirm publication of the rebuilt index")
     return answer if isinstance(answer, dict) else {}
 
 
@@ -1190,6 +1196,27 @@ def _drop_refused_sync_vectors(reason: str, source_id: str) -> None:
 # Define the main function for ingesting and processing documents.
 
 
+def _store_refusal_on_delivery(
+    queued: dict, user: str, actor_id: str | None, store_rebuild: dict | None = None,
+) -> dict | None:
+    """Check a retried upload or direct remote job before downloads, paid work and shortcuts.
+
+    An upload with a repeatable id may have published once before a
+    redelivery. Jobs with a freshly minted id have no earlier index.
+    """
+    source_id = queued["source_id"]
+    with db_readonly() as conn:
+        row = SourcesRepository(conn).get_any(source_id, user)
+    if (row is None and store_rebuild is None) or (row is not None and source_store.can_write(row, store_rebuild)):
+        return None
+    reason = "vector_store_mismatch"
+    _publish_source_event(
+        user, actor_id, "source.ingest.failed", {**queued, "reason": reason, "error": _SYNC_SKIP_MESSAGES[reason]},
+        scope={"kind": "source", "id": source_id},
+    )
+    return {"status": "skipped", "reason": reason}
+
+
 def ingest_worker(
     self,
     directory,
@@ -1207,6 +1234,9 @@ def ingest_worker(
     folder_id=None,
     actor_id=None,
     sync_manifest=None,
+    *,
+    rebuild_source: dict | None = None,
+    store_rebuild: dict | None = None,
 ):
     """
     Ingest and process documents.
@@ -1239,6 +1269,9 @@ def ingest_worker(
             the new source in; the API files it in the write that stores it.
         actor_id (str|None): The uploader, when ``user`` is a team's principal:
             the new source names them as its creator, and its events reach them.
+
+        rebuild_source: A source under the reingest lock. Rebuild all its stored files from scratch.
+        store_rebuild: The chunk-setting confirmation checked by the reingest worker.
 
     Returns:
         dict: Information about the completed ingestion task, including input parameters and a "limited" flag.
@@ -1274,7 +1307,7 @@ def ingest_worker(
         "source_id": source_id_for_events,
         "operation": "upload",
     }
-    if self.request.retries == 0:
+    if rebuild_source is None and self.request.retries == 0:
         _publish_source_event(
             user,
             actor_id,
@@ -1282,7 +1315,7 @@ def ingest_worker(
             queued,
             scope={"kind": "source", "id": source_id_for_events},
         )
-    else:
+    elif rebuild_source is None:
         # The failed attempt before cleared the Activity marker.
         _mark_ingest_running(user, actor_id, queued)
     progress_user, progress_actor = _progress_recipients(user, actor_id)
@@ -1293,6 +1326,10 @@ def ingest_worker(
     # ``failed`` event rather than leaving the toast wedged on
     # 'training' until the polling fallback rescues it 30s later.
     try:
+        if rebuild_source is None and (source_id or idempotency_key):
+            refusal = _store_refusal_on_delivery(queued, user, actor_id)
+            if refusal:
+                return refusal
         for copy in copy_files or []:
             original = storage.get_file(copy["from"])
             try:
@@ -1363,14 +1400,24 @@ def ingest_worker(
                 parse_cache_user=user,
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
+            old_entries = None
+            if rebuild_source is not None:
+                old_entries = _structure_files(_json_object(rebuild_source.get("directory_structure")))
+                current = _structure_files(reader.scan_directory())
+                if not read_all or not current or old_entries.keys() - current.keys():
+                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
             # Remote OCR is billed, as it is sent, to whoever added the files.
             with _ocr_billed(user, actor_id, str(source_uuid), config=config) as ocr_tally:
-                raw_docs = reader.load_data(
-                    progress_callback=_make_parse_progress_callback(
-                        self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                try:
+                    raw_docs = reader.load_data(
+                        progress_callback=_make_parse_progress_callback(
+                            self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                        )
                     )
-                )
+                finally:
+                    if rebuild_source is not None:
+                        _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
             # A file that failed to parse is stored without its hash, so a
@@ -1381,19 +1428,24 @@ def ingest_worker(
             # (the payer is out of allowance): left out, or indexed from its
             # text layer alone, and read again by a reingest.
             ocr_left_out, ocr_kept = _ocr_refused_files(reader, raw_docs, temp_dir)
-            for rel_path in {
+            incomplete = {
                 **_reader_failures(reader, temp_dir), **_incomplete_files(raw_docs, temp_dir),
                 **ocr_left_out, **ocr_kept,
-            }:
+            }
+            if rebuild_source is not None and (incomplete or not raw_docs):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            for rel_path in incomplete:
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
             file_name_map = _normalize_file_name_map(file_name_map)
             # Who uploaded every file (the person, not a team principal); a promoted attachment's lineage.
-            note_uploads(stored_entries, actor_id or user)
+            note_uploads(stored_entries, actor_id or user, old_entries)
             _note_attachments(stored_entries, copy_files, file_path)
             # Each file's identity, keyed by the path it was uploaded under (not its stored name).
             content_hashes = _upload_documents(
                 raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
+                previous=_previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
+                if old_entries is not None else None,
             )
             if file_name_map:
                 directory_structure = _apply_display_names_to_structure(
@@ -1418,20 +1470,26 @@ def ingest_worker(
             vector_store_path = os.path.join(temp_dir, "vector_store")
             os.makedirs(vector_store_path, exist_ok=True)
 
+            staged = None
+            if rebuild_source is not None:
+                if not chunk_totals(docs)["chunk_count"]:
+                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+                begin_catalog_write(source_id_for_events)
+                staged = staged_index_id(source_id_for_events)
             heartbeat_thread, heartbeat_stop = _start_ingest_heartbeat(source_uuid)
             try:
-                embed_and_store_documents(
+                embedded = embed_and_store_documents(
                     docs, vector_store_path, source_uuid, self,
                     attempt_id=getattr(self.request, "id", None),
                     user_id=progress_user,
                     **_actor_kwargs(progress_actor),
                     progress_start=50, progress_end=100,
+                    **({"index_id": staged} if staged else {}),
                 )
             finally:
                 _stop_ingest_heartbeat(heartbeat_thread, heartbeat_stop)
-            # Defense-in-depth: chunk-progress is the authoritative
-            # record of how many chunks landed; mismatch raises so the
-            # task fails loud rather than caching a partial index.
+            # The pipeline checks its destination before reporting completion.
+            # An unfinished checkpoint must also prevent publication.
             assert_index_complete(source_uuid)
 
             self.update_state(state="PROGRESS", meta={"current": 100})
@@ -1458,17 +1516,42 @@ def ingest_worker(
 
             if folder_id:
                 file_data["folder_id"] = folder_id
-            upload_index(vector_store_path, file_data)
-            # The index is stored whole, so its documents' rows follow it now.
-            _replace_source_documents(
-                source_id_for_events,
-                records_from_chunks(
-                    docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
-                ),
-                legacy_chunk_count(docs),
+            if rebuild_source is not None:
+                file_data["operation"] = "sync"
+                if store_rebuild:
+                    file_data["store_rebuild"] = json.dumps(store_rebuild)
+                if staged:
+                    file_data["staged"] = "1"
+            refused = _upload_refusal(upload_index(vector_store_path, file_data))
+            if refused:
+                if staged:
+                    discard_staged_index(source_id_for_events)
+                raise RuntimeError(_SYNC_SKIP_MESSAGES.get(refused, "The index was not stored"))
+            documents = records_from_chunks(
+                docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
             )
-            _save_source_ocr(source_id_for_events, user, ocr_tally)
+            if staged:
+                promote_staged_index(
+                    source_id_for_events, staged, embedded, documents=documents, legacy=legacy_chunk_count(docs),
+                )
+                if not _publish_swapped_index(source_id_for_events, file_data):
+                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
+            else:
+                _replace_source_documents(source_id_for_events, documents, legacy_chunk_count(docs))
+            if rebuild_source is None:
+                _save_source_ocr(source_id_for_events, user, ocr_tally)
             _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
+            if rebuild_source is not None:
+                if not store_rebuild:
+                    # A missing file-based index rebuilt on the same backend.
+                    with db_session() as conn:
+                        SourcesRepository(conn).remove_metadata_key(source_id_for_events, user, "rechunk_pending")
+                end_catalog_write(source_id_for_events)
+                return {
+                    "status": "completed", "user": user, "source_id": source_id_for_events, "tokens": tokens,
+                    "chunks_added": file_data["chunk_count"], "chunks_deleted": 0,
+                    "index_current": _mark_sync_indexed(source_id_for_events, _sync_generation(rebuild_source)),
+                }
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
@@ -1494,6 +1577,9 @@ def ingest_worker(
             )
             _maybe_enqueue_graph_extraction(cfg, source_id_for_events, user, actor_id)
     except Exception as e:
+        if rebuild_source is not None:
+            # The reingest worker owns the terminal event and retry bookkeeping.
+            raise
         logging.error(f"Error in ingest_worker: {e}", exc_info=True)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
         _publish_source_event(
@@ -1521,6 +1607,10 @@ def ingest_worker(
 
 
 # Why a source can't be re-ingested, as its failed event says it.
+_INCOMPLETE_STORE_REBUILD = (
+    "The source is incomplete. Restore missing files or resolve read, OCR or size limits before rebuilding."
+)
+_UNRECORDED_STORE_REBUILD = "Could not record the rebuilt index. Check source settings before trying again."
 _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuild it"
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
 
@@ -1567,7 +1657,9 @@ def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[in
     return written
 
 
-def reingest_source_worker(self, source_id, user, actor_id=None):
+def reingest_source_worker(
+    self: Any, source_id: str, user: str, actor_id: str | None = None, store_rebuild: dict | None = None,
+) -> dict:
     """
     Re-ingestion worker that handles incremental updates by:
     1. Adding chunks from newly added files
@@ -1584,12 +1676,14 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         user: User identifier
         actor_id: The user who asked for the reingest (a team editor), who
             gets its ``source.ingest.*`` events too; ``None`` for the owner.
+        store_rebuild: Confirmation from the source's chunking save for a full rebuild on the new backend.
 
     Returns:
         dict: Information about the re-ingestion task
 
     Note:
-        Reingest does its own ``vector_store.add_chunk`` work rather
+        A confirmed store change builds from the originals through the
+        upload pipeline. An incremental reingest does its own ``vector_store.add_chunk`` work rather
         than going through ``embed_and_store_documents`` so it does
         *not* emit per-percent SSE progress events — only ``queued``,
         ``completed`` (carrying ``chunks_added`` / ``chunks_deleted``),
@@ -1701,6 +1795,32 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         if _is_wiki_config(source.get("config")):
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
+        if not source_store.can_write(source, store_rebuild):
+            return _not_run("vector_store_mismatch", _SYNC_SKIP_MESSAGES["vector_store_mismatch"])
+        state = SourceOperationalState.parse(source.get("metadata"))
+        if store_rebuild or (
+            state.rechunk_pending and VectorCreator.store_class(settings.VECTOR_STORE).index_files_missing(
+                StorageCreator.get_storage(), source_id,
+            )
+        ):
+            # A new destination may have no index to open, even after a
+            # directory change under the same name. Only a full rechunk
+            # from intact originals can recover an empty file-based index.
+            if state.manual_chunks and not store_rebuild:
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            result = ingest_worker(
+                self, "inputs", list(SUPPORTED_SOURCE_EXTENSIONS), source_name, source["file_path"], source_name, user,
+                source_id=source_id, actor_id=actor_id, file_name_map=source.get("file_name_map"),
+                sync_manifest=source.get("sync_manifest"), config=source.get("config"),
+                rebuild_source=source, store_rebuild=store_rebuild,
+            )
+            _publish_source_event(
+                user, actor_id, "source.ingest.completed",
+                {**queued, "chunks_added": result["chunks_added"], "chunks_deleted": 0, "tokens": result["tokens"]},
+                scope={"kind": "source", "id": source_id},
+            )
+            _maybe_enqueue_graph_extraction(SourceConfig.parse(source.get("config")), source_id, user, actor_id)
+            return result
         from docsgpt.scripts.reembed import ReembedError
 
         try:
@@ -2931,6 +3051,7 @@ def remote_worker(
     connection_id=None,
     actor_id=None,
     folder_id=None,
+    store_rebuild=None,
 ):
     safe_user = safe_filename(user)
     full_path = os.path.join(directory, safe_user, uuid.uuid4().hex)
@@ -2981,6 +3102,10 @@ def remote_worker(
     # terminal ``failed`` event rather than wedging the toast.
     skipped = {}
     try:
+        if source_id or idempotency_key or doc_id:
+            refusal = _store_refusal_on_delivery(queued, user, actor_id, store_rebuild)
+            if refusal:
+                return refusal
         self.update_state(state="PROGRESS", meta={"current": 1})
         logging.info("Initializing remote loader with type: %s", loader)
         remote_loader = RemoteCreator.create_loader(loader)
@@ -3001,7 +3126,7 @@ def remote_worker(
                 incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
                 fetch_inputs=fetch_inputs,
             )
-            if operation_mode == "sync" and doc_id else None
+            if operation_mode == "sync" and doc_id and not store_rebuild else None
         )
         # The source's fingerprint as this run found it before loading (a first ingest's too).
         fingerprinted: Dict[str, Optional[str]] = {"value": None}
@@ -3055,6 +3180,14 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        report = getattr(remote_loader, "report", None)
+        if store_rebuild and (
+            not raw_docs or _failed_any(remote_loader) or _refused_any(remote_loader)
+            or getattr(remote_loader, "listing_complete", None) is False
+            or getattr(remote_loader, "limit_reached", None) is True
+            or (isinstance(report, dict) and report.get("limit_reached"))
+        ):
+            raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
         if raw_docs is None:
             return _remote_unchanged(
                 self, user, actor_id, name_job, loader, source_id_for_events,
@@ -3198,7 +3331,7 @@ def remote_worker(
             # The settings this load extracted the files' text with, kept beside their validators.
             for group in content_files.values():
                 group["fetch_inputs"] = fetch_inputs
-        if operation_mode == "sync" and doc_id and content_files is not None:
+        if operation_mode == "sync" and doc_id and content_files is not None and not store_rebuild:
             outcome = _sync_remote_changes(
                 self,
                 user=user, actor_id=actor_id, name_job=name_job, loader=loader, source_id=source_id_for_events,
@@ -3242,19 +3375,24 @@ def remote_worker(
                 previous = s3_sync.previous_manifest(conn, before, remote_loader) if loader == "s3" and before else {}
             if loader == "s3":
                 skipped = s3_sync.skipped_revisions(remote_loader, previous)
-            carried = _carry_into_rebuild(
-                source_id_for_events, user,
-                _kept_on_rebuild(
-                    remote_loader, (before or {}).get("directory_structure"),
-                    # The files the chunks name, when one names none (no ``content_files``) too.
-                    content_files if content_files is not None else {
-                        legacy_path_key(doc.metadata) for doc in docs
-                        if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
-                    },
-                    not_modified, documents=len(docs), skipped=skipped, previous=previous,
-                ),
-                lambda metadata: legacy_path_key(metadata) or "",
+            keep = _kept_on_rebuild(
+                remote_loader, (before or {}).get("directory_structure"),
+                # The files the chunks name, when one names none (no content_files) too.
+                content_files if content_files is not None else {
+                    legacy_path_key(doc.metadata) for doc in docs
+                    if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
+                },
+                not_modified, documents=len(docs), skipped=skipped, previous=previous,
             )
+            if store_rebuild:
+                # The previous store is not available to carry retained
+                # versions. Never substitute chunks from a stale destination.
+                if keep or partly_read or not chunk_totals(docs)["chunk_count"]:
+                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            else:
+                carried = _carry_into_rebuild(
+                    source_id_for_events, user, keep, lambda metadata: legacy_path_key(metadata) or "",
+                )
             if carried.docs:
                 tokens += carried.tokens
                 if loader == "s3":
@@ -3267,14 +3405,15 @@ def remote_worker(
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
             # A rebuild in place keeps what it carries there meanwhile.
-            pending = carried.record
-            if skipped or previous.get("skipped"):
-                # Until the replacement is live, a failed rebuild must still name earlier retained copies.
-                pending = s3_sync.interrupted_manifest(
-                    {**previous, **(pending or {})}, (before or {}).get("directory_structure"), skipped,
-                )
-                pending.pop("format", None)  # A rebuild in progress must never validate an incremental sync.
-            _save_source_sync_state(source_id_for_events, remote_files=pending)
+            if not store_rebuild:
+                pending = carried.record
+                if skipped or previous.get("skipped"):
+                    # Until the replacement is live, a failed rebuild must still name earlier retained copies.
+                    pending = s3_sync.interrupted_manifest(
+                        {**previous, **(pending or {})}, (before or {}).get("directory_structure"), skipped,
+                    )
+                    pending.pop("format", None)  # A rebuild in progress must never validate an incremental sync.
+                _save_source_sync_state(source_id_for_events, remote_files=pending)
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
@@ -3319,7 +3458,9 @@ def remote_worker(
         elif config:
             file_data["config"] = json.dumps(config)
 
-        if operation_mode == "sync":
+        if store_rebuild:
+            file_data["store_rebuild"] = json.dumps(store_rebuild)
+        elif operation_mode == "sync":
             last_sync_now = datetime.datetime.now(datetime.timezone.utc)
             file_data["last_sync"] = last_sync_now
 
@@ -3351,6 +3492,8 @@ def remote_worker(
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
             if not _publish_swapped_index(source_id_for_events, file_data):
+                if store_rebuild:
+                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
         else:
@@ -4557,6 +4700,7 @@ _SYNC_SKIP_MESSAGES = {
     "busy": "Another change to this source is still running; try again when it finishes",
     "wiki": "This source is a wiki now; it no longer syncs",
     "gone": "This source was deleted",
+    "vector_store_mismatch": "Vector store changed. Open source settings and confirm a chunking change to rebuild.",
 }
 
 # A sync whose row couldn't be read doesn't run: the queued snapshot has no
@@ -4807,7 +4951,7 @@ def _record_sync_success(row: Mapping[str, Any], owner: str, result: Any) -> Non
 def _run_locked_sync(
     task: Any, user: str, doc_id: str, name: str, loader: str, run: Callable[[Dict[str, Any]], Dict[str, Any]],
     *, lock_wait_seconds: float = WORKER_WAIT_SECONDS, notify_skip: bool = True, actor_id: Optional[str] = None,
-    failures_final: bool = False,
+    failures_final: bool = False, store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """Run a sync on its source's row, read holding the source's index lock.
 
@@ -4880,6 +5024,8 @@ def _run_locked_sync(
             if _is_wiki_config(row.get("config")):
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
+            if not source_store.can_write(row, store_rebuild):
+                return _skipped("vector_store_mismatch")
             try:
                 # Filters leave the catalog alone until the sync ends cleanly: one that raises keeps the mark.
                 begin_catalog_write(str(doc_id))
@@ -4920,6 +5066,7 @@ def sync(
     lock_wait_seconds: float = WORKER_WAIT_SECONDS,
     notify_skip: bool = True,
     actor_id: Optional[str] = None,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """Re-read a remote source and rebuild its index, holding its index lock (``_run_locked_sync``).
 
@@ -4972,6 +5119,7 @@ def sync(
             config=row.get("config") or None,
             connection_id=str(row["connection_id"]) if row.get("connection_id") else connection_id,
             actor_id=actor_id,
+            **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         )
         if isinstance(result, dict) and result.get("status") == "skipped":
             # The API refused the upload; remote_worker has said why.
@@ -4990,7 +5138,7 @@ def sync(
             self, user, doc_id, name_job, loader, _run,
             lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
             # The error is returned below, not raised: Celery never retries this sync.
-            failures_final=True,
+            failures_final=True, store_rebuild=store_rebuild,
         )
     except Ignore:
         # A redelivered copy of this sync: it records no result of its own.
@@ -5226,6 +5374,8 @@ def _queue_scheduled_sync(
     source_type = doc.get("type")
     doc_id = str(doc.get("id"))
 
+    if source_store.mismatch(doc):
+        return "skipped"
     if _is_wiki_config(doc.get("config")):
         # A sync would replace a wiki's pages with the remote content.
         return "skipped"
@@ -7919,7 +8069,12 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
         if file_data.get(total) is not None:
             fields[total] = file_data[total]
     try:
-        return _save_source_sync_state(source_id, fields=fields, published=True)
+        # A confirmed rebuild kept the old selection's fingerprint through
+        # the swap. Retire it atomically with the old store's marker, even
+        # if the subsequent write of the new manifest fails.
+        return _save_source_sync_state(
+            source_id, fields=fields, published=True, fingerprint=None if file_data.get("store_rebuild") else _UNSET,
+        )
     except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
         logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
         return False
@@ -7940,7 +8095,7 @@ def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     Returns:
         Whether the index may be edited file by file.
     """
-    return same_model(source_model(row), settings.EMBEDDINGS_NAME)
+    return source_store.mismatch(row) is None and same_model(source_model(row), settings.EMBEDDINGS_NAME)
 
 
 def _lists_selection(loader: Any) -> bool:
@@ -9274,6 +9429,8 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
             {"id": str(source_id)},
         ).fetchone()
         source = dict(row._mapping) if row else None
+        if source and source_store.mismatch(source):
+            return {"status": "skipped", "reason": "vector_store_mismatch"}
         connection = (
             ConnectorSessionsRepository(conn).get(str(source["connection_id"]))
             if source and source.get("connection_id")
@@ -9364,6 +9521,7 @@ def ingest_connector(
     folder_id: Optional[str] = None,
     retry_failed: bool = False,
     lock_wait_seconds: float = WORKER_WAIT_SECONDS,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """
     Ingestion for internal knowledge bases (GoogleDrive, etc.).
@@ -9439,12 +9597,12 @@ def ingest_connector(
             selection.get("file_ids", file_ids), selection.get("folder_ids", folder_ids),
             selection.get("recursive", recursive), retriever, operation_mode, doc_id,
             row.get("sync_frequency") or sync_frequency, row.get("config") or None, idempotency_key, source_id,
-            connection_id, actor_id=actor_id, retry_failed=retry_failed,
+            connection_id, actor_id=actor_id, retry_failed=retry_failed, store_rebuild=store_rebuild,
         )
 
     return _run_locked_sync(
         self, user, doc_id, job_name, source_type, _run,
-        lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
+        lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id, store_rebuild=store_rebuild,
     )
 
 
@@ -9468,6 +9626,7 @@ def _ingest_connector(
     actor_id: Optional[str] = None,
     folder_id: Optional[str] = None,
     retry_failed: bool = False,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """The body of ``ingest_connector`` (same arguments); a sync runs it holding the source's index lock."""
     # Source id resolution mirrors ``ingest_worker`` / ``remote_worker``:
@@ -9509,6 +9668,10 @@ def _ingest_connector(
     self.update_state(state="PROGRESS", meta={"current": 1})
 
     try:
+        if operation_mode == "upload" and (source_id or idempotency_key):
+            refusal = _store_refusal_on_delivery(queued, user, actor_id)
+            if refusal:
+                return refusal
         with tempfile.TemporaryDirectory() as temp_dir:
             # Step 1: Initialize the appropriate loader
             self.update_state(
@@ -9552,7 +9715,9 @@ def _ingest_connector(
                 if listing is not None and (listing.complete or listing.entries)
                 else None
             )
-            if operation_mode == "sync" and doc_id:
+            if store_rebuild and listing is not None and (not listing.complete or not listing.entries):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            if operation_mode == "sync" and doc_id and not store_rebuild:
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -9645,6 +9810,10 @@ def _ingest_connector(
             )
             if download_info.get("error"):
                 raise ConnectorDownloadError(f"Could not download from {source_type}: {download_info['error']}")
+            if store_rebuild and (
+                files_failed or folders_failed or not files_downloaded or download_info.get("empty_result")
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             if (files_failed or folders_failed) and not files_downloaded:
                 raise ConnectorDownloadError(
                     f"None of the selected files could be downloaded from {source_type} "
@@ -9871,6 +10040,12 @@ def _ingest_connector(
                 },
                 listing.by_id() if listing is not None else {},
             ))
+            if store_rebuild and (
+                unparsed or partly or failed_files or skipped_files or passed_over
+                or ocr_left_out_paths or ocr_kept_paths or over_paths or not chunk_totals(docs)["chunk_count"]
+                or (listing is not None and set(listed_by_path) - set(chunks_by_path))
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             # A last guard: the budget above keeps a connector that lists from reaching it.
             check_token_count(tokens, token_limit if budget is not None else None)
 
@@ -9898,7 +10073,7 @@ def _ingest_connector(
             carry_record: Optional[Dict[str, Any]] = None
             hand_tokens = 0
             carried = _Carried()
-            if operation_mode == "sync":
+            if operation_mode == "sync" and not store_rebuild:
                 carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
                 hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
                 # The index is rebuilt now: until it is stored again, neither a
@@ -9998,7 +10173,9 @@ def _ingest_connector(
 
             file_data["last_sync"] = datetime.datetime.now(datetime.timezone.utc)
 
-            if operation_mode == "sync":
+            if store_rebuild:
+                file_data["store_rebuild"] = json.dumps(store_rebuild)
+            elif operation_mode == "sync":
                 try:
                     with db_session() as conn:
                         repo = SourcesRepository(conn)
@@ -10033,6 +10210,8 @@ def _ingest_connector(
                     legacy=legacy_chunk_count([*docs, *hand_added]),
                 )
                 recorded = _publish_swapped_index(source_id_for_events, file_data)
+                if store_rebuild and not recorded:
+                    raise RuntimeError(_UNRECORDED_STORE_REBUILD)
             else:
                 # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
                 _replace_source_documents(
@@ -11777,6 +11956,8 @@ def website_pages_worker(
         )
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
+            if source_store.mismatch(source):
+                raise ValueError(_SYNC_SKIP_MESSAGES["vector_store_mismatch"])
             # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
             begin_catalog_write(source_id)
             if operation == "remove":
