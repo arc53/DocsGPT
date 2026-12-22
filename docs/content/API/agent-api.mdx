@@ -700,8 +700,10 @@ The response reports `agent_id`, `action` (`created` or `updated`), `status`, `a
 | `prompts` | A workflow agent's step prompts, one entry per `spec.prompts` entry with its `key` and `name`: `reuse` (one of your prompts has that name and text) or `create` |
 | `models` | `matched` or `unavailable` for catalog models. A custom model can be `reuse`, `create` (needs an `api_key`) or `unavailable`. Only an Admin can add a team model. An Editor sees `custom_model_admin_required` and a token sees `not_available_to_tokens` |
 | `model_choices` | Unresolved workflow models. The run default has `workflow_default: true`. A step has `step_id` and `step_title`. When present, `create_model` names the model you can add with an API key |
-| `replacement_models` | Available replacements by `id` and `name`, including enabled custom models in the destination workspace |
+| `replacement_models` | Available replacements by `id` and `name`, including enabled custom models in the destination workspace. Hosted destinations carry `hosted_docsgpt: true`, even under another name |
 | `workflow` | For a workflow agent: `create` or `update` with node and edge counts, `delete` when the import would remove the workflow, or `null` |
+
+If [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt) is disabled, a custom model pointing to that service is `unavailable` with reason `hosted_docsgpt_disabled`. Supplying a key cannot enable it.
 
 Each tool has a `key` such as `tool-0` or `tool-1` in file order. Use it in the resolution.
 

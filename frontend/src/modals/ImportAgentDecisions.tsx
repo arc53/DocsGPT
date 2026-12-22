@@ -47,7 +47,11 @@ export type ModelChoice = {
 export type ModelDecision =
   { decision: 'inherit' } | { decision: 'replace'; model_id: string };
 
-export type ReplacementModel = { id: string; name: string };
+export type ReplacementModel = {
+  id: string;
+  name: string;
+  hosted_docsgpt?: boolean;
+};
 
 /** Append an id only when the same label refers to more than one step or model. */
 function distinctLabels(entries: [string, string][]) {
@@ -142,7 +146,19 @@ export function WorkflowModelDecisions({
       'workflow_default' in c ? [] : [[c.step_id, c.step_title]],
     ),
   );
-  const models = distinctLabels(options.map((m) => [m.id, m.name]));
+  const models = distinctLabels(
+    options.map((model) => [
+      model.id,
+      !model.hosted_docsgpt
+        ? model.name
+        : model.id === 'docsgpt-local'
+          ? t('conversation.models.hostedDocsGPT')
+          : t('conversation.models.hostedAlias', {
+              name: model.name,
+              ...noEscape,
+            }),
+    ]),
+  );
   return (
     <div className="flex flex-col gap-5">
       <Alert variant="warning">

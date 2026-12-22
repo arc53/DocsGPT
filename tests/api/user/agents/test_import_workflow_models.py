@@ -21,6 +21,8 @@ from docsgpt.api.user.agents.portability import (
     plan_import,
     serialize_agent,
 )
+from docsgpt.core.settings import settings
+from docsgpt.llm.credential_scope import DOCSGPT_BASE_URL
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
@@ -304,6 +306,47 @@ def test_only_enabled_destination_models_are_offered_or_accepted(pg_conn: Connec
     assert result["status"] == "published"
     config = _node_config(pg_conn, agent["workflow_id"], owner)
     assert config["model_id"] == available and not config.get("llm_name")
+
+
+def test_replacing_a_step_with_a_hosted_alias_needs_opt_in_at_plan_and_apply(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apply the same hosted destination rule to an imported choice as to the workspace picker."""
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+    agent = _published(pg_conn, EDITOR)
+    doc = serialize_agent(pg_conn, agent, EDITOR)
+    alias = _model(pg_conn, EDITOR, "Analysis", base_url=DOCSGPT_BASE_URL + "/v1")
+    offered = plan_import(pg_conn, EDITOR, doc)["replacement_models"]
+    assert {"id": alias, "name": "Analysis", "hosted_docsgpt": True} in offered
+    assert DOCSGPT_BASE_URL not in json.dumps(offered)
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert alias not in {choice["id"] for choice in plan["replacement_models"]}
+    with pytest.raises(ImportRefused) as exc:
+        apply_import(pg_conn, EDITOR, doc, _replace(alias))
+    assert exc.value.body["error"] == "import_model_resolution_required"
+    assert _node_config(pg_conn, agent["workflow_id"], EDITOR)["model_id"] == MISSING
+
+
+def test_a_file_cannot_add_a_disabled_hosted_model_by_supplying_a_key(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A portable custom model cannot opt its destination workspace in to hosted requests."""
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+    source = _published(pg_conn, ADMIN, _model(pg_conn, ADMIN, "Portable", base_url=DOCSGPT_BASE_URL))
+    doc = serialize_agent(pg_conn, source, ADMIN)
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["models"][0]["status"] == "create"
+    assert plan["models"][0]["hosted_docsgpt"] is True
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+    plan = plan_import(pg_conn, EDITOR, doc)
+    assert plan["models"][0]["status"] == "unavailable"
+    assert plan["model_choices"] == CHOICES
+    with patch("docsgpt.api.user.agents.portability.validate_user_base_url"), pytest.raises(ImportRefused):
+        apply_import(pg_conn, EDITOR, doc, {"models": {"Portable": {"api_key": "test-key"}}})
+    assert not UserCustomModelsRepository(pg_conn).list_for_user(EDITOR)
 
 
 def test_a_catalog_replacement_is_explicit_and_never_chosen_by_a_display_name_collision(pg_conn: Connection) -> None:

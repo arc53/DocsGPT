@@ -83,11 +83,12 @@ from docsgpt.api.user.resource_access import (
     workspace_minimum,
 )
 from docsgpt.connectors.resolve import carry_removed_connection
-from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.core.model_registry import ModelRegistry, hosted_endpoint_disabled
 from docsgpt.core.model_utils import validate_model_id
 from docsgpt.core.settings import settings
 from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
 from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
 from docsgpt.storage.db import agent_defaults
@@ -2465,6 +2466,16 @@ def _apply_models(
         # or another custom model that happens to share the display name.
         name_to_id[key] = None
         match = _find_custom_model(customs, entry, by_endpoint=team)
+        # A file may name a saved alias by ref alone, without disclosing its URL.
+        endpoint = (match or entry).get("base_url") or ""
+        if hosted_endpoint_disabled(endpoint):
+            if plan is not None:
+                plan.append({
+                    "display_name": display_name, "status": "unavailable", "requires_secrets": [],
+                    "reason": "hosted_docsgpt_disabled", **({"key": key} if entry.get("key") else {}),
+                })
+            warnings.append(f"Custom model '{display_name}' uses disabled hosted DocsGPT and was skipped")
+            continue
         # A portable match can serve another workspace. If this file names a live
         # selection that disappeared, a different account needs an explicit choice.
         ref = str(entry.get("ref") or "").strip().lower()
@@ -2486,6 +2497,8 @@ def _apply_models(
                 "display_name": display_name, "status": status,
                 "requires_secrets": ["api_key"] if status == "create" else [],
             }
+            if hosted_docsgpt_endpoint(endpoint):
+                report["hosted_docsgpt"] = True
             if entry.get("key"):
                 report["key"] = key
             if not match and add_refusal:

@@ -113,15 +113,12 @@ type PlanModel = {
   key?: string;
   id?: string;
   display_name?: string;
+  hosted_docsgpt?: boolean;
   status: 'matched' | 'unavailable' | 'reuse' | 'create';
   requires_secrets?: string[];
-  /** Why a team import leaves a custom model off. */
+  /** Why the destination cannot import this custom model. */
   reason?: ImportModelRefusal;
 };
-
-// A file assigns distinct keys to custom models with the same display name.
-const modelLabel = (model: PlanModel) =>
-  [model.display_name, model.key].filter(Boolean).join(' · ');
 
 type ImportPlan = {
   target: {
@@ -198,6 +195,13 @@ export default function ImportAgentModal({
   setModalState,
 }: ImportAgentModalProps) {
   const { t } = useTranslation();
+  const modelLabel = (model: PlanModel) => {
+    // The file's key distinguishes custom models with the same display name.
+    const name = [model.display_name, model.key].filter(Boolean).join(' · ');
+    return model.hosted_docsgpt
+      ? t('conversation.models.hostedAlias', { name, ...noEscape })
+      : name;
+  };
   const token = useSelector(selectToken);
   const limits = useSelector(selectWorkflowLimits);
   const sourceDocs = useSelector(selectSourceDocs);
@@ -897,7 +901,7 @@ export default function ImportAgentModal({
             ) && (
               <Section title={t('modals.importAgent.models')}>
                 {plan.models.filter(leftOffReason).map((m) => (
-                  // A team import that may not add the model: why.
+                  // Explain the permission or deployment policy that prevented this choice.
                   <Alert key={m.key || m.display_name} variant="warning">
                     <AlertDescription>
                       <p>
@@ -969,10 +973,7 @@ export default function ImportAgentModal({
   );
 }
 
-/**
- * The locale key of why a team import leaves a custom model off (only an
- * Admin adds one, never a token), or null for a model it keeps.
- */
+/** The localized reason the destination cannot use a custom model. */
 function leftOffReason(model: PlanModel): string | null {
   if (model.status !== 'unavailable' || !model.reason) return null;
   return CUSTOM_MODEL_ERROR_KEYS[model.reason] ?? null;

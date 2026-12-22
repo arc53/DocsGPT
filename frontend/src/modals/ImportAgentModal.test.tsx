@@ -767,6 +767,32 @@ describe('ImportAgentModal', () => {
     expect(resolution.workflow_models).toEqual({ s: { decision: 'inherit' } });
   });
 
+  it('labels hosted aliases in the model picker and key fields', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { display_name: 'A & B', status: 'create', hosted_docsgpt: true },
+      ],
+      model_choices: [{ step_id: 'step', step_title: 'Answer' }],
+      replacement_models: [
+        { id: 'alias', name: 'Spare', hosted_docsgpt: true },
+      ],
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.modelCustom:conversation.models.hostedAlias:A & B',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'conversation.models.hostedAlias:Spare',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(
+      service.importAgent.mock.calls[0][0].resolution.workflow_models,
+    ).toEqual({
+      step: { decision: 'replace', model_id: 'alias' },
+    });
+  });
+
   it('distinguishes steps, model choices and key fields with identical names', async () => {
     await reviewUpdate({
       review: { ...review, slug_collision: false, removals: [] },

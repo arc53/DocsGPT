@@ -7,28 +7,38 @@ from typing import Optional
 from sqlalchemy import Connection
 
 from docsgpt.api.user.agents.import_review import ImportRefused, ImportTarget
-from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.core.model_registry import ModelRegistry, hosted_endpoint_disabled
 from docsgpt.core.model_utils import model_is_usable
+from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint, valid_model_endpoint
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 
 
 def _enabled_custom(row: Optional[dict], owner: str) -> bool:
-    """Match the registry: a key that no longer decrypts cannot be used for dispatch."""
-    return bool(row and row.get("enabled") and UserCustomModelsRepository._decrypt_api_key(
-        row.get("api_key_encrypted") or "", owner,
-    ))
+    """Check the destination policy and key on the same row that an import would use."""
+    if not row or not row.get("enabled") or not valid_model_endpoint(row.get("base_url")):
+        return False
+    return not hosted_endpoint_disabled(row["base_url"]) and bool(
+        UserCustomModelsRepository._decrypt_api_key(row.get("api_key_encrypted") or "", owner)
+    )
 
 
-def replacement_models(conn: Connection, owner: str) -> list[dict[str, str]]:
+def replacement_models(conn: Connection, owner: str) -> list[dict]:
     """Offer only enabled catalog models and the destination's custom models, without endpoints or secrets."""
+    def option(model_id: str, name: str, hosted: bool) -> dict:
+        """Expose hosted destinations even when the owner assigned a different name."""
+        result = {"id": model_id, "name": name}
+        if hosted:
+            result["hosted_docsgpt"] = True
+        return result
+
     options = [
-        {"id": m.id, "name": m.display_name or m.id}
+        option(m.id, m.display_name or m.id, m.hosted_docsgpt)
         for m in ModelRegistry.get_instance().get_enabled_models()
         if not looks_like_uuid(m.id)
     ]
     options.extend(
-        {"id": str(row["id"]), "name": row["display_name"]}
+        option(str(row["id"]), row["display_name"], hosted_docsgpt_endpoint(row["base_url"]))
         for row in UserCustomModelsRepository(conn).list_for_user(owner)
         if _enabled_custom(row, owner)
     )
