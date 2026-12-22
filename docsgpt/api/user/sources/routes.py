@@ -423,6 +423,17 @@ def _ocr_skipped(row: dict) -> Optional[dict]:
     return {key: stored.get(key) for key in _OCR_SKIPPED_KEYS}
 
 
+def _s3_skipped(row: dict) -> dict:
+    """Return only the S3 skip counts. The detail route pages through the names separately."""
+    if row.get("type") != "s3":
+        return {}
+    stored = _metadata(row).get("s3_skipped")
+    if not isinstance(stored, dict) or not stored.get("files") or _is_wiki(row):
+        # An open source merges a refreshed row into the previous one.
+        return {"s3_skipped": None}
+    return {"s3_skipped": {key: stored.get(key, 0) for key in ("files", "retained")}}
+
+
 def _with_access(
     entry: dict,
     access: Optional[str],
@@ -632,6 +643,7 @@ class CombinedJson(Resource):
                     # Partly indexed (its token limit), and files waiting for OCR.
                     "ingest_limit": _ingest_limit(index),
                     "ocr_skipped": _ocr_skipped(index),
+                    **_s3_skipped(index),
                     # The caller's own filing: folder_id and its path, top-level folder first.
                     **filing.fields(index["id"]),
                     "created_by": created_by_payload(index, creators),
@@ -895,6 +907,7 @@ class PaginatedSources(Resource):
                     # Partly indexed (its token limit), and files waiting for OCR.
                     "ingest_limit": _ingest_limit(doc),
                     "ocr_skipped": _ocr_skipped(doc),
+                    **_s3_skipped(doc),
                     "used_by": used_by.get(str(doc["id"])) or empty_usage(),
                     **filing.fields(doc["id"]),
                     "created_by": created_by_payload(doc, creators),

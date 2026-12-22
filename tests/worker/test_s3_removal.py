@@ -1,0 +1,194 @@
+"""The explicit removal action against a real S3 ingest, source row, catalog and sync."""
+
+# Borrow the document tracer's in-memory index and fake S3 client by fixture name.
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import uuid
+from contextlib import nullcontext
+from unittest.mock import MagicMock
+
+import pytest
+from flask import Flask, request
+
+from docsgpt.core.settings import settings
+from docsgpt.parser import incremental
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.vectorstore.index_lock import SourceBusy
+from tests.api.user.sources.test_routes import _patch_db
+from tests.worker.test_document_tracer import (  # noqa: F401
+    NOTES,
+    NOTES_EDITED,
+    OWNER,
+    S3_DATA,
+    SOURCE_ID,
+    bucket,
+    remote_world,
+)
+from tests.worker.test_s3_conditional_sync import _keys
+from tests.worker.test_s3_retention import LARGE, NEW, OLD, OLD_KEY, OTHER, _manifest, _seed, _status
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def source(remote_world, bucket, monkeypatch):
+    """A bucket with a retained copy, a new excluded key and one current document."""
+    bucket.objects[OTHER] = NOTES_EDITED
+    _seed(remote_world, bucket, monkeypatch)
+    bucket.objects[NEW] = LARGE
+    remote_world.sync("s3", S3_DATA)
+    return remote_world
+
+
+@pytest.fixture
+def api(source, monkeypatch):
+    """Issue a request against the same test transaction and vector store as the worker."""
+    from docsgpt.api.user.sources import s3
+
+    app = Flask(__name__)
+    monkeypatch.setattr(s3, "db_readonly", lambda: nullcontext(source.pg))
+    monkeypatch.setattr(s3, "db_session", lambda: nullcontext(source.pg))
+    monkeypatch.setattr(s3, "edit_lock", lambda source_id: nullcontext())
+
+    def call(method="GET", body=None, user=OWNER, query=""):
+        with app.test_request_context(f"/api/sources/{SOURCE_ID}/s3-skipped{query}", method=method, json=body):
+            request.decoded_token = {"sub": user} if user else None
+            return getattr(s3.S3SkippedFiles(), method.lower())(SOURCE_ID)
+
+    return call
+
+
+@pytest.mark.parametrize("paged", [True, False])
+def test_source_list_shows_counts_without_exposing_the_manifest(source, paged):
+    from docsgpt.api.user.sources.routes import CombinedJson, PaginatedSources
+
+    with _patch_db(source.pg), Flask(__name__).test_request_context("/api/sources"):
+        request.decoded_token = {"sub": OWNER}
+        row = PaginatedSources().get().json["paginated"][0] if paged else CombinedJson().get().json[0]
+    assert row["s3_skipped"] == {"files": 2, "retained": 1}
+    assert "remote_files" not in row and "remote_data" not in row
+
+
+def test_detail_lists_retained_keys_first_and_only_returns_display_fields(api, source):
+    response = api(query="?page=1&rows=1")
+    assert response.status_code == 200
+    assert response.json["total"] == 2 and response.json["retained"] == 1
+    (item,) = response.json["files"]
+    assert item.pop("revision")
+    assert item == {"path": OLD, "retained": True, "reason": "file_too_big", "limit": len(NOTES)}
+    assert api(query="?page=2&rows=1").json["files"] == [
+        {"path": NEW, "retained": False, "reason": "file_too_big", "limit": len(NOTES)},
+    ]
+    assert "secret" not in response.get_data(as_text=True)
+
+
+def test_a_fresh_list_explicitly_clears_an_open_sources_last_warning(source, monkeypatch):
+    from docsgpt.api.user.sources.routes import CombinedJson
+
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    source.sync("s3", S3_DATA)
+    with _patch_db(source.pg), Flask(__name__).test_request_context("/api/sources"):
+        request.decoded_token = {"sub": OWNER}
+        assert CombinedJson().get().json[0]["s3_skipped"] is None
+
+
+def test_remove_only_that_copy_then_leave_it_out_until_eligible(api, source, bucket, monkeypatch):
+    source.store().add_chunk("Manual entry", {"chunk_origin": "manual", "key": OLD})
+    repo = SourcesRepository(source.pg)
+    repo.set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", True)
+    repo.set_metadata_key(SOURCE_ID, OWNER, "fetch_failures", {OLD: {"failures": 2}, OTHER: {"failures": 1}})
+    retained = api().json["files"][0]
+    before = dict(bucket.objects)
+
+    removed = api("DELETE", retained)
+
+    assert removed.status_code == 200
+    assert bucket.objects == before and not bucket.reads
+    assert OLD not in _manifest(source)["files"]
+    assert set(incremental.stored_skipped_files(_manifest(source))) == {OLD, NEW}
+    assert _status(source) == {"files": 2, "retained": 0}
+    assert set(incremental.structure_files(source.tree())) == {OTHER}
+    assert OLD_KEY not in source.rows()
+    assert {c["text"] for c in source.store().get_chunks()} == {NOTES_EDITED.decode().strip(), "Manual entry"}
+    row = repo.get(SOURCE_ID, OWNER)
+    assert row["chunk_count"] == 2 and row["tokens"] > 0
+    assert row["metadata"]["manual_chunks"] and set(row["metadata"]["fetch_failures"]) == {OTHER}
+    assert api("DELETE", retained).status_code == 409
+    source.sync("s3", S3_DATA)
+    assert not any(c["text"] == NOTES.decode().strip() for c in source.store().get_chunks())
+    assert _status(source) == {"files": 2, "retained": 0}
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    source.sync("s3", S3_DATA)
+    assert _keys(source) == {OLD, OTHER, NEW}
+    assert _status(source) is None
+
+
+def test_a_stale_confirmation_never_deletes_a_newer_revision(api, source, bucket):
+    retained = api().json["files"][0]
+    bucket.objects[OLD] = LARGE + b" another update"
+    source.sync("s3", S3_DATA)
+    assert api("DELETE", retained).status_code == 409
+    bucket.objects[OLD] = NOTES_EDITED
+    source.sync("s3", S3_DATA)
+    assert api("DELETE", retained).status_code == 409
+    assert source.rows()[OLD_KEY]["version"] == bucket.etag(OLD)
+
+
+@pytest.mark.parametrize("path", [NEW, OTHER, "reports/../other.md", "reports/OLD.md"])
+def test_a_path_must_match_an_indexed_skip_exactly(api, source, path):
+    retained = api().json["files"][0]
+    assert api("DELETE", {**retained, "path": path}).status_code == 409
+    assert not source.store().delete_calls
+
+
+def test_unauthorized_or_incomplete_requests_cannot_remove_a_copy(api, source):
+    retained = api().json["files"][0]
+    for user, expected in ((None, 401), ("outsider", 404)):
+        assert api(user=user).status_code == expected
+        assert api("DELETE", retained, user=user).status_code == expected
+    for body in ({"path": OLD}, [], {}, {"path": 4, "revision": "x"}):
+        assert api("DELETE", body).status_code == 400
+    assert not source.store().delete_calls
+
+
+def test_viewers_see_the_warning_and_only_editors_can_remove(api, source):
+    from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+    from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+    team = TeamsRepository(source.pg).create("T", f"t-{uuid.uuid4().hex[:8]}", OWNER)
+    TeamMembersRepository(source.pg).add_member(team["id"], "viewer", role="team_member")
+    grants = TeamResourceGrantsRepository(source.pg)
+    grants.grant(team["id"], "source", SOURCE_ID, owner_id=OWNER, granted_by=OWNER, access_level="viewer")
+    retained = api(user="viewer").json["files"][0]
+    assert api("DELETE", retained, user="viewer").status_code == 403
+    assert not source.store().delete_calls
+    grants.grant(team["id"], "source", SOURCE_ID, owner_id=OWNER, granted_by=OWNER, access_level="editor")
+    assert api("DELETE", retained, user="viewer").status_code == 200
+
+
+def test_busy_source_and_storage_failures_keep_the_warning(api, source, monkeypatch):
+    from docsgpt.api.user.sources import s3
+
+    retained = api().json["files"][0]
+    with monkeypatch.context() as patch:
+        patch.setattr(s3, "edit_lock", MagicMock(side_effect=SourceBusy(SOURCE_ID)))
+        assert api("DELETE", retained).status_code == 409
+    source.store().listing_broken = True
+    assert api("DELETE", retained).status_code == 503
+    source.store().listing_broken = False
+    monkeypatch.setattr(source.store(), "delete_chunks", lambda ids: len(ids))
+    assert api("DELETE", retained).status_code == 503
+    assert _status(source) == {"files": 2, "retained": 1}
+    assert OLD_KEY in source.rows()
+    assert OLD in _manifest(source)["files"]
+
+
+@pytest.mark.parametrize("changes", [{"type": "github"}, {"config": {"kind": "wiki"}}])
+def test_no_s3_removal_after_a_source_changes_kind(api, source, changes):
+    retained = api().json["files"][0]
+    SourcesRepository(source.pg).update(SOURCE_ID, OWNER, changes)
+    assert api("DELETE", retained).status_code == 409
+    assert not source.store().delete_calls
