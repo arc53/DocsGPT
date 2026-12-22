@@ -77,6 +77,10 @@ source after the change rebuilds the chunks of every file; later ones re-embed o
 website, GitHub or connector source runs a sync of it, which fetches its pages or files again.
 </Callout>
 
+If the source shows a different vector store, a sync stays paused until you restore the old store
+or confirm a full rebuild here. Review [the rebuild instructions and costs](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores)
+before saving a chunking change. **Later** leaves the source paused.
+
 ## Scans and images (OCR)
 
 A source reads scanned pages and images with [OCR](/Sources/ocr) when the deployment has it on (`OCR_ENABLED`). You can turn that off for one source, for example a large scanned archive whose OCR you don't want to pay for:

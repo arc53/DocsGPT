@@ -21,12 +21,48 @@ pgvector is the reference: when two stores behave differently, pgvector's behavi
 VECTOR_STORE=pgvector
 ```
 
-Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest alone won't fill the new store: it re-embeds only the files that changed since the last ingest, so a source whose files haven't changed reports no changes and stays empty on the new store. A sync of a website, GitHub or connector source does the same. To rebuild a source on the new store, do one of these:
+## Rebuild a source after changing stores
 
-- Change one of its [chunking settings](/Sources/Per-source-configuration#chunking-configuration) in the source's **Settings**, save, and accept the reingest the dialog offers. The first reingest after a chunking change rebuilds every file of an uploaded source, and for a website, GitHub or connector source it runs a sync that rebuilds the source in full. Change the setting back afterwards if you like; the next reingest then rebuilds the source once more.
-- Delete the source and add it again. It gets a new ID, so attach it to its agents again.
+Changing `VECTOR_STORE` leaves the old index where it is. DocsGPT shows the old and new stores and
+pauses syncs and index edits for affected sources. Searches on the new store can return nothing until
+you rebuild. If the change was accidental, restore the old settings on the API and all workers and
+restart them. A source that still has its last published index there can sync again.
 
-A wiki isn't reingested: each of its pages is embedded on the new store the next time its text changes; a save that changes nothing doesn't embed it.
+<Callout type="warning">
+Each rebuild can incur OCR and embedding charges. Back up manual edits and chunks added by hand
+before switching. Rebuilding from the originals loses those edits. A version of an S3 object kept
+only in the old index can't be copied from the new store. Restore the object or fix the read error
+before rebuilding. Keep the old store until you've checked the new one.
+</Callout>
+
+To keep a source's ID and its agent attachments, rebuild it from its files or upstream service.
+Ordinary **Reingest** can skip unchanged files. Use the confirmation in **Settings** instead.
+
+1. Open the source's **Settings**. Under [**Chunking**](/Sources/Per-source-configuration#chunking-configuration),
+   change a setting, such as **Duplicate headers across chunks**.
+2. Select **Save**. Check both store names in the dialog. If the source has chunks added by hand,
+   confirm you can leave them out. Choose **Reingest** to rebuild every file. **Later** saves the
+   setting without starting a rebuild. Change a chunking setting again to get a new confirmation.
+3. Check the documents and try a search. Repeat for each affected source. Changing the setting back
+   and confirming another reingest pays the cost of a second rebuild.
+
+An incomplete read can stop the rebuild. Fix missing files, access or limits and try again. A failed
+attempt keeps the previous store on record. [Basic stores](#capabilities) rebuild in place, so a
+failed write can leave some chunks in the destination. After a successful rebuild, switching back
+pauses the source again.
+
+For an API client, change the source's `chunking` in `PATCH /api/sources/{id}/config`. On a store
+change the response includes `vector_store_mismatch` and a `store_rebuild` value. After confirmation,
+send that value with `source_id` in `POST /api/sources/reingest`. If `has_manual_chunks` is true,
+include `"remove_manual": true` only with permission to omit them.
+
+You can also delete and add the source again. It gets a new ID, so attach it to its agents again.
+Wikis work page by page. Each page is embedded in the new store when its text next changes. Saving
+unchanged text does nothing.
+
+DocsGPT records the store's name on first boot after upgrade and assumes older, unmarked sources
+used it. It can't detect a switch made before that boot, or a new host, database, collection or
+directory under the same store name. Check those destinations yourself before resuming syncs.
 
 ## Capabilities
 

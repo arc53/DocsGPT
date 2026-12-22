@@ -326,6 +326,20 @@ from DocsGPT's model list instead of asking the server. If your server answers a
 server) and run `python -m docsgpt.scripts.reembed`; see
 [Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
 
+#### Changing `VECTOR_STORE` pauses affected sources
+
+Start the upgraded API and workers with the store that holds your existing indexes. DocsGPT records
+that store once and assumes sources without a publication record used it. A switch made before the
+first upgraded boot, or a different database or collection under the same store name, can't be detected.
+Older ingest checkpoints without a destination restart from the first chunk. Finish upgrading the API
+and every worker before confirming a rebuild. Older workers can't process the confirmation.
+
+Changing stores later pauses affected syncs. No index moves or rebuilds automatically. Restore the
+old configuration or [rebuild each source from its settings](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
+Change a chunking setting, save and confirm **Reingest**. Ordinary **Reingest** can skip unchanged
+files. Budget for OCR and embedding, and back up manual edits and any S3 content retained only in the
+old index before switching.
+
 #### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
 
 The API Tool now reads at most 8,000,000 bytes of a response body, counted after decompression. It read the
