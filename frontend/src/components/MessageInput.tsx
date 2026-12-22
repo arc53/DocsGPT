@@ -380,13 +380,12 @@ type MessageInputProps = {
   allowSendWithoutText?: boolean;
   /** A preview's own model for file compatibility and context hints. */
   attachmentModel?: Model | null;
-  // A question queued by a send path outside the composer (hero
-  // suggestion cards) while attachments were still pending: seeds the
-  // input and arms the send so the standard waiting banner takes over.
+  // A suggestion from outside the composer. With no model it can seed an
+  // empty draft. Only a send waiting on attachments should be armed.
   queuedQuestion?: string | null;
   onQueuedQuestionConsumed?: () => void;
-  // Typing stays open but nothing sends: the chat it would go to is still
-  // loading. Unlike ``loading`` it shows no stop control.
+  // Typing stays open while the chat loads or a model choice is needed.
+  // Unlike ``loading`` it shows no stop control.
   sendBlocked?: boolean;
   /** Replaces the empty field's prompt ("Or type your answer…"). */
   placeholder?: string;
@@ -1788,14 +1787,22 @@ export default function MessageInput({
     canFlush: composerIdle,
   });
 
-  // Adopt a question queued outside the composer: seed the input, arm,
-  // and hand the wait to the standard banner. If the attachments already
-  // resolved by the time this runs, the armed-send effect flushes at once.
+  // A pending upload may outlive the model it was meant for. Choosing
+  // another model must never send the current draft on its own.
+  useEffect(() => {
+    if (sendBlocked) cancelArmedSend();
+  }, [sendBlocked, cancelArmedSend]);
+
   useEffect(() => {
     if (queuedQuestion == null || queuedQuestion === '') return;
-    setValue(queuedQuestion);
-    armedDraftKeyRef.current = draftKey;
-    armSend();
+    if (sendBlocked) {
+      setValue((draft) => draft || queuedQuestion);
+    } else {
+      // An upload may already have finished by the time this runs.
+      setValue(queuedQuestion);
+      armedDraftKeyRef.current = draftKey;
+      armSend();
+    }
     onQueuedQuestionConsumed?.();
   }, [queuedQuestion]);
 

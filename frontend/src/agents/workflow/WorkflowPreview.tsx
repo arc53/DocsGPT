@@ -627,8 +627,8 @@ export default function WorkflowPreview({
   const sendableAttachments = useSelector(selectSendableAttachments);
   const hasCompletedAttachment = sendableAttachments.length > 0;
   const attachments = useSelector(selectAttachments);
-  // A starter that must wait for pending attachments is parked here;
-  // MessageInput consumes it into an armed composer send.
+  // Starters can seed an empty draft while awaiting a model, or queue
+  // behind an upload once a model is set.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);

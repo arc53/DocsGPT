@@ -130,8 +130,8 @@ export default function Conversation() {
     () => toSendableAttachments(attachments),
     [attachments],
   );
-  // A direct send (hero card) that must wait for pending attachments is
-  // parked here; MessageInput consumes it into an armed composer send.
+  // MessageInput treats a suggestion as a draft while model selection
+  // blocks sending. With a model it can queue the send behind an upload.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] =
