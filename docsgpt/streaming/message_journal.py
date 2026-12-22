@@ -15,6 +15,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.storage.db.repositories.message_events import (
@@ -339,11 +340,26 @@ class BatchedJournalWriter:
         """
         try:
             while pending := self._take_buffer():
-                self._write(pending)
+                try:
+                    self._write(pending)
+                except SoftTimeLimitExceeded:
+                    self._put_back(pending)
+                    raise
         except BaseException:
             with self._lock:
                 self._writing = False
             raise
+
+    def _put_back(self, pending: list[tuple[int, str, dict[str, Any]]]) -> None:
+        """Return an interrupted batch to the buffer, less what was committed before the interruption."""
+        try:
+            with db_readonly() as conn:
+                latest = MessageEventsRepository(conn).latest_sequence_no(self._message_id)
+        except Exception:
+            logger.exception("BatchedJournalWriter: reading the journal failed for message_id=%s", self._message_id)
+            latest = None
+        with self._lock:
+            self._buffer[:0] = [event for event in pending if latest is None or event[0] > latest]
 
     def _take_buffer(self) -> list[tuple[int, str, dict[str, Any]]]:
         """Empty the buffer and restart the batch interval; an empty one ends the writer's run."""
@@ -388,7 +404,8 @@ class BatchedJournalWriter:
         to per-row ``record_event`` so one bad seq doesn't drop the
         rest of the batch. A batch that fails is dropped, never put back —
         a journaled event missing from a snapshot is degraded UX, but a
-        runaway buffer is corruption.
+        runaway buffer is corruption. Celery's soft time limit is not a failed
+        write: it is raised once, for the task to end on, so it goes through.
         """
         try:
             with db_session() as conn:
@@ -426,6 +443,8 @@ class BatchedJournalWriter:
             )
             self._flush_per_row(pending)
             return
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception(
                 "BatchedJournalWriter: bulk INSERT failed for "
@@ -481,6 +500,8 @@ class BatchedJournalWriter:
                         seq,
                         event_type,
                     )
+                except SoftTimeLimitExceeded:
+                    raise
                 except Exception:
                     logger.exception(
                         "BatchedJournalWriter: per-row retry failed "
@@ -489,6 +510,8 @@ class BatchedJournalWriter:
                         seq,
                         event_type,
                     )
+            except SoftTimeLimitExceeded:
+                raise
             except Exception:
                 logger.exception(
                     "BatchedJournalWriter: per-row INSERT failed "

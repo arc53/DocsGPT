@@ -11,6 +11,8 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy.exc import IntegrityError
 
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
@@ -1053,3 +1055,33 @@ class TestPublishBatch:
     def test_a_failed_publish_does_not_raise(self, caplog):
         self._write(MagicMock(publish_all=MagicMock(side_effect=RuntimeError("redis down"))))
         assert "publish failed" in caplog.text
+
+
+@pytest.mark.unit
+class TestSoftTimeLimit:
+    """Celery raises the limit once, wherever the task's thread is; a write must not swallow it."""
+
+    @pytest.mark.parametrize("effects", [
+        [SoftTimeLimitExceeded()],
+        [IntegrityError("", {}, Exception()), SoftTimeLimitExceeded()],
+        [IntegrityError("", {}, Exception()), IntegrityError("", {}, Exception()), SoftTimeLimitExceeded()],
+    ], ids=["bulk", "per-row", "per-row retry"])
+    @pytest.mark.parametrize("journaled", [MagicMock(return_value=None), MagicMock(side_effect=RuntimeError("down"))])
+    def test_reaches_the_task_and_the_batch_stays(self, effects, journaled):
+        module = "docsgpt.streaming.message_journal"
+        repository = MagicMock(latest_sequence_no=journaled)
+        repository.bulk_record.side_effect = effects[:1]
+        repository.record.side_effect = effects[1:]
+        with patch(f"{module}.db_session") as session, patch(f"{module}.db_readonly") as readonly, patch(
+            f"{module}.MessageEventsRepository", return_value=repository
+        ), patch(f"{module}.Topic"):
+            # A MagicMock's truthy ``__exit__`` would swallow the exception.
+            session.return_value.__exit__.return_value = readonly.return_value.__exit__.return_value = False
+            if len(effects) == 3:
+                journaled = repository.latest_sequence_no = MagicMock(return_value=None)
+            writer = BatchedJournalWriter("msg-1", background=False)
+            writer.record(0, "answer", {})
+            with pytest.raises(SoftTimeLimitExceeded):
+                writer.flush()
+        assert [event[0] for event in writer._buffer] == [0]
+        assert not writer._writing

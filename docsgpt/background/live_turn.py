@@ -22,6 +22,8 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
 from docsgpt.storage.db.session import db_session
@@ -179,7 +181,8 @@ class LiveTurn:
         from docsgpt.api.answer.services.conversation_service import TERMINATED_RESPONSE_PLACEHOLDER
 
         answer = outcome.get("answer") or ""
-        self._release()
+        # Journaled before the row turns terminal: a client that reconnects then gets the whole turn.
+        self._flush(release=True)
         fields: Dict[str, Any] = {
             "response": answer,
             "status": "complete",
@@ -206,8 +209,6 @@ class LiveTurn:
             artifacts = self._describer.summary()
             if artifacts:
                 terminal["artifacts"] = artifacts
-        # Journaled before the row turns terminal: a client that reconnects then gets the whole turn.
-        self._journal.flush()
         try:
             with db_session() as conn:
                 repo = ConversationsRepository(conn)
@@ -257,9 +258,22 @@ class LiveTurn:
         self._sequence += 1
         self._journal.record(self._sequence, str(payload.get("type") or "data"), payload)
 
+    def _flush(self, release: bool = False) -> None:
+        """Journal everything so far, with the held-back text if ``release``.
+
+        The turn is over, so the soft time limit has nothing left to stop here.
+        It is raised once and what it interrupted is still buffered: go again.
+        """
+        try:
+            if release:
+                self._release()
+            self._journal.flush()
+        except SoftTimeLimitExceeded:
+            self._journal.flush()
+
     def _end(self, terminal: Dict[str, Any]) -> None:
         """Journal the terminal event after everything buffered, then close."""
-        self._journal.flush()
+        self._flush()
         self._journal.close()
         self._sequence += 1
         record_event(self.message_id, self._sequence, str(terminal["type"]), terminal)

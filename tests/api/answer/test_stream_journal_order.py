@@ -93,8 +93,13 @@ def test_only_a_resumed_turn_waits_for_each_write(turn, continuation):
     writer.assert_called_once_with("msg1", background=continuation is None)
 
 
-@pytest.mark.parametrize("error, deferred", [(None, True), ("provider down", False)])
-def test_only_a_successful_turns_log_row_is_deferred(turn, error, deferred):
+@pytest.mark.parametrize("outcome, deferred", [
+    ({}, True),
+    ({"extra": {"structured_output": True}}, True),
+    ({"error": "provider down"}, False),
+    ({"extra": {"stopped": True}}, False),
+])
+def test_only_a_successful_turns_log_row_is_deferred(turn, outcome, deferred):
     """Logs hides a failure's system error row in favour of the turn's own row."""
     from docsgpt.api.answer.routes.base import BaseAnswerResource
 
@@ -103,7 +108,7 @@ def test_only_a_successful_turns_log_row_is_deferred(turn, error, deferred):
     ) as repository:
         BaseAnswerResource()._persist_turn_log(
             decoded_token={"sub": "u"}, user_api_key=None, agent_id=None, question="Q", response="",
-            sources=[], tool_calls=[], attachment_ids=None, request_id="r", message_id="m", error=error,
+            sources=[], tool_calls=[], attachment_ids=None, request_id="r", message_id="m", **outcome,
         )
     assert run_later.called is deferred
     assert repository.return_value.insert.called is not deferred
