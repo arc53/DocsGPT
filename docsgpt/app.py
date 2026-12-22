@@ -37,7 +37,7 @@ from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
 from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS  # noqa: E402
-from docsgpt.storage.db import request_memo  # noqa: E402
+from docsgpt.storage.db import request_memo, source_store  # noqa: E402
 from docsgpt.storage.db.bootstrap import (  # noqa: E402
     ensure_database_ready,
     ensure_vector_schema,
@@ -73,6 +73,11 @@ ensure_database_ready(
     migrate=settings.AUTO_MIGRATE,
     logger=logging.getLogger("docsgpt.app"),
 )
+
+# Unmarked sources predate per-index publication markers. All API and
+# worker processes agree on the first configured backend after upgrade.
+if settings.POSTGRES_URI:
+    source_store.record_baseline()
 
 # Which embedding model this installation uses is a property of its index, not of
 # the release. Resolve it before the vector schema hook below, which sizes the

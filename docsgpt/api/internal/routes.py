@@ -13,7 +13,7 @@ from docsgpt.core.paths import home_dir
 from docsgpt.core.settings import settings
 from docsgpt.decisions.backends.http import INTERNAL_ROUTES
 from docsgpt.storage.db.base_repository import looks_like_uuid
-from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.session import db_session
 from docsgpt.storage.db.source_config import SourceConfig
@@ -121,7 +121,12 @@ def upload_index_files():
         file_name_map = None
 
     storage = StorageCreator.get_storage()
-    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    # The worker built the index. During a rolling upgrade the API may
+    # have a different store, and an older worker may send no store at all.
+    worker_store = request.form.get("vector_store")
+    if worker_store and worker_store not in VectorCreator.vectorstores:
+        return {"status": "invalid vector store"}, 400
+    store_class = VectorCreator.store_class(worker_store or settings.VECTOR_STORE)
 
     # A store that builds its index as files (FAISS) uploads them here; the
     # others wrote their chunks as they embedded.
@@ -216,6 +221,8 @@ def upload_index_files():
         if existing is not None:
             # The row's own owner: a sync's source may have moved to another workspace since it was queued.
             repo.update(str(existing["id"]), existing.get("user_id") or user, update_fields)
+            if worker_store and not request.form.get("staged"):
+                source_store.mark_published(repo, existing, worker_store)
         else:
             created = repo.create(
                 job_name,
@@ -225,6 +232,7 @@ def upload_index_files():
                 # Every ingest creates its source here: it starts from the
                 # admin's default retrieval settings, under any the request set.
                 config=source_defaults.seed(conn, config),
+                metadata={"vector_store": worker_store} if worker_store and not request.form.get("staged") else None,
                 tokens=tokens,
                 chunk_count=request.form.get("chunk_count"),
                 byte_size=request.form.get("byte_size"),

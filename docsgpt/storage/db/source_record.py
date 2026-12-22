@@ -160,7 +160,11 @@ def record_fields(row: dict) -> dict:
         the current setting; ``model_current`` says whether that is the current ``EMBEDDINGS_NAME`` (an older
         model's index can't take chunk edits until a re-ingest), so callers never need the setting itself.
     """
+    from docsgpt.storage.db import source_store
+
+    mismatch = source_store.mismatch(row)
     return {
+        **({"vector_store_mismatch": mismatch} if mismatch else {}),
         "description": row.get("description"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
@@ -200,7 +204,7 @@ class SourceOperationalState(BaseModel):
     """The keys of ``sources.metadata``: a source's operational state, not display or provenance.
 
     What the workers and routes keep about running a source, each key owned
-    by its writer: ``ocr`` (remote OCR billed: last run and period totals,
+    by its writer: ``vector_store`` (the last published index's backend), ``ocr`` (remote OCR billed: last run and period totals,
     ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
     reason, files, since), ``s3_skipped`` (policy skips and retained copies),
     ``ingest_limit`` (partly indexed under the token
@@ -227,6 +231,7 @@ class SourceOperationalState(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    vector_store: Optional[str] = None
     ocr: Optional[Dict[str, Any]] = None
     ocr_skipped: Optional[Dict[str, Any]] = None
     s3_skipped: Optional[Dict[str, int]] = None

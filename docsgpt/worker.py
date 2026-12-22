@@ -135,6 +135,7 @@ from docsgpt.storage.db.document_identity import (
     url_key,
     wiki_page_key,
 )
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import (
     SourceOperationalState, chunk_totals, same_model, source_model, store_totals,
@@ -1122,7 +1123,7 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
             files[field] = open(path, "rb")
         response = requests.post(
             urljoin(_worker_api_url(), "/api/upload_index"),
-            data=file_data,
+            data={**file_data, "vector_store": settings.VECTOR_STORE},
             headers=headers,
             timeout=100,
             **({"files": files} if files else {}),
@@ -1138,6 +1139,8 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
         answer = response.json()
     except ValueError:
         return {}
+    if isinstance(answer, dict) and answer.get("status") not in {"ok", "skipped", None}:
+        raise RuntimeError(f"The API could not store the index: {answer['status']}")
     return answer if isinstance(answer, dict) else {}
 
 
@@ -1556,7 +1559,10 @@ def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[in
         )
     _seen, written = reembed.reembed_source(store_type, str(source["id"]))
     with db_session() as conn:
-        SourcesRepository(conn).update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+        repo = SourcesRepository(conn)
+        repo.update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+        if written:
+            source_store.mark_published(repo, source, settings.VECTOR_STORE)
     logging.info("Re-embedded %d chunk(s) of source %s with %s", written, source["id"], settings.EMBEDDINGS_NAME)
     return written
 
@@ -2145,6 +2151,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         if not inner_warnings:
                             repo.remove_metadata_key(source_id, user, _REINGEST_PENDING)
                         if not inner_warnings and scanned_all:
+                            if added or deleted:
+                                source_store.mark_published(repo, source, settings.VECTOR_STORE)
                             index_current = repo.mark_sync_indexed(source_id, files_generation)
                 except Exception as e:
                     logging.error(
@@ -4454,7 +4462,7 @@ def _sync_remote_changes(
             fields.update(store_totals(store))
         except Exception as err:  # noqa: BLE001 - the counts are a convenience; nothing else changes
             logging.warning(f"Could not count the chunks of source {source_id}: {err}")
-    if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
+    if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields, published=not plan.empty):
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
@@ -7824,6 +7832,7 @@ def _save_source_sync_state(
     failed_files: Any = _UNSET,
     fingerprint: Any = _UNSET,
     fields: Optional[Dict[str, Any]] = None,
+    published: bool = False,
 ) -> bool:
     """Write what a sync left on a source row: its manifest, failed files, fingerprint and other fields.
 
@@ -7836,6 +7845,7 @@ def _save_source_sync_state(
         failed_files: ``{id: FailedFile}`` for ``remote_data.failed_files``; empty removes the key.
         fingerprint: ``remote_data.sync_fingerprint``; ``None`` removes it.
         fields: Other columns to write (``directory_structure``, ``tokens``, ``date``).
+        published: A swap or an incremental write has just made the worker's index live.
 
     Returns:
         Whether the row was there to write.
@@ -7877,6 +7887,8 @@ def _save_source_sync_state(
                 updates.update(s3_sync.warning_fields(row, remote_files))
         if updates:
             repo.update(str(row["id"]), row.get("user_id"), updates)
+        if published:
+            source_store.mark_published(repo, row, settings.VECTOR_STORE)
         return True
 
 
@@ -7907,11 +7919,10 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
         if file_data.get(total) is not None:
             fields[total] = file_data[total]
     try:
-        _save_source_sync_state(source_id, fields=fields)
+        return _save_source_sync_state(source_id, fields=fields, published=True)
     except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
         logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
         return False
-    return True
 
 
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
@@ -9160,6 +9171,7 @@ def _apply_connector_plan(
         remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
+        published=True,
         fields={
             "directory_structure": incremental.structure_from_files(files),
             "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
