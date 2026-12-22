@@ -660,16 +660,18 @@ class TestDenylistWatermark:
     def test_session_before_revocation_denied_after_allowed(self, monkeypatch):
         denylist, redis = self._wire(monkeypatch)
         denylist.deny_user("u1")
-        watermark = int(redis.store[denylist._USER_PREFIX + "u1"])
+        watermark = float(redis.store[denylist._USER_PREFIX + "u1"])
         # Issued before the revocation -> denied.
         assert denylist.is_denied({"sub": "u1", "iat": watermark - 5}) is True
-        # Issued at/after the revocation (e.g. an immediate re-login) -> allowed.
+        assert denylist.is_denied({"sub": "u1", "iat": watermark}) is True
+        # A new login after revocation is allowed, even in the same second.
+        assert denylist.is_denied({"sub": "u1", "iat": watermark + 0.01}) is False
         assert denylist.is_denied({"sub": "u1", "iat": watermark + 5}) is False
 
     def test_unrelated_identity_not_denied(self, monkeypatch):
         denylist, redis = self._wire(monkeypatch)
         denylist.deny_user("u1")
-        watermark = int(redis.store[denylist._USER_PREFIX + "u1"])
+        watermark = float(redis.store[denylist._USER_PREFIX + "u1"])
         assert denylist.is_denied({"sub": "u2", "iat": watermark - 5}) is False
 
     def test_missing_iat_is_conservatively_denied(self, monkeypatch):
@@ -1215,13 +1217,23 @@ class TestCallbackAdminReconcile:
         assert "#oidc_code=" in response.headers["Location"]
         roles_repo.reconcile_oidc_admin.assert_not_called()
 
-    def test_reconcile_failure_does_not_block_login(
+    def test_reconcile_failure_blocks_login(
         self, client, fake_redis, roles_repo, monkeypatch
     ):
         monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
         roles_repo.reconcile_oidc_admin.side_effect = RuntimeError("db down")
         response = self._callback(client, fake_redis, id_token_claims(groups=["admins"]))
-        assert "#oidc_code=" in response.headers["Location"]
+        assert response.headers["Location"].endswith("#oidc_error=auth_unavailable")
+        assert not self._role_events("oidc_login")
+        assert not any(key.startswith("oidc:handoff:") for key in fake_redis.store)
+
+    def test_denied_login_cannot_grant_admin(self, client, fake_redis, roles_repo, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        response = self._callback(client, fake_redis, id_token_claims(groups=["admins"]))
+        assert response.headers["Location"].endswith("#oidc_error=not_authorized")
+        roles_repo.reconcile_oidc_admin.assert_not_called()
+        self.db.users.upsert.assert_not_called()
 
     def test_admin_group_backfilled_from_userinfo_grants(
         self, client, fake_redis, roles_repo, monkeypatch
@@ -1289,14 +1301,22 @@ class TestCallbackUserGate:
             "oidc-user-1", "user@example.com"
         )
 
-    def test_db_outage_does_not_block_login(self, client, fake_redis):
+    def test_db_outage_cannot_bypass_the_disabled_account_gate(self, client, fake_redis):
         with patch(
             "docsgpt.api.oidc.routes.db_session",
             side_effect=RuntimeError("db down"),
         ):
             response = self._callback(client, fake_redis)
 
-        assert "#oidc_code=" in response.headers["Location"]
+        assert response.headers["Location"].endswith("#oidc_error=auth_unavailable")
+        assert not any(key.startswith("oidc:handoff:") for key in fake_redis.store)
+
+    def test_disabled_account_created_during_provisioning_is_refused(self, client, fake_redis):
+        self.db.users.upsert.side_effect = None
+        self.db.users.upsert.return_value = {"user_id": "oidc-user-1", "active": False}
+        response = self._callback(client, fake_redis)
+        assert response.headers["Location"].endswith("#oidc_error=account_disabled")
+        assert not any(key.startswith("oidc:handoff:") for key in fake_redis.store)
 
     def test_audit_insert_failure_does_not_block_login(self, client, fake_redis):
         self.db.events.insert.side_effect = RuntimeError("insert failed")
@@ -1882,6 +1902,106 @@ class TestRefreshRoute:
         assert response.status_code == 401
         assert response.get_json() == {"error": "token_revoked"}
 
+    def test_revocation_during_grant_blocks_role_writes(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        self.denylist.is_denied.side_effect = [False, True]
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(
+                client,
+                make_session_token(),
+                {"id_token": sign_id_token(id_token_claims(groups=["admins"]))},
+            )
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "token_revoked"
+        roles.assert_not_called()
+
+    @pytest.mark.parametrize("with_id_token", [False, True])
+    def test_account_disabled_during_grant_is_refused_before_writing_roles(
+        self, client, fake_redis, monkeypatch, with_id_token
+    ):
+        body = {"access_token": "at"}
+        if with_id_token:
+            monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+            body["id_token"] = sign_id_token(id_token_claims(groups=["admins"]))
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        self.db.users.get.side_effect = [{"active": True}, {"active": False}]
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            response, _ = self._refresh(client, make_session_token(), body)
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "account_disabled"
+        roles.assert_not_called()
+        assert not any(key.startswith("oidc:refresh:") for key in fake_redis.store)
+
+    @pytest.mark.parametrize("before_grant", [True, False])
+    def test_database_lookup_failure_is_retryable_and_keeps_the_current_credential(
+        self, client, fake_redis, before_grant
+    ):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        self.db.users.get.side_effect = ([] if before_grant else [{"active": True}]) + [RuntimeError("db down")]
+        response, http = self._refresh(client, make_session_token(), {"access_token": "at", "refresh_token": "rt-2"})
+        assert response.status_code == 503
+        assert http.post.call_count == (0 if before_grant else 1)
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-1" if before_grant else b"rt-2"}
+        self.db.events.insert.assert_not_called()
+
+    @pytest.mark.parametrize("groups", [[], ["admins"]])
+    def test_failed_role_write_never_renews_stale_privileges(self, client, fake_redis, monkeypatch, groups):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            roles.return_value.reconcile_oidc_admin.side_effect = RuntimeError("db down")
+            response, _ = self._refresh(
+                client,
+                make_session_token(),
+                {"refresh_token": "rt-2", "id_token": sign_id_token(id_token_claims(groups=groups))},
+            )
+        assert response.status_code == 503
+        assert "token" not in response.get_json()
+        assert not any(call.args[1] == "oidc_refresh" for call in self.db.events.insert.call_args_list)
+        if not groups:
+            self.denylist.deny_user.assert_called_once_with("oidc-user-1")
+        else:
+            assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-2"}
+
+    def test_even_failed_demotion_does_not_skip_allowlist_revocation(self, client, fake_redis, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            roles.return_value.reconcile_oidc_admin.side_effect = RuntimeError("db down")
+            response, _ = self._refresh(
+                client, make_session_token(), {"id_token": sign_id_token(id_token_claims(groups=[]))}
+            )
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "not_authorized"
+        self.denylist.deny_user.assert_called_once_with("oidc-user-1")
+        roles.return_value.reconcile_oidc_admin.assert_called_once_with("oidc-user-1", False)
+        assert not any(key.startswith("oidc:refresh:") for key in fake_redis.store)
+
+    def test_redis_read_failure_can_be_retried_without_spending_the_grant(self, client, fake_redis):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        with patch.object(fake_redis, "getdel", side_effect=ConnectionError):
+            response, http = self._refresh(client, make_session_token(), {"access_token": "at"})
+        assert response.status_code == 503
+        http.post.assert_not_called()
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-1"}
+
+    def test_rotated_token_write_failure_never_returns_an_unrenewable_session(self, client, fake_redis):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        save = fake_redis.set
+
+        def fail_new_key(key, value, **kwargs):
+            if key != "oidc:refresh:jti-1":
+                raise ConnectionError
+            return save(key, value, **kwargs)
+
+        with patch.object(fake_redis, "set", side_effect=fail_new_key):
+            response, _ = self._refresh(client, make_session_token(), {"access_token": "at", "refresh_token": "rt-2"})
+        assert response.status_code == 503
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-2"}
+        self.db.events.insert.assert_not_called()
+
     def test_disabled_user_rejected(self, client, fake_redis):
         self.db.users.get.return_value = {"user_id": "oidc-user-1", "active": False}
         token = make_session_token()
@@ -2161,3 +2281,135 @@ class TestTeamPrincipalIsNotALogin:
         assert response.status_code == 401
         # The refresh token is not spent on a session that should never have existed.
         assert fake_redis.store["oidc:refresh:jti-1"] == b"rt-old"
+
+
+class TestSessionAccess:
+    """Exercise the real JWT, revocation, PostgreSQL roles and request gates together."""
+
+    @pytest.fixture(autouse=True)
+    def _wire(self, pg_conn, fake_redis, monkeypatch):
+        from docsgpt.api.oidc import routes
+        from docsgpt.api.user import authz
+        from docsgpt.auth import handle_auth
+        from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
+        from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
+
+        @contextmanager
+        def session():
+            with pg_conn.begin_nested():
+                yield pg_conn
+
+        monkeypatch.setattr(routes, "db_session", session)
+        monkeypatch.setattr(routes, "db_readonly", session)
+        monkeypatch.setattr(authz, "db_readonly", session)
+        monkeypatch.setattr("docsgpt.app.handle_auth", handle_auth)
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        self.redis = fake_redis
+        self.roles = UserRolesRepository(pg_conn)
+        self.events = AuthEventsRepository(pg_conn)
+
+    @staticmethod
+    def _auth(token):
+        return {"Authorization": f"Bearer {token}"}
+
+    def _login(self, client, groups):
+        state, nonce = _seed_state(client, self.redis)
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK])
+            http.post.return_value = _signed_token_response(
+                id_token_claims(nonce=nonce, groups=groups, sid="first"), refresh_token="rt"
+            )
+            response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
+        location = response.headers["Location"]
+        if "#oidc_error=" in location:
+            return location.split("#oidc_error=")[1]
+        code = location.split("#oidc_code=")[1]
+        return client.post("/api/auth/oidc/token", json={"code": code}).get_json()["token"]
+
+    def _refresh(self, client, token, groups=None, *, via_userinfo=False):
+        body = {"access_token": "at", "refresh_token": "rt-2"}
+        userinfo = None
+        if groups is not None:
+            claims = id_token_claims(sid="second")
+            if via_userinfo:
+                userinfo = {"sub": claims["sub"], "groups": groups}
+            else:
+                claims["groups"] = groups
+            body["id_token"] = sign_id_token(claims)
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo=userinfo)
+            http.post.return_value = Mock(status_code=200, json=Mock(return_value=body))
+            return client.post("/api/auth/oidc/refresh", headers=self._auth(token))
+
+    @pytest.mark.parametrize("via", ["login", "refresh", "userinfo"])
+    @pytest.mark.parametrize("groups", [[], ["other"]])
+    def test_confirmed_loss_revokes_both_sessions_and_only_the_group_grant(self, client, via, groups):
+        first = self._login(client, ["users", "admins"])
+        second = self._login(client, ["users", "admins"])
+        self.roles.grant("oidc-user-1", source="manual")
+        assert {row["source"] for row in self.roles.list_for("oidc-user-1")} == {"manual", "oidc_group"}
+        assert client.get("/api/user/me", headers=self._auth(second)).status_code == 200
+        if via == "login":
+            assert self._login(client, groups) == "not_authorized"
+        else:
+            response = self._refresh(client, first, groups, via_userinfo=via == "userinfo")
+            assert response.status_code == 401
+            assert response.get_json()["error"] == "not_authorized"
+
+        assert {row["source"] for row in self.roles.list_for("oidc-user-1")} == {"manual"}
+        events = self.events.list_recent("oidc-user-1")
+        assert any(row["event"] == "oidc_login_denied" and row["metadata"]["groups"] == groups for row in events)
+        revoked = [row for row in events if row["event"] == "role_revoked"]
+        assert len(revoked) == 1
+        assert revoked[0]["actor_id"] == "system:oidc" and revoked[0]["metadata"]["source"] == "oidc_group"
+        for old_token in (first, second):
+            response = client.get("/api/user/me", headers=self._auth(old_token))
+            assert response.status_code == 401
+            assert response.get_json()["error"] == "token_revoked"
+            response = self._refresh(client, old_token)
+            assert response.status_code == 401
+            assert response.get_json()["error"] == "token_revoked"
+
+        # Signing in again after being added back must not resurrect earlier sessions.
+        restored = self._login(client, ["users"])
+        assert client.get("/api/user/me", headers=self._auth(restored)).status_code == 200
+        assert client.get("/api/user/me", headers=self._auth(first)).status_code == 401
+
+    def test_loss_of_admin_alone_is_immediate_and_a_stale_session_cannot_restore_it(self, client):
+        first = self._login(client, ["users", "admins"])
+        second = self._login(client, ["users", "admins"])
+        assert "admin" in client.get("/api/user/me", headers=self._auth(second)).get_json()["roles"]
+        assert self._refresh(client, first, ["users"]).status_code == 200
+        assert client.get("/api/user/me", headers=self._auth(second)).get_json()["roles"] == ["user"]
+        response = self._refresh(client, second)
+        assert response.status_code == 200
+        renewed = response.get_json()["token"]
+        assert client.get("/api/user/me", headers=self._auth(renewed)).get_json()["roles"] == ["user"]
+        assert self.roles.list_for("oidc-user-1") == []
+
+    @pytest.mark.parametrize("sid", ["first", "second"])
+    def test_logout_during_grant_blocks_both_the_original_and_replacement_sid(self, client, sid):
+        from docsgpt.api.oidc import denylist, provider
+
+        token = self._login(client, ["users"])
+        grant = provider.refresh_grant
+
+        def revoke_during_grant(refresh_token):
+            assert denylist.deny_sid(sid)
+            return grant(refresh_token)
+
+        with patch.object(provider, "refresh_grant", side_effect=revoke_during_grant):
+            response = self._refresh(client, token, ["users", "admins"])
+        assert response.status_code == 401
+        assert response.get_json()["error"] == "token_revoked"
+        assert self.roles.list_for("oidc-user-1") == []
+
+    def test_revocation_lookup_outage_cannot_extend_a_session(self, client):
+        token = self._login(client, ["users"])
+        before = self.redis.store.copy()
+        with patch.object(self.redis, "mget", side_effect=ConnectionError):
+            response = self._refresh(client, token)
+        assert response.status_code == 503
+        assert self.redis.store == before
+        assert self._refresh(client, token).status_code == 200
