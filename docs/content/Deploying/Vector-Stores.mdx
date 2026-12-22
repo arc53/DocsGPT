@@ -46,15 +46,24 @@ Ordinary **Reingest** can skip unchanged files. Use the confirmation in **Settin
 3. Check the documents and try a search. Repeat for each affected source. Changing the setting back
    and confirming another reingest pays the cost of a second rebuild.
 
-An incomplete read can stop the rebuild. Fix missing files, access or limits and try again. A failed
-attempt keeps the previous store on record. [Basic stores](#capabilities) rebuild in place, so a
-failed write can leave some chunks in the destination. After a successful rebuild, switching back
+An incomplete read can stop the rebuild. Fix missing files, access or limits and try again. If an
+uploaded file can't be read, the error names it. Open the source, delete that file or its folder, then
+change a chunking setting again and confirm **Reingest**. Deleting removes the original file for good,
+so keep a copy if you need it. At least one file has to stay. Until the rebuild you can delete uploaded
+files but not add or replace them. For a website or a connected source, fix the cause at its origin: its
+pages and selection can't be changed until the rebuild. If you go back to the old store instead, choose
+**Reingest** there to drop the deleted files from its index.
+
+A failed attempt keeps the previous store on record. [Basic stores](#capabilities) rebuild in place,
+so a failed write can leave some chunks in the destination. After a successful rebuild, switching back
 pauses the source again.
 
 For an API client, change the source's `chunking` in `PATCH /api/sources/{id}/config`. On a store
 change the response includes `vector_store_mismatch` and a `store_rebuild` value. After confirmation,
 send that value with `source_id` in `POST /api/sources/reingest`. If `has_manual_chunks` is true,
-include `"remove_manual": true` only with permission to omit them.
+include `"remove_manual": true` only with permission to omit them. To delete an unreadable upload first,
+call `POST /api/manage_source_files` with the operation `remove` or `remove_directory`. It starts no
+reingest until you confirm the rebuild.
 
 You can also delete and add the source again. It gets a new ID, so attach it to its agents again.
 Wikis work page by page. Each page is embedded in the new store when its text next changes. Saving

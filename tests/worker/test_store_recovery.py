@@ -469,6 +469,127 @@ def test_recovery_names_the_original_upload_when_ocr_is_incomplete(
         assert "No text" not in event["error"]
 
 
+def _manage_files(pg_conn: Any, source_id: str, **form: str) -> Any:
+    """Change the source's files through the endpoint, as its editor."""
+    from flask import Flask, request
+
+    from docsgpt.api.user.sources.upload import ManageSourceFiles
+    from tests.api.user.sources.test_upload import _patch_db
+
+    with _patch_db(pg_conn), Flask(__name__).test_request_context(
+        "/api/manage_source_files", method="POST", data={"source_id": source_id, **form},
+    ):
+        request.decoded_token = {"sub": OWNER}
+        return ManageSourceFiles().post()
+
+
+def _store_file(pg_conn: Any, storage: Any, source_id: str, path: str, data: bytes) -> None:
+    """Add a file an earlier ingest stored and listed but could not read (no hash)."""
+    import io
+
+    storage.save_file(io.BytesIO(data), f"files/{path}")
+    repo = SourcesRepository(pg_conn)
+    tree = dict(repo.get(source_id, OWNER)["directory_structure"])
+    node = tree
+    *folders, name = path.split("/")
+    for folder in folders:
+        node = node.setdefault(folder, {})
+    node[name] = {"type": "application/octet-stream", "size_bytes": len(data)}
+    repo.update(source_id, OWNER, {"directory_structure": tree, "file_name_map": {path: f"Original {name}"}})
+
+
+def _png() -> bytes:
+    """A blank picture: nothing can be read from it without OCR."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (40, 40), "white").save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("path, data, form", [
+    ("budget.xlsx", b"not a workbook", {"operation": "remove", "file_paths": '["budget.xlsx"]'}),
+    ("scan.png", None, {"operation": "remove", "file_paths": '["scan.png"]'}),
+    ("old/2024/budget.xlsx", b"not a workbook", {"operation": "remove_directory", "directory_path": "old/"}),
+])
+def test_removing_an_unreadable_file_lets_a_paused_source_finish_its_rebuild(
+    uploaded, task_self, pg_conn, monkeypatch, path, data, form,
+):
+    """The editor's removal touches the stored files and their list only; the confirmed rebuild then completes."""
+    from docsgpt.api.user import tasks
+    from docsgpt.vectorstore.faiss import FaissStore
+
+    source_id, storage = uploaded
+    _store_file(pg_conn, storage, source_id, path, data or _png())
+    repo = SourcesRepository(pg_conn)
+    repo.update(source_id, OWNER, {"config": {"parsing": {"ocr": "off"}}})
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=f"incomplete.*Original {path.split('/')[-1]}"):
+            worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    before = repo.get(source_id, OWNER)
+    assert before["metadata"]["vector_store"] == "qdrant"
+
+    with monkeypatch.context() as removing:
+        removing.setattr("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", _unexpected)
+        removing.setattr(tasks.reingest_source_task, "apply_async", _unexpected)
+        response = _manage_files(pg_conn, source_id, **form)
+    assert response.status_code == 200, response.json
+    assert response.json["removed_files"] == [path]
+    assert response.json["vector_store_mismatch"] == {"indexed": "qdrant", "configured": "faiss"}
+    assert "reingest_task_id" not in response.json
+    assert not storage.file_exists(f"files/{path.split('/')[0]}")
+    row = repo.get(source_id, OWNER)
+    assert sorted(row["directory_structure"]) == ["Celery.txt", "Database.txt", "Paris.txt"]
+    assert row["file_name_map"] == {}
+    assert row["metadata"] == {**before["metadata"], "reingest_pending": [path]}
+
+    result = worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    assert result["status"] == "completed" and result["chunks_added"] == 3
+    metadata = repo.get(source_id, OWNER)["metadata"]
+    assert metadata["vector_store"] == "faiss" and "reingest_pending" not in metadata
+    assert len(FaissStore(source_id, "key").get_chunks()) == 3
+
+
+def test_a_listed_file_whose_original_is_gone_can_be_removed_while_paused(uploaded, task_self, pg_conn):
+    source_id, storage = uploaded
+    storage.delete_file("files/Paris.txt")
+    with pytest.raises(RuntimeError, match="incomplete.*Paris.txt"):
+        worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    response = _manage_files(pg_conn, source_id, operation="remove", file_paths='["Paris.txt"]')
+    assert response.json["removed_files"] == ["Paris.txt"]
+    assert worker.reingest_source_worker(
+        task_self, source_id, OWNER, store_rebuild=TOKEN,
+    )["chunks_added"] == 2
+
+
+def test_a_file_removed_while_paused_leaves_the_old_index_after_the_store_is_restored(
+    uploaded, task_self, pg_conn, monkeypatch,
+):
+    """The old index still holds the removed file's chunks: the next reingest there deletes them."""
+    from docsgpt.vectorstore.faiss import FaissStore
+
+    source_id, _ = uploaded
+    repo = SourcesRepository(pg_conn)
+    worker.reingest_source_worker(task_self, source_id, OWNER, store_rebuild=TOKEN)
+    monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+    assert _manage_files(
+        pg_conn, source_id, operation="remove", file_paths='["Paris.txt"]',
+    ).status_code == 200
+    assert len(FaissStore(source_id, "key").get_chunks()) == 3
+    assert len(SourceDocumentsRepository(pg_conn).list_for_source(source_id)) == 3
+
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    result = worker.reingest_source_worker(task_self, source_id, OWNER)
+    assert result["removed_files"] == ["Paris.txt"]
+    assert {chunk["text"].strip() for chunk in FaissStore(source_id, "key").get_chunks()} == {
+        "Database handbook", "Celery handbook",
+    }
+    assert len(SourceDocumentsRepository(pg_conn).list_for_source(source_id)) == 2
+    assert "reingest_pending" not in repo.get(source_id, OWNER)["metadata"]
+
+
 def _change_store(world, monkeypatch, destination="mongodb"):
     """Leave a valid manifest from one backend in front of an empty destination."""
     row = world.row()

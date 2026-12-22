@@ -16,39 +16,48 @@ vi.mock('react-i18next', () => ({
 
 // The browser itself is out of scope: render the row menu of one file and
 // one folder, and the confirm FileTree hands it.
+const refreshDirectory = vi.fn();
 vi.mock('./tree/TreeBrowser', () => ({
   default: ({
+    controllerRef,
     getRowMenuOptions,
     extraContent,
+    topRightAction,
   }: {
+    controllerRef: { current: unknown };
+    topRightAction: React.ReactNode;
     getRowMenuOptions: (ctx: {
       name: string;
       isFile: boolean;
       defaultViewOption: { label: string };
     }) => Array<{ label: string; onClick: () => void }>;
     extraContent: React.ReactNode;
-  }) => (
-    <div>
-      {[
-        { name: 'rates.pdf', isFile: true },
-        { name: 'contracts', isFile: false },
-      ].map((row) => (
-        <div key={row.name} data-testid={`row-${row.name}`}>
-          {getRowMenuOptions({
-            ...row,
-            defaultViewOption: { label: 'view' },
-          })
-            .filter((o) => o.label !== 'view')
-            .map((o) => (
-              <button key={o.label} type="button" onClick={o.onClick}>
-                {o.label}
-              </button>
-            ))}
-        </div>
-      ))}
-      {extraContent}
-    </div>
-  ),
+  }) => {
+    controllerRef.current = { refreshDirectory };
+    return (
+      <div>
+        <div data-testid="top-right">{topRightAction}</div>
+        {[
+          { name: 'rates.pdf', isFile: true },
+          { name: 'contracts', isFile: false },
+        ].map((row) => (
+          <div key={row.name} data-testid={`row-${row.name}`}>
+            {getRowMenuOptions({
+              ...row,
+              defaultViewOption: { label: 'view' },
+            })
+              .filter((o) => o.label !== 'view')
+              .map((o) => (
+                <button key={o.label} type="button" onClick={o.onClick}>
+                  {o.label}
+                </button>
+              ))}
+          </div>
+        ))}
+        {extraContent}
+      </div>
+    );
+  },
 }));
 
 // Closes at once on a submit, like the real one for a sync-ish handler.
@@ -117,10 +126,18 @@ describe('FileTree delete', () => {
     container.remove();
   });
 
-  const deleteRow = async (name: string) => {
+  const deleteRow = async (
+    name: string,
+    props: { canEdit?: boolean; canRemove?: boolean } = {},
+  ) => {
     act(() => {
       root.render(
-        <FileTree docId="s1" sourceName="Rates" onBackToDocuments={() => {}} />,
+        <FileTree
+          docId="s1"
+          sourceName="Rates"
+          onBackToDocuments={() => {}}
+          {...props}
+        />,
       );
     });
     const del = container.querySelector<HTMLButtonElement>(
@@ -169,6 +186,24 @@ describe('FileTree delete', () => {
     waitForChange.mockResolvedValue({ terminal: 'failed' });
     await deleteRow('rates.pdf');
     expect(toasts()).toEqual(['settings.sources.deleteItemFailed(rates.pdf)']);
+  });
+
+  it('a source paused by a store change deletes without waiting for a re-index', async () => {
+    refreshDirectory.mockReset();
+    manageSourceFiles.mockReturnValue(
+      respond({
+        success: true,
+        source_id: 's1',
+        vector_store_mismatch: { indexed: 'qdrant', configured: 'faiss' },
+      }),
+    );
+    await deleteRow('rates.pdf', { canEdit: false, canRemove: true });
+    expect(
+      container.querySelector('[data-testid="top-right"]')!.textContent,
+    ).toBe('');
+    expect(waitForChange).not.toHaveBeenCalled();
+    expect(refreshDirectory).toHaveBeenCalledTimes(1);
+    expect(toasts()).toEqual([]);
   });
 
   it('shows no toast when the delete and re-index complete', async () => {

@@ -107,6 +107,8 @@ interface GraphSourceViewProps {
    * hides the Files tab's writes and the graph chunk drawer's Edit.
    */
   canEdit?: boolean;
+  /** Whether the Files tab of an upload can delete files (see FileTree). */
+  canRemove?: boolean;
   /**
    * A cited chunk to show (a citation opened in Knowledge): the view opens
    * on the Files tab at its file, with the chunk open.
@@ -140,6 +142,7 @@ export default function GraphSourceView({
   headerAction,
   headerMenu,
   canEdit = true,
+  canRemove = canEdit,
   linkedChunk,
 }: GraphSourceViewProps) {
   const { t } = useTranslation();
@@ -330,6 +333,7 @@ export default function GraphSourceView({
     <FileTree
       embedded
       canEdit={canEdit}
+      canRemove={canRemove}
       docId={docId}
       sourceName={sourceName}
       onBackToDocuments={onBackToDocuments}

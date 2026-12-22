@@ -1147,6 +1147,27 @@ describe('Sources access', () => {
     );
   });
 
+  it.each([
+    ['file-tree', 'editor', EDITOR, true],
+    ['file-tree', 'viewer', VIEWER, false],
+    ['graph', 'editor', EDITOR, true],
+  ] as const)(
+    'a store change leaves the %s of an %s only file deletes',
+    async (testId, access, allowed_actions, canRemove) => {
+      await openView(
+        doc({
+          isNested: true,
+          access,
+          allowed_actions,
+          vector_store_mismatch: { indexed: 'qdrant', configured: 'pgvector' },
+          ...(testId === 'graph' ? { config: { kind: 'graphrag' } } : {}),
+        }),
+      );
+      expect(canEditOf(testId)).toBe('false');
+      expect(viewProps[testId].canRemove).toBe(canRemove);
+    },
+  );
+
   it('the opened source has the card menu, less View and Test retrieval, last', async () => {
     await openView(
       doc({

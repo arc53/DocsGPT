@@ -105,15 +105,170 @@ def test_direct_sync_checks_the_store_before_resolving_credentials_or_queueing(a
     routes.sync_source.delay.assert_not_called()
 
 
-@pytest.mark.parametrize("operation", ["add", "remove", "remove_directory", "sync", "sync_manifest"])
-def test_file_mutations_and_manifest_shortcuts_are_refused_before_storage(app, pg_conn, monkeypatch, operation):
-    row = _changed(pg_conn, type="local", file_path="files")
-    monkeypatch.setattr(upload, "db_readonly", lambda: nullcontext(pg_conn))
+def _manage(app, pg_conn, row, user=OWNER, **form):
+    from tests.api.user.sources.test_upload import _patch_db as _patch_upload_db
+
+    with _patch_upload_db(pg_conn), app.test_request_context(
+        "/files", method="POST", data={"source_id": str(row["id"]), **form},
+    ):
+        request.decoded_token = {"sub": user}
+        return upload.ManageSourceFiles().post()
+
+
+@pytest.mark.parametrize("operation, file_path", [
+    ("add", "files"), ("sync", "files"), ("sync_manifest", "files"),
+    # A website or connector source keeps no files to remove.
+    ("remove", None), ("remove_directory", None),
+])
+def test_file_mutations_and_manifest_shortcuts_are_refused_before_storage(
+    app, pg_conn, monkeypatch, operation, file_path,
+):
+    row = _changed(pg_conn, type="local", file_path=file_path)
     monkeypatch.setattr(upload.StorageCreator, "get_storage", MagicMock())
-    with app.test_request_context("/files", method="POST", data={"source_id": str(row["id"]), "operation": operation}):
-        request.decoded_token = {"sub": OWNER}
-        _paused(upload.ManageSourceFiles().post())
+    _paused(_manage(app, pg_conn, row, operation=operation))
     upload.StorageCreator.get_storage.assert_not_called()
+
+
+@pytest.fixture
+def files(pg_conn, monkeypatch, tmp_path):
+    """A paused upload of three files, two of them in a folder."""
+    import io
+
+    from docsgpt.storage.local import LocalStorage
+
+    storage = LocalStorage(base_dir=str(tmp_path))
+    for path in ("a.txt", "docs/b.txt", "docs/c.txt"):
+        storage.save_file(io.BytesIO(b"text"), f"files/{path}")
+    monkeypatch.setattr(upload.StorageCreator, "get_storage", lambda: storage)
+    entry = {"type": "text/plain", "size_bytes": 4, "sha256": "x"}
+    row = _changed(pg_conn, type="local", file_path="files", directory_structure={
+        "a.txt": entry, "docs": {"b.txt": entry, "c.txt": entry},
+    })
+    return row, storage
+
+
+def _state(pg_conn, row, storage):
+    current = SourcesRepository(pg_conn).get(str(row["id"]), OWNER)
+    return current["directory_structure"], current["metadata"], sorted(storage.list_files("files"))
+
+
+@pytest.mark.parametrize("form, status", [
+    ({"operation": "remove"}, 400),
+    ({"operation": "remove", "file_paths": "{broken"}, 400),
+    ({"operation": "remove", "file_paths": '"a.txt"'}, 400),
+    ({"operation": "remove", "file_paths": '["../other/a.txt"]'}, 400),
+    ({"operation": "remove", "file_paths": '["/a.txt"]'}, 400),
+    ({"operation": "remove", "file_paths": '["."]'}, 400),
+    ({"operation": "remove_directory"}, 400),
+    ({"operation": "remove_directory", "directory_path": "./"}, 400),
+    ({"operation": "remove_directory", "directory_path": "missing"}, 404),
+    # A folder is not a file, nor the reverse.
+    ({"operation": "remove", "file_paths": '["docs"]'}, 200),
+    ({"operation": "remove_directory", "directory_path": "a.txt"}, 404),
+    # Nothing would be left to rebuild from.
+    ({"operation": "remove", "file_paths": '["a.txt", "docs/b.txt", "docs/c.txt"]'}, 409),
+])
+def test_a_paused_removal_that_cannot_apply_changes_nothing(app, pg_conn, files, form, status):
+    row, storage = files
+    before = _state(pg_conn, row, storage)
+    response = _manage(app, pg_conn, row, **form)
+    assert response.status_code == status, response.json
+    assert _state(pg_conn, row, storage) == before
+    if status == 409:
+        assert response.json["code"] == "last_files"
+
+
+def test_paused_removals_keep_every_pending_path_and_read_legacy_text(app, pg_conn, files):
+    """A second removal adds to the first one's paths, also on a row whose JSON was saved as text."""
+    import json
+
+    from sqlalchemy import text
+
+    row, storage = files
+    metadata = {"vector_store": "qdrant", "reingest_pending": ["z.txt"], "other": 1}
+    pg_conn.execute(
+        text(
+            "UPDATE sources SET metadata = to_jsonb(CAST(:meta AS text)), "
+            "directory_structure = to_jsonb(CAST(:tree AS text)) WHERE id = CAST(:id AS uuid)"
+        ),
+        {"id": str(row["id"]), "meta": json.dumps(metadata), "tree": json.dumps(row["directory_structure"])},
+    )
+    assert _manage(app, pg_conn, row, operation="remove", file_paths='["docs/b.txt"]').status_code == 200
+    assert _manage(app, pg_conn, row, operation="remove_directory", directory_path="docs").status_code == 200
+    tree, metadata, stored = _state(pg_conn, row, storage)
+    assert list(tree) == ["a.txt"] and stored == ["files/a.txt"]
+    assert metadata == {
+        "vector_store": "qdrant", "reingest_pending": ["docs/b.txt", "docs/c.txt", "z.txt"], "other": 1,
+    }
+
+
+def test_a_file_list_that_is_gone_or_unreadable_does_not_stop_the_note(pg_conn):
+    """A source deleted at the last moment is left alone; broken legacy text reads as an empty list."""
+    import uuid
+
+    from sqlalchemy import text
+
+    from tests.api.user.sources.test_upload import _patch_db as _patch_upload_db
+
+    source_id = str(_changed(pg_conn, type="local", file_path="files")["id"])
+    pg_conn.execute(
+        text("UPDATE sources SET file_name_map = to_jsonb('{broken'::text) WHERE id = CAST(:id AS uuid)"),
+        {"id": source_id},
+    )
+    with _patch_upload_db(pg_conn):
+        upload._forget_removed_files(str(uuid.uuid4()), OWNER, {"a.txt"})
+        upload._forget_removed_files(source_id, OWNER, {"a.txt"})
+    row = SourcesRepository(pg_conn).get(source_id, OWNER)
+    assert row["file_name_map"] == {} and row["metadata"]["reingest_pending"] == ["a.txt"]
+
+
+def test_a_paused_removal_needs_the_edit_role(app, pg_conn, files):
+    row, storage = files
+    before = _state(pg_conn, row, storage)
+    form = {"operation": "remove", "file_paths": '["a.txt"]'}
+    assert _manage(app, pg_conn, row, user="stranger", **form).status_code == 404
+    assert _state(pg_conn, row, storage) == before
+
+
+@pytest.mark.parametrize("case, status", [
+    ("index_busy", 409), ("files_busy", 409), ("rebuilt", 409), ("deleted", 404), ("storage_fails", 500),
+])
+def test_a_paused_removal_yields_to_other_changes(app, pg_conn, files, monkeypatch, case, status):
+    """A rebuild that is running, or finished meanwhile, must not have files taken from under it."""
+    from contextlib import contextmanager
+
+    from docsgpt.vectorstore.index_lock import SourceBusy
+
+    row, storage = files
+    before = _state(pg_conn, row, storage)
+    repo = SourcesRepository(pg_conn)
+
+    @contextmanager
+    def lock(source_id):
+        if case == "index_busy":
+            raise SourceBusy(source_id)
+        if case == "rebuilt":
+            repo.set_metadata_key(source_id, OWNER, "vector_store", "faiss")
+        if case == "deleted":
+            repo.delete(source_id, OWNER)
+        yield
+
+    @contextmanager
+    def files_lock(source_id):
+        raise upload.SourceFilesBusy(source_id)
+        yield
+
+    monkeypatch.setattr(upload, "edit_lock", lock)
+    if case == "files_busy":
+        monkeypatch.setattr(upload, "_source_files_lock", files_lock)
+    if case == "storage_fails":
+        monkeypatch.setattr(storage, "delete_file", lambda path: False)
+    response = _manage(app, pg_conn, row, operation="remove", file_paths='["a.txt"]')
+    assert response.status_code == status, response.json
+    if case == "deleted":
+        assert "files/a.txt" in storage.list_files("files")
+    else:
+        assert _state(pg_conn, row, storage)[::2] == before[::2]
 
 
 def test_chunk_deletion_cannot_mutate_another_stores_index(app, pg_conn, monkeypatch):

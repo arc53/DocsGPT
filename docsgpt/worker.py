@@ -1449,7 +1449,7 @@ def ingest_worker(
                 old_entries = _structure_files(_json_object(rebuild_source.get("directory_structure")))
                 current = _structure_files(reader.scan_directory())
                 if not read_all or not current or old_entries.keys() - current.keys():
-                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+                    raise _incomplete_rebuild(old_entries.keys() - current.keys(), recorded_original_paths(old_entries))
                 previous_paths = _previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
             # Remote OCR is billed, as it is sent, to whoever added the files.
@@ -1470,8 +1470,6 @@ def ingest_worker(
                         _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
-            if previous_paths is not None:
-                _require_complete_ocr(reader, raw_docs, previous_paths)
             # A file that failed to parse is stored without its hash, so a
             # reingest counts it as edited and tries it again; the others it
             # leaves unparsed.
@@ -1484,8 +1482,10 @@ def ingest_worker(
                 **_reader_failures(reader, temp_dir), **_incomplete_files(raw_docs, temp_dir),
                 **ocr_left_out, **ocr_kept,
             }
-            if rebuild_source is not None and (incomplete or not raw_docs):
-                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            if previous_paths is not None:
+                _require_complete_ocr(reader, raw_docs, previous_paths, incomplete)
+                if incomplete or not raw_docs:
+                    raise _incomplete_rebuild(incomplete, previous_paths)
             for rel_path in incomplete:
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
@@ -1695,7 +1695,23 @@ class _RebuildLanguageError(OcrLanguageError):
         return f"OCR is incomplete for {self.filename}. {warning_text(self.warning)}"
 
 
-def _require_complete_ocr(reader: Any, docs: Iterable[Any], paths: dict[str, str] | None = None) -> None:
+def _incomplete_rebuild(files: Iterable[str], paths: dict[str, str] | None = None) -> RuntimeError:
+    """The refusal of an incomplete rebuild, naming the first files an upload's editor must fix or delete.
+
+    Args:
+        files: Stored paths of the files that could not be read whole; may be empty.
+        paths: Original upload paths by stored name.
+    """
+    names = sorted((paths or {}).get(path, path) for path in files)
+    if not names:
+        return RuntimeError(_INCOMPLETE_STORE_REBUILD)
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return RuntimeError(f"{_INCOMPLETE_STORE_REBUILD} Fix or delete these files: {', '.join(names[:5])}{more}.")
+
+
+def _require_complete_ocr(
+    reader: Any, docs: Iterable[Any], paths: dict[str, str] | None = None, unread: Iterable[str] = (),
+) -> None:
     """Check a recovery read before chunking discards file diagnostics.
 
     Collect pack issues from both omitted files and readable documents so a
@@ -1705,6 +1721,7 @@ def _require_complete_ocr(reader: Any, docs: Iterable[Any], paths: dict[str, str
         reader: The directory reader or remote loader.
         docs: Parsed documents, before chunking.
         paths: Original upload paths by stored name.
+        unread: Stored paths already known to be incomplete, for the error.
     """
     records = getattr(reader, "parse_records", None)
     by_file = _reader_language_warnings(reader)
@@ -1722,7 +1739,7 @@ def _require_complete_ocr(reader: Any, docs: Iterable[Any], paths: dict[str, str
     if warning:
         raise _RebuildLanguageError(warning, ", ".join(warning["files"][:5]))
     if partial:
-        raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+        raise _incomplete_rebuild(unread, paths)
 
 
 def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:

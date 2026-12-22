@@ -49,6 +49,12 @@ interface FileTreeProps {
    * False hides Add file, file and folder Delete (row and header menus) and the chunk writes; browsing stays.
    */
   canEdit?: boolean;
+  /**
+   * Whether files and folders can be deleted; follows `canEdit` when left out.
+   * A source paused by a vector store change keeps Delete with `canEdit`
+   * false: a file that can't be read has to go before the rebuild.
+   */
+  canRemove?: boolean;
 }
 
 const FileTree: React.FC<FileTreeProps> = ({
@@ -63,6 +69,7 @@ const FileTree: React.FC<FileTreeProps> = ({
   linkedChunk,
   onCrumbsChange,
   canEdit = true,
+  canRemove = canEdit,
 }) => {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -155,6 +162,10 @@ const FileTree: React.FC<FileTreeProps> = ({
         } else {
           console.error('Reingest timed out waiting for SSE terminal');
         }
+      } else if (result.success && result.vector_store_mismatch) {
+        // Paused by a store change: the files are gone and nothing was queued.
+        if (mountedRef.current) await controllerRef.current?.refreshDirectory();
+        return true;
       } else {
         throw new Error(
           `Failed to ${operation} ${operation === 'remove_directory' ? 'directory' : 'file(s)'}`,
@@ -257,7 +268,7 @@ const FileTree: React.FC<FileTreeProps> = ({
     isFile,
     defaultViewOption,
   }: RowMenuContext): MenuOption[] => {
-    if (!canEdit) return [defaultViewOption];
+    if (!canRemove) return [defaultViewOption];
     return [
       defaultViewOption,
       {

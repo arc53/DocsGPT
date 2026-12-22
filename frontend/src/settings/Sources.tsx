@@ -1007,6 +1007,8 @@ export default function Sources({
     !!documentToView &&
     !documentToView.vector_store_mismatch &&
     can(documentToView, 'edit');
+  // Uploaded files can still be deleted while a store change pauses the source.
+  const viewCanRemove = !!documentToView && can(documentToView, 'edit');
   // A flat source's chunk names its document: its Details open here.
   const documentDetails = useDocumentDetails(documentToView?.id ?? '');
 
@@ -1667,6 +1669,7 @@ export default function Sources({
               key={filesKey}
               {...viewProps}
               {...websiteProps}
+              canRemove={viewCanRemove}
               sourceType={documentToView.type}
               synced={viewSynced}
               canSync={canSyncSource(documentToView)}
@@ -1697,7 +1700,11 @@ export default function Sources({
                 syncedAt={lastSyncedAt(documentToView)}
               />
             ) : (
-              <FileTree key={filesKey} {...treeProps} />
+              <FileTree
+                key={filesKey}
+                {...treeProps}
+                canRemove={viewCanRemove}
+              />
             )
           ) : (
             <Chunks
