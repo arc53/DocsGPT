@@ -218,9 +218,8 @@ class S3Loader(BaseRemote):
         self.listed: Dict[str, Dict[str, Any]] = {}
         # ``(bucket, prefix, keys)`` of the last listing, reused by a load of the same objects.
         self._listing: Optional[tuple] = None
-        #: Whether the last load listed the whole prefix: S3 reports no object
-        #: as gone, so only a listing read whole shows an object was removed,
-        #: and a sync then removes every file even when the load is empty.
+        #: Only a complete listing establishes that an unlisted key is gone.
+        #: A GET can independently confirm the deletion of a listed object.
         self.listing_complete = False
         self._listing_cut_short = False
 
@@ -408,7 +407,7 @@ class S3Loader(BaseRemote):
 
             logger.info(f"Found {len(objects)} objects in bucket '{bucket}'")
             if self._listing_cut_short:
-                logger.warning(f"The listing of bucket '{bucket}' ended on a page that says there is more")
+                logger.warning(f"The listing of bucket '{bucket}' ended without a final page")
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")

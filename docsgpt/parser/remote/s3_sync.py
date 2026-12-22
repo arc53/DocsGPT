@@ -21,7 +21,7 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.source_record import SourceOperationalState
 
 
-def previous_manifest(conn: Connection, row: dict) -> dict:
+def _previous_files(conn: Connection, row: dict) -> dict | None:
     """Recover indexed paths from the catalog if a legacy source lacks both a manifest and a tree.
 
     Bare paths can establish that a copy needs protection. They cannot
@@ -29,10 +29,28 @@ def previous_manifest(conn: Connection, row: dict) -> dict:
     """
     source_id = str(row["id"])
     previous = incremental._manifest_object(SourcesRepository(conn).get_remote_files(source_id)) or {}
-    if not previous and not row.get("directory_structure"):
+    if not previous and not incremental.structure_files(row.get("directory_structure")):
         records = SourceDocumentsRepository(conn).list_for_source(source_id)
         previous = {"files": {record["path"]: {} for record in records if record.get("path")}}
+        if not previous["files"] and row.get("chunk_count") != 0:
+            # No inventory, and no evidence that the old index was empty either.
+            return None
     return previous
+
+
+def previous_manifest(conn: Connection, row: dict, loader: Any) -> dict:
+    """Require an inventory when a rebuild could discard unexamined or excluded objects."""
+    previous = _previous_files(conn, row)
+    if previous is not None:
+        return previous
+    skipped = skipped_revisions(loader)
+    if skipped or getattr(loader, "listing_complete", None) is False:
+        reason = f"Skipped {next(iter(skipped))}." if skipped else "The bucket listing was incomplete."
+        raise RuntimeError(
+            f"{reason} Cannot verify which S3 files were indexed. Restore the source's file records "
+            "or retry with a complete listing and no skipped files."
+        )
+    return {}
 
 
 def missing_records(loader: Any, tree: Any, indexed: Mapping[str, dict]) -> bool:
@@ -114,7 +132,11 @@ def record_interruption(conn: Connection, source_id: str, user: str, skipped: di
     repo = SourcesRepository(conn)
     row = repo.get_for_update(source_id, user)
     if row and row.get("type") == "s3":
-        manifest = interrupted_manifest(previous_manifest(conn, row), row.get("directory_structure"), skipped)
+        previous = _previous_files(conn, row)
+        if previous is None:
+            # Don't assert that every skip is new when we can't identify the indexed files.
+            return
+        manifest = interrupted_manifest(previous, row.get("directory_structure"), skipped)
         repo.update(source_id, user, {"remote_files": manifest, **warning_fields(row, manifest)})
 
 

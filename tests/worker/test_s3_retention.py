@@ -407,6 +407,38 @@ def test_no_manifest_or_tree_does_not_authorize_loss_of_catalogued_objects(remot
     assert _status(remote_world) == {"files": 1, "retained": 1}
 
 
+@pytest.mark.parametrize("listing_cut", [False, True])
+def test_a_source_with_chunks_but_no_record_of_their_paths_cannot_drop_them(
+    remote_world, bucket, monkeypatch, listing_cut,
+):
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+    _seed(remote_world, bucket, monkeypatch)
+    remote_world.forget_manifest()
+    repo = SourcesRepository(remote_world.pg)
+    repo.update(SOURCE_ID, OWNER, {"directory_structure": {}})
+    SourceDocumentsRepository(remote_world.pg).delete_for_source(SOURCE_ID)
+    assert _keys(remote_world) == {OLD}
+    remote_world.staged = True
+    bucket.objects[OTHER] = NOTES_EDITED
+
+    with monkeypatch.context() as patch:
+        if listing_cut:
+            _cut_listing(bucket, patch, {OTHER})
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="Cannot verify which S3 files were indexed"):
+                remote_world.sync("s3", S3_DATA)
+            assert _keys(remote_world) == {OLD}
+            assert not remote_world.embedded
+            assert _manifest(remote_world) is None
+
+    # Once there are no possible exclusions, the normal rebuild can repair the missing records.
+    monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+    remote_world.sync("s3", S3_DATA)
+    assert _keys(remote_world) == {OLD, OTHER}
+    assert _status(remote_world) is None
+
+
 @pytest.mark.parametrize("rebuild", [False, True])
 def test_a_skip_before_the_listing_cut_is_not_a_failed_fetch(remote_world, bucket, monkeypatch, rebuild):
     bucket.objects[OTHER] = NOTES_EDITED

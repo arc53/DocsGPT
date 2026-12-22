@@ -3231,7 +3231,7 @@ def remote_worker(
             with db_readonly() as conn:
                 repo = SourcesRepository(conn)
                 before = repo.get_any(source_id_for_events, user)
-                previous = s3_sync.previous_manifest(conn, before) if loader == "s3" and before else {}
+                previous = s3_sync.previous_manifest(conn, before, remote_loader) if loader == "s3" and before else {}
             if loader == "s3":
                 skipped = s3_sync.skipped_revisions(remote_loader, previous)
             carried = _carry_into_rebuild(
@@ -3662,7 +3662,10 @@ def _carry_into_rebuild(
     kept. With no file to keep and no ``manual_chunks`` mark on the source,
     the index is not read at all.
 
-    An index that is not there, or that can never be read (index files out
+    For S3, every file to keep needs a complete, verifiable read. Otherwise
+    the sync stops before replacing the index.
+
+    For other loaders an index that is not there, or that can never be read (index files out
     of step with each other, or bytes that are no index), has nothing to
     carry, and a store that cannot list its chunks carries nothing: the
     rebuild goes on from the load alone, as before (it is what repairs such
@@ -4245,7 +4248,7 @@ def _sync_remote_changes(
         repo = SourcesRepository(conn)
         row = repo.get_any(source_id, user)
         if loader == "s3" and row is not None:
-            stored_manifest = s3_sync.previous_manifest(conn, row)
+            stored_manifest = s3_sync.previous_manifest(conn, row, remote_loader)
         else:
             stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None or not _can_edit_index_in_place(row):
