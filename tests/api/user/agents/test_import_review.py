@@ -20,6 +20,7 @@ from docsgpt.api.user.agents.portability import (
     plan_import,
     serialize_agent,
 )
+from docsgpt.api.user.agents.import_review import ImportTarget
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -160,6 +161,32 @@ def test_a_different_agent_with_the_same_slug_requires_confirmation_even_without
     assert refused.value.status == 409
     result = apply_import(pg_conn, EDITOR, doc, {"confirm_removals": review["token"]}, workspace=ws)
     assert result["agent_id"] == str(target["id"])
+
+
+def test_a_slug_in_another_letter_case_updates_the_agent(pg_conn: Connection) -> None:
+    """The slug lookup ignores case, so neither the plan nor the locked re-check may call it stale."""
+    target = AgentsRepository(pg_conn).create(EDITOR, "Support", "published", slug="support-bot")
+    app = Flask(__name__)
+    body = {"yaml": agent_to_yaml(_doc(_metadata={"slug": "Support-Bot"}))}
+    response = _post(app, pg_conn, ImportAgentPlan, EDITOR, body)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["plan"]["target"]["action"] == "update"
+
+    response = _post(app, pg_conn, ImportAgent, EDITOR, body)
+    assert response.status_code == 200, response.get_json()
+    updated = AgentsRepository(pg_conn).get(str(target["id"]), EDITOR)
+    assert (updated["name"], updated["slug"]) == ("Imported", "support-bot")
+    assert len(AgentsRepository(pg_conn).list_for_user(EDITOR)) == 1
+
+
+@pytest.mark.parametrize("lock", [False, True])
+def test_a_slug_that_moved_after_the_match_is_stale(pg_conn: Connection, lock: bool) -> None:
+    """A rename between the lookup and the read must never update an agent the file doesn't name."""
+    agent = AgentsRepository(pg_conn).create(EDITOR, "Support", "published", slug="moved")
+    match = {"action": "update", "agent_id": str(agent["id"]), "matched_by": "slug", "status": "published"}
+    with pytest.raises(ImportRefused) as refused:
+        ImportTarget.read(pg_conn, EDITOR, match, {"slug": "Support-Bot"}, lock=lock)
+    assert refused.value.body["error"] == "import_review_stale"
 
 
 def test_removing_the_primary_source_is_reviewed_and_can_be_explicitly_confirmed(pg_conn: Connection) -> None:

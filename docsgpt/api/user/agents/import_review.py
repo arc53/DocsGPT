@@ -130,7 +130,8 @@ class ImportTarget:
         agent = agents.get_for_update(aid) if lock else agents.get(aid, owner)
         if not agent or agent["user_id"] != owner:
             raise stale_review()
-        if target["matched_by"] == "slug" and agent.get("slug") != str(metadata.get("slug")):
+        # The slug column ignores case, as the lookup that made this match does.
+        if target["matched_by"] == "slug" and str(agent.get("slug")).lower() != str(metadata.get("slug")).lower():
             raise stale_review()
         target["status"] = agent.get("status")
         workflow = None
