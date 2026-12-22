@@ -1457,7 +1457,7 @@ class TestLinearTracer:
         before = world.store().get_chunks(), world.rows(), world.tree(), repo.get_remote_files(SOURCE_ID)
         linear_workspace.issues[0]["description"] = "This change must wait."
         linear_workspace.documents[0]["content"] = "This change must wait too."
-        monkeypatch.setattr(linear, "_MAX_PAGES", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 2)
 
         def stuck(args: dict) -> dict:
             cursor = "repeat" if cause == "cursor" else args.get("cursor", "") + "x"

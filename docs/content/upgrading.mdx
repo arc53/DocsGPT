@@ -343,6 +343,8 @@ issue. No configuration change is required.
 
 If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
 index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
+A sync now reads the whole list of each team or project, up to 250 pages of 100 items. If one has more than
+25,000 unarchived issues, raise `LINEAR_MAX_PAGES`.
 
 If a selected team or project had indexed items and now lists none, the sync removes them only when the
 connected account can still see that team or project. Otherwise it fails, names it and keeps the index.

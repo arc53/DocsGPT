@@ -50,6 +50,12 @@ items from Knowledge. If it isn't, or the lookup fails, the sync fails, names th
 keeps the previous index. Check the account's access in Linear and sync again. If the team or project was
 deleted in Linear, remove the source and add it again without it.
 
+A sync reads the whole list of unarchived issues of each team or project, and of project documents when
+you include them, because a later page can hold newer items. It reads up to 250 pages of 100 items per
+list, or 25,000 items. An admin can change this with `LINEAR_MAX_PAGES`. A higher value lets larger
+teams sync, but uses more of Linear's hourly request limit and takes longer. If a list needs more pages,
+the sync fails and keeps the previous index.
+
 ## Limits
 
 An admin can change these settings. Each must be at least 1.

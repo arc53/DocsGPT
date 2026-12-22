@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
 
 from docsgpt.connectors import catalog
+from docsgpt.core.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +28,8 @@ LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
 # What one sync indexes is capped by LINEAR_MAX_ISSUES, LINEAR_MAX_DOCUMENTS and LINEAR_MAX_COMMENTS.
 # Teams and projects offered in the picker.
 MAX_PICKER_ITEMS = 250
+# LINEAR_MAX_PAGES bounds how many of these pages one listing may read.
 PAGE_SIZE = 100
-_MAX_PAGES = 50
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
 _TRUNCATED = re.compile(r"\(truncated\b", re.IGNORECASE)
@@ -67,10 +68,10 @@ class UnconfirmedPicks(LinearSyncError):
         )
 
 
-def _incomplete(tool: str, reason: str) -> IncompleteListing:
+def _incomplete(tool: str, reason: str, advice: str = "Retry") -> IncompleteListing:
     """Describe a broken listing without exposing cursor values or records."""
     return IncompleteListing(
-        f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects."
+        f"Incomplete Linear listing ({tool}, {reason}). {advice} or choose smaller teams or projects."
     )
 
 
@@ -371,13 +372,13 @@ async def pages(
     cursor_name = argument(schema, "cursor", "after")
     cursor: Optional[str] = None
     seen: set[str] = set()
-    remaining = _MAX_PAGES
+    budget = remaining = int(settings.LINEAR_MAX_PAGES)
 
     async def read(params: dict) -> tuple[Iterator[dict], bool, Optional[str]]:
         """Charge both pagination and any later recovery to this pick."""
         nonlocal remaining
         if not remaining:
-            raise _incomplete(tool, f"more results after {_MAX_PAGES} pages")
+            raise _incomplete(tool, f"more results after {budget} pages", "Raise LINEAR_MAX_PAGES")
         remaining -= 1
         return _read_page(await session.call(tool, params), key, tool)
 

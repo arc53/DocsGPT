@@ -68,6 +68,7 @@ def _default_linear_caps(monkeypatch):
     monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 500)
     monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 100)
     monkeypatch.setattr(settings, "LINEAR_MAX_COMMENTS", 100)
+    monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 250)
 
 
 def _collect(session, **selection):
@@ -389,7 +390,7 @@ class TestListingCoverage:
         assert len(session.calls) == 2
 
     def test_a_document_listing_cut_short_fails_the_whole_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(linear, "_MAX_PAGES", 2)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 2)
         session = FakeLinear({
             "list_issues": lambda args: [ISSUE],
             "list_documents": lambda args: {"documents": [], "nextCursor": args.get("cursor", "") + "x"},
@@ -397,6 +398,33 @@ class TestListingCoverage:
         with pytest.raises(linear.LinearSyncError, match="2 pages"):
             _collect(session, projects=["p"], include_comments=False, include_documents=True)
         assert len(session.called("list_documents")) == 2
+
+    @pytest.mark.parametrize("pages", [60, 250, 251])
+    def test_a_large_team_syncs_up_to_the_default_page_limit(
+        self, pages: int, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The newest issue is on the last page, so stopping early would drop it: read them all or fail."""
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
+
+        def page(args: dict) -> dict:
+            number = int(args.get("cursor", 1))
+            return {
+                "issues": [{"id": f"ENG-{number}", "updatedAt": number}],
+                "nextCursor": str(number + 1) if number < pages else None,
+            }
+
+        session = FakeLinear({"list_issues": page})
+        loader = LinearLoader()
+        selection = linear.normalize_selection({"teams": ["t"], "include_comments": False})
+        if pages > 250:
+            with pytest.raises(linear.IncompleteListing, match="250 pages.*LINEAR_MAX_PAGES"):
+                asyncio.run(loader.collect(session, selection))
+            assert not loader.listing_complete
+        else:
+            docs = asyncio.run(loader.collect(session, selection))
+            assert [doc.extra_info["linear_id"] for doc in docs] == [f"ENG-{pages}", f"ENG-{pages - 1}"]
+            assert loader.listing_complete and loader.limited
+        assert len(session.called("list_issues")) == min(pages, 250)
 
     def test_a_confirmed_empty_listing_can_remove_the_last_record(self) -> None:
         loader = LinearLoader()
@@ -715,7 +743,7 @@ class TestNewestAcrossPicks:
         self, kind: str, budget: int, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A provider can accept updatedAt while returning a later winner out of order."""
-        monkeypatch.setattr(linear, "_MAX_PAGES", budget)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", budget)
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
         tool = f"list_{kind}"
@@ -984,7 +1012,7 @@ class TestNewestAcrossPicks:
             {"id": "W", "updatedAt": 9},
             *({"id": "U", "identifier": name, "updatedAt": 1} for name in aliases),
         ]
-        monkeypatch.setattr(linear, "_MAX_PAGES", len(rows) + int(recovery != "over-budget"))
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", len(rows) + int(recovery != "over-budget"))
         bodies = []
 
         class Body(str):
@@ -1015,7 +1043,7 @@ class TestNewestAcrossPicks:
             with pytest.raises(linear.IncompleteListing):
                 asyncio.run(loader.collect(session, selection))
             assert not loader.listing_complete
-        assert len(session.calls) == linear._MAX_PAGES
+        assert len(session.calls) == settings.LINEAR_MAX_PAGES
 
     def test_an_ambiguous_identifier_cannot_merge_two_uuids(self) -> None:
         """A fallback with two known owners cannot safely be assigned to either one."""
@@ -1028,7 +1056,7 @@ class TestNewestAcrossPicks:
     def test_two_promoted_aliases_share_one_recovery_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Do not exhaust the budget fetching two newly selected issues from the same page."""
         monkeypatch.setattr(linear, "PAGE_SIZE", 2)
-        monkeypatch.setattr(linear, "_MAX_PAGES", 6)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 6)
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
         pages = [
             [{"id": key, "title": key, "updatedAt": 2} for key in keys]
@@ -1106,7 +1134,7 @@ class TestNewestAcrossPicks:
         assert [doc.extra_info["linear_id"] for doc in docs] == ["c", "a", "b"]
 
     def test_a_tie_cut_by_the_page_budget_is_incomplete(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(linear, "_MAX_PAGES", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 1)
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "tie"}})
         with pytest.raises(linear.IncompleteListing):
@@ -1188,7 +1216,7 @@ class TestNewestAcrossPicks:
     def test_unreadable_previews_do_not_spend_the_page_budget_twice(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Reserve a full document for backfill and skip unreadable details without rereading their titles."""
         monkeypatch.setattr(linear, "PAGE_SIZE", 1)
-        monkeypatch.setattr(linear, "_MAX_PAGES", 8)
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 8)
         monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
 
         def page(args: dict) -> dict:
