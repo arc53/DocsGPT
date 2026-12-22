@@ -1350,6 +1350,7 @@
         "fileOver": "Dieser Workflow hat über alle Zweige hinweg {{nodes}} Knoten. Agentendateien dürfen höchstens {{limit}} enthalten. Entferne Knoten oder bitte einen Admin, das Dateilimit zu erhöhen.",
         "loopOver": "Ein Element in „{{loop}}“ kann {{visits}} Knotenbesuche erfordern. Kürze den Pfad auf höchstens {{limit}}.",
         "pathOver": "Ein Pfad kann {{visits}} Knotenbesuche erfordern. Kürze ihn auf höchstens {{limit}}. Start, Ende und wiederholte Besuche zählen mit.",
+        "savedOver": "Gespeichert, aber ein Pfad überschreitet das Besuchslimit",
         "visits": "Bis zu {{limit}} Knotenbesuche pro Pfad und pro Element einer Schleife. Start, Ende und wiederholte Besuche zählen mit."
       },
       "mobileBlocker": {

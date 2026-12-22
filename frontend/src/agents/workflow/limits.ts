@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import isEqual from 'lodash/isEqual';
 import type { Edge, Node } from 'reactflow';
 
 export type WorkflowLimits = { visits: number; fileNodes: number };
@@ -258,6 +259,37 @@ export function overlongPath(
     }
   }
   return null;
+}
+
+type SentGraph = {
+  nodes: { id: string; type?: string; data?: unknown }[];
+  edges: { id: string; source: string; target: string }[];
+};
+
+/** What the path check reads of a graph as it is sent, by node and edge id. */
+function pathInputs({ nodes, edges }: SentGraph) {
+  return {
+    nodes: Object.fromEntries(
+      nodes.map(({ id, type, data }) => [
+        id,
+        [type, (data as { parent_id?: string } | null)?.parent_id ?? null],
+      ]),
+    ),
+    edges: Object.fromEntries(
+      edges.map(({ id, source, target }) => [id, [source, target]]),
+    ),
+  };
+}
+
+/**
+ * Whether a save leaves every path as last saved, so a published workflow
+ * may keep one over the limit. Keep in sync with workflows/limits.py.
+ */
+export function samePathInputs(saved: string | null, sent: SentGraph) {
+  return (
+    saved !== null &&
+    isEqual(pathInputs(JSON.parse(saved) as SentGraph), pathInputs(sent))
+  );
 }
 
 export function pathLimitMessage(

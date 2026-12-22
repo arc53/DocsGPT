@@ -1389,6 +1389,7 @@
         "fileOver": "Este flujo de trabajo tiene {{nodes}} nodos entre todas las ramas. Los archivos de agente admiten hasta {{limit}}. Elimina nodos o pide a un administrador que aumente el límite del archivo.",
         "loopOver": "Un elemento de «{{loop}}» puede requerir {{visits}} visitas a nodos. Acorta su ruta a un máximo de {{limit}}.",
         "pathOver": "Una ruta puede requerir {{visits}} visitas a nodos. Acórtala a un máximo de {{limit}}, contando Inicio, Fin y las visitas repetidas.",
+        "savedOver": "Guardado, pero una ruta supera el límite de visitas",
         "visits": "Hasta {{limit}} visitas a nodos por ruta y por elemento de Bucle. Se cuentan Inicio, Fin y las visitas repetidas."
       },
       "mobileBlocker": {

@@ -118,7 +118,7 @@ import {
 } from './nodes';
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
-import { overlongPath, pathLimitMessage } from './limits';
+import { overlongPath, pathLimitMessage, samePathInputs } from './limits';
 import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
@@ -458,6 +458,8 @@ function WorkflowBuilderInner() {
   const [showPrimaryActionSpinner, setShowPrimaryActionSpinner] =
     useState(false);
   const [publishErrors, setPublishErrors] = useState<string[]>([]);
+  // The path over the visit limit that the last save kept.
+  const [savedPathWarning, setSavedPathWarning] = useState<string | null>(null);
   // Saves ask before a node resource the owner can't use runs with the
   // caller's access, and carry the stopped node resources the caller agreed
   // to run with theirs (takeovers, sent as ``confirm_sponsor``).
@@ -2229,6 +2231,11 @@ function WorkflowBuilderInner() {
     t,
   ]);
 
+  const canManageAgent = Boolean(currentAgentId || currentAgent.id);
+  // A saved, published workflow: Save edits it. A new or draft one: Save
+  // draft keeps it a draft and Publish publishes it.
+  const isPublished = canManageAgent && currentAgent.status !== 'draft';
+
   const validateWorkflow = useCallback(
     (action: 'preview' | 'publish') => {
       // Resolve each ID to exactly one node or connection before checking paths.
@@ -2240,13 +2247,28 @@ function WorkflowBuilderInner() {
       }
       const path = overlongPath(nodes, edges, limits.visits, action);
       const errors = validateGraph();
-      if (path) errors.unshift(pathLimitMessage(t, path, limits.visits));
+      // One published before the limit was checked keeps its path until an
+      // edit changes it; the server decides.
+      const keepsPath =
+        action === 'publish' &&
+        isPublished &&
+        samePathInputs(savedPayload, buildWorkflowPayload());
+      if (path && !keepsPath)
+        errors.unshift(pathLimitMessage(t, path, limits.visits));
       return errors;
     },
-    [nodes, edges, limits.visits, validateGraph, t],
+    [
+      nodes,
+      edges,
+      limits.visits,
+      validateGraph,
+      isPublished,
+      savedPayload,
+      buildWorkflowPayload,
+      t,
+    ],
   );
 
-  const canManageAgent = Boolean(currentAgentId || currentAgent.id);
   const effectiveAgentId = currentAgentId || currentAgent.id || '';
   const currentAgentImage = currentAgent.image || '';
 
@@ -2281,6 +2303,7 @@ function WorkflowBuilderInner() {
     async (status: 'draft' | 'published'): Promise<WorkflowSaveOutcome> => {
       if (persistingRef.current || !canSave) return 'cancelled';
       setPublishErrors([]);
+      setSavedPathWarning(null);
       // Publishing a new or draft workflow, or saving one.
       setErrorContext(
         status === 'published' &&
@@ -2436,6 +2459,14 @@ function WorkflowBuilderInner() {
         // What was sent is saved, a draft too: the leave guard starts over.
         markSaved(JSON.stringify(workflowPayload));
         setAutoFilledModels({});
+        if (Array.isArray(data?.warnings) && data.warnings.length > 0) {
+          const path = overlongPath(nodes, edges, limits.visits);
+          setSavedPathWarning(
+            path
+              ? pathLimitMessage(t, path, limits.visits)
+              : String(data.warnings[0]),
+          );
+        }
         return 'saved';
       } catch (error) {
         console.error('Failed to save workflow:', error);
@@ -2452,6 +2483,9 @@ function WorkflowBuilderInner() {
     },
     [
       validateWorkflow,
+      nodes,
+      edges,
+      limits.visits,
       pendingSchemaNodes,
       agentJsonSchemaErrors,
       buildWorkflowPayload,
@@ -2549,10 +2583,6 @@ function WorkflowBuilderInner() {
       canSave,
     ],
   );
-
-  // A saved, published workflow: Save edits it. A new or draft one: Save
-  // draft keeps it a draft and Publish publishes it.
-  const isPublished = canManageAgent && currentAgent.status !== 'draft';
 
   useEffect(() => {
     if (!detailsSaveRequested) return;
@@ -2949,6 +2979,20 @@ function WorkflowBuilderInner() {
           </div>
         )}
 
+        {savedPathWarning && publishErrors.length === 0 && !showDetails && (
+          <div className="pointer-events-none absolute top-20 right-0 left-0 z-20 flex justify-center px-4">
+            <div className="bg-card pointer-events-auto w-full max-w-md rounded-xl shadow-md">
+              <Alert
+                variant="warning"
+                onClose={() => setSavedPathWarning(null)}
+              >
+                <AlertTitle>{t('agents.workflow.limits.savedOver')}</AlertTitle>
+                <AlertDescription>{savedPathWarning}</AlertDescription>
+              </Alert>
+            </div>
+          </div>
+        )}
+
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
             ref={paletteRef}
@@ -2968,8 +3012,12 @@ function WorkflowBuilderInner() {
               {showResourceNotice && (
                 <FloatingResourceNotice
                   stoppedCount={stoppedResources.length}
-                  // The publish errors float over the same corner; they win.
-                  hidden={publishErrors.length > 0 && !showDetails}
+                  // The publish errors and the kept path's warning float over
+                  // the same corner; they win.
+                  hidden={
+                    (publishErrors.length > 0 || savedPathWarning !== null) &&
+                    !showDetails
+                  }
                 >
                   {(close) => (
                     <ResourceStatusNotice

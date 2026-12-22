@@ -1140,6 +1140,65 @@ describe('WorkflowBuilder canvas', () => {
       expect(api.updateAgent.mock.calls[0][1].get('status')).toBe('draft');
     });
 
+    describe('a published workflow whose saved path is over the limit', () => {
+      const alert = () => container.querySelector('[role="alert"]');
+      const saveDetails = async (name: string) => {
+        const onSave = sheet.props!.onSave as (values: object) => void;
+        await act(async () =>
+          onSave({
+            name,
+            description: '',
+            allowPromptOverride: false,
+            imageFile: null,
+          }),
+        );
+        await act(async () => undefined);
+      };
+
+      beforeEach(async () => {
+        api.agentStatus = 'published';
+        api.limits = { visits: 2, fileNodes: 200 };
+        api.updateAgent.mockImplementation(async () =>
+          json(200, { success: true, id: 'a1', warnings: ['Shorten it'] }),
+        );
+        await render();
+      });
+
+      it('saves an edit that leaves the path alone, and warns until closed', async () => {
+        await saveDetails('Renamed');
+        expect(api.updateAgent).toHaveBeenCalledTimes(1);
+        expect(alert()!.getAttribute('data-variant')).toBe('warning');
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.savedOver',
+        );
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.pathOver',
+        );
+        await act(async () => alert()!.querySelector('button')!.click());
+        expect(alert()).toBeNull();
+      });
+
+      it('refuses an edit that changes the path and leaves it too long', async () => {
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-add="state"]')!
+            .click(),
+        );
+        await act(async () => button('agents.form.buttons.save')!.click());
+        expect(api.updateAgent).not.toHaveBeenCalled();
+        expect(alert()!.getAttribute('data-variant')).toBe('destructive');
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.pathOver',
+        );
+      });
+
+      it('shows the server warning when its limit is lower than the one here', async () => {
+        api.limits = { visits: 50, fileNodes: 200 };
+        await saveDetails('Renamed');
+        expect(alert()!.textContent).toContain('Shorten it');
+      });
+    });
+
     it('publishes a draft at the visit limit even when its file would be too large', async () => {
       api.limits = { visits: 3, fileNodes: 2 };
       api.agentStatus = 'draft';

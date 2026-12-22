@@ -1,6 +1,6 @@
 import type { Edge, Node } from 'reactflow';
 
-import { overlongPath, workflowLimits } from './limits';
+import { overlongPath, samePathInputs, workflowLimits } from './limits';
 
 const node = (id: string, type: string, parentNode?: string): Node => ({
   id,
@@ -225,4 +225,42 @@ describe('workflow limits', () => {
     const { nodes, edges } = chain(15000);
     expect(overlongPath(nodes, edges, 50)).toEqual({ visits: 15000 });
   });
+});
+
+describe('samePathInputs', () => {
+  const graph = () => ({
+    nodes: [
+      { id: 'start', type: 'start', title: 'Start' },
+      { id: 'loop', type: 'loop', data: { max_items: 5 } },
+      { id: 'body', type: 'agent', data: { parent_id: 'loop' } as object },
+    ],
+    edges: [{ id: 'e1', source: 'start', target: 'loop' }],
+  });
+  type Graph = ReturnType<typeof graph>;
+  const edited = (change: (g: Graph) => void) => {
+    const next = graph();
+    change(next);
+    return samePathInputs(JSON.stringify(graph()), next);
+  };
+
+  it.each<[string, (g: Graph) => void]>([
+    ['a title', (g) => (g.nodes[0].title = 'Begin')],
+    ['a Loop cap', (g) => (g.nodes[1].data = { max_items: 9 })],
+    ['a prompt', (g) => Object.assign(g.nodes[2].data!, { prompt: 'Hi' })],
+    ['the order', (g) => g.nodes.reverse()],
+  ])('ignores %s', (_, change) => expect(edited(change)).toBe(true));
+
+  it.each<[string, (g: Graph) => void]>([
+    ['a node type', (g) => (g.nodes[2].type = 'code')],
+    ['a parent', (g) => (g.nodes[2].data = {})],
+    [
+      'an added node',
+      (g) => g.nodes.push({ id: 'n', type: 'note', title: '' }),
+    ],
+    ['an edge end', (g) => (g.edges[0].target = 'body')],
+    ['an edge id', (g) => (g.edges[0].id = 'e2')],
+  ])('sees %s', (_, change) => expect(edited(change)).toBe(false));
+
+  it('has nothing to keep before a first save', () =>
+    expect(samePathInputs(null, graph())).toBe(false));
 });

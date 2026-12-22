@@ -1389,6 +1389,7 @@
         "fileOver": "Ce flux de travail contient {{nodes}} nœuds, toutes branches confondues. Les fichiers d’agent en acceptent {{limit}} au maximum. Supprimez des nœuds ou demandez à un administrateur de relever la limite du fichier.",
         "loopOver": "Un élément de « {{loop}} » peut nécessiter {{visits}} visites de nœuds. Raccourcissez son chemin pour ne pas dépasser {{limit}} visites.",
         "pathOver": "Un chemin peut nécessiter {{visits}} visites de nœuds. Réduisez ce nombre à {{limit}} au maximum, en comptant Départ, Fin et les visites répétées.",
+        "savedOver": "Enregistré, mais un chemin dépasse la limite de visites",
         "visits": "Jusqu’à {{limit}} visites de nœuds par chemin et par élément de Boucle. Départ, Fin et les visites répétées comptent."
       },
       "mobileBlocker": {
