@@ -50,6 +50,7 @@ const server = {
   id: 'tool-1',
   displayName: 'Carrier Rates MCP',
   server_url: 'https://mcp.dana-tools.dev/sse',
+  transport_type: undefined as string | undefined,
   auth_type: 'api_key',
   timeout: 30,
   oauth_scopes: '',
@@ -509,6 +510,7 @@ describe('MCPServerModal', () => {
     });
     expect(text()).toContain('settings.tools.mcp.sharedOAuthOwnerOnly');
     expect(urlInput().disabled).toBe(true);
+    expect(button('settings.tools.mcp.transports.auto').disabled).toBe(true);
     expect(button('settings.tools.mcp.test')).toBeUndefined();
     const save = button('settings.tools.mcp.save');
     expect(save.disabled).toBe(true);
@@ -536,6 +538,80 @@ describe('MCPServerModal', () => {
     button('settings.tools.mcp.advanced') as HTMLButtonElement | undefined;
   const timeoutInput = () =>
     document.body.querySelector<HTMLInputElement>('input[type="number"]');
+
+  it.each(['auto', 'http', 'sse'])(
+    'opens, tests and saves the %s transport',
+    async (transport) => {
+      testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+      saveMCPServer.mockReturnValue(json({ success: true, id: server.id }));
+      await render({
+        transport_type: transport === 'auto' ? undefined : transport,
+      });
+      await act(async () => advancedToggle()!.click());
+      expect(
+        button(`settings.tools.mcp.transports.${transport}`),
+      ).toBeDefined();
+      await act(async () => button('settings.tools.mcp.test').click());
+      await act(async () => button('settings.tools.mcp.save').click());
+      for (const api of [testMCPConnection, saveMCPServer]) {
+        expect(api.mock.calls[0][0]).toMatchObject({
+          id: server.id,
+          config: { server_url: server.server_url, transport_type: transport },
+        });
+        // The saved header name can be encrypted with the key. The default
+        // for new servers must not replace it during a transport change.
+        expect(api.mock.calls[0][0].config).not.toHaveProperty(
+          'api_key_header',
+        );
+      }
+    },
+  );
+
+  it('allows replacing the saved key header when reconnecting', async () => {
+    testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+    saveMCPServer.mockReturnValue(json({ success: true, id: server.id }));
+    await render({ transport_type: 'sse' });
+    const header = document.body.querySelector<HTMLInputElement>(
+      'input[placeholder="settings.tools.mcp.placeholders.savedHeader"]',
+    );
+    expect(header).not.toBeNull();
+    await typeInto(header!, 'X-Workspace-Key');
+    await act(async () => button('settings.tools.mcp.test').click());
+    await act(async () => button('settings.tools.mcp.save').click());
+    for (const api of [testMCPConnection, saveMCPServer]) {
+      expect(api.mock.calls[0][0].config).toMatchObject({
+        transport_type: 'sse',
+        api_key_header: 'X-Workspace-Key',
+      });
+    }
+  });
+
+  it('requires a new test after changing the transport', async () => {
+    testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
+    await render({ transport_type: 'sse' });
+    await act(async () => button('settings.tools.mcp.test').click());
+    expect(button('settings.tools.mcp.save').disabled).toBe(false);
+    await act(async () => advancedToggle()!.click());
+    await act(async () => {
+      button('settings.tools.mcp.transports.sse').dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+      );
+    });
+    const options = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    );
+    expect(options.map((el) => el.textContent)).toEqual([
+      'settings.tools.mcp.transports.auto',
+      'settings.tools.mcp.transports.http',
+      'settings.tools.mcp.transports.sse',
+    ]);
+    await act(async () => options[0].click());
+    expect(button('settings.tools.mcp.save').disabled).toBe(true);
+    await act(async () => button('settings.tools.mcp.test').click());
+    expect(testMCPConnection.mock.calls[1][0].config.transport_type).toBe(
+      'auto',
+    );
+  });
 
   it('labels the Advanced toggle with a real key, above the fields it reveals', async () => {
     await render();
@@ -694,11 +770,15 @@ describe('MCPServerModal', () => {
     const shown = {
       ...server,
       auth_type: 'oauth',
+      transport_type: 'sse',
       has_encrypted_credentials: false,
     };
     await renderServer(shown);
     await act(async () => button('settings.tools.mcp.test').click());
-    expect(testMCPConnection.mock.calls[0][0]).toMatchObject({ id: 'tool-1' });
+    expect(testMCPConnection.mock.calls[0][0]).toMatchObject({
+      id: 'tool-1',
+      config: { transport_type: 'sse' },
+    });
     events.recent = [
       {
         id: 'evt-2',
@@ -716,7 +796,7 @@ describe('MCPServerModal', () => {
     await act(async () => button('settings.tools.mcp.save').click());
     expect(saveMCPServer.mock.calls[0][0]).toMatchObject({
       id: 'tool-1',
-      config: { oauth_task_id: 'task-1' },
+      config: { oauth_task_id: 'task-1', transport_type: 'sse' },
     });
   });
 

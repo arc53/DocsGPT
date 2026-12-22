@@ -1453,6 +1453,78 @@ describe('ConnectionDrawer', () => {
     });
   });
 
+  it('reconnects the saved MCP endpoint and transport on the selected account', async () => {
+    const mcp = {
+      server_url: 'https://mcp.example.com/events',
+      auth_type: 'oauth',
+      transport_type: 'sse',
+    };
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: {
+        ...DETAIL,
+        server_url: 'https://mcp.example.com',
+        auth_kind: 'mcp_oauth',
+        status: 'reconnect_needed',
+        sources: [],
+        tools: [{ ...DETAIL.tools[0], mcp_config: mcp }],
+      },
+    });
+    const onConnect = vi.fn();
+    await render(DRIVE, { onConnect });
+    await act(async () =>
+      button('settings.connectors.status.reconnect').click(),
+    );
+    expect(onConnect).toHaveBeenCalledWith(DRIVE, {
+      mode: 'reconnect',
+      connectionId: DETAIL.id,
+      mcpServer: { ...mcp, id: 'tool-1', displayName: 'Drive search' },
+    });
+  });
+
+  it('lets a manager retest a custom MCP server without first disconnecting it', async () => {
+    const mcp = {
+      server_url: 'https://mcp.example.com/events',
+      auth_type: 'none',
+      transport_type: 'auto',
+    };
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: {
+        ...DETAIL,
+        connector_key: 'custom_mcp',
+        server_url: 'https://mcp.example.com',
+        auth_kind: 'none',
+        sources: [],
+        tools: [{ ...DETAIL.tools[0], mcp_config: mcp }],
+      },
+    });
+    const custom = {
+      ...DRIVE,
+      key: 'custom_mcp',
+      publisher: 'custom' as const,
+    };
+    const onConnect = vi.fn();
+    await render(custom, {
+      onConnect,
+      own: false,
+      extra: [{ ...DETAIL, connector_key: 'custom_mcp' }],
+    });
+    await openAccountMenu();
+    const reconnect = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find(
+      (item) => item.textContent === 'settings.connectors.status.reconnect',
+    );
+    expect(reconnect).toBeDefined();
+    await act(async () => reconnect!.click());
+    expect(onConnect).toHaveBeenCalledWith(custom, {
+      mode: 'reconnect',
+      connectionId: DETAIL.id,
+      mcpServer: { ...mcp, id: 'tool-1', displayName: 'Drive search' },
+    });
+  });
+
   it('offers no Add tools for a custom MCP server', async () => {
     connectors.getConnection.mockResolvedValue({
       success: true,

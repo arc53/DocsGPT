@@ -6218,9 +6218,11 @@
         "password": "Passwort",
         "placeholders": {
           "apiKey": "Dein geheimer API-Schlüssel",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Dein geheimes Token",
           "oauthScopes": "OAuth-Bereiche (durch Kommas getrennt)",
           "password": "Dein Passwort",
+          "savedHeader": "Leer lassen, um den gespeicherten Header beizubehalten",
           "username": "Dein Benutzername"
         },
         "reconnectServer": "Server erneut verbinden",
@@ -6247,6 +6249,13 @@
         "test": "Testen",
         "testBeforeSave": "Teste die Verbindung, bevor du speicherst.",
         "timeout": "Timeout (Sekunden)",
+        "transport": "Transport",
+        "transportHint": "Die automatische Auswahl versucht zuerst Streamable HTTP. Wähle SSE, wenn die Verbindung zu einem älteren SSE-Server fehlschlägt.",
+        "transports": {
+          "auto": "Automatisch",
+          "http": "Streamable HTTP",
+          "sse": "SSE (ältere Server)"
+        },
         "username": "Benutzername"
       },
       "method": "Methode",

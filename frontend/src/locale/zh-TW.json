@@ -6171,9 +6171,11 @@
         "password": "密碼",
         "placeholders": {
           "apiKey": "你的 API 金鑰",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "你的權杖",
           "oauthScopes": "OAuth 範圍（以逗號分隔）",
           "password": "你的密碼",
+          "savedHeader": "留空以保留已儲存的標頭",
           "username": "你的使用者名稱"
         },
         "reconnectServer": "重新連線伺服器",
@@ -6200,6 +6202,13 @@
         "test": "測試",
         "testBeforeSave": "儲存前先測試連線。",
         "timeout": "逾時（秒）",
+        "transport": "傳輸方式",
+        "transportHint": "自動模式會先嘗試 Streamable HTTP。如果無法連線至舊版 SSE 伺服器，請選擇 SSE。",
+        "transports": {
+          "auto": "自動",
+          "http": "Streamable HTTP",
+          "sse": "SSE（舊版）"
+        },
         "username": "使用者名稱"
       },
       "method": "方法",

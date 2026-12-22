@@ -1527,10 +1527,12 @@ describe('ConnectWizard', () => {
       mode: 'reconnect',
       connectionId: 'conn-9',
       mcpToolId: 'tool-3',
+      mcpTransport: 'sse',
     });
     await click('settings.connectors.wizard.signIn');
     expect(mcpApi.testMCPConnection.mock.calls[0][0]).toMatchObject({
       id: 'tool-3',
+      config: { transport_type: 'sse' },
     });
     await act(async () => {
       store.dispatch(
@@ -1544,6 +1546,7 @@ describe('ConnectWizard', () => {
     });
     expect(mcpApi.saveMCPServer.mock.calls[0][0]).toMatchObject({
       id: 'tool-3',
+      config: { transport_type: 'sse' },
     });
     await click('settings.connectors.wizard.done');
     expect(onClose).toHaveBeenCalledWith(true, []);

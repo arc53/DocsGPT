@@ -568,6 +568,18 @@ function AccountRow({
       onClick: () => onRename(detail),
     },
   ];
+  // An account can still be connected when a server has changed transport.
+  if (
+    detail.status === 'connected' &&
+    detail.connector_key === 'custom_mcp' &&
+    detail.tools.some((tool) => tool.mcp_config?.server_url)
+  ) {
+    menu.push({
+      icon: ACTIONS.reconnect.icon,
+      label: t('settings.connectors.status.reconnect'),
+      onClick: () => onReconnect(detail),
+    });
+  }
   // Disconnect only forgets the sign-in (Reconnect undoes it), so it is an
   // ordinary item; Remove deletes, after a rule.
   if (detail.status !== 'disconnected') {
@@ -1411,16 +1423,21 @@ export default function ConnectionDrawer({
     // through its own connector.
     const target = serviceOf(detail) ?? connector;
     const mcpTool = detail.tools.find((tool) => tool.name === 'mcp_tool');
+    const endpoint = mcpTool?.mcp_config?.server_url || detail.server_url;
     onConnect(target, {
       mode: 'reconnect',
       connectionId: detail.id,
       mcpServer:
-        mcpTool && detail.server_url
+        mcpTool && endpoint
           ? {
               id: mcpTool.id,
               displayName: mcpTool.display_name,
-              server_url: detail.server_url,
               auth_type: detail.auth_kind === 'mcp_oauth' ? 'oauth' : 'none',
+              ...mcpTool.mcp_config,
+              server_url: endpoint,
+              ...(detail.auth_kind === 'api_key' && {
+                has_encrypted_credentials: true,
+              }),
             }
           : undefined,
     });

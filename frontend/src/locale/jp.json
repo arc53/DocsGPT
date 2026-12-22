@@ -6171,9 +6171,11 @@
         "password": "パスワード",
         "placeholders": {
           "apiKey": "シークレット API キー",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "シークレットトークン",
           "oauthScopes": "OAuth スコープ（カンマ区切り）",
           "password": "パスワード",
+          "savedHeader": "空欄の場合は保存済みのヘッダーを使用します",
           "username": "ユーザー名"
         },
         "reconnectServer": "サーバーに再接続",
@@ -6200,6 +6202,13 @@
         "test": "テスト",
         "testBeforeSave": "保存する前に接続をテストしてください。",
         "timeout": "タイムアウト（秒）",
+        "transport": "トランスポート",
+        "transportHint": "自動では最初に Streamable HTTP を試します。古い SSE サーバーに接続できない場合は、SSE を選択してください。",
+        "transports": {
+          "auto": "自動",
+          "http": "Streamable HTTP",
+          "sse": "SSE（従来方式）"
+        },
         "username": "ユーザー名"
       },
       "method": "メソッド",

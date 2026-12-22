@@ -6239,9 +6239,11 @@
         "password": "Password",
         "placeholders": {
           "apiKey": "Your secret API key",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Your secret token",
           "oauthScopes": "OAuth scopes (comma-separated)",
           "password": "Your password",
+          "savedHeader": "Leave blank to keep the saved header",
           "username": "Your username"
         },
         "reconnectServer": "Reconnect server",
@@ -6268,6 +6270,13 @@
         "test": "Test",
         "testBeforeSave": "Test the connection before you save.",
         "timeout": "Timeout (seconds)",
+        "transport": "Transport",
+        "transportHint": "Auto tries Streamable HTTP first. Choose SSE if Auto can’t connect to an older SSE server.",
+        "transports": {
+          "auto": "Auto",
+          "http": "Streamable HTTP",
+          "sse": "SSE (legacy)"
+        },
         "username": "Username"
       },
       "method": "Method",

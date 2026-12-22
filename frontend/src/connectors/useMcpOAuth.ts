@@ -4,9 +4,11 @@ import { useSelector } from 'react-redux';
 import userService from '../api/services/userService';
 import { selectRecentEvents } from '../notifications/notificationsSlice';
 import { selectToken } from '../preferences/preferenceSlice';
+import type { McpTransport } from './types';
 
 export type McpOAuthConfig = {
   server_url: string;
+  transport_type?: McpTransport;
   auth_type: 'oauth';
   oauth_scopes: string[];
   timeout: number;

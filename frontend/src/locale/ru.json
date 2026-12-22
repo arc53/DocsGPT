@@ -6716,9 +6716,11 @@
         "password": "Пароль",
         "placeholders": {
           "apiKey": "Ваш секретный API-ключ",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Ваш секретный токен",
           "oauthScopes": "Области OAuth (через запятую)",
           "password": "Ваш пароль",
+          "savedHeader": "Оставьте пустым, чтобы сохранить прежний заголовок",
           "username": "Ваше имя пользователя"
         },
         "reconnectServer": "Переподключить сервер",
@@ -6745,6 +6747,13 @@
         "test": "Проверить",
         "testBeforeSave": "Проверьте подключение перед сохранением.",
         "timeout": "Тайм-аут (секунды)",
+        "transport": "Транспорт",
+        "transportHint": "В режиме «Авто» сначала используется Streamable HTTP. Если не удаётся подключиться к старому SSE-серверу, выберите SSE.",
+        "transports": {
+          "auto": "Авто",
+          "http": "Streamable HTTP",
+          "sse": "SSE (устаревший)"
+        },
         "username": "Имя пользователя"
       },
       "method": "Метод",
