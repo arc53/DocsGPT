@@ -248,7 +248,7 @@ def _page_size(schema: dict, name: str) -> int:
 
 
 def _accepts_option(spec: Any, value: str | bool) -> bool:
-    """Check the tool allows this option before relying on its sort order."""
+    """Check whether the tool advertises support for this option."""
     if not isinstance(spec, dict) or any(k in spec for k in ("$ref", "oneOf", "anyOf", "allOf")):
         return False
     if "enum" in spec and (not isinstance(spec["enum"], list) or value not in spec["enum"]):
@@ -262,11 +262,10 @@ def _accepts_option(spec: Any, value: str | bool) -> bool:
 
 @dataclass(frozen=True)
 class Page:
-    """One page and the ordering the tool actually accepted for it."""
+    """One page and whether the listing continues."""
 
     records: Iterator[dict]
     has_more: bool
-    ordered_by_update: bool
 
 
 async def pages(
@@ -299,7 +298,7 @@ async def pages(
         records, more, cursor = _read_page(
             await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})}), key, tool,
         )
-        yield Page(records, more, arguments.get("orderBy") == "updatedAt")
+        yield Page(records, more)
         if not more:
             return
         if not cursor or not cursor_name:

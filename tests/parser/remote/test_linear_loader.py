@@ -207,11 +207,17 @@ class TestIssues:
         assert [doc.extra_info["linear_id"] for doc in docs] == ["ENG-1", "ENG-2", "ENG-3"]
         assert [args.get("cursor") for args in session.called("list_issues")] == [None, None, "page-2"]
 
-    def test_stops_once_all_ordered_lists_are_past_the_cutoff(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_sorted_first_page_does_not_prove_the_rest_of_each_listing(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Even an older-looking pick can have the newest issue on its next page."""
         monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 2)
 
         def issues(args: dict) -> dict:
-            assert "cursor" not in args
+            if args.get("cursor") == "older":
+                return {"issues": [{"id": "latest", "updatedAt": "2026-04-01"}]}
+            if args.get("cursor") == "more":
+                return {"issues": []}
             if args.get("team"):
                 return {"issues": [{"id": "old", "updatedAt": "2026-01-01"}], "cursor": "older"}
             return {"issues": [
@@ -222,8 +228,8 @@ class TestIssues:
 
         session = FakeLinear({"list_issues": issues})
         docs = _collect(session, teams=["team-1"], projects=["project-1"], include_comments=False)
-        assert [doc.extra_info["linear_id"] for doc in docs] == ["new", "second"]
-        assert len(session.called("list_issues")) == 2
+        assert [doc.extra_info["linear_id"] for doc in docs] == ["latest", "new"]
+        assert len(session.called("list_issues")) == 4
 
     def test_a_repeated_cursor_is_not_the_end_of_a_listing(self) -> None:
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "hasNextPage": True, "cursor": "same"}})
@@ -549,6 +555,41 @@ class TestOneBadItemDoesNotStopTheSync:
 class TestNewestAcrossPicks:
     """Rank all picks independently per kind, then read the selected records."""
 
+    @pytest.mark.parametrize("kind", ["issues", "documents"])
+    @pytest.mark.parametrize("budget", [1, 2])
+    def test_advertised_order_by_does_not_guarantee_descending_pages(
+        self, kind: str, budget: int, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A provider can accept updatedAt while returning a later winner out of order."""
+        monkeypatch.setattr(linear, "_MAX_PAGES", budget)
+        monkeypatch.setattr(settings, "LINEAR_MAX_ISSUES", 1)
+        monkeypatch.setattr(settings, "LINEAR_MAX_DOCUMENTS", 1)
+        tool = f"list_{kind}"
+        properties = {**SCHEMAS[tool]["properties"], "orderBy": {"enum": ["createdAt", "updatedAt"]}}
+        pages = {
+            None: {kind: [{"id": "A", "updatedAt": 2}, {"id": "B", "updatedAt": 1}], "nextCursor": "more"},
+            "more": [{"id": "Z", "updatedAt": 3, "content": "Winner"}],
+        }
+        session = FakeLinear({
+            "list_issues": lambda args: [],
+            tool: lambda args: pages[args.get("cursor")],
+            "get_document": lambda args: {"content": "Older"},
+        }, {**SCHEMAS, tool: {"properties": properties}})
+        loader = LinearLoader()
+        selection = linear.normalize_selection({
+            "projects": ["p"], "include_documents": kind == "documents", "include_comments": False,
+        })
+        if budget == 1:
+            with pytest.raises(linear.IncompleteListing, match="pages"):
+                asyncio.run(loader.collect(session, selection))
+            assert not loader.listing_complete
+        else:
+            [doc] = asyncio.run(loader.collect(session, selection))
+            assert doc.extra_info["linear_id"] == "Z"
+        assert len(session.called(tool)) == budget
+        assert all(args["orderBy"] == "updatedAt" for args in session.called(tool))
+        assert not session.called("get_document")
+
     @pytest.mark.parametrize("reverse", [False, True])
     def test_reversing_picks_keeps_both_winners_and_only_hydrates_those(
         self, reverse: bool, monkeypatch: pytest.MonkeyPatch,
@@ -693,6 +734,8 @@ class TestNewestAcrossPicks:
 
         def records(args: dict) -> dict:
             assert args["orderBy"] == "updatedAt"
+            if args.get("cursor") == "older":
+                return {"nodes": []}
             if args.get("cursor") == "next":
                 return {"nodes": [
                     {"id": "a", "content": "Winner", "updatedAt": "2026-01-01T05:00:00+05:00"},
