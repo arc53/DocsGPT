@@ -239,12 +239,16 @@ def test_import_into_fresh_user_creates_workflow(pg_conn):
 
 
 def test_plan_reports_workflow_block(pg_conn):
+    from docsgpt.core.settings import settings
+
     user = "u_wf_plan"
     agent, wf = _seed_workflow_agent(pg_conn, user)
     doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
 
     plan = plan_import(pg_conn, user, doc)
-    assert plan["workflow"] == {"nodes": 3, "edges": 2, "action": "update"}
+    assert plan["workflow"] == {
+        "nodes": 3, "edges": 2, "action": "update", "file_node_limit": settings.AGENT_IMPORT_MAX_WORKFLOW_NODES,
+    }
 
     other_plan = plan_import(pg_conn, "someone_else", doc)
     assert other_plan["workflow"]["action"] == "create"

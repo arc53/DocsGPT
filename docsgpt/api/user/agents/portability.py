@@ -1772,9 +1772,12 @@ def plan_import(
             workflow_plan = {
                 "nodes": len(wf_spec.get("nodes") or []),
                 "edges": len(wf_spec.get("edges") or []),
+                "file_node_limit": settings.AGENT_IMPORT_MAX_WORKFLOW_NODES,
                 "action": "update" if live.workflow else "create",
             }
-            if workflow_plan["nodes"] > WORKFLOW_MAX_VISITS and _workflow_will_run(conn, live.agent, live.workflow):
+            if workflow_plan["nodes"] > WORKFLOW_MAX_VISITS and _workflow_will_run(
+                conn, live.agent, live.workflow
+            ):
                 if problem := _import_path_problem(wf_spec):
                     workflow_plan["overlong_path"] = problem
         elif "workflow" in spec:

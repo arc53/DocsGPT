@@ -288,13 +288,14 @@ CASES = [
 @pytest.mark.integration
 class TestExportCountBounds:
     def test_export_preflight_counts_only_the_current_graph_and_requires_access(
-        self, app: Flask, pg_conn: Connection
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A count reads the same version as export without sending the graph."""
         from flask import request
 
         from docsgpt.api.user.workflows.routes import WorkflowDetail
 
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
         wf_id = str(_workflow(pg_conn, n_agent_nodes=49)["workflow_id"])
         WorkflowNodesRepository(pg_conn).create(wf_id, 2, "other-version", "note")
         with (
@@ -304,7 +305,7 @@ class TestExportCountBounds:
             request.decoded_token = {"sub": OWNER}
             response = WorkflowDetail().get(wf_id)
             assert response.status_code == 200
-            assert response.get_json()["data"] == {"node_count": 51}
+            assert response.get_json()["data"] == {"node_count": 51, "file_node_limit": 200}
             request.decoded_token = {"sub": "other_user"}
             denied = WorkflowDetail().get(wf_id)
             assert denied.status_code in (403, 404)
@@ -321,6 +322,7 @@ class TestExportCountBounds:
         doc = serialize_agent(pg_conn, _workflow(pg_conn, n_agent_nodes=49), OWNER)
         doc["metadata"] = {"id": agent_id}
         update = plan_import(pg_conn, OWNER, doc)["workflow"]
+        assert update["file_node_limit"] == 200
         assert update["overlong_path"] == {"visits": 51, "limit": 50}
         assert "overlong_path" not in plan_import(pg_conn, "recipient", doc)["workflow"]
         refused = _import(app, pg_conn, OWNER, json={"yaml": agent_to_yaml(doc)})

@@ -277,7 +277,11 @@ export default function AgentCard({
           // Older APIs ignore the query and return the whole workflow.
           const { data } = await check.json();
           const count = data?.node_count ?? data?.nodes?.length;
-          const problem = fileLimitMessage(t, count, limits.fileNodes);
+          const problem = fileLimitMessage(
+            t,
+            count,
+            data?.file_node_limit ?? limits.fileNodes,
+          );
           if (problem) {
             setExportError(problem);
             return;

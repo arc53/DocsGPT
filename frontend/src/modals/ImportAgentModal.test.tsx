@@ -233,6 +233,17 @@ describe('ImportAgentModal', () => {
     expect(service.importAgent).not.toHaveBeenCalled();
   });
 
+  it('accepts a file after the operator raises the limit in an open tab', async () => {
+    await reviewWorkflow({
+      action: 'create',
+      nodes: 51,
+      edges: 50,
+      file_node_limit: 200,
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('checks the latest limit if config finishes loading during review', async () => {
     await reviewWorkflow({ action: 'update', nodes: 50, edges: 50 });
     expect(document.body.textContent).toContain('modals.importAgent.import');

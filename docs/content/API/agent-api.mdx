@@ -756,7 +756,9 @@ For files with 51–200 nodes, see the [upgrade notes](/upgrading#workflow-files
 `GET /api/config` reports the effective file limit in
 `agent_import_max_workflow_nodes` and the separate visit limit in
 `workflow_max_visits`. To check the current saved graph with view access,
-request `GET /api/workflows/<id>?node_count_only=true` and read `data.node_count`.
+request `GET /api/workflows/<id>?node_count_only=true`. It returns `data.node_count`
+and the current `data.file_node_limit`. Import review also reports the current
+limit in `plan.workflow.file_node_limit` for a graph being created or updated.
 
 Import checks the graph's shape and creates a workflow or adds a new version.
 A new agent starts as a draft, so an unfinished graph can be imported. An update

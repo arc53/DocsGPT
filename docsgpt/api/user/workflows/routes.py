@@ -69,6 +69,7 @@ from docsgpt.core.json_schema_utils import (
     normalize_json_schema_payload,
 )
 from docsgpt.core.model_utils import get_model_capabilities
+from docsgpt.core.settings import settings
 from docsgpt.api.user.utils import (
     error_response,
     get_user_id,
@@ -876,8 +877,6 @@ def normalize_agent_node_json_schemas(nodes: List[Dict]) -> List[Dict]:
 
 def retry_config_error(raw: Any) -> Optional[str]:
     """Why a node's ``retry`` or a workflow's ``retry_defaults`` is invalid, or None."""
-    from docsgpt.core.settings import settings
-
     return validate_retry_config(
         raw,
         max_attempts=int(settings.WORKFLOW_RETRY_MAX_ATTEMPTS),
@@ -1794,7 +1793,7 @@ class WorkflowDetail(Resource):
             workflow_id: The workflow to read with the caller's view access.
 
         Returns:
-            Workflow details or, with ``node_count_only=true``, a count across all branches.
+            Workflow details or, with ``node_count_only=true``, the count across all branches and current file limit.
         """
         user_id = get_user_id()
         try:
@@ -1807,7 +1806,8 @@ class WorkflowDetail(Resource):
                 graph_version = get_workflow_graph_version(workflow)
                 if request.args.get("node_count_only") == "true":
                     count = WorkflowNodesRepository(conn).count_by_version(pg_workflow_id, graph_version)
-                    return make_response(jsonify({"success": True, "data": {"node_count": count}}), 200)
+                    data = {"node_count": count, "file_node_limit": settings.AGENT_IMPORT_MAX_WORKFLOW_NODES}
+                    return make_response(jsonify({"success": True, "data": data}), 200)
                 nodes = WorkflowNodesRepository(conn).find_by_version(
                     pg_workflow_id, graph_version,
                 )

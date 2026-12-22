@@ -144,6 +144,7 @@ type ImportPlan = {
   workflow?: {
     nodes: number;
     edges: number;
+    file_node_limit?: number;
     action: 'create' | 'update' | 'delete';
     overlong_path?: OverlongPath & { limit: number };
   } | null;
@@ -208,10 +209,11 @@ export default function ImportAgentModal({
   // The dry run parses YAML without writing. A deletion reports the old
   // graph's size, and only a runnable update has to pass the visit check.
   const workflow = session.plan?.workflow;
+  const fileLimit = workflow?.file_node_limit ?? limits.fileNodes;
   const path = workflow?.overlong_path;
   const limitError =
     workflow && workflow.action !== 'delete'
-      ? (fileLimitMessage(t, workflow.nodes, limits.fileNodes) ??
+      ? (fileLimitMessage(t, workflow.nodes, fileLimit) ??
         (path ? pathLimitMessage(t, path, path.limit) : null))
       : null;
   const plan = limitError ? null : session.plan;
@@ -641,7 +643,7 @@ export default function ImportAgentModal({
           <div className="flex flex-col gap-4">
             <p className="text-muted-foreground text-sm">
               {t('modals.importAgent.description')}{' '}
-              {t('agents.workflow.limits.fileMax', { limit: limits.fileNodes })}
+              {t('agents.workflow.limits.fileMax', { limit: fileLimit })}
             </p>
             <Dropzone
               onDrop={handleDrop}

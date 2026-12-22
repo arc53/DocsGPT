@@ -477,6 +477,19 @@ describe('AgentCard menu', () => {
     },
   );
 
+  it('uses the limit returned with the saved count after a server upgrade', async () => {
+    mocks.getWorkflowNodeCount.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { node_count: 51, file_node_limit: 200 } }),
+    });
+    mocks.exportAgent.mockResolvedValue({
+      ok: true,
+      text: async () => 'spec: {}',
+    });
+    await exportWorkflow(51);
+    expect(mocks.downloadBlob).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the server count if the graph changed between the check and export', async () => {
     mocks.exportAgent.mockResolvedValue({
       ok: false,
