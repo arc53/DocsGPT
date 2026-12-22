@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -84,13 +85,23 @@ def _response_json(response: requests.Response, endpoint: str) -> dict:
         OIDCError: The request was rejected.
     """
     status = response.status_code
-    if status != 200:
-        error = OIDCTransientError if status in (408, 429) or status >= 500 else OIDCError
-        raise error(f"{endpoint} returned {status}")
     try:
         body = response.json()
-    except ValueError as exc:
-        raise OIDCTransientError(f"{endpoint} returned invalid JSON") from exc
+    except ValueError:
+        body = None
+    # Some providers report an OAuth error in a 400 or even a 200 response.
+    # A rejected grant must never be used as an access-token-only success.
+    error = body.get("error") if isinstance(body, dict) else None
+    if status in (408, 429) or status >= 500 or error in ("server_error", "temporarily_unavailable"):
+        raise OIDCTransientError(f"{endpoint} temporarily unavailable ({status})")
+    if status != 200 or error is not None:
+        # Preserve Entra's troubleshooting code without logging responses
+        # that may echo credentials, identifiers or provider diagnostics.
+        description = body.get("error_description") if isinstance(body, dict) else None
+        code = re.search(r"\bAADSTS\d{5,10}\b", description) if isinstance(description, str) else None
+        if code:
+            logger.error("%s rejected the request (%s): %s", endpoint, status, code.group())
+        raise OIDCError(f"{endpoint} rejected the request ({status})")
     if not isinstance(body, dict):
         raise OIDCTransientError(f"{endpoint} returned no JSON object")
     return body
@@ -136,7 +147,8 @@ def get_jwks(force: bool = False) -> dict:
                 return _cache["jwks"]
             _cache["jwks_force_at"] = time.time()
     jwks = _fetch_json(get_discovery()["jwks_uri"])
-    if not isinstance(jwks.get("keys"), list) or not all(isinstance(key, dict) for key in jwks["keys"]):
+    keys = jwks.get("keys")
+    if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) for key in keys):
         raise OIDCTransientError("Invalid provider JWKS")
     with _lock:
         _cache["jwks"] = jwks
@@ -226,6 +238,9 @@ def _decode_verified(token: str, require: list[str]) -> dict:
 def validate_id_token(id_token: str, nonce: str | None = None) -> dict:
     """Verify the ID token's signature, iss, aud, exp, and (when given) nonce; return claims."""
     claims = _decode_verified(id_token, require=["iss", "aud", "exp", "sub"])
+    for name in ("sub", "sid"):
+        if name in claims and (not isinstance(claims[name], str) or not claims[name].strip()):
+            raise OIDCError(f"Invalid ID token {name}")
     # Refresh-issued id_tokens carry no nonce; callers pass None to skip the check.
     if nonce is not None and claims.get("nonce") != nonce:
         raise OIDCError("nonce mismatch")
@@ -266,10 +281,6 @@ def _token_request(data: dict) -> dict:
     except requests.RequestException as exc:
         # Network failure — retryable.
         raise OIDCTransientError(f"Token request failed: {exc}") from exc
-    if response.status_code != 200:
-        logger.error(
-            "OIDC token request failed (%s): %s", response.status_code, response.text[:500]
-        )
     return _response_json(response, "Token endpoint")
 
 

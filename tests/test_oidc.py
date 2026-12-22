@@ -236,6 +236,21 @@ class TestValidateIdToken:
         assert claims["sub"] == "oidc-user-1"
         assert claims["email"] == "user@example.com"
 
+    @pytest.mark.parametrize("claims", [{"sub": ""}, {"sub": "  "}, {"sid": 42}, {"sid": ["id"]}])
+    def test_invalid_provider_identifiers_rejected(self, claims):
+        from docsgpt.api.oidc import provider
+
+        with pytest.raises(provider.OIDCError):
+            self._validate(sign_id_token(id_token_claims(**claims)))
+
+    def test_empty_jwks_is_a_retryable_lookup_failure_and_is_not_cached(self):
+        from docsgpt.api.oidc import provider
+
+        token = sign_id_token(id_token_claims())
+        with pytest.raises(provider.OIDCTransientError):
+            self._validate(token, jwks_keys=[])
+        assert self._validate(token)["sub"] == "oidc-user-1"
+
     def test_nonce_mismatch_rejected(self):
         from docsgpt.api.oidc import provider
 
@@ -363,6 +378,18 @@ class TestValidateIdToken:
 
 @pytest.mark.unit
 class TestExchangeCode:
+
+    def test_token_error_logs_only_the_provider_diagnostic_code(self, caplog):
+        from docsgpt.api.oidc import provider
+
+        body = {"error": "invalid_client", "error_description": "AADSTS7000215: sensitive text"}
+        with patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK])
+            http.post.return_value = Mock(status_code=400, json=Mock(return_value=body), text=json.dumps(body))
+            with pytest.raises(provider.OIDCError):
+                provider.exchange_code("auth-code", "verifier-123", "https://app.test/cb")
+        assert "AADSTS7000215" in caplog.text
+        assert "sensitive text" not in caplog.text
 
     def test_posts_code_and_verifier(self):
         from docsgpt.api.oidc import provider
@@ -2197,6 +2224,23 @@ class TestRefreshRoute:
         assert response.status_code == 503
         assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-1"}
         assert fake_redis.expiries["oidc:refresh:jti-1"] == exp
+
+    @pytest.mark.parametrize("status", [200, 400])
+    @pytest.mark.parametrize("error", ["temporarily_unavailable", "server_error"])
+    def test_explicit_provider_outage_keeps_the_session_retryable(self, client, fake_redis, status, error):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        response, _ = self._refresh(client, make_session_token(), {"error": error}, idp_status=status)
+        assert response.status_code == 503
+        assert fake_redis.store == {"oidc:refresh:jti-1": b"rt-1"}
+        self.db.events.insert.assert_not_called()
+
+    def test_error_response_is_never_a_successful_grant(self, client, fake_redis):
+        fake_redis.set("oidc:refresh:jti-1", "rt-1")
+        body = {"error": "invalid_grant", "access_token": "unused"}
+        response, _ = self._refresh(client, make_session_token(), body)
+        assert response.status_code == 401
+        assert not fake_redis.store
+        self.db.events.insert.assert_not_called()
 
     @pytest.mark.parametrize("rotated", [True, False])
     def test_userinfo_outage_keeps_current_refresh_token_for_retry(
