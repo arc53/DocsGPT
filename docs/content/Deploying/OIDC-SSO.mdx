@@ -47,6 +47,7 @@ Sessions last `OIDC_SESSION_LIFETIME_SECONDS` (8 hours by default). The browser 
 | `OIDC_ALLOWED_GROUPS` | no | — | Comma-separated group allowlist. Unset, any authenticated IdP user may sign in — see [Restricting sign-in by group](#restricting-sign-in-by-group). |
 | `OIDC_ADMIN_GROUPS` | no | — | Comma-separated groups whose members receive the global `admin` role. See [Granting admin via groups](#granting-admin-via-groups) for how missing groups affect this grant. |
 | `OIDC_GROUPS_CLAIM` | no | `groups` | ID-token/userinfo claim carrying the user's group membership. |
+| `OIDC_GROUPS_REUSE_MAX_AGE_SECONDS` | no | `86400` (24h) | How long an allowlisted session can keep renewing after its last explicit group list. `0` turns this off. See [When the provider omits groups](#when-the-provider-omits-groups). |
 | `JWT_SECRET_KEY` | required in production | auto-generated for local development | Signs DocsGPT session tokens and agent-avatar capabilities. Every API and worker replica must use the same value. |
 
 `SCIM_ENABLED` and `SCIM_TOKEN` are listed in the [SCIM section](#scim-user-provisioning).
@@ -157,7 +158,7 @@ OIDC_ALLOWED_GROUPS=<object id of the users group>
 OIDC_ADMIN_GROUPS=<object id of the admins group>
 ```
 
-Entra can omit the `groups` claim when a user belongs to more than 200 groups. DocsGPT records [group overage](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference#groups-overage-claim) as `metadata.groups_overage=true` in the [audit log](#login-auditing). It doesn't query Microsoft Graph. When membership remains unknown, a new sign-in can't satisfy an allowlist. An existing session can [reuse its verified decision](#silent-session-renewal). Overage alone neither grants nor removes admin.
+Entra can omit the `groups` claim when a user belongs to more than 200 groups. DocsGPT records [group overage](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference#groups-overage-claim) as `metadata.groups_overage=true` in the [audit log](#login-auditing). It doesn't query Microsoft Graph. When membership remains unknown, a new sign-in can't satisfy an allowlist. An existing session can [reuse its verified decision](#when-the-provider-omits-groups) for a limited time, 24 hours by default. After that the user is refused at the next sign-in while the overage lasts. Overage alone neither grants nor removes admin.
 
 To keep the claim short, select *Groups assigned to the application* and assign only the groups the app uses. Group assignment needs Entra ID P1 or P2. Only **direct** membership counts. A nested member doesn't get the assigned group's ID. App roles avoid the group count limit but have the same nesting restriction.
 
@@ -212,9 +213,19 @@ DocsGPT checks `OIDC_GROUPS_CLAIM` (default `groups`) in the ID token and, if ne
 | --- | --- |
 | At least one allowed group | The user passes the allowlist. DocsGPT records that decision for this session. |
 | An empty list (`[]`) or a list with no allowed group | DocsGPT refuses access and revokes the user's existing OIDC sessions across devices. |
-| No group field | No new access. A renewal can keep the same session's verified access under unchanged rules. The omission alone doesn't revoke other sessions or change an admin grant. |
+| No group field | No new access. A renewal can keep the same session's verified access under unchanged rules, [for a limited time](#when-the-provider-omits-groups). The omission alone doesn't revoke other sessions or change an admin grant. |
 
-**Check what happens when someone leaves their last group.** Some providers omit the claim instead of sending `[]`. As long as they keep omitting it, DocsGPT can miss a removal across repeated renewals. Configure the provider to send an explicit list, including `[]`. To cut off access immediately, deactivate the account under **Admin → Users** or through [SCIM](#scim-user-provisioning).
+### When the provider omits groups
+
+Some providers leave the claim out instead of sending `[]` when someone leaves their last group. Microsoft Entra ID also leaves it out for a user in too many groups. DocsGPT can't tell either case from a removal, so it relies on the last explicit list for a limited time:
+
+- Each sign-in or renewal with an explicit list that passes the allowlist restarts the time. Renewals without a list don't.
+- `OIDC_GROUPS_REUSE_MAX_AGE_SECONDS` (24 hours by default) after the last explicit list, DocsGPT refuses the renewal and the user must sign in again. A session renewed just before that stays valid until it expires. An unreported removal can therefore be missed for up to this setting plus one `OIDC_SESSION_LIFETIME_SECONDS`: 32 hours with the defaults.
+- The new sign-in needs an explicit list too. A user who is still in [group overage](#entra-id-access) at that point is refused with `not_authorized` until the provider sends their groups again.
+
+Lower the setting to notice removals sooner. With `0`, every renewal needs an explicit list. If your provider returns no ID token on renewal, users then sign in again each time a session ends. The limit applies only with `OIDC_ALLOWED_GROUPS` set.
+
+Where you can, configure the provider to send an explicit list, including `[]`. To cut off access immediately, deactivate the account under **Admin → Users** or through [SCIM](#scim-user-provisioning).
 
 Getting groups into the token:
 
@@ -239,7 +250,7 @@ Manual grants survive group changes. Unsetting `OIDC_ADMIN_GROUPS` stops reconci
 The browser calls `POST /api/auth/oidc/refresh` with a quarter of the session lifetime left, up to 15 minutes before expiry. For a five-minute session it waits 3 minutes 45 seconds. The provider's refresh token stays in Redis. Tabs share the renewed DocsGPT session. If another tab signs in as a different person, the app reloads to clear the previous account's data.
 
 - **A new ID token** must validate and identify the same provider subject (`sub`) before DocsGPT consults UserInfo. The configured user ID must still identify the same DocsGPT account. A changed identity requires a fresh sign-in.
-- **No new ID token** is [permitted by OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse). With no group rules, a successful grant renews silently. With an allowlist or admin mapping, DocsGPT can reuse a group decision verified for this session under the same provider, client, claim names and rules. Without that evidence the browser starts a fresh sign-in.
+- **No new ID token** is [permitted by OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse). With no group rules, a successful grant renews silently. With an allowlist or admin mapping, DocsGPT can reuse a group decision verified for this session under the same provider, client, claim names and rules. With an allowlist, that decision [expires](#when-the-provider-omits-groups). Without that evidence the browser starts a fresh sign-in.
 - **No refresh token** (`404`) leaves the current session usable until expiry. The browser can still pick up a replacement from another tab. At expiry it starts sign-in if needed.
 - **A temporary failure** (`503`), such as an unavailable UserInfo endpoint, issues no new session. If the provider rotated its refresh token, DocsGPT keeps the replacement under the original session in Redis, only until that session expires. The browser retries while the session is valid. A failed required role update also blocks renewal.
 
@@ -349,7 +360,7 @@ When sign-in fails, the browser lands back on the frontend with an `#oidc_error=
 Other issues:
 
 - **IdP shows a redirect URI error** — the callback URL registered at the IdP must match exactly. Behind a reverse proxy, set `OIDC_REDIRECT_URI` to the public callback URL instead of relying on the derived default.
-- **Revoked users can still access DocsGPT** — check whether your provider sent an explicit new group list or a logout notification. Shorter sessions alone can't detect an omitted claim. Check Redis availability, configure [back-channel logout](#back-channel-logout) where supported or deactivate the user through [SCIM](#scim-user-provisioning).
+- **Revoked users can still access DocsGPT** — check whether your provider sent an explicit new group list or a logout notification. If it omits the groups, access ends after [`OIDC_GROUPS_REUSE_MAX_AGE_SECONDS`](#when-the-provider-omits-groups) and the current session. Check Redis availability, configure [back-channel logout](#back-channel-logout) where supported or deactivate the user through [SCIM](#scim-user-provisioning).
 - **The API refuses to start** — settings validation fails before the app loads. `AUTH_TYPE=oidc requires settings: OIDC_ISSUER, ...` names the missing `OIDC_ISSUER`, `OIDC_CLIENT_ID` or `OIDC_FRONTEND_URL`. `SCIM_ENABLED requires settings: SCIM_TOKEN` means SCIM is on without a token.
 - **SCIM requests fail** — `404`: `SCIM_ENABLED` is not `true`. `401`: the presented bearer token doesn't match `SCIM_TOKEN`.
 - **Login endpoints return 503** — Redis is unreachable or the IdP discovery document can't be fetched from the API host.

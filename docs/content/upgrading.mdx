@@ -301,7 +301,7 @@ Review links in existing answers before sharing them publicly.
 
 #### OIDC renewals keep verified access when the provider omits groups
 
-No schema change or new setting is required. Upgrade the web app with the API so tabs share renewals
+No schema change is required. Upgrade the web app with the API so tabs share renewals
 and users return to the page they opened after signing in again.
 
 With `OIDC_ALLOWED_GROUPS` or `OIDC_ADMIN_GROUPS` set, sessions issued before the upgrade may need a
@@ -312,9 +312,13 @@ A changed provider subject or DocsGPT user ID requires a fresh sign-in.
 Before rollout, check that a manual admin can meet the [sign-in allowlist](/Deploying/OIDC-SSO#restricting-sign-in-by-group).
 Test what your provider sends when someone leaves their last group. An explicit empty list (`[]`)
 removes group-derived admin and, with an allowlist, revokes the user's OIDC sessions across devices.
-Manual grants survive. If the provider keeps omitting groups, a removal can go undetected across
-renewals. Configure it to return an explicit list or deactivate the account through **Admin → Users**
-or [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning).
+Manual grants survive. If the provider omits groups, an allowlisted session can keep renewing for
+`OIDC_GROUPS_REUSE_MAX_AGE_SECONDS` (24 hours by default) after its last explicit list. Then the user
+must sign in again, and is refused if the provider still omits groups. Before rollout, lower the
+setting if a removal must be noticed sooner, or set it to `0` to require an explicit list at every
+renewal. See [When the provider omits groups](/Deploying/OIDC-SSO#when-the-provider-omits-groups).
+To cut off access immediately, deactivate the account through **Admin → Users** or
+[SCIM](/Deploying/OIDC-SSO#scim-user-provisioning).
 
 #### Linear syncs keep the newest items across all selections
 

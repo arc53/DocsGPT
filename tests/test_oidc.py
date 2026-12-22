@@ -209,6 +209,7 @@ def oidc_settings(monkeypatch):
     monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", None)
     monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", None)
     monkeypatch.setattr(settings, "OIDC_GROUPS_CLAIM", "groups")
+    monkeypatch.setattr(settings, "OIDC_GROUPS_REUSE_MAX_AGE_SECONDS", 86400)
     monkeypatch.setattr(settings, "JWT_SECRET_KEY", JWT_SECRET)
 
 
@@ -1964,7 +1965,7 @@ class TestRefreshRoute:
         assert response.get_json() == {"error": "reauth_required"}
 
     @pytest.mark.parametrize("missing", [{}, GROUPS_OVERAGE_CLAIMS, {"hasgroups": True}])
-    def test_missing_groups_after_userinfo_retain_existing_access_and_audit_overage(
+    def test_missing_groups_after_userinfo_retain_recently_verified_access_and_audit_overage(
         self, client, fake_redis, monkeypatch, missing, caplog
     ):
         monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
@@ -1985,6 +1986,15 @@ class TestRefreshRoute:
             assert OVERAGE_GRAPH_ENDPOINT not in str(event) + caplog.text
             renewed, _ = self._refresh(client, response.get_json()["token"], {"access_token": "at-2"})
             assert renewed.status_code == 200
+            with _groups_clock(time.time() + 86400):
+                refused, _ = self._refresh(
+                    client,
+                    renewed.get_json()["token"],
+                    {"access_token": "at-3", "id_token": sign_id_token(id_token_claims(**missing))},
+                    userinfo={"sub": "oidc-user-1"},
+                )
+            assert refused.status_code == 401
+            assert refused.get_json() == {"error": "not_authorized"}
             roles.return_value.reconcile_oidc_admin.assert_called_once_with("oidc-user-1", True)
             self.denylist.deny_user.assert_not_called()
 
@@ -2418,6 +2428,150 @@ class TestRefreshRoute:
 
 
 PRINCIPAL = "__team__3f1f2bd6-8a87-4f7e-9c2b-2f76c1a4f0d3"
+
+
+@contextmanager
+def _groups_clock(now: float) -> Iterator[None]:
+    """Move only the clock that dates group evidence, leaving JWT expiry on real time."""
+    with patch("docsgpt.api.oidc.groups.time") as clock:
+        clock.time.return_value = now
+        yield
+
+
+@pytest.mark.unit
+class TestGroupReuseAge:
+    """A stored group decision renews a session only until its evidence is too old."""
+
+    HOUR = 3600
+    MISSING = [
+        pytest.param({}, id="missing"),
+        pytest.param(GROUPS_OVERAGE_CLAIMS, id="overage"),
+        pytest.param({"hasgroups": True}, id="hasgroups"),
+        pytest.param(None, id="no-id-token"),
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _seams(self, db_mocks, fake_redis, client, monkeypatch):
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
+        self.db, self.redis, self.client = db_mocks, fake_redis, client
+        self.start = int(time.time())
+
+    def _sign_in(self, hours=0, **claims):
+        """Return the callback's error, or the session token it issued."""
+        state, nonce = _seed_state(self.client, self.redis)
+        with _groups_clock(self.start + hours * self.HOUR), patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={"sub": "oidc-user-1"})
+            http.post.return_value = _signed_token_response(
+                id_token_claims(nonce=nonce, **claims), refresh_token="rt"
+            )
+            response = self.client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
+        kind, value = response.headers["Location"].split("#")[1].split("=")
+        if kind == "oidc_error":
+            return value
+        return self.client.post("/api/auth/oidc/token", json={"code": value}).get_json()["token"]
+
+    def _renew(self, token, hours, claims, *, via_userinfo=None):
+        """Renew ``hours`` after sign-in. ``claims`` None means no ID token came back."""
+        body = {"access_token": "at", "refresh_token": "rt"}
+        if claims is not None:
+            body["id_token"] = sign_id_token(id_token_claims(**claims))
+        userinfo = {"sub": "oidc-user-1", **(via_userinfo or {})}
+        with _groups_clock(self.start + hours * self.HOUR), patch("docsgpt.api.oidc.provider.requests") as http:
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo=userinfo)
+            http.post.return_value = Mock(status_code=200, json=Mock(return_value=body))
+            return self.client.post("/api/auth/oidc/refresh", headers={"Authorization": f"Bearer {token}"})
+
+    @staticmethod
+    def _claims(token):
+        return jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+
+    def _resign(self, token, **changes):
+        """Sign a session as DocsGPT would, with claims changed or (None) left out."""
+        claims = {**self._claims(token), **changes}
+        return jwt.encode({k: v for k, v in claims.items() if v is not None}, JWT_SECRET, algorithm="HS256")
+
+    def _assert_refused(self, response, claims):
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "reauth_required" if claims is None else "not_authorized"}
+        assert not any(key.startswith(("oidc:refresh:", "oidc:deny:")) for key in self.redis.store)
+        if claims is not None:
+            event = self.db.events.insert.call_args
+            assert event.args == ("oidc-user-1", "oidc_login_denied")
+            metadata = {"reason": "not_authorized", "groups": None, "via": "refresh"}
+            assert event.kwargs["metadata"] == ({**metadata, "groups_overage": True} if claims else metadata)
+
+    @pytest.mark.parametrize("missing", MISSING)
+    def test_reuse_keeps_the_original_time_and_stops_at_the_limit(self, missing):
+        token = self._sign_in(groups=["users"])
+        for hours in (7.75, 15.5, 23.25):
+            response = self._renew(token, hours, missing)
+            assert response.status_code == 200
+            assert self.db.events.insert.call_args.kwargs["metadata"]["groups_reused"] is True
+            token = response.get_json()["token"]
+            assert self._claims(token)["oidc_groups_verified_at"] == self.start
+        self._assert_refused(self._renew(token, 24, missing), missing)
+
+    @pytest.mark.parametrize("missing", MISSING)
+    @pytest.mark.parametrize("via_userinfo", [True, False])
+    def test_an_explicit_allowed_list_restarts_the_clock(self, missing, via_userinfo):
+        token = self._renew(self._sign_in(groups=["users"]), 20, missing).get_json()["token"]
+        groups = {"groups": ["users"]}
+        # Evidence counts even for a session whose earlier decision is too old to reuse.
+        response = self._renew(token, 30, {} if via_userinfo else groups, via_userinfo=groups if via_userinfo else None)
+        assert response.status_code == 200
+        token = response.get_json()["token"]
+        assert self._claims(token)["oidc_groups_verified_at"] == self.start + 30 * self.HOUR
+        assert self._renew(token, 53, missing).status_code == 200
+
+    @pytest.mark.parametrize("missing", MISSING)
+    @pytest.mark.parametrize(
+        "verified_at",
+        [None, "soon", True, 10**12],
+        ids=["before-upgrade", "text", "boolean", "far-future"],
+    )
+    def test_a_session_without_a_usable_time_needs_a_fresh_sign_in(self, missing, verified_at):
+        token = self._resign(self._sign_in(groups=["users"]), oidc_groups_verified_at=verified_at)
+        self._assert_refused(self._renew(token, 0, missing), missing)
+
+    def test_an_older_session_renews_on_explicit_groups_and_gains_a_time(self):
+        token = self._resign(self._sign_in(groups=["users"]), oidc_groups_verified_at=None)
+        response = self._renew(token, 1, {"groups": ["users"]})
+        assert response.status_code == 200
+        assert self._claims(response.get_json()["token"])["oidc_groups_verified_at"] == self.start + self.HOUR
+
+    def test_a_tampered_time_is_rejected(self):
+        token = self._sign_in(groups=["users"])
+        header, _, signature = token.split(".")
+        payload = {**self._claims(token), "oidc_groups_verified_at": self.start + 100 * self.HOUR}
+        forged = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+        response = self._renew(f"{header}.{forged}.{signature}", 1, {})
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "invalid_token"}
+
+    @pytest.mark.parametrize("missing", MISSING)
+    @pytest.mark.parametrize("hours", [-0.01, 0])
+    def test_zero_turns_reuse_off(self, monkeypatch, missing, hours):
+        """Even another API host with a slightly slower clock must not reuse the decision."""
+        monkeypatch.setattr(settings, "OIDC_GROUPS_REUSE_MAX_AGE_SECONDS", 0)
+        self._assert_refused(self._renew(self._sign_in(groups=["users"]), hours, missing), missing)
+
+    def test_a_slightly_slower_clock_can_still_renew(self):
+        assert self._renew(self._sign_in(groups=["users"]), -0.01, {}).status_code == 200
+
+    @pytest.mark.parametrize("missing", MISSING)
+    def test_an_admin_mapping_alone_has_no_deadline(self, monkeypatch, missing):
+        """Without an allowlist there is no access decision to expire."""
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", None)
+        monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")
+        with patch("docsgpt.api.oidc.routes.UserRolesRepository") as roles:
+            roles.return_value.reconcile_oidc_admin.return_value = None
+            token = self._sign_in(groups=["admins"])
+            assert self._renew(token, 1000, missing).status_code == 200
+            roles.return_value.reconcile_oidc_admin.assert_called_once_with("oidc-user-1", True)
+
+    @pytest.mark.parametrize("claims", [{}, GROUPS_OVERAGE_CLAIMS, {"hasgroups": True}])
+    def test_a_fresh_sign_in_still_needs_an_explicit_group(self, claims):
+        assert self._sign_in(25, **claims) == "not_authorized"
 
 
 @pytest.mark.unit

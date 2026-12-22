@@ -396,6 +396,8 @@ def _mint_session_token(identity: dict, issued_at: float) -> tuple[str, str]:
         payload["oidc_sid"] = str(identity["oidc_sid"])
     if identity.get("oidc_group_policy"):
         payload["oidc_group_policy"] = identity["oidc_group_policy"]
+    if identity.get("oidc_groups_verified_at"):
+        payload["oidc_groups_verified_at"] = identity["oidc_groups_verified_at"]
     for claim in ("email", "name"):
         if identity.get(claim):
             payload[claim] = identity[claim]
@@ -582,6 +584,7 @@ def oidc_callback() -> Response:
             "oidc_sub": claims["sub"],
             "oidc_sid": claims.get("sid"),
             "oidc_group_policy": decision.verified_policy,
+            "oidc_groups_verified_at": decision.verified_at,
         },
         issued_at,
     )
@@ -722,6 +725,7 @@ def oidc_refresh() -> Response:
     identity = {
         "sub": str(decoded["sub"]),
         "oidc_group_policy": decision.verified_policy,
+        "oidc_groups_verified_at": decision.verified_at,
         "email": decoded.get("email"),
         "name": decoded.get("name"),
         "picture": decoded.get("picture"),

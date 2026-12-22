@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass
 
 from docsgpt.api.oidc.provider import OIDCError
+from docsgpt.auth import CLOCK_SKEW_SECONDS
 from docsgpt.core.settings import settings
 
 
@@ -71,6 +73,7 @@ class GroupDecision:
 
     groups: list[str] | None = None
     verified_policy: str | None = None
+    verified_at: int | None = None
     admin: bool | None = None
     refusal: str | None = None
     overage: bool = False
@@ -85,6 +88,20 @@ class GroupDecision:
         return metadata
 
 
+def _recently_verified(session: dict) -> bool:
+    """Whether the session's last explicit group list is recent enough to rely on.
+
+    A session without a usable time counts as too old: its renewals would
+    otherwise have no deadline.
+    """
+    verified_at = session.get("oidc_groups_verified_at")
+    if isinstance(verified_at, bool) or not isinstance(verified_at, (int, float)):
+        return False
+    age = time.time() - verified_at
+    # Another API host may have a slightly faster clock.
+    return age >= -CLOCK_SKEW_SECONDS and max(age, 0) < settings.OIDC_GROUPS_REUSE_MAX_AGE_SECONDS
+
+
 def decide_groups(claims: dict | None, session: dict | None = None) -> GroupDecision:
     """Apply the same access and admin rules at login and renewal.
 
@@ -95,7 +112,8 @@ def decide_groups(claims: dict | None, session: dict | None = None) -> GroupDeci
 
     Returns:
         A decision for this session only. Missing data never creates a grant or
-        a new proof of membership. An explicit list supersedes any earlier decision.
+        a new proof of membership. An explicit list supersedes any earlier decision
+        and restarts the time an allowlisted session can renew without one.
     """
     allowed = _configured_groups(settings.OIDC_ALLOWED_GROUPS)
     admins = _configured_groups(settings.OIDC_ADMIN_GROUPS)
@@ -103,8 +121,12 @@ def decide_groups(claims: dict | None, session: dict | None = None) -> GroupDeci
     groups = _membership(claims or {})
     if groups is None:
         overage = _overage(claims or {})
-        if policy and session and session.get("oidc_sub") and session.get("oidc_group_policy") == policy:
-            return GroupDecision(verified_policy=policy, overage=overage)
+        same_rules = policy and session and session.get("oidc_sub") and session.get("oidc_group_policy") == policy
+        # Only access expires. An admin mapping alone never decides who may sign in.
+        if same_rules and (not allowed or _recently_verified(session)):
+            return GroupDecision(
+                verified_policy=policy, verified_at=session.get("oidc_groups_verified_at"), overage=overage
+            )
         if claims is None and policy:
             return GroupDecision(refusal="reauth_required")
         return GroupDecision(refusal="not_authorized" if allowed else None, overage=overage)
@@ -114,6 +136,7 @@ def decide_groups(claims: dict | None, session: dict | None = None) -> GroupDeci
     return GroupDecision(
         groups=groups,
         verified_policy=None if denied else policy,
+        verified_at=int(time.time()) if policy and not denied else None,
         # Never grant admin to a refused login. Still withdraw an explicitly lost grant.
         admin=None if denied and admin else admin,
         refusal="not_authorized" if denied else None,
