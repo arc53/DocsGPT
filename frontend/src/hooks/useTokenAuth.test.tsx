@@ -44,7 +44,8 @@ beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-21T12:00:00Z') });
   window.history.replaceState(null, '', '/');
   service.exchangeOidcCode.mockReset();
-  service.getConfig.mockResolvedValue({
+  service.getConfig.mockReset().mockResolvedValue({
+    ok: true,
     json: async () => ({ auth_type: 'oidc' }),
   });
   service.getMe
@@ -221,6 +222,37 @@ describe('OIDC sign-in and return navigation', () => {
     expect(redirect).not.toHaveBeenCalled();
     expect(sessionStorage.getItem('oidc_return_to')).toBe('/activity');
   });
+
+  it.each(['offline', '503'])(
+    'keeps the callback on a retry screen if configuration is %s',
+    async (failure) => {
+      const redirect = replace();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      sessionStorage.setItem('oidc_login_attempted', '1');
+      sessionStorage.setItem('oidc_return_to', '/agents/abc#details');
+      window.history.replaceState(null, '', '/#oidc_code=unused');
+      if (failure === 'offline')
+        service.getConfig.mockRejectedValue(new Error('offline'));
+      else
+        service.getConfig.mockResolvedValue({
+          ok: false,
+          status: 503,
+          json: async () => ({ error: 'unavailable' }),
+        });
+      await start(null);
+      expect(auth.oidcFailed).toBe(true);
+      expect(auth.oidcErrorCode).toBe('auth_unavailable');
+      expect(window.location.hash).toBe('');
+      expect(service.exchangeOidcCode).not.toHaveBeenCalled();
+      expect(service.getMe).not.toHaveBeenCalled();
+      expect(redirect).not.toHaveBeenCalled();
+      act(() => auth.retryOidcLogin());
+      expect(redirect).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('oidc_return_to')).toBe(
+        '/agents/abc#details',
+      );
+    },
+  );
 
   it('does not start another automatic login for an already expired handoff', async () => {
     const redirect = replace();

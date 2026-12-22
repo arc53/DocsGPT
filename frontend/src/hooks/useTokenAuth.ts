@@ -19,6 +19,7 @@ import {
 } from './oidcRenewal';
 
 const OIDC_RETURN_TO_KEY = 'oidc_return_to';
+const OIDC_CALLBACK_HASH = /^#oidc_(code|error)=/;
 
 // Module-level so the two hook instances (AuthWrapper + Navigation) and
 // StrictMode's double-invoked effects share one exchange/redirect — the
@@ -105,7 +106,7 @@ function takeOidcReturnPath(): string | null {
     const target = new URL(path, window.location.origin);
     if (
       target.origin !== window.location.origin ||
-      /^#oidc_(code|error)=/.test(target.hash)
+      OIDC_CALLBACK_HASH.test(target.hash)
     )
       return null;
     return path;
@@ -218,6 +219,8 @@ export default function useAuth() {
       try {
         if (authType === null) {
           const configRes = await userService.getConfig();
+          if (!configRes.ok)
+            throw new Error('Unable to load auth configuration');
           const config = await configRes.json();
           if (cancelled) return;
           setAuthType(config.auth_type ?? 'none');
@@ -238,6 +241,13 @@ export default function useAuth() {
       } catch (error) {
         if (cancelled) return;
         console.error('Auth initialization failed:', error);
+        // An outage before the exchange must not open the app as an
+        // anonymous user or save the single-use code as the return URL.
+        if (OIDC_CALLBACK_HASH.test(window.location.hash)) {
+          stripUrlFragment();
+          setOidcErrorCode('auth_unavailable');
+          setOidcFailed(true);
+        }
         setIsAuthLoading(false);
       }
     };
