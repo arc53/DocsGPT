@@ -377,6 +377,12 @@ export default function AgentPanel({
   const modelUnavailable =
     !!config.model_id &&
     !availableModels.some((model) => model.id === config.model_id);
+  const modelSelection =
+    config.model_id === null
+      ? 'inherit'
+      : config.model_id && !modelUnavailable
+        ? `model:${config.model_id}`
+        : '';
   const builtinModels = modelGroups.builtin;
   // Custom models are the person's own: none for a workflow that lives in
   // another workspace than the list.
@@ -840,14 +846,19 @@ export default function AgentPanel({
             }
           >
             <Select
-              value={modelUnavailable ? '' : config.model_id || ''}
-              onValueChange={(value) =>
+              value={modelSelection}
+              onValueChange={(value) => {
+                if (value === 'inherit') {
+                  updateConfig({ model_id: null, llm_name: undefined });
+                  return;
+                }
+                const id = value.slice('model:'.length);
                 updateConfig({
-                  model_id: value,
+                  model_id: id,
                   llm_name:
-                    availableModels.find((m) => m.id === value)?.provider || '',
-                })
-              }
+                    availableModels.find((m) => m.id === id)?.provider || '',
+                });
+              }}
             >
               <SelectTrigger size="field" className="w-full">
                 <SelectValue
@@ -861,13 +872,16 @@ export default function AgentPanel({
                 />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="inherit">
+                  {t('modals.importAgent.inheritModel')}
+                </SelectItem>
                 {builtinModels.length > 0 && (
                   <SelectGroup>
                     <SelectLabel>
                       {t('settings.customModels.modelsGroup.builtin')}
                     </SelectLabel>
                     {builtinModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}
@@ -879,7 +893,7 @@ export default function AgentPanel({
                       {t('settings.customModels.team.pickerGroup')}
                     </SelectLabel>
                     {teamModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}
@@ -893,7 +907,7 @@ export default function AgentPanel({
                         : t('settings.customModels.modelsGroup.user')}
                     </SelectLabel>
                     {userModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}

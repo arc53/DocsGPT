@@ -84,7 +84,8 @@ def test_a_deleted_selection_round_trips_as_unresolved_without_exporting_the_id(
     assert response.status_code == 200, response.get_json()
     saved = _node_config(pg_conn, agent["workflow_id"], EDITOR)
     settings = saved.get("config", saved)
-    assert not settings.get("model_id") and not settings.get("llm_name")
+    # The builder distinguishes explicit inheritance (null) from a picker that has no selection yet.
+    assert settings["model_id"] is None and not settings.get("llm_name")
     assert response.get_json()["status"] == "published"
 
 
@@ -105,7 +106,7 @@ def test_an_older_or_edited_file_cannot_remove_the_live_selection(
         apply_import(pg_conn, EDITOR, doc)
     assert exc.value.body["error"] == "import_model_resolution_required"
     apply_import(pg_conn, EDITOR, doc, INHERIT)
-    assert not _node_config(pg_conn, agent["workflow_id"], EDITOR).get("model_id")
+    assert _node_config(pg_conn, agent["workflow_id"], EDITOR)["model_id"] is None
 
 
 def test_an_intentionally_inherited_step_needs_no_decision(pg_conn: Connection) -> None:

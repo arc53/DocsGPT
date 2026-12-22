@@ -228,6 +228,34 @@ describe('AgentPanel knowledge and tool pickers', () => {
       (el) => el.textContent,
     );
 
+  it('lets an unavailable model be replaced by explicit inheritance', async () => {
+    const onUpdate = vi.fn<UpdateFn>();
+    await render(makeNode({ model_id: 'gone', llm_name: 'old' }), { onUpdate });
+    const label = 'modals.importAgent.inheritModel';
+    const trigger = [
+      ...container.querySelectorAll<HTMLElement>('[role="combobox"]'),
+    ].find((el) =>
+      el.textContent?.includes('agents.form.modelsPopup.unavailableLabel'),
+    );
+    expect(trigger).toBeDefined();
+    await open(trigger!);
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((el) => el.textContent === label);
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
+    const { config } = onUpdate.mock.calls.at(-1)![0] as {
+      config: Record<string, unknown>;
+    };
+    expect(config.model_id).toBeNull();
+    expect(config.llm_name).toBeFalsy();
+    await render(makeNode(config));
+    expect(container.textContent).toContain(label);
+    expect(container.textContent).not.toContain(
+      'agents.workflow.builder.modelUnavailable',
+    );
+  });
+
   it('keeps the combobox field trigger, showing the picked names', async () => {
     await render(makeNode({ sources: ['own-1'], tools: ['jira', 'brave'] }));
     expect(triggers()).toHaveLength(2);

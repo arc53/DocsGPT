@@ -540,7 +540,6 @@ describe('WorkflowBuilder canvas', () => {
     // Older nodes carry a provider, or an empty model, before the prompt.
     it.each([
       [{ llm_name: 'openai', prompt_template: 'Hi' }],
-      [{ model_id: null, prompt_template: 'Hi' }],
       [{ model_id: '', llm_name: '', prompt_template: 'Hi' }],
     ])(
       'reads an older node %j as unchanged once selected',
@@ -964,6 +963,42 @@ describe('WorkflowBuilder canvas', () => {
       expect(unsaved()).toBe(false);
       // The new workflow's sponsors and run states are read once it exists.
       expect(api.getWorkflow).toHaveBeenCalledWith('w9', 'token');
+    });
+
+    it.each(['m1', null])(
+      'preserves explicit model inheritance through selection and publication with default %s',
+      async (defaultId) => {
+        modelList.defaultId = defaultId;
+        api.agentStatus = 'draft';
+        api.workflow = workflowWith({ model_id: null, prompt_template: 'Hi' });
+        api.updateAgent.mockImplementation(async () =>
+          json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+        );
+        await render();
+        await select('agent');
+        const node = panel.props!.node as {
+          data: { config: Record<string, unknown> };
+        };
+        expect(node.data.config.model_id).toBeNull();
+        expect(unsaved()).toBe(false);
+        await act(async () => button('agents.form.buttons.publish')!.click());
+        expect(api.updateAgent).toHaveBeenCalledOnce();
+        const form = api.updateAgent.mock.calls[0][1] as FormData;
+        expect(form.get('status')).toBe('published');
+        expect(graphOf(form).nodes[1]).toMatchObject({
+          id: 'agent',
+          data: { model_id: null },
+        });
+      },
+    );
+
+    it('allows preview with an inherited model before opening the step', async () => {
+      api.workflow = workflowWith({ model_id: null, prompt_template: 'Hi' });
+      await render();
+      await act(async () => button('agents.form.sections.preview')!.click());
+      expect(container.textContent).not.toContain(
+        'agents.workflow.builder.unablePreview',
+      );
     });
 
     it('checks visits before Preview and Publish while allowing a draft save', async () => {

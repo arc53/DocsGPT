@@ -1475,7 +1475,9 @@ function WorkflowBuilderInner() {
   useEffect(() => {
     if (!selectedNode || selectedNode.type !== 'agent') return;
     if (!defaultAgentModelId) return;
-    if (selectedNode.data.config?.model_id) return;
+    const currentId = selectedNode.data.config?.model_id;
+    // A user may have deliberately chosen the run's model during import.
+    if (currentId === null || currentId) return;
 
     const config = selectedNode.data.config || {};
     setAutoFilledModels((prev) => ({
@@ -1836,7 +1838,7 @@ function WorkflowBuilderInner() {
 
     agentNodes.forEach((node) => {
       const config = node.data?.config;
-      if (!config?.llm_name && !config?.model_id) {
+      if (config?.model_id !== null && !config?.llm_name && !config?.model_id) {
         errors.push(
           t('agents.workflow.validation.agentModel', {
             ...NO_ESCAPE,
