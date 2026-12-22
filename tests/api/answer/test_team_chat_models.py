@@ -120,9 +120,13 @@ class TestTeamChatWithoutAnAgent:
         with pytest.raises(ValueError, match="Invalid model_id"):
             _chat(workspace=world["ops"], model_id=world["dev_model"])
 
-    def test_no_model_asked_for_runs_on_the_default(self, world):
+    def test_an_inherited_default_keeps_the_team_account(self, world: dict) -> None:
+        """Inherited and explicit defaults must resolve backups and screening in the same workspace."""
+        from docsgpt.core.model_utils import get_default_model_id
+
         proc = _chat(workspace=world["ops"])
-        assert proc.model_user_id is None
+        assert proc.model_id == get_default_model_id()
+        assert proc.model_user_id == world["ops_p"]
 
 
 class TestPersonalChat:
