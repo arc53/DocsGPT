@@ -322,6 +322,100 @@ const renewedResponse = (next: string) => ({
 });
 
 describe('OIDC renewal timing', () => {
+  it.each(['/#help', '/settings/access?tab=users#help'])(
+    'does not repeat sign-in at %s when the browser is 16 seconds ahead of a 20-second handoff',
+    async (page) => {
+      const redirect = replace();
+      sessionStorage.setItem('oidc_login_attempted', '1');
+      sessionStorage.setItem('oidc_return_to', page);
+      window.history.replaceState(null, '', '/#oidc_code=one-time');
+      const fresh = token('alice', now() - 16, 4);
+      service.exchangeOidcCode.mockResolvedValue(renewedResponse(fresh));
+      service.refreshOidcSession.mockResolvedValue({ ok: false, status: 401 });
+      await start(null);
+      if (page.startsWith('/settings')) {
+        expect(redirect).toHaveBeenCalledExactlyOnceWith(page);
+        redirect.mockClear();
+        window.history.replaceState(null, '', page);
+        await start(fresh, fresh, 3);
+      }
+      expect(service.refreshOidcSession).not.toHaveBeenCalled();
+      expect(auth.token).toBe(fresh);
+      await advance(2999);
+      expect(service.refreshOidcSession).not.toHaveBeenCalled();
+      await advance(1);
+      expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+      expect(redirect).not.toHaveBeenCalled();
+      expect(auth.token).toBeNull();
+      expect(auth.oidcFailed).toBe(true);
+      expect(localStorage.getItem('authToken')).toBeNull();
+      act(() => auth.retryOidcLogin());
+      expect(redirect).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('oidc_return_to')).toBe(page);
+    },
+  );
+
+  it('keeps an expiring handoff from bouncing straight back to login on a slow return', async () => {
+    const redirect = replace();
+    const page = '/settings/access';
+    sessionStorage.setItem('oidc_return_to', page);
+    window.history.replaceState(null, '', '/#oidc_code=one-time');
+    const fresh = token('alice', now() - 16, 4);
+    service.exchangeOidcCode.mockResolvedValue(renewedResponse(fresh));
+    await start(null);
+    await advance(6000);
+    window.history.replaceState(null, '', page);
+    await start(fresh);
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(page);
+    expect(auth.oidcFailed).toBe(true);
+    expect(auth.token).toBeNull();
+    expect(service.getMe).not.toHaveBeenCalled();
+  });
+
+  it('retries a 503 halfway through the last five seconds of a short session', async () => {
+    const redirect = replace();
+    const current = token('alice', now(), 20);
+    const next = token('alice', now(), 3600);
+    service.refreshOidcSession
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce(renewedResponse(next));
+    const store = await start(current);
+    await advance(17_499);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    expect(store.getState().preference.token).toBe(current);
+    await advance(1);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+    expect(store.getState().preference.token).toBe(next);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('spaces out successful short renewals even with the browser clock ahead', async () => {
+    const current = token('alice', now(), 20);
+    service.refreshOidcSession.mockImplementation(async () =>
+      renewedResponse(token('alice', now() - 16, 4)),
+    );
+    await start(current);
+    await advance(15_000);
+    await advance(2999);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('makes one final retry even if the first 503 arrives just before expiry', async () => {
+    const redirect = replace();
+    const first = Promise.withResolvers<unknown>();
+    service.refreshOidcSession.mockReturnValueOnce(first.promise);
+    await start(token('alice', now(), 20));
+    await advance(19_600);
+    await act(async () => first.resolve({ ok: false, status: 503 }));
+    await advance(399);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+    expect(redirect).not.toHaveBeenCalled();
+    await advance(1);
+    expect(redirect).toHaveBeenCalledTimes(1);
+  });
+
   it.each([300, 20])(
     'waits for most of a fresh %i-second session before a 401 starts a new sign-in',
     async (lifetime) => {
@@ -365,6 +459,9 @@ describe('OIDC renewal timing', () => {
     await advance(220_000);
     expect(redirect).toHaveBeenCalledTimes(2);
     expect(service.refreshOidcSession).toHaveBeenCalledTimes(1);
+    await advance(5000);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+    expect(redirect).toHaveBeenCalledTimes(3);
   });
 
   it('renews a long session fifteen minutes before expiry and schedules the replacement', async () => {
@@ -467,6 +564,25 @@ describe('OIDC renewal timing', () => {
 });
 
 describe('concurrent OIDC tabs', () => {
+  it('shares the short handoff timing with a tab that adopts the new token', async () => {
+    const redirect = replace();
+    const store = await start(token('alice', now(), 3600));
+    const { storeOidcSession } = await import('./oidcRenewal');
+    const fresh = token('alice', now() - 16, 4);
+    storeOidcSession(fresh);
+    await act(async () => storeInOtherTab(fresh));
+    expect(store.getState().preference.token).toBe(fresh);
+    await advance(2999);
+    expect(service.refreshOidcSession).not.toHaveBeenCalled();
+    await advance(1000);
+    expect(service.refreshOidcSession).toHaveBeenCalledTimes(2);
+    expect(redirect).not.toHaveBeenCalled();
+    await advance(1);
+    expect(store.getState().preference.token).toBeNull();
+    expect(auth.oidcFailed).toBe(true);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
   it('resets the previous account at the original fragment when another tab signs in', async () => {
     const redirect = replace();
     const reload = vi

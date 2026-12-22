@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 
+import { clearAuthToken } from '../hooks/oidcRenewal';
 import {
   selectLastEventId,
   sseHealthChanged,
@@ -68,7 +69,7 @@ export function useEventStream(): void {
             window.location.reload();
             return;
           }
-          localStorage.removeItem('authToken');
+          clearAuthToken(token);
         } catch {
           // localStorage unavailable (private mode, etc.) — nothing to do.
         }

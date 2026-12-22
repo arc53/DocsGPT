@@ -5,9 +5,41 @@ import { clearRoles, setToken } from '../preferences/preferenceSlice';
 import { decodeJwtPayload, getJwtRemainingMs } from '../utils/jwtUtils';
 
 export const OIDC_ATTEMPT_KEY = 'oidc_login_attempted';
+const OIDC_RECEIPT_KEY = 'oidc_session_received';
+const MIN_SIGN_IN_INTERVAL_MS = 5000;
 const MAX_LEAD_MS = 15 * 60_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+// A browser clock ahead of the server can put a brand-new token inside its
+// renewal window. Share the receipt time across tabs and deep-link reloads.
+export function storeOidcSession(token: string) {
+  const expires = decodeJwtPayload(token)?.exp;
+  localStorage.setItem(OIDC_RECEIPT_KEY, `${expires}:${Date.now()}`);
+  localStorage.setItem('authToken', token);
+}
+
+function receivedAt(expires: number) {
+  const [exp, received] =
+    localStorage.getItem(OIDC_RECEIPT_KEY)?.split(':').map(Number) ?? [];
+  if (exp === expires && received > 0 && received <= Date.now())
+    return received;
+}
+
+/** Pass the rejected token on an auth failure, or omit it for explicit logout. */
+export function clearAuthToken(rejectedToken?: string | null) {
+  const exp = rejectedToken && decodeJwtPayload(rejectedToken)?.exp;
+  if (typeof exp === 'number') {
+    const received = receivedAt(exp);
+    // Count only usable time, even if a slow return outlasted the session.
+    const end = Math.min(Date.now(), exp * 1000);
+    if (received && end - received < MIN_SIGN_IN_INTERVAL_MS) {
+      sessionStorage.setItem(OIDC_ATTEMPT_KEY, '1');
+    }
+  }
+  localStorage.removeItem(OIDC_RECEIPT_KEY);
+  localStorage.removeItem('authToken');
+}
 
 // AuthWrapper, Navigation and the account menu can mount and unmount
 // independently. Keep one timer and one in-flight request per tab.
@@ -41,10 +73,12 @@ function startRenewal(token: string, dispatch: Dispatch) {
   const expires = claims.exp * 1000;
   const issued =
     typeof claims.iat === 'number' ? claims.iat * 1000 : Date.now();
-  // A freshly issued short session must not immediately trigger another login.
-  const lead = Math.min(MAX_LEAD_MS, Math.max(0, expires - issued) / 4);
+  // Shorten the lead to fit the usable session. Never extend its expiry.
+  const start = Math.max(issued, receivedAt(claims.exp) ?? 0);
+  const lead = Math.min(MAX_LEAD_MS, Math.max(0, expires - start) / 4);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout>;
+  let finalRetry = false;
 
   function stop() {
     controller.abort();
@@ -68,8 +102,8 @@ function startRenewal(token: string, dispatch: Dispatch) {
   }
 
   function endSession() {
-    localStorage.removeItem('authToken');
-    replaceSession(null); // useTokenAuth starts the fresh authorization flow.
+    clearAuthToken(token);
+    replaceSession(null); // useTokenAuth starts sign-in or offers a retry.
   }
 
   // A storage event can arrive later than the network reply. Check before
@@ -116,11 +150,13 @@ function startRenewal(token: string, dispatch: Dispatch) {
   }
 
   function retry() {
-    if (!stillCurrent()) return;
+    if (!stillCurrent() || finalRetry) return;
     const now = Date.now();
-    // Leave time to retry a short session, without a tight loop near expiry.
-    const delay = Math.min(MAX_RETRY_MS, Math.max(5000, (expires - now) / 2));
-    schedule(Math.min(expires, now + delay));
+    const delay = Math.min(MAX_RETRY_MS, (expires - now) / 2);
+    // Allow one shorter delay without halving forever near expiry. renew()
+    // leaves the expiry timer armed if that last attempt also fails.
+    finalRetry = delay < 5000;
+    schedule(now + delay);
   }
 
   async function refresh() {
@@ -155,7 +191,7 @@ function startRenewal(token: string, dispatch: Dispatch) {
       endSession();
       return;
     }
-    localStorage.setItem('authToken', next);
+    storeOidcSession(next);
     replaceSession(next);
   }
 

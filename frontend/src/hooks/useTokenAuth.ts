@@ -13,8 +13,10 @@ import {
 } from '../preferences/preferenceSlice';
 import { decodeJwtPayload, getJwtRemainingMs } from '../utils/jwtUtils';
 import {
+  clearAuthToken,
   OIDC_ATTEMPT_KEY,
   stopOidcRenewal,
+  storeOidcSession,
   watchOidcSession,
 } from './oidcRenewal';
 
@@ -165,7 +167,7 @@ export default function useAuth() {
       stripUrlFragment();
       if ('token' in result) {
         const newToken = result.token;
-        localStorage.setItem('authToken', newToken);
+        storeOidcSession(newToken);
         setOidcErrorCode(null);
         sessionStorage.removeItem(OIDC_ATTEMPT_KEY);
         if (restoreOidcReturnPath()) return;
@@ -198,7 +200,8 @@ export default function useAuth() {
         return;
       }
       if (token) {
-        localStorage.removeItem('authToken');
+        clearAuthToken(token);
+        dispatch(setToken(null));
       }
       if (oidcRedirectStarted) return; // navigation underway — keep spinner
       if (sessionStorage.getItem(OIDC_ATTEMPT_KEY)) {
@@ -321,7 +324,7 @@ export default function useAuth() {
 
   const logout = () => {
     stopOidcRenewal();
-    localStorage.removeItem('authToken');
+    clearAuthToken();
     sessionStorage.removeItem(OIDC_ATTEMPT_KEY);
     sessionStorage.removeItem(OIDC_RETURN_TO_KEY);
     // Ends the IdP session too; the IdP redirects back to the app, which
