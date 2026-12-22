@@ -36,7 +36,6 @@ import type { Model } from './models/types';
  * switch, and an answer from before a switch is dropped.
  */
 export function HeroModelSelect() {
-  const { t } = useTranslation();
   const dispatch = useDispatch();
   const selectedModel = useSelector(selectSelectedModel);
   const availableModels = useSelector(selectAvailableModels);
@@ -75,8 +74,34 @@ export function HeroModelSelect() {
     };
   }, [dispatch, token, workspaceId]);
 
-  const hasModels = availableModels && (availableModels?.length ?? 0) > 0;
-  const groups = groupModels(availableModels ?? []);
+  return (
+    <ModelSelect
+      availableModels={availableModels ?? []}
+      selectedModel={selectedModel}
+      onSelect={(model) => dispatch(setSelectedModel(model))}
+      listIsCurrent={listIsCurrent}
+      loadFailed={loadedFor?.failed}
+    />
+  );
+}
+
+/** Chat and workflow preview share the picker, but each owns its choice. */
+export function ModelSelect({
+  availableModels,
+  selectedModel,
+  onSelect,
+  listIsCurrent = true,
+  loadFailed = false,
+}: {
+  availableModels: Model[];
+  selectedModel: Model | null;
+  onSelect: (model: Model) => void;
+  listIsCurrent?: boolean;
+  loadFailed?: boolean;
+}) {
+  const { t } = useTranslation();
+  const hasModels = availableModels.length > 0;
+  const groups = groupModels(availableModels);
   const builtinModels = groups.builtin;
   // Until the list is this workspace's, custom models (a person's own or a
   // team's) wait: the old list may hold Personal's in a team, or another
@@ -95,8 +120,8 @@ export function HeroModelSelect() {
       <Select
         value={selectedModel?.id ?? ''}
         onValueChange={(value) => {
-          const model = availableModels?.find((m: Model) => m.id === value);
-          if (model) dispatch(setSelectedModel(model));
+          const model = availableModels.find((m) => m.id === value);
+          if (model) onSelect(model);
         }}
         disabled={!hasModels}
       >
@@ -154,7 +179,7 @@ export function HeroModelSelect() {
           role="status"
           className="mt-2"
         >
-          {loadedFor.failed
+          {loadFailed
             ? t('conversation.models.loadFailed')
             : hasModels
               ? t('conversation.models.choose')

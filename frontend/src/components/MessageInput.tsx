@@ -48,6 +48,7 @@ import {
 import AddToolModal from '../modals/AddToolModal';
 import { toolListInvalidated } from '../modals/useCreateTool';
 import { ActiveState, Doc } from '../models/misc';
+import type { Model } from '../models/types';
 import {
   selectAttachmentBudgetShare,
   selectSelectedDocs,
@@ -377,6 +378,8 @@ type MessageInputProps = {
   // attachments (used by doc-driven workflow runs). Normal chat leaves this
   // unset, preserving the text-required behavior.
   allowSendWithoutText?: boolean;
+  /** A preview's own model for file compatibility and context hints. */
+  attachmentModel?: Model | null;
   // A question queued by a send path outside the composer (hero
   // suggestion cards) while attachments were still pending: seeds the
   // input and arms the send so the standard waiting banner takes over.
@@ -417,6 +420,7 @@ export default function MessageInput({
   showToolButton = true,
   autoFocus = true,
   allowSendWithoutText = false,
+  attachmentModel,
   queuedQuestion = null,
   onQueuedQuestionConsumed,
   sendBlocked = false,
@@ -482,7 +486,9 @@ export default function MessageInput({
         : allAttachments,
     [allAttachments, draftKey, movedDraftKeys],
   );
-  const selectedModel = useSelector(selectSelectedModel);
+  const chatModel = useSelector(selectSelectedModel);
+  const selectedModel =
+    attachmentModel === undefined ? chatModel : attachmentModel;
   const sttAvailable = useSelector(selectSttAvailable);
   const unreadableAttachmentIds = useMemo(
     () =>

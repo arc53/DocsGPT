@@ -3190,6 +3190,7 @@ function WorkflowBuilderInner() {
         >
           <WorkflowPreview
             chooseModel={!defaultAgentModelId}
+            runModels={listedModels}
             workflowId={workflowId}
             starters={workflowStarters}
             workflowData={{

@@ -39,11 +39,9 @@ import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
 import { curatedErrorText } from '../../conversation/curatedError';
 import AgentStarters from '../../hero/AgentStarters';
-import { HeroModelSelect } from '../../Hero';
-import {
-  selectSelectedModel,
-  selectToken,
-} from '../../preferences/preferenceSlice';
+import { ModelSelect } from '../../Hero';
+import type { Model } from '../../models/types';
+import { selectToken } from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
 import {
   selectAttachments,
@@ -80,6 +78,8 @@ interface WorkflowPreviewProps {
   workflowData: WorkflowData;
   /** An unsaved graph has no agent default. Offer a choice if the deployment has none either. */
   chooseModel?: boolean;
+  /** A preview runs as the caller. Its explicit steps can use the owner's models. */
+  runModels: Model[];
   // Saved workflow id (when the draft has been persisted); enables run-artifact
   // listing by persisting a ``workflow_runs`` row for the preview run.
   workflowId?: string | null;
@@ -602,13 +602,24 @@ export default function WorkflowPreview({
   workflowId,
   starters,
   chooseModel = false,
+  runModels,
 }: WorkflowPreviewProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
 
-  const selectedModel = useSelector(selectSelectedModel);
-  const previewModelId = chooseModel ? selectedModel?.id : undefined;
-  const needsModel = chooseModel && !previewModelId;
+  const [runModelId, setRunModelId] = useState<string>();
+  const [refusedModels, setRefusedModels] = useState<string[]>([]);
+  const submittedModelId = useRef<string | undefined>(undefined);
+  const availableModels = runModels.filter(
+    (model) => !refusedModels.includes(model.id),
+  );
+  const runModel =
+    availableModels.find((model) => model.id === runModelId) ?? null;
+  // Don't silently resume using a removed id if it is listed again later.
+  if (runModelId && !runModel) setRunModelId(undefined);
+  const previewModelId = runModel?.id;
+  const showModelPicker = chooseModel || !!runModel || refusedModels.length > 0;
+  const needsModel = showModelPicker && !previewModelId;
   const queries = useSelector(selectWorkflowPreviewQueries) as WorkflowQuery[];
   const status = useSelector(selectWorkflowPreviewStatus);
   const executionSteps = useSelector(selectWorkflowExecutionSteps);
@@ -661,6 +672,7 @@ export default function WorkflowPreview({
 
   const handleFetchAnswer = useCallback(
     ({ question, index }: { question: string; index?: number }) => {
+      submittedModelId.current = previewModelId;
       const promise = dispatch(
         fetchWorkflowPreviewAnswer({
           question,
@@ -788,6 +800,13 @@ export default function WorkflowPreview({
     if (queries.length > 0) {
       const lastQuery = queries[queries.length - 1];
       setLastQueryReturnedErr(!!lastQuery.error);
+      // The builder's list can outlive a model. Retire the model we sent,
+      // even if the picker has since moved on to a different one.
+      const submitted = submittedModelId.current;
+      if (lastQuery.errorCode === 'model_unavailable' && submitted) {
+        submittedModelId.current = undefined;
+        setRefusedModels((ids) => [...ids, submitted]);
+      }
     } else setLastQueryReturnedErr(false);
   }, [queries]);
 
@@ -970,8 +989,15 @@ export default function WorkflowPreview({
                 <AlertDescription>{t(sendBlockedMessage)}</AlertDescription>
               </Alert>
             )}
-            {chooseModel && <HeroModelSelect />}
+            {showModelPicker && (
+              <ModelSelect
+                availableModels={availableModels}
+                selectedModel={runModel}
+                onSelect={(model) => setRunModelId(model.id)}
+              />
+            )}
             <MessageInput
+              attachmentModel={runModel}
               sendBlocked={needsModel}
               onSubmit={(text) => handleQuestionSubmission(text)}
               queuedQuestion={queuedQuestion}
