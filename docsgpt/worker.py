@@ -3068,20 +3068,24 @@ def _remote_coverage(remote_loader: Any) -> Dict[str, Any]:
 def _empty_linear_index(source_id: str, staged: Optional[str], directory: str) -> None:
     """Prepare a confirmed final deletion for the usual rebuild publication, without a blank embedding.
 
-    Clear only the staging index where supported. The swap will verify
-    zero staged chunks. No previous checkpoint can resume after a clear.
+    Build fresh files in the worker's scratch directory or clear only the
+    staging index where supported. The usual upload or swap publishes the
+    result. No previous checkpoint can resume after a clear.
     """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, staged or source_id, settings.EMBEDDINGS_KEY)
+    backend = settings.VECTOR_STORE
+    build = {"docs_init": []} if VectorCreator.store_class(backend).builds_index_files() else {}
+    store = VectorCreator.create_vectorstore(backend, staged or source_id, settings.EMBEDDINGS_KEY, **build)
     try:
         with db_session() as conn:
             IngestChunkProgressRepository(conn).delete(source_id)
-        store.delete_index()
+        if not store.builds_index_files():
+            store.delete_index()
         if store._scan_chunks():
             raise RuntimeError("Could not clear the empty Linear source's old chunks")
         if store.builds_index_files():
-            store.save_local(directory)
+            store.save_local(directory, publish=False)
     finally:
         close = getattr(store, "close", None)
         if callable(close):

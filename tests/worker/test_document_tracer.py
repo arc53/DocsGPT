@@ -1594,11 +1594,14 @@ class TestLinearTracer:
         assert _texts(world) == ["Keep these notes."]
         assert world.rows() == {}
 
+    @pytest.mark.parametrize("old_index", ["intact", "missing", "no_sidecar", "different_width"])
     def test_an_empty_rebuild_persists_across_faiss_reopens(
         self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
+        tmp_path: Path, old_index: str,
     ) -> None:
-        """A file-backed index stays searchable through a failed read, a final deletion and a new issue."""
+        """A final deletion publishes a usable index even when the old files cannot be opened normally."""
+        from pathlib import Path
+
         from docsgpt.parser import embedding_pipeline
         from docsgpt.storage.local import LocalStorage
         from docsgpt.vectorstore.faiss import FaissStore
@@ -1606,16 +1609,32 @@ class TestLinearTracer:
         from tests.vectorstore.test_faiss import _FakeEmbeddings
 
         storage = LocalStorage(base_dir=str(tmp_path / "faiss"))
+        embeddings = _FakeEmbeddings()
         monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
         monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
         monkeypatch.setattr(
-            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", lambda *a, **k: _FakeEmbeddings(),
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", lambda *a, **k: embeddings,
         )
         monkeypatch.setattr(VectorCreator, "create_vectorstore", lambda kind, *a, **k: FaissStore(*a, **k))
         monkeypatch.setattr(embedding_pipeline, "db_session", worker.db_session)
         monkeypatch.setattr(embedding_pipeline, "publish_user_event", lambda *a, **k: None)
         monkeypatch.setattr(worker, "embed_and_store_documents", embedding_pipeline.embed_and_store_documents)
         monkeypatch.setattr(worker, "assert_index_complete", embedding_pipeline.assert_index_complete)
+        upload = worker.upload_index
+        index_dir = tmp_path / "faiss" / "indexes" / SOURCE_ID
+
+        def files() -> dict[str, bytes]:
+            """The live index, excluding the worker's scratch directory."""
+            return {path.name: path.read_bytes() for path in index_dir.glob("index.*")}
+
+        def publish(directory: str, fields: dict) -> dict:
+            """Only the API's acceptance of the upload may change the live index."""
+            assert files() == before
+            payloads = {field: Path(path).read_bytes() for field, path in FaissStore.index_files(directory).items()}
+            FaissStore.store_index_files(storage, SOURCE_ID, payloads)
+            return upload(directory, fields)
+
+        monkeypatch.setattr(worker, "upload_index", publish)
 
         def search() -> set[str]:
             """Load the stored index again for each query."""
@@ -1623,6 +1642,7 @@ class TestLinearTracer:
 
         world = remote_world
         world.task.request.id = None
+        before = files()
         self._prepare(world, "rebuild")
         assert search() == {"linear:issue:ENG-1310", "linear:doc:d1"}
         linear_workspace.issues.clear()
@@ -1632,10 +1652,22 @@ class TestLinearTracer:
             with pytest.raises(linear.IncompleteListing):
                 world.sync("linear", LINEAR_DATA)
         assert search() == {"linear:issue:ENG-1310", "linear:doc:d1"}
+        if old_index == "missing":
+            FaissStore.delete_index_files(storage, SOURCE_ID)
+        elif old_index == "no_sidecar":
+            (index_dir / "index.json").unlink()
+            (index_dir / "index.pkl").unlink()
+        elif old_index == "different_width":
+            embeddings.dimension = 4
+            monkeypatch.setattr(embeddings, "_vector", lambda text: [1.0, 0.0, 0.0, 0.0])
+        before = files()
         world.sync("linear", LINEAR_DATA)
         assert search() == set()
+        assert FaissStore(SOURCE_ID, "key").index.d == embeddings.dimension
+        assert world.rows() == world.tree() == {}
+        assert SourcesRepository(world.pg).get_remote_files(SOURCE_ID)["files"] == {}
         linear_workspace.issues.append(dict(LINEAR_ISSUE))
-        world.sync("linear", LINEAR_DATA)
+        assert world.sync("linear", LINEAR_DATA)["files_added"] == 1
         assert search() == {"linear:issue:ENG-1310"}
 
 
