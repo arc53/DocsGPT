@@ -35,7 +35,9 @@ def attachment_ocr_key(filename: str, parser: Any = None) -> str | None:
     if parser is None or archive:
         from docsgpt.parser.file.bulk import get_default_file_extractor
 
-        parsers = get_default_file_extractor(ocr_enabled=True, pdf_text_fast_path=settings.ATTACHMENT_PDF_TEXT_FAST_PATH)
+        parsers = get_default_file_extractor(
+            ocr_enabled=True, pdf_text_fast_path=settings.ATTACHMENT_PDF_TEXT_FAST_PATH
+        )
         if archive:
             return f"{parser_key(parsers.get('.pdf'))}:{parser_key(parsers.get('.png'))}"
         parser = parsers.get(suffix)
