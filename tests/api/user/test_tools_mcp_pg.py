@@ -105,6 +105,24 @@ class TestSanitizeMcpTransport:
         assert _prepare_tool_config(tool, dict(config), {})["transport_type"] == "sse"
         assert _prepare_tool_config(tool, {**config, "transport_type": "auto"}, {})["transport_type"] == "auto"
 
+    @pytest.mark.parametrize("change,expected", [
+        ({}, {"X-Workspace": "alpha"}),
+        ({"headers": {}}, {}),
+        ({"headers": {"X-Workspace": "beta"}}, {"X-Workspace": "beta"}),
+        ({"server_url": "https://example.com/other"}, None),
+        ({"server_url": "https://example.com/events?project=2"}, None),
+        ({"server_url": "https://other.example.com/events"}, None),
+        ({"auth_type": "oauth"}, None),
+    ])
+    def test_custom_headers_belong_to_the_authorized_endpoint(self, change, expected):
+        from docsgpt.api.user.tools.routes import _prepare_tool_config
+
+        config = {"server_url": "https://example.com/events", "auth_type": "none"}
+        saved = {**config, "headers": {"X-Workspace": "alpha"}}
+        tool = {"user_id": "alice", "name": "mcp_tool", "config": saved}
+        updated = _prepare_tool_config(tool, {**config, "transport_type": "sse", **change}, {})
+        assert updated.get("headers") == expected
+
 
 class TestExtractAuthCredentials:
     def test_api_key_auth(self):
@@ -354,8 +372,10 @@ class TestMCPServerSave:
         )
         account = str(connection["id"])
         repo = UserToolsRepository(pg_conn)
+        headers = {"X-Workspace": "alpha"}
         tool = repo.create(
-            user, "mcp_tool", config={**config, "transport_type": stored}, connection_id=account, display_name="My MCP",
+            user, "mcp_tool", config={**config, "transport_type": stored, "headers": headers},
+            connection_id=account, display_name="My MCP",
         )
         if submitted:
             config["transport_type"] = submitted
@@ -373,8 +393,10 @@ class TestMCPServerSave:
                 discovery = built.call_args.kwargs["config"]
                 assert discovery["transport_type"] == (submitted or stored)
                 assert discovery["connection_id"] == account
+                assert discovery.get("headers") == headers
         saved = repo.get_any(str(tool["id"]), user)
         assert saved["config"]["transport_type"] == (submitted or stored)
+        assert saved["config"]["headers"] == headers
         assert "connection_id" not in saved["config"]
         assert str(saved["connection_id"]) == account
 

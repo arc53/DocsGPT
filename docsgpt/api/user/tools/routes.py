@@ -753,6 +753,26 @@ def _mcp_origin_changed(new_config: dict, existing_config: dict) -> bool:
     return bool(old_url) and url_origin(old_url) != url_origin((new_config or {}).get("server_url"))
 
 
+def keep_mcp_headers(config: dict, saved: dict) -> None:
+    """Keep omitted headers when editing the same account at the exact saved endpoint.
+
+    A header can select a particular project or workspace. Reconnect forms
+    omit this field. An explicit empty mapping clears the saved headers.
+
+    Args:
+        config: The authorized edit, updated in place.
+        saved: The selected account's previous tool configuration.
+    """
+    if (
+        "headers" not in config
+        and isinstance(saved.get("headers"), dict)
+        and saved.get("server_url")
+        and config.get("server_url") == saved["server_url"]
+        and (config.get("auth_type") or "none") == (saved.get("auth_type") or "none")
+    ):
+        config["headers"] = saved["headers"].copy()
+
+
 SHARED_OAUTH_OWNER_ONLY = "Only the owner can change or reconnect this server"
 
 
@@ -822,8 +842,11 @@ def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: 
     new_config = carry_removed_connection(new_config, existing_config)
     if tool_doc.get("name") == "api_tool":
         return _seal_api_tool_secrets(new_config, existing_config, owner_id)
-    if tool_doc.get("name") == "mcp_tool" and "transport_type" in existing_config:
-        new_config = {"transport_type": existing_config["transport_type"], **new_config}
+    if tool_doc.get("name") == "mcp_tool":
+        new_config = new_config.copy()
+        if "transport_type" in existing_config:
+            new_config.setdefault("transport_type", existing_config["transport_type"])
+        keep_mcp_headers(new_config, existing_config)
     moved = tool_doc.get("name") == "mcp_tool" and _mcp_origin_changed(new_config, existing_config)
     if moved:
         existing_config = {k: v for k, v in existing_config.items() if k != "encrypted_credentials"}

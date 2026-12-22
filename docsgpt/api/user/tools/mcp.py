@@ -26,6 +26,7 @@ from docsgpt.api.user.tools.routes import (
     CODE_OAUTH_PERSONAL_ONLY,
     create_workspace,
     denied_response,
+    keep_mcp_headers,
     personal_only_response,
     StoredCredentialsUnreadable,
     transform_actions,
@@ -609,6 +610,8 @@ def _existing_mcp_context(tool_id, user, config):
             raise StoredCredentialsUnreadable(_STORED_SECRETS_UNREADABLE)
     if stored:
         credentials = {**stored, **auth_credentials}
+    if auth_type != "oauth" or existing_doc.get("connection_id"):
+        keep_mcp_headers(config, existing_config)
     return existing_doc, ra.owner_id, ra.access == "owner", moved, credentials
 
 
@@ -698,10 +701,12 @@ def _team_sign_in(data: dict, user: str, config: dict):
         if access.row.get("provider") != service.mcp_provider(catalog.base_url(config.get("server_url"))):
             message = "This connection signs in to another server"
             return make_response(jsonify({"success": False, "error": message, "message": message}), 400)
-        if "transport_type" not in config:
+        if "transport_type" not in config or "headers" not in config:
             tools = ConnectorSessionsRepository(conn).list_tools(str(connection_id))
             saved = next((t for t in tools if t.get("name") == "mcp_tool" and t.get("user_id") == owner_id), None)
             _use_saved_transport(config, saved)
+            if saved:
+                keep_mcp_headers(config, saved.get("config") or {})
     return TeamSignIn(owner_id, access)
 
 

@@ -209,7 +209,8 @@ class TestStartTeamSignIn:
         tid, principal = team
         existing = _mcp_row(pg_conn, principal, connected_by="ana")
         UserToolsRepository(pg_conn).create(
-            principal, "mcp_tool", config=_config(transport_type="sse"), connection_id=existing, created_by="ana",
+            principal, "mcp_tool", config=_config(transport_type="sse", headers={"X-Workspace": "alpha"}),
+            connection_id=existing, created_by="ana",
         )
         config = _config()
         config.pop("transport_type")
@@ -221,6 +222,7 @@ class TestStartTeamSignIn:
         response, task, _, _ = _test_route(app, pg_conn, "adam", body, tid)
         assert response.status_code == 200, response.json
         assert task.delay.call_args.args[0]["transport_type"] == "auto"
+        assert task.delay.call_args.args[0].get("headers") == {"X-Workspace": "alpha"}
 
     def test_a_reconnect_by_an_editor_is_refused(self, app, pg_conn, team):
         tid, principal = team
@@ -694,7 +696,8 @@ class TestSaveTeamServer:
         tid, principal = team
         row = _mcp_row(pg_conn, principal, connected_by="adam")
         tool = UserToolsRepository(pg_conn).create(
-            principal, "mcp_tool", config=_config(), display_name="Example", custom_name="Example",
+            principal, "mcp_tool", config=_config(headers={"X-Workspace": "alpha"}),
+            display_name="Example", custom_name="Example",
             actions=[], connection_id=row, created_by="ana",
         )
         body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
@@ -707,6 +710,7 @@ class TestSaveTeamServer:
         tools = [t for t in UserToolsRepository(pg_conn).list_for_user(principal) if t["name"] == "mcp_tool"]
         assert len(tools) == 1
         assert tools[0]["config"]["transport_type"] == "http"
+        assert tools[0]["config"].get("headers") == {"X-Workspace": "alpha"}
         assert [a["name"] for a in tools[0]["actions"]] == ["search"]
         [(actor, meta)] = _audit_events(pg_conn, "team.connection_reconnected")
         assert actor == "adam"
