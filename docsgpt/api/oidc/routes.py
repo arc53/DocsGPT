@@ -17,11 +17,14 @@ import logging
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from urllib.parse import quote, urlencode
 
 import jwt
 from flask import Blueprint, Response, jsonify, make_response, redirect, request
 from redis import Redis
+from redis.client import Pipeline
+from redis.exceptions import RedisError, WatchError
 from sqlalchemy import Connection
 
 from docsgpt.api.oidc import denylist, provider
@@ -69,6 +72,11 @@ def _handoff_key(code: str) -> str:
 
 def _refresh_key(jti: str) -> str:
     return f"oidc:refresh:{jti}"
+
+
+def _demotion_key(user_id: str) -> str:
+    """Track the outstanding removal for the account across sessions and sign-ins."""
+    return f"oidc:pending_demotion:{user_id}"
 
 
 def _logout_jti_key(jti: str) -> str:
@@ -122,29 +130,58 @@ def _no_store(payload, status: int = 200) -> Response:
     return response
 
 
+def _remember_demotion(redis: Redis, user_id: str) -> bool:
+    """Record verified loss before later checks can interrupt the role update.
+
+    The database grant outlives every session, so the pending removal has no TTL.
+    """
+    try:
+        if redis.set(_demotion_key(user_id), "1"):
+            return True
+    except Exception:
+        logger.warning("Cannot record pending OIDC admin removal for %s", user_id, exc_info=True)
+    return False
+
+
+def _finish_demotion(watch: Pipeline, key: str) -> None:
+    """Clear only the removal observed by this request, even if the key changed twice."""
+    watch.multi()
+    watch.delete(key)
+    watch.execute()
+
+
 def _reconcile_oidc_admin(
     user_id: str,
-    is_admin: bool | None,
+    is_admin: bool,
     *,
+    watch: Pipeline | None = None,
     session: dict | None = None,
     additional_sid: str | None = None,
 ) -> str | None:
-    """Sync and audit only an explicit provider-derived grant in one transaction.
+    """Commit a verified provider role change and its audit together.
 
     Args:
         user_id: The verified local account.
-        is_admin: Whether fresh membership supports a grant, or None to keep the current grant.
+        is_admin: Only fresh, authorized membership can grant admin.
+        watch: Guard against a concurrent removal. Omitted only for a direct
+            withdrawal when Redis could not store verified loss.
         session: At renewal, the original session to check before committing a promotion.
         additional_sid: The provider session ID that the replacement would carry.
 
     Returns:
         A refusal code if no session may be issued, otherwise None.
     """
-    if is_admin is None:
-        return None
+    key = _demotion_key(user_id)
+    refusal = None
     try:
         with db_session() as conn:
-            change = UserRolesRepository(conn).reconcile_oidc_admin(user_id, is_admin)
+            roles = UserRolesRepository(conn)
+            roles.lock_oidc_admin(user_id)
+            if not is_admin and watch is not None and watch.get(key) is None:
+                # Another request already committed or superseded this removal.
+                # Logout may also have landed while we waited for the lock.
+                return _refresh_refusal(session, additional_sid, conn=conn) if session is not None else None
+            change = roles.reconcile_oidc_admin(user_id, is_admin)
             if change:
                 AuthEventsRepository(conn).insert(
                     user_id,
@@ -152,27 +189,102 @@ def _reconcile_oidc_admin(
                     ip=request.remote_addr,
                     user_agent=request.headers.get("User-Agent"),
                     metadata={"role": "admin", "source": "oidc_group"},
-                    # The provider's group membership drove this, not the user.
                     actor_id=SYSTEM_ACTOR_OIDC,
                     target_id=user_id,
                 )
             if session is not None:
-                # A concurrent logout can target the old sid alone. The new
-                # token's iat cannot protect it if that sid has been replaced.
+                # A revoked session cannot promote the account, but an explicit
+                # removal still applies to the user's other sessions.
                 refusal = _refresh_refusal(session, additional_sid, conn=conn)
                 if refusal and (is_admin or refusal == "refresh_unavailable"):
                     raise _RoleUpdateCancelled(refusal)
-                # A confirmed removal still applies to the user's other sessions.
-                return refusal
-        return None
+            if is_admin and watch is not None:
+                # An authorized confirmation supersedes the removal under
+                # the lock, before a waiting retry can act on it. WATCH also
+                # detects a concurrent removal that has already been cleared.
+                _finish_demotion(watch, key)
+        if not is_admin and watch is not None:
+            # Only acknowledge the withdrawal after its transaction commits.
+            _finish_demotion(watch, key)
+        return refusal
     except _RoleUpdateCancelled as exc:
         return str(exc)
+    except WatchError:
+        # Another session changed the evidence, or the connection dropped
+        # while watching. Do not treat either as a failed database write.
+        return refusal or "refresh_unavailable"
+    except RedisError:
+        logger.warning("OIDC admin decision unavailable for %s", user_id, exc_info=True)
+        return refusal or "refresh_unavailable"
     except Exception:
         logger.error("OIDC admin reconcile failed for %s", user_id, exc_info=True)
         return "role_update_failed"
 
 
-def _deny_for_groups(user_id: str, decision: GroupDecision, via: str | None = None) -> None:
+def _check_access_and_roles(
+    redis: Redis,
+    user_id: str,
+    admin: bool | None,
+    *,
+    check_access: Callable[[], str | None] | None = None,
+    session: dict | None = None,
+    additional_sid: str | None = None,
+) -> str | None:
+    """Preserve verified removals across failed access checks, writes and sign-ins.
+
+    Args:
+        redis: Shared OIDC state across workers.
+        user_id: Verified local account.
+        admin: Explicit membership decision, or None when membership is unknown.
+        check_access: Login provisioning or renewal gate. An already denied
+            allowlist check only needs to withdraw a grant.
+        session: Original signed session at renewal.
+        additional_sid: Replacement provider session ID, if supplied.
+
+    Returns:
+        A refusal code or None. A failed withdrawal also revokes live sessions.
+    """
+    key = _demotion_key(user_id)
+    refusal = None
+    if admin is False and not _remember_demotion(redis, user_id):
+        # No session is issued on a storage outage. PostgreSQL can still
+        # withdraw the verified grant independently of Redis.
+        result = _reconcile_oidc_admin(user_id, False)
+        if not result and check_access is not None:
+            return "refresh_unavailable"
+    else:
+        try:
+            with redis.pipeline() as watch:
+                if admin is True:
+                    # A removal can arrive and finish during the access check.
+                    # Comparing the key before and after would miss it.
+                    watch.watch(key)
+                if check_access is not None:
+                    refusal = check_access()
+                if refusal and (session is None or admin is True or refusal == "refresh_unavailable"):
+                    return refusal
+                if admin is not True:
+                    if redis.get(key) is None:
+                        return refusal
+                    watch.watch(key)
+                result = _reconcile_oidc_admin(
+                    user_id,
+                    admin is True,
+                    watch=watch,
+                    session=None if refusal else session,
+                    additional_sid=additional_sid,
+                )
+        except Exception:
+            logger.warning("Pending OIDC admin removal unavailable for %s", user_id, exc_info=True)
+            return refusal or "refresh_unavailable"
+    if result == "role_update_failed" and admin is not True and check_access is not None:
+        # Until withdrawal commits, existing sessions could still use the old grant.
+        denylist.deny_user(user_id)
+        return refusal or "demotion_failed"
+    return refusal or result
+
+
+def _deny_for_groups(redis: Redis, user_id: str, decision: GroupDecision, via: str | None = None) -> None:
     """Audit an access denial, distinguishing missing information from explicit group loss."""
     stage = via or "login"
     metadata = {"reason": "not_authorized", "groups": decision.groups, **decision.audit_metadata()}
@@ -184,7 +296,7 @@ def _deny_for_groups(user_id: str, decision: GroupDecision, via: str | None = No
         if not denylist.deny_user(user_id):
             metadata["revocation_failed"] = True
             logger.error("Failed to revoke OIDC sessions after group loss for %s", user_id)
-        if _reconcile_oidc_admin(user_id, decision.admin):
+        if decision.admin is False and _check_access_and_roles(redis, user_id, False):
             metadata["role_update_failed"] = True
     if decision.overage:
         logger.info("OIDC %s denied for %s: groups overage", stage, user_id)
@@ -423,19 +535,19 @@ def oidc_callback() -> Response:
         return _frontend_redirect("oidc_error=not_authorized")
 
     if decision.refusal:
-        _deny_for_groups(user_id, decision)
+        _deny_for_groups(redis, user_id, decision)
         return _frontend_redirect("oidc_error=not_authorized")
 
     issued_at = time.time()
-    refusal = _provision_login(user_id, effective.get("email"))
+    refusal = _check_access_and_roles(
+        redis, user_id, decision.admin, check_access=lambda: _provision_login(user_id, effective.get("email"))
+    )
+    if refusal in ("role_update_failed", "demotion_failed", "refresh_unavailable"):
+        return _frontend_redirect("oidc_error=auth_unavailable")
     if refusal is not None:
         reason = "account_not_a_person" if refusal == "not_authorized" else refusal
         _record_event(user_id, "oidc_login_denied", {"reason": reason})
         return _frontend_redirect(f"oidc_error={refusal}")
-    if _reconcile_oidc_admin(user_id, decision.admin):
-        if decision.admin is False:
-            denylist.deny_user(user_id)
-        return _frontend_redirect("oidc_error=auth_unavailable")
 
     session_token, jti = _mint_session_token(
         {
@@ -580,7 +692,7 @@ def oidc_refresh() -> Response:
 
     if decision.refusal:
         if decision.refusal == "not_authorized":
-            _deny_for_groups(decoded["sub"], decision, via="refresh")
+            _deny_for_groups(redis, decoded["sub"], decision, via="refresh")
         return make_response(jsonify({"error": decision.refusal}), 401)
 
     identity = {
@@ -600,15 +712,15 @@ def oidc_refresh() -> Response:
             identity["oidc_sid"] = effective["sid"]
 
     issued_at = time.time()
-    refusal = _refresh_refusal(decoded, identity["oidc_sid"])
-    if not refusal:
-        refusal = _reconcile_oidc_admin(
-            identity["sub"], decision.admin, session=decoded, additional_sid=identity["oidc_sid"]
-        )
-    if refusal == "role_update_failed" and decision.admin is False:
-        # Until the demotion commits, existing sessions could still use
-        # the old database grant. Never reuse it on a later silent retry.
-        denylist.deny_user(identity["sub"])
+    refusal = _check_access_and_roles(
+        redis,
+        identity["sub"],
+        decision.admin,
+        check_access=lambda: _refresh_refusal(decoded, identity["oidc_sid"]),
+        session=decoded,
+        additional_sid=identity["oidc_sid"],
+    )
+    if refusal == "demotion_failed":
         return make_response(jsonify({"error": "refresh_unavailable"}), 503)
     if refusal in ("role_update_failed", "refresh_unavailable"):
         return _retry_refresh(redis, decoded, refresh_token)

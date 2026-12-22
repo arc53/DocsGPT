@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -16,8 +17,10 @@ import pytest
 import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from flask import Flask
 from flask.testing import FlaskClient
 from jwt.algorithms import RSAAlgorithm
+from redis.exceptions import RedisError, WatchError
 
 from docsgpt.core.settings import settings
 
@@ -122,16 +125,49 @@ class FakeRedis:
     def __init__(self):
         self.store = {}
         self.expiries = {}
+        self.versions = {}
 
     def set(self, key, value, ex=None, nx=False, exat=None):
         if nx and key in self.store:
             return None
         self.store[key] = value.encode("utf-8") if isinstance(value, str) else value
         self.expiries[key] = exat if exat is not None else time.time() + ex if ex is not None else None
+        self.versions[key] = self.versions.get(key, 0) + 1
         return True
 
     def getdel(self, key):
+        if key in self.store:
+            self.versions[key] = self.versions.get(key, 0) + 1
         return self.store.pop(key, None)
+
+    def get(self, key: str) -> bytes | None:
+        """Read without consuming pending state."""
+        return self.store.get(key)
+
+    def delete(self, key: str) -> int:
+        """Delete the watched removal after a successful EXEC."""
+        return int(self.getdel(key) is not None)
+
+    @contextmanager
+    def pipeline(self) -> Iterator[Mock]:
+        """Model WATCH and MULTI/EXEC for the pending removal key."""
+        watched = {}
+        pipe = Mock()
+
+        def watch(key: str) -> None:
+            watched[key] = self.versions.get(key, 0)
+
+        def execute() -> list[int]:
+            pipe.multi.assert_called_once()
+            key = pipe.delete.call_args.args[0]
+            if watched[key] != self.versions.get(key, 0):
+                raise WatchError
+            return [self.delete(key)]
+
+        pipe.get.side_effect = self.get
+        pipe.watch.side_effect = watch
+        pipe.execute.side_effect = execute
+        yield pipe
 
     def mget(self, keys):
         return [self.store.get(key) for key in keys]
@@ -2495,13 +2531,15 @@ class TestSessionAccess:
     def _auth(token):
         return {"Authorization": f"Bearer {token}"}
 
-    def _login(self, client, groups):
+    def _login(self, client: FlaskClient, groups: list[str] | None = None, *, sid: str = "first") -> str:
+        """Sign in with explicit groups or with the field absent from both identity sources."""
         state, nonce = _seed_state(client, self.redis)
+        claims = id_token_claims(nonce=nonce, sid=sid)
+        if groups is not None:
+            claims["groups"] = groups
         with patch("docsgpt.api.oidc.provider.requests") as http:
-            http.get.side_effect = make_fake_get([PUBLIC_JWK])
-            http.post.return_value = _signed_token_response(
-                id_token_claims(nonce=nonce, groups=groups, sid="first"), refresh_token="rt"
-            )
+            http.get.side_effect = make_fake_get([PUBLIC_JWK], userinfo={"sub": claims["sub"]})
+            http.post.return_value = _signed_token_response(claims, refresh_token="rt")
             response = client.get(f"/api/auth/oidc/callback?code=abc&state={state}")
         location = response.headers["Location"]
         if "#oidc_error=" in location:
@@ -2587,6 +2625,199 @@ class TestSessionAccess:
         assert response.get_json()["error"] == "token_revoked"
         assert self.roles.list_for("oidc-user-1") == []
 
+    @pytest.mark.parametrize("sid", ["first", "second"])
+    def test_sid_logout_during_grant_still_removes_admin_from_other_sessions(
+        self, client: FlaskClient, sid: str
+    ) -> None:
+        """A revoked session cannot renew, but verified admin loss applies to all sessions."""
+        from docsgpt.api.oidc import denylist, provider
+
+        token = self._login(client, ["users", "admins"])
+        other = self._login(client, ["users", "admins"], sid="other")
+        grant = provider.refresh_grant
+
+        def revoke_during_grant(refresh_token: str) -> dict:
+            assert denylist.deny_sid(sid)
+            return grant(refresh_token)
+
+        with patch.object(provider, "refresh_grant", side_effect=revoke_during_grant):
+            response = self._refresh(client, token, ["users"])
+        assert response.status_code == 401
+        assert response.get_json() == {"error": "token_revoked"}
+        assert client.get("/api/user/me", headers=self._auth(other)).get_json()["roles"] == ["user"]
+        assert self.roles.list_for("oidc-user-1") == []
+
+    @pytest.mark.parametrize("lookup", ["after_grant", "before_commit"])
+    def test_silent_retry_reconciles_confirmed_admin_loss_after_lookup_outage(
+        self, client: FlaskClient, lookup: str
+    ) -> None:
+        """A retry with no ID token cannot forget a verified removal from a previous grant."""
+        from docsgpt.api.oidc import denylist
+
+        token = self._login(client, ["users", "admins"])
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        key = f"oidc:refresh:{decoded['jti']}"
+        checks = [False] if lookup == "after_grant" else [False, False]
+        with patch.object(denylist, "is_denied", side_effect=[*checks, denylist.DenylistUnavailable()]):
+            response = self._refresh(client, token, ["users"])
+        assert response.status_code == 503
+        assert self.redis.store[key] == b"rt-2"
+        assert self.redis.expiries[key] == decoded["exp"]
+        assert self.roles.list_for("oidc-user-1")[0]["source"] == "oidc_group"
+        assert not any(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1"))
+
+        retry = self._refresh(client, token)
+        assert retry.status_code == 200
+        renewed = retry.get_json()["token"]
+        assert client.get("/api/user/me", headers=self._auth(renewed)).get_json()["roles"] == ["user"]
+        assert self.roles.list_for("oidc-user-1") == []
+        assert sum(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1")) == 1
+
+    @pytest.mark.parametrize("via", ["login", "refresh"])
+    @pytest.mark.parametrize("manual", [False, True])
+    def test_absent_groups_at_sign_in_retry_a_failed_admin_removal(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, via: str, manual: bool
+    ) -> None:
+        """An admin-only mapping cannot restore the old grant by starting a new login."""
+        from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
+
+        monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", None)
+        old = self._login(client, ["admins"])
+        if manual:
+            self.roles.grant("oidc-user-1", source="manual")
+        with patch.object(UserRolesRepository, "reconcile_oidc_admin", side_effect=RuntimeError("db down")):
+            if via == "login":
+                assert self._login(client, []) == "auth_unavailable"
+            else:
+                assert self._refresh(client, old, []).status_code == 503
+            assert self._login(client) == "auth_unavailable"
+        assert client.get("/api/user/me", headers=self._auth(old)).status_code == 401
+        restored = self._login(client)
+        roles = client.get("/api/user/me", headers=self._auth(restored)).get_json()["roles"]
+        assert roles == (["admin", "user"] if manual else ["user"])
+        assert [row["source"] for row in self.roles.list_for("oidc-user-1")] == (["manual"] if manual else [])
+        assert sum(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1")) == 1
+        assert client.get("/api/user/me", headers=self._auth(old)).status_code == 401
+
+    @pytest.mark.parametrize("via", ["login", "refresh"])
+    def test_new_explicit_admin_evidence_supersedes_a_pending_removal(self, client: FlaskClient, via: str) -> None:
+        """A later authorized confirmation wins even when the grant row already exists."""
+        from docsgpt.api.oidc import denylist
+
+        admin = ["users", "admins"]
+        token = self._login(client, admin)
+        with patch.object(denylist, "is_denied", side_effect=[False, False, denylist.DenylistUnavailable()]):
+            assert self._refresh(client, token, ["users"]).status_code == 503
+        if via == "login":
+            restored = self._login(client, admin, sid="other")
+            assert client.get("/api/user/me", headers=self._auth(restored)).status_code == 200
+        else:
+            renewed = self._refresh(client, token, admin)
+            assert renewed.status_code == 200
+            token = renewed.get_json()["token"]
+        assert self._refresh(client, token).status_code == 200
+        assert [row["source"] for row in self.roles.list_for("oidc-user-1")] == ["oidc_group"]
+        assert not any(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1"))
+
+    def test_revoked_refresh_cannot_cancel_another_sessions_pending_removal(self, client: FlaskClient) -> None:
+        """A refused grant is never authority to disregard confirmed admin loss."""
+        from docsgpt.api.oidc import denylist
+
+        token = self._login(client, ["users", "admins"])
+        other = self._login(client, ["users", "admins"], sid="other")
+        with patch.object(denylist, "is_denied", side_effect=[False, denylist.DenylistUnavailable()]):
+            assert self._refresh(client, token, ["users"]).status_code == 503
+        with patch.object(denylist, "is_denied", side_effect=[False, False, True]):
+            refused = self._refresh(client, other, ["users", "admins"])
+        assert refused.status_code == 401
+        assert refused.get_json()["error"] == "token_revoked"
+        assert self._refresh(client, token).status_code == 200
+        assert self.roles.list_for("oidc-user-1") == []
+
+    @pytest.mark.parametrize("logout", [True, False])
+    def test_waiting_removal_cannot_undo_a_newer_explicit_sign_in(
+        self, app: Flask, client: FlaskClient, logout: bool
+    ) -> None:
+        """A queued silent retry must recheck pending state after acquiring the account lock."""
+        from docsgpt.api.oidc import denylist
+        from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
+
+        admin = ["users", "admins"]
+        token = self._login(client, admin)
+        with patch.object(denylist, "is_denied", side_effect=[False, denylist.DenylistUnavailable()]):
+            assert self._refresh(client, token, ["users"]).status_code == 503
+        lock = UserRolesRepository.lock_oidc_admin
+
+        def sign_in_before_lock(repo: UserRolesRepository, user_id: str) -> None:
+            with patch.object(UserRolesRepository, "lock_oidc_admin", lock):
+                restored = self._login(app.test_client(), admin, sid="other")
+                assert client.get("/api/user/me", headers=self._auth(restored)).status_code == 200
+                if logout:
+                    assert denylist.deny_sid("first")
+            lock(repo, user_id)
+
+        with patch.object(UserRolesRepository, "lock_oidc_admin", sign_in_before_lock):
+            response = self._refresh(client, token)
+        if logout:
+            assert response.status_code == 401
+            assert response.get_json()["error"] == "token_revoked"
+        else:
+            assert response.status_code == 200
+        assert [row["source"] for row in self.roles.list_for("oidc-user-1")] == ["oidc_group"]
+        assert not any(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1"))
+
+    @pytest.mark.parametrize("interrupted", [False, True])
+    def test_earlier_confirmation_cannot_overwrite_a_later_admin_removal(
+        self, app: Flask, client: FlaskClient, interrupted: bool
+    ) -> None:
+        """Observe a newer removal while an older confirmation is still checking access."""
+        from docsgpt.api.oidc import denylist, routes
+
+        admin = ["users", "admins"]
+        token = self._login(client, admin)
+        other = self._login(client, admin, sid="other")
+        check = routes._refresh_refusal
+
+        def overlap(session: dict, additional_sid: str | None = None, **kwargs: object) -> str | None:
+            if additional_sid and not kwargs:
+                with patch.object(routes, "_refresh_refusal", check):
+                    if interrupted:
+                        with patch.object(denylist, "is_denied", side_effect=[False, denylist.DenylistUnavailable()]):
+                            assert self._refresh(app.test_client(), other, ["users"]).status_code == 503
+                    else:
+                        assert self._refresh(app.test_client(), other, ["users"]).status_code == 200
+            return check(session, additional_sid, **kwargs)
+
+        with patch.object(routes, "_refresh_refusal", side_effect=overlap):
+            response = self._refresh(client, token, admin)
+        assert response.status_code == 503
+        assert self._refresh(client, token).status_code == 200
+        assert self.roles.list_for("oidc-user-1") == []
+
+    @pytest.mark.parametrize("failure", ["record", "read", "clear"])
+    def test_demotion_storage_outage_never_loses_a_verified_removal(
+        self, client: FlaskClient, failure: str
+    ) -> None:
+        """Retry temporary storage failures without ever issuing a stale admin session."""
+        token = self._login(client, ["users", "admins"])
+        key = next(k for k in self.redis.store if k.startswith("oidc:refresh:"))
+        write = self.redis.set
+
+        def fail_record(name: str, value: str | bytes, **kwargs: object) -> bool | None:
+            if name.startswith("oidc:pending_demotion:"):
+                raise ConnectionError
+            return write(name, value, **kwargs)
+
+        operation = {"record": "set", "read": "get", "clear": "delete"}[failure]
+        with patch.object(self.redis, operation, side_effect=fail_record if failure == "record" else RedisError):
+            response = self._refresh(client, token, ["users"])
+        assert response.status_code == 503
+        assert self.redis.store[key] == b"rt-2"
+        retry = self._refresh(client, token)
+        assert retry.status_code == 200
+        assert self.roles.list_for("oidc-user-1") == []
+        assert sum(row["event"] == "role_revoked" for row in self.events.list_recent("oidc-user-1")) == 1
+
     def test_revocation_lookup_outage_cannot_extend_a_session(self, client):
         token = self._login(client, ["users"])
         before = self.redis.store.copy()
@@ -2640,6 +2871,11 @@ class TestSessionAccess:
         with patch.object(UserRolesRepository, "reconcile_oidc_admin", outage_during_write):
             response = self._refresh(client, token, admin if promoting else member)
         assert response.status_code == 503
-        assert self.redis.store == {key: b"rt-2"}
+        expected = {key: b"rt-2"}
+        if not promoting:
+            pending = "oidc:pending_demotion:oidc-user-1"
+            expected[pending] = b"1"
+            assert self.redis.expiries[pending] is None
+        assert self.redis.store == expected
         assert self.roles.list_for("oidc-user-1") == original
         assert not any(row["event"] == "oidc_refresh" for row in self.events.list_recent("oidc-user-1"))
