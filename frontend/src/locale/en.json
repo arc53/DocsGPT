@@ -3178,7 +3178,7 @@
     "incomplete": "OCR is incomplete for {{files}}.",
     "label": "OCR incomplete",
     "originalKept": "No text could be extracted from {{files}}. The original is still attached.",
-    "repair": "Ask an administrator to install or repair Tesseract and these language packs on the worker. For Docker builds, set TESSERACT_LANGS.",
+    "repair": "Ask an administrator to install or repair Tesseract and these language packs on the worker. For Docker, rebuild with INSTALL_TESSERACT=true and the required languages in TESSERACT_LANGS.",
     "retryAttachment": "Then attach the file again.",
     "retrySource": "Then reingest or sync the source.",
     "retryUpload": "Then try the upload again.",

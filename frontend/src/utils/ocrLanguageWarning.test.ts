@@ -21,6 +21,7 @@ describe('Tesseract pack notices', () => {
         ...warning.unavailable,
         ...warning.unverified,
         ...warning.files,
+        'INSTALL_TESSERACT=true',
         'TESSERACT_LANGS',
         t('ocrLanguageWarning.retrySource'),
       ]) {

@@ -3269,7 +3269,7 @@
     "incomplete": "La reconnaissance de texte est incomplète pour {{files}}.",
     "label": "OCR incomplet",
     "originalKept": "Aucun texte n’a pu être extrait de {{files}}. Le fichier original reste joint.",
-    "repair": "Demandez à un administrateur d’installer ou de réparer Tesseract et ces modules linguistiques sur le serveur de traitement. Pour les images Docker, définissez TESSERACT_LANGS lors de la compilation.",
+    "repair": "Demandez à un administrateur d’installer ou de réparer Tesseract et ces modules linguistiques sur le serveur de traitement. Avec Docker, reconstruisez l’image avec INSTALL_TESSERACT=true et les langues requises dans TESSERACT_LANGS.",
     "retryAttachment": "Joignez ensuite à nouveau le fichier.",
     "retrySource": "Réimportez ou synchronisez ensuite la source.",
     "retryUpload": "Réessayez ensuite l’envoi.",

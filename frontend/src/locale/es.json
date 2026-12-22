@@ -3269,7 +3269,7 @@
     "incomplete": "El OCR de {{files}} está incompleto.",
     "label": "OCR incompleto",
     "originalKept": "No se pudo extraer texto de {{files}}. El original sigue adjunto.",
-    "repair": "Pide a un administrador que instale o repare Tesseract y estos paquetes de idiomas en el proceso de trabajo. Para compilar con Docker, configura TESSERACT_LANGS.",
+    "repair": "Pide a un administrador que instale o repare Tesseract y estos paquetes de idiomas en el servidor de procesamiento. Si usas Docker, vuelve a crear la imagen con INSTALL_TESSERACT=true y los idiomas necesarios en TESSERACT_LANGS.",
     "retryAttachment": "Después, vuelve a adjuntar el archivo.",
     "retrySource": "Después, vuelve a importar o sincronizar la fuente.",
     "retryUpload": "Después, vuelve a intentar la carga.",

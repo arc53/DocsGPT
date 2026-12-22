@@ -3120,7 +3120,7 @@
     "incomplete": "{{files}} 的 OCR 结果不完整。",
     "label": "OCR 结果不完整",
     "originalKept": "无法从 {{files}} 中提取文本。原文件仍保留在附件中。",
-    "repair": "请联系管理员，在工作节点上安装或修复 Tesseract 和这些语言包。构建 Docker 镜像时，请设置 TESSERACT_LANGS。",
+    "repair": "请联系管理员，在工作节点上安装或修复 Tesseract 和这些语言包。如果使用 Docker，请设置 INSTALL_TESSERACT=true，在 TESSERACT_LANGS 中指定所需语言，然后重新构建镜像。",
     "retryAttachment": "然后重新添加附件。",
     "retrySource": "然后重新导入或同步此数据源。",
     "retryUpload": "然后重新上传。",

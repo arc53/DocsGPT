@@ -3122,7 +3122,7 @@
     "incomplete": "{{files}} の OCR 結果が不完全です。",
     "label": "OCR 結果が不完全",
     "originalKept": "{{files}} からテキストを抽出できませんでした。元のファイルは添付されたままです。",
-    "repair": "管理者に依頼して、ワーカー上の Tesseract と対象の言語パックをインストールまたは修復してください。Docker でビルドする場合は TESSERACT_LANGS を設定してください。",
+    "repair": "管理者に依頼して、ワーカー上の Tesseract と対象の言語パックをインストールまたは修復してください。Docker の場合は INSTALL_TESSERACT=true を設定し、TESSERACT_LANGS に必要な言語を指定してイメージを再ビルドしてください。",
     "retryAttachment": "その後、ファイルをもう一度添付してください。",
     "retrySource": "その後、ソースを再取り込みするか同期してください。",
     "retryUpload": "その後、もう一度アップロードしてください。",

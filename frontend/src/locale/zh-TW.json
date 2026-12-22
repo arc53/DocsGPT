@@ -3122,7 +3122,7 @@
     "incomplete": "{{files}} 的 OCR 結果不完整。",
     "label": "OCR 結果不完整",
     "originalKept": "無法從 {{files}} 擷取文字。原始檔案仍保留在附件中。",
-    "repair": "請聯絡管理員，在工作節點上安裝或修復 Tesseract 和這些語言套件。建置 Docker 映像檔時，請設定 TESSERACT_LANGS。",
+    "repair": "請聯絡管理員，在工作節點上安裝或修復 Tesseract 和這些語言套件。如果使用 Docker，請設定 INSTALL_TESSERACT=true，在 TESSERACT_LANGS 中指定所需語言，然後重新建置映像檔。",
     "retryAttachment": "接著重新附加檔案。",
     "retrySource": "接著重新匯入或同步此資料來源。",
     "retryUpload": "接著重新上傳。",
