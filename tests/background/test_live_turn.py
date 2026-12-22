@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import time
+import uuid
+from contextlib import contextmanager
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import text
 
 from docsgpt.background import continuation, live_turn, wake
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.streaming import message_journal
 
 
 pytestmark = pytest.mark.fresh_db
@@ -411,3 +415,77 @@ class TestBudgetContinuation:
         assert result["state"] == "failed"
         assert row["status"] == "failed"
         assert row["response"] == "Saved before runner returned"
+
+
+def test_the_whole_turn_is_journaled_before_its_row_is_complete(bg_db, conversation, quiet, monkeypatch):
+    """A client that reconnects on a complete row gets no later events."""
+    conversation_id, _ = conversation
+    message_id = str(uuid.uuid4())
+    turn = live_turn.LiveTurn.open(
+        _conversation_row(bg_db, conversation_id), message_id, prompt="p", metadata={}
+    )
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: False)
+    turn.event({"answer": "The page changed."})
+    journaled = []
+    real = ConversationsRepository.update_message_by_id
+
+    def update(self, *args, **kwargs):
+        journaled.extend(_journal(bg_db, message_id))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ConversationsRepository, "update_message_by_id", update)
+    turn.finish(_outcome("The page changed."), metadata={})
+    assert [payload.get("answer") for _, payload in journaled] == ["The page changed."]
+
+
+@pytest.fixture()
+def interrupted(bg_db, conversation, quiet, monkeypatch):
+    """A turn whose next journal write is cut short by Celery's soft time limit, before or after its commit."""
+    conversation_id, _ = conversation
+    message_id = str(uuid.uuid4())
+    turn = live_turn.LiveTurn.open(_conversation_row(bg_db, conversation_id), message_id, prompt="p", metadata={})
+    real = message_journal.db_session
+
+    def interrupt(when):
+        @contextmanager
+        def session():
+            monkeypatch.setattr(message_journal, "db_session", real)
+            with real() as conn:
+                yield conn
+                if when == "before commit":
+                    raise SoftTimeLimitExceeded()
+            raise SoftTimeLimitExceeded()
+
+        monkeypatch.setattr(message_journal, "db_session", session)
+
+    return turn, message_id, interrupt
+
+
+@pytest.mark.parametrize("when", ["before commit", "after commit"])
+def test_a_time_limit_during_a_write_ends_the_turn_and_keeps_its_events(bg_db, interrupted, monkeypatch, when):
+    turn, message_id, interrupt = interrupted
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: True)
+    interrupt(when)
+    with pytest.raises(SoftTimeLimitExceeded):
+        turn.event({"answer": "The page changed."})
+
+    turn.finish(_outcome("The page changed.", error_type="TimeLimit"), metadata={})
+
+    assert _row(bg_db, message_id)["status"] == "failed"
+    assert [(kind, payload.get("answer")) for kind, payload in _journal(bg_db, message_id)] == [
+        ("answer", "The page changed."), ("error", None),
+    ]
+
+
+def test_a_time_limit_while_finishing_loses_nothing(bg_db, interrupted, monkeypatch):
+    turn, message_id, interrupt = interrupted
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: False)
+    turn.event({"answer": "The page changed."})
+    interrupt("before commit")
+
+    turn.finish(_outcome("The page changed."), metadata={})
+
+    assert _row(bg_db, message_id)["status"] == "complete"
+    assert [(kind, payload.get("answer")) for kind, payload in _journal(bg_db, message_id)] == [
+        ("answer", "The page changed."), ("end", None),
+    ]

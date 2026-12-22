@@ -28,6 +28,7 @@ from docsgpt.api.answer.services.stream_processor import (
     flush_trace_after_request,
 )
 from docsgpt.error import bounded_error_text
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.session import db_readonly
@@ -230,7 +231,7 @@ class StreamResource(Resource, BaseAnswerResource):
                     return error
                 return Response(
                     with_sse_keepalive(
-                        self.complete_stream(
+                        request_memo.carry(self.complete_stream(
                             question="",
                             agent=agent,
                             conversation_id=processor.conversation_id,
@@ -253,7 +254,7 @@ class StreamResource(Resource, BaseAnswerResource):
                                 "resume_claim": processor.resume_claim,
                                 "prior_turn": processor.prior_turn,
                             },
-                        ),
+                        )),
                     ),
                     mimetype="text/event-stream",
                 )
@@ -307,7 +308,7 @@ class StreamResource(Resource, BaseAnswerResource):
             )
             return Response(
                 with_sse_keepalive(
-                    self.complete_stream(
+                    request_memo.carry(self.complete_stream(
                         question=data["question"],
                         agent=agent,
                         conversation_id=processor.conversation_id,
@@ -326,7 +327,7 @@ class StreamResource(Resource, BaseAnswerResource):
                         trace=processor.handoff_trace(),
                         passthrough=processor.passthrough,
                         workspace_team_id=processor.workspace_team_id,
-                    ),
+                    )),
                 ),
                 mimetype="text/event-stream",
             )

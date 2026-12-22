@@ -40,6 +40,7 @@ from docsgpt.guardrails.types import (
 )
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.tool_call_attempts import (
@@ -1866,6 +1867,7 @@ class ToolExecutor:
         upstream loop synthesizes a tool result instead of pausing (nothing can
         resume a scheduled / webhook run).
         """
+        request_memo.stop()
         parser = ToolActionParser(llm_class_name, name_mapping=self._name_to_tool)
         tool_id, action_name, call_args = parser.parse_args(call)
         try:
@@ -2533,6 +2535,7 @@ class ToolExecutor:
         is read from the ``tool_calls`` entry each branch of :meth:`_execute`
         appends, so the span matches what the conversation stores.
         """
+        request_memo.stop()
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(self, "message_id", None))

@@ -448,6 +448,38 @@ def _no_real_redis(monkeypatch):
     monkeypatch.setattr("docsgpt.cache._redis_creation_failed", True)
 
 
+class _InlineExecutor:
+    """A ``ThreadPoolExecutor`` that runs each call where it is submitted."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def submit(self, fn, /, *args, **kwargs):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
+
+    def shutdown(self, wait=True, **kwargs) -> None:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _no_background_writes(monkeypatch):
+    """Run a stream's background writes (its journal, its log rows) on the test's own thread.
+
+    A test hands the code one database connection, which two threads can't
+    share, and undoes its patches when it ends, which a write still queued would
+    miss. The tests of the threads themselves bring the real executor back.
+    """
+    monkeypatch.setattr("docsgpt.streaming.message_journal.ThreadPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr("docsgpt.storage.db.deferred._inline", True)
+
+
 @pytest.fixture(autouse=True)
 def _no_cached_vector_side_tables():
     """Start every test without pgvector's per-process answers ("which side tables exist", what was compacted).

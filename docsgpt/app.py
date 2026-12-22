@@ -4,7 +4,7 @@ import uuid
 
 import dotenv
 import jwt
-from flask import Flask, Response, jsonify, redirect, request
+from flask import Flask, Response, g, jsonify, redirect, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from docsgpt.auth import handle_auth, principal_refusal
@@ -36,6 +36,7 @@ from docsgpt.api.v1 import v1_bp  # noqa: E402
 from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
+from docsgpt.storage.db import request_memo  # noqa: E402
 from docsgpt.storage.db.bootstrap import (  # noqa: E402
     ensure_database_ready,
     ensure_vector_schema,
@@ -506,6 +507,25 @@ def _bind_user_id_to_log_context():
     if user_id:
         log_context.bind(user_id=user_id)
     return None
+
+
+# The routes that run an agent turn; their setup reads the same rows many times.
+_MEMO_PATHS = frozenset({"/stream", "/api/answer", "/v1/chat/completions"})
+
+
+@app.before_request
+def _open_request_memo() -> None:
+    """Let an answer request reuse the rows it has read (``storage.db.request_memo``)."""
+    if request.method == "POST" and request.path in _MEMO_PATHS:
+        g.request_memo_token = request_memo.start()
+
+
+@app.teardown_request
+def _close_request_memo(_exc) -> None:
+    """Close the memo; a streaming body took it along (``request_memo.carry``)."""
+    token = g.pop("request_memo_token", None)  # teardown runs twice for some streams
+    if token is not None:
+        request_memo.end(token)
 
 
 # Registered after the auth and size-limit hooks: a refused key's warning
