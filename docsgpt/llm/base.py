@@ -13,7 +13,6 @@ from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.llm.deadlines import (
     StreamLengthNoAnswerError,
     StreamNoAnswerError,
-    StreamStalledError,
     carries_answer,
     is_thought,
     timed_stream,
@@ -750,8 +749,8 @@ class BaseLLM(ABC):
         """
         Execute method with fallback support.
 
-        Any error raised by the primary model triggers a single attempt on
-        the fallback model, when one is configured. There is no error
+        A primary model failure can trigger a single attempt on a configured
+        fallback before any answer text or tool call is delivered. There is no error
         classification: 5xx/transient failures are obviously recoverable on a
         different model, and for client-side (4xx) errors — including rate
         limits (429) and provider-specific payload rejections — the one extra
@@ -954,20 +953,10 @@ class BaseLLM(ABC):
         self, decorated_method, method_name, decorators, *args, output_tokens_wanted=None, **kwargs
     ):
         """
-        Wrapper generator that catches mid-stream errors and falls back.
-
-        Unlike non-streaming calls where exceptions are raised immediately,
-        streaming generators raise exceptions during iteration. This wrapper
-        ensures that if the primary LLM fails at any point during streaming
-        (creation or mid-stream), we fall back to the backup model.
-
-        Transport errors that fire before any chunk was yielded (Azure
-        Front Door reset, backend deploy hiccup, TLS blip) get one same-
-        primary retry before we engage the fallback — the request never
-        made it to a state the peer produced output for, so a repeat is
-        idempotent. Once we've yielded anything, retrying would duplicate
-        delivered content; those errors go straight to the fallback path
-        as before.
+        Retry a transport failure once before the first chunk. A fallback
+        can still answer after reasoning alone, but it starts from scratch.
+        Once text or a tool call has reached the caller, propagate the
+        failure so the handler can mark the answer as interrupted.
 
         ``output_tokens_wanted`` is the ``OUTPUT_TOKENS_WANTED`` value
         ``_execute_with_fallback`` popped: the fallback's ``max_tokens`` is
@@ -1015,8 +1004,7 @@ class BaseLLM(ABC):
             # was yielded. Covers the observed Azure Responses-API pattern
             # where the peer resets the SSE stream within tens of seconds
             # with a RemoteProtocolError, well before a legitimate fallback
-            # scenario. A yielded chunk = downstream already saw content,
-            # so replaying would duplicate it — skip retry in that case.
+            # scenario. Even a reasoning chunk rules out a same-model retry.
             if (
                 chunks_yielded == 0
                 and isinstance(e, _STREAM_RETRYABLE_TRANSPORT_ERRORS)
@@ -1062,14 +1050,12 @@ class BaseLLM(ABC):
                             f"not engaging fallback. Error: {str(retry_e)}"
                         )
                         raise
-                    logger.warning(
-                        f"Primary LLM retry also failed; engaging fallback. "
-                        f"Error: {str(retry_e)}"
-                    )
+                    logger.warning("Primary LLM retry also failed: %s", provider_failure_text(retry_e))
                     e = retry_e
-            if isinstance(e, StreamStalledError) and answer_yielded:
-                # Output already reached the user; a fallback would repeat it.
-                logger.warning(f"Primary LLM stalled after delivering output; not engaging fallback. Error: {str(e)}")
+            if answer_yielded:
+                logger.warning(
+                    "Primary LLM failed after delivering output, skipping fallback: %s", provider_failure_text(e)
+                )
                 raise e
             if not self.fallback_llm:
                 logger.error("Primary LLM failed and no fallback configured: %s", provider_failure_text(e))
