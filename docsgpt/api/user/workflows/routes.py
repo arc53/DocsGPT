@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
@@ -1785,9 +1785,17 @@ class WorkflowList(Resource):
 @workflows_ns.route("/workflows/<string:workflow_id>")
 class WorkflowDetail(Resource):
 
+    @workflows_ns.param("node_count_only", "Return only the current graph's node count", type="boolean")
     @require_auth
-    def get(self, workflow_id: str):
-        """Get workflow details with nodes and edges."""
+    def get(self, workflow_id: str) -> Response:
+        """Get workflow details, or only its current node count before export.
+
+        Args:
+            workflow_id: The workflow to read with the caller's view access.
+
+        Returns:
+            Workflow details or, with ``node_count_only=true``, a count across all branches.
+        """
         user_id = get_user_id()
         try:
             with db_readonly() as conn:
@@ -1797,6 +1805,9 @@ class WorkflowDetail(Resource):
                     return _denied(denied)
                 pg_workflow_id = str(workflow["id"])
                 graph_version = get_workflow_graph_version(workflow)
+                if request.args.get("node_count_only") == "true":
+                    count = WorkflowNodesRepository(conn).count_by_version(pg_workflow_id, graph_version)
+                    return make_response(jsonify({"success": True, "data": {"node_count": count}}), 200)
                 nodes = WorkflowNodesRepository(conn).find_by_version(
                     pg_workflow_id, graph_version,
                 )

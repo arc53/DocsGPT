@@ -45,11 +45,13 @@ from collections import Counter
 from typing import Any, NamedTuple, Optional
 
 import yaml
-from flask import current_app, has_request_context, jsonify, make_response, request
+from flask import Response, current_app, has_request_context, jsonify, make_response, request
 from flask_restx import Namespace, Resource
+from sqlalchemy import Connection
 
 from docsgpt.agents.tool_pins import iter_parameters
 from docsgpt.agents.unattended_approvals import forget_named_people
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.agents.default_tools import (
     default_tool_id,
     is_synthesized_tool_id,
@@ -73,6 +75,7 @@ from docsgpt.connectors.resolve import carry_removed_connection
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import validate_model_id
 from docsgpt.core.settings import settings
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
@@ -120,11 +123,28 @@ KIND = "Agent"
 # bounds (``_check_export_bounds``, ``check_export_size``), so an agent never exports a file its import refuses.
 
 
-class AgentImportError(Exception):
+class AgentFileError(Exception):
+    """A file refusal with optional details the web app can translate.
+
+    Args:
+        message: Description for clients that use the human-readable message.
+        **details: Additional fields such as a stable code and the two counts.
+    """
+
+    def __init__(self, message: str, **details: Any) -> None:
+        super().__init__(message)
+        self.details = details
+
+    def response(self) -> Response:
+        """Return the same actionable error for review, import and export."""
+        return make_response(jsonify({"success": False, "message": str(self), **self.details}), 400)
+
+
+class AgentImportError(AgentFileError):
     """Raised when an agent YAML document is malformed or unsupported."""
 
 
-class AgentExportError(Exception):
+class AgentExportError(AgentFileError):
     """Raised when an agent cannot be exported as a document import would accept."""
 
 
@@ -1260,20 +1280,30 @@ def _over_count_bound(spec: dict) -> Optional[tuple[str, int, int]]:
     return None
 
 
-def _check_import_counts(spec: dict) -> None:
-    """Check file counts at parse and before applying an already parsed import.
+def _check_file_counts(spec: dict, *, exporting: bool = False) -> None:
+    """Check counts before export, at parse and before applying a parsed import.
 
     Args:
         spec: The agent document's ``spec``.
+        exporting: Report an export refusal when writing a file.
 
     Raises:
-        AgentImportError: A section is over its current limit.
+        AgentImportError: A section of an incoming file is over its limit.
+        AgentExportError: A section of an outgoing file is over its limit.
     """
     if over := _over_count_bound(spec):
         what, count, bound = over
         if what == "workflow nodes":
-            raise AgentImportError(
-                f"This file contains {count} workflow nodes across all branches. An import accepts at most {bound}."
+            error = AgentExportError if exporting else AgentImportError
+            raise error(
+                f"This file contains {count} workflow nodes across all branches. Agent files accept at most {bound}.",
+                code="workflow_file_node_limit",
+                nodes=count,
+                limit=bound,
+            )
+        if exporting:
+            raise AgentExportError(
+                f"This agent can't be exported: it has {count} {what}, and an import accepts at most {bound}"
             )
         raise AgentImportError(f"Too many {what} (max {bound})")
 
@@ -1291,11 +1321,7 @@ def _check_export_bounds(spec: dict) -> None:
     Raises:
         AgentExportError: A count is over its bound; the message names the bound.
     """
-    if over := _over_count_bound(spec):
-        what, count, bound = over
-        raise AgentExportError(
-            f"This agent can't be exported: it has {count} {what}, and an import accepts at most {bound}"
-        )
+    _check_file_counts(spec, exporting=True)
     bound = settings.AGENT_IMPORT_MAX_API_ACTIONS
     for tool in spec.get("tools") or []:
         actions = (tool.get("config") or {}).get("actions") if tool.get("type") == "api_tool" else None
@@ -1395,7 +1421,7 @@ def parse_agent_yaml(text: str) -> dict:
         raise AgentImportError("Missing or invalid 'spec'")
     if not spec.get("name"):
         raise AgentImportError("spec.name is required")
-    _check_import_counts(spec)
+    _check_file_counts(spec)
     if spec.get("agent_type") == "workflow":
         _validate_workflow_shape(spec)
     # Held to the same rules as the agent routes; a file without them has none.
@@ -1523,6 +1549,58 @@ def _plan_workflow_removal(conn, user: str, target: dict) -> Optional[dict]:
         "nodes": len(WorkflowNodesRepository(conn).find_by_version(str(row["id"]), version)),
         "edges": len(WorkflowEdgesRepository(conn).find_by_version(str(row["id"]), version)),
     }
+
+
+def _workflow_will_run(conn: Connection, agent: dict | None, existing: dict | None) -> bool:
+    """Check whether this import would change a graph runnable outside its builder.
+
+    Args:
+        conn: Open database connection.
+        agent: The matched agent, if any.
+        existing: The workflow the import will replace, locked during apply.
+
+    Returns:
+        Whether the target or another agent on the same graph can run it.
+    """
+    from docsgpt.api.user.agents.graph_checks import runs_outside_builder, workflow_runs_elsewhere
+
+    return agent is not None and (
+        runs_outside_builder(conn, agent)
+        or (existing is not None and workflow_runs_elsewhere(conn, existing["id"], str(agent["id"])))
+    )
+
+
+def _import_path_problem(workflow: dict) -> dict | None:
+    """Check the portable graph without resolving or rewriting any references.
+
+    Args:
+        workflow: The file's workflow block after shallow validation.
+
+    Returns:
+        A review hint for a known overlong path. Apply validates the actual
+        graph again under lock, including malformed edges skipped here.
+    """
+    nodes = [
+        {
+            "id": str(node["id"]),
+            "type": node["type"],
+            "title": str(node.get("title") or ""),
+            "data": node.get("config"),
+        }
+        for node in workflow["nodes"]
+    ]
+    edges = [
+        {"id": str(edge["id"]), "source": edge["source"], "target": edge["target"]}
+        for edge in workflow["edges"]
+        if isinstance(edge.get("source"), str) and isinstance(edge.get("target"), str)
+    ]
+    path = overlong_path(nodes, edges)
+    if path is None:
+        return None
+    problem: dict[str, int | str] = {"visits": path.visits, "limit": WORKFLOW_MAX_VISITS}
+    if path.loop:
+        problem["loop"] = path.loop
+    return problem
 
 
 def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = None) -> dict:
@@ -1683,17 +1761,20 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
     wf_spec = spec.get("workflow")
     if spec.get("agent_type") == "workflow":
         if isinstance(wf_spec, dict):
-            action = "create"
+            agent_row = existing = None
             if target.get("action") == "update" and target.get("agent_id"):
                 agent_row = AgentsRepository(conn).get(str(target["agent_id"]), owner)
                 existing_wf = (agent_row or {}).get("workflow_id")
-                if existing_wf and WorkflowsRepository(conn).get(str(existing_wf), owner):
-                    action = "update"
+                if existing_wf:
+                    existing = WorkflowsRepository(conn).get(str(existing_wf), owner)
             workflow_plan = {
                 "nodes": len(wf_spec.get("nodes") or []),
                 "edges": len(wf_spec.get("edges") or []),
-                "action": action,
+                "action": "update" if existing else "create",
             }
+            if workflow_plan["nodes"] > WORKFLOW_MAX_VISITS and _workflow_will_run(conn, agent_row, existing):
+                if problem := _import_path_problem(wf_spec):
+                    workflow_plan["overlong_path"] = problem
         elif "workflow" in spec:
             # Explicit ``workflow: null`` (vs. an omitted key, which changes
             # nothing). Apply clears the link and reaps the row when no other
@@ -2546,7 +2627,6 @@ def _apply_workflow(
     wf_spec = spec.get("workflow")
     if not isinstance(wf_spec, dict):
         return None
-    from docsgpt.api.user.agents.graph_checks import runs_outside_builder, workflow_runs_elsewhere
     from docsgpt.api.user.workflows.routes import (
         _node_folder_refs,
         _node_refs,
@@ -2609,10 +2689,7 @@ def _apply_workflow(
         if existing_id:
             locked = wf_repo.get_for_update(str(existing_id))
             existing = locked if locked is not None and locked.get("user_id") == user else None
-    runs = agent_row is not None and (
-        runs_outside_builder(conn, agent_row)
-        or (existing is not None and workflow_runs_elsewhere(conn, existing["id"], str(agent_row["id"])))
-    )
+    runs = _workflow_will_run(conn, agent_row, existing)
 
     errors = workflow_graph_shape_errors(nodes_data, edges_data)
     if not errors and runs:
@@ -2797,7 +2874,7 @@ def apply_import(
     ws = workspace or _personal_workspace(user)
     owner, created_by = ws.owner_for_create(user)
     spec = doc["spec"]
-    _check_import_counts(spec)
+    _check_file_counts(spec)
     metadata = doc.get("metadata") or {}
     warnings: list[str] = []
 
@@ -3159,9 +3236,7 @@ class ExportAgent(Resource):
                 # Import measures the file in bytes; refuse here a file it would refuse.
                 check_export_size(body)
             except AgentExportError as exc:
-                return make_response(
-                    jsonify({"success": False, "message": str(exc)}), 400
-                )
+                return exc.response()
         filename = f"{export['metadata'].get('slug') or 'agent'}.agent.yaml"
         response = make_response(body, 200)
         response.headers["Content-Type"] = "application/x-yaml; charset=utf-8"
@@ -3198,7 +3273,7 @@ class ImportAgentPlan(Resource):
             yaml_text, _ = _read_import_payload(request)
             doc = parse_agent_yaml(yaml_text)
         except AgentImportError as exc:
-            return make_response(jsonify({"success": False, "message": str(exc)}), 400)
+            return exc.response()
         try:
             with db_readonly() as conn:
                 try:
@@ -3234,7 +3309,7 @@ class ImportAgent(Resource):
             yaml_text, resolution = _read_import_payload(request)
             doc = parse_agent_yaml(yaml_text)
         except AgentImportError as exc:
-            return make_response(jsonify({"success": False, "message": str(exc)}), 400)
+            return exc.response()
         try:
             with db_session() as conn:
                 try:
@@ -3254,7 +3329,7 @@ class ImportAgent(Resource):
             # Apply-time rejection of the user's document (e.g. the workflow
             # graph failing the API's validation gate) — a client error, with
             # the detail surfaced, matching how PUT /workflows reports it.
-            return make_response(jsonify({"success": False, "message": str(exc)}), 400)
+            return exc.response()
         except Exception:
             current_app.logger.error("Agent import failed", exc_info=True)
             return make_response(
