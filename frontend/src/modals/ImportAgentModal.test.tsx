@@ -549,6 +549,25 @@ describe('ImportAgentModal', () => {
     await act(async () => box!.click());
   };
 
+  it('warns about omitted approvers on a new draft without needing removal consent', async () => {
+    await reviewUpdate({
+      target: { action: 'create', agent_id: null, matched_by: null },
+      review: {
+        ...review,
+        target_name: null,
+        slug_collision: false,
+        removals: [],
+      },
+      approvers_omitted: true,
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.approversOmitted',
+    );
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('requires explicit confirmation of the matched live agent and per-step losses', async () => {
     await reviewUpdate();
     const body = document.body.textContent ?? '';

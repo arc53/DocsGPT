@@ -2734,6 +2734,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API 密钥（留空则跳过此模型）",
+      "approversOmitted": "文件中不包含指定的审批人。请求将发送给团队管理员，在个人工作区中则发送给你。导入后可以重新指定审批人。",
       "cancel": "取消",
       "chooseModel": "选择模型",
       "confirmChanges": "我确认对“{{name}}”进行这些更改。",

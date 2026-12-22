@@ -2876,6 +2876,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "Clave de API (déjala en blanco para omitir este modelo)",
+      "approversOmitted": "El archivo omite a las personas designadas para aprobar. Las solicitudes se envían a los administradores del equipo o a ti en Personal. Puedes volver a elegir personas concretas después de importar.",
       "cancel": "Cancelar",
       "chooseModel": "Elegir un modelo",
       "confirmChanges": "Confirmo estos cambios en {{name}}.",

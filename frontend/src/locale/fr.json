@@ -2876,6 +2876,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "Clé API (laissez vide pour ignorer ce modèle)",
+      "approversOmitted": "Le fichier ne contient pas les noms des approbateurs. Les demandes sont adressées aux administrateurs de l’équipe ou à vous dans l’espace Personnel. Vous pouvez à nouveau choisir des personnes précises après l’importation.",
       "cancel": "Annuler",
       "chooseModel": "Choisir un modèle",
       "confirmChanges": "Je confirme ces modifications de {{name}}.",

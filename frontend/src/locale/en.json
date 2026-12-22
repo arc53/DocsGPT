@@ -2789,6 +2789,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API key (leave blank to skip this model)",
+      "approversOmitted": "Named approvers stay out of the file. Requests go to team Admins or to you in Personal. You can choose specific people again after importing.",
       "cancel": "Cancel",
       "chooseModel": "Choose a model",
       "confirmChanges": "I confirm these changes to {{name}}.",

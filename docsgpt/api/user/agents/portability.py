@@ -988,6 +988,7 @@ def _serialize_workflow(
     # API's wire shape calls that field ``data`` — import converts.)
     nodes_out = []
     for n in node_rows:
+        approvers_omitted = False
         config = copy.deepcopy(n.get("config") or {})
         if n.get("node_type") == "agent":
             cfg = _effective_node_config(config)
@@ -1018,13 +1019,14 @@ def _serialize_workflow(
         elif n.get("node_type") == "ask_person":
             # The people an Ask a Person step names are this workspace's users: their ids stay here, and
             # the step asks Admins instead (``personal=False``: where the file lands is not known yet).
-            forget_ask_people(_effective_node_config(config).get("ask"))
+            approvers_omitted = forget_ask_people(_effective_node_config(config).get("ask"))
             if isinstance(config.get("config"), dict):
                 config.pop("ask", None)
         nodes_out.append(
             {
                 "id": n["node_id"],
                 "type": n["node_type"],
+                **({"approvers_omitted": True} if approvers_omitted else {}),
                 "title": n.get("title") or "",
                 "description": n.get("description") or "",
                 "position": n.get("position") or {"x": 0, "y": 0},
@@ -1199,6 +1201,8 @@ def serialize_agent(
         # The people named to approve unattended tool calls are this workspace's users: their ids stay here.
         "config": forget_named_people(agent.get("config") or {}),
     }
+    if spec["config"] != (agent.get("config") or {}):
+        spec["approvers_omitted"] = True
     if is_workflow:
         spec["workflow"] = workflow_block
         if node_prompts:
@@ -1595,6 +1599,23 @@ def _import_path_problem(workflow: dict) -> dict | None:
     return problem
 
 
+def _approvers_omitted(spec: dict) -> bool:
+    """Flag anonymized recipients even in a new draft. A file marker is informational only."""
+    config = spec.get("config")
+    if spec.get("approvers_omitted") is True or forget_named_people(config) != config:
+        return True
+    workflow = spec.get("workflow")
+    if spec.get("agent_type") == "workflow" and isinstance(workflow, dict):
+        for node in workflow.get("nodes") or []:
+            if node.get("type") != "ask_person":
+                continue
+            data = node.get("config")
+            ask = _effective_node_config(data).get("ask") if isinstance(data, dict) else None
+            if node.get("approvers_omitted") is True or (isinstance(ask, dict) and ask.get("mode") == "people"):
+                return True
+    return False
+
+
 def plan_import(
     conn: Connection, user: str, doc: dict, resolution: Optional[dict] = None, *,
     workspace: Optional[Workspace] = None, document: Optional[str] = None,
@@ -1619,7 +1640,7 @@ def plan_import(
         ``path``, ``path_key`` and ``target_path``), ``tools``, ``prompt``,
         ``prompts`` (a workflow's step prompts: ``[{key, name, status}]``,
         ``reuse`` or ``create``), ``models``, ``model_choices``, ``replacement_models``,
-        ``workflow``, ``warnings``, ``workspace`` and ``review``.
+        ``workflow``, ``warnings``, ``workspace``, ``approvers_omitted`` and ``review``.
     """
     ws = workspace or _personal_workspace(user)
     owner = ws.owner_id
@@ -1782,6 +1803,7 @@ def plan_import(
     review = live.review(user, owner, document or agent_to_yaml(doc), metadata, fields, nodes)
     return {
         "review": review,
+        "approvers_omitted": _approvers_omitted(spec),
         "target": target,
         "sources": sources,
         "tools": tools,
@@ -2878,7 +2900,7 @@ def apply_import(
 
     Returns:
         dict: ``agent_id``, ``action``, ``status``, ``agent_type``, ``slug``,
-        ``warnings`` and ``workspace``.
+        ``warnings``, ``approvers_omitted`` and ``workspace``.
 
     Raises:
         AgentImportError: The document fails a write-path check.
@@ -2889,7 +2911,9 @@ def apply_import(
     picks = resolution if isinstance(resolution, dict) else {}
     with conn.begin_nested():
         lock_owner_items(conn, ws.owner_id)
-        return _apply_locked(conn, user, doc, picks, ws, document or agent_to_yaml(doc))
+        result = _apply_locked(conn, user, doc, picks, ws, document or agent_to_yaml(doc))
+        result["approvers_omitted"] = _approvers_omitted(doc["spec"])
+        return result
 
 
 def _apply_locked(

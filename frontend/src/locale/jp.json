@@ -2735,6 +2735,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API キー（空欄にするとこのモデルをスキップ）",
+      "approversOmitted": "指名された承認者はファイルに含まれません。依頼はチームの管理者、または個人用ワークスペースでは自分に届きます。インポート後に承認者を再指定できます。",
       "cancel": "キャンセル",
       "chooseModel": "モデルを選択",
       "confirmChanges": "{{name}} への変更を承認します。",

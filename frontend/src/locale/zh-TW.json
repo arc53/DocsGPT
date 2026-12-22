@@ -2735,6 +2735,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API 金鑰（留空則略過此模型）",
+      "approversOmitted": "檔案不包含指定的核准者。要求會傳送給團隊管理員，在個人工作區則會傳送給您。匯入後可以重新指定核准者。",
       "cancel": "取消",
       "chooseModel": "選擇模型",
       "confirmChanges": "我確認對「{{name}}」進行這些變更。",

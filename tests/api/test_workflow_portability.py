@@ -677,6 +677,9 @@ def test_export_leaves_out_the_people_an_ask_person_step_names(pg_conn):
     node = export["spec"]["workflow"]["nodes"][0]
     assert node["config"]["config"]["ask"] == {"mode": "roles", "role": "admin", "people": []}
     assert "lena-sub" not in agent_to_yaml(export)
+    assert node["approvers_omitted"] is True
+    assert plan_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
+    assert apply_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
 
 
 def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn):
@@ -692,6 +695,9 @@ def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn)
         "mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "1d",
     }
     assert "lena-sub" not in agent_to_yaml(export)
+    assert export["spec"]["approvers_omitted"] is True
+    assert plan_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
+    assert apply_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
 
 
 def _ask_doc(ask: dict, **metadata) -> dict:

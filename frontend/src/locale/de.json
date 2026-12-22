@@ -2768,6 +2768,7 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API-Schlüssel (leer lassen, um dieses Modell zu überspringen)",
+      "approversOmitted": "Die Datei enthält keine namentlich festgelegten Genehmiger. Anfragen gehen an die Team-Admins oder im persönlichen Arbeitsbereich an dich. Nach dem Import kannst du wieder bestimmte Personen auswählen.",
       "cancel": "Abbrechen",
       "chooseModel": "Modell auswählen",
       "confirmChanges": "Ich bestätige diese Änderungen an {{name}}.",

@@ -125,6 +125,7 @@ type ImportPlan = {
   };
   workspace?: { kind: string; team_id?: string | null };
   review?: ImportReview;
+  approvers_omitted?: boolean;
   model_choices?: ModelChoice[];
   replacement_models?: ReplacementModel[];
   sources: PlanSource[];
@@ -643,6 +644,14 @@ export default function ImportAgentModal({
                 )}
               </AlertDescription>
             </Alert>
+
+            {plan.approvers_omitted && (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {t('modals.importAgent.approversOmitted')}
+                </AlertDescription>
+              </Alert>
+            )}
 
             {session.mappingsChanged ? (
               <Alert variant="info" role="status">
