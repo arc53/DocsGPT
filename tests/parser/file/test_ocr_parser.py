@@ -896,21 +896,6 @@ class TestTesseractLanguagePacks:
         assert engine.ocr_image(Image.new("RGB", (10, 10), "white")) == "English only"
         assert engine.language_warning == {"unavailable": ["chi_sim"]}
 
-    def test_list_langs_is_parsed(self, monkeypatch):
-        op.tesseract_languages.cache_clear()
-        monkeypatch.setattr(op.shutil, "which", lambda name: "/usr/bin/tesseract")
-
-        def fake_run(cmd, capture_output=None, timeout=None, check=None):
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=b"List of available languages in /usr/share/tessdata/ (3):\nchi_sim\neng\nosd\n", stderr=b""
-            )
-
-        monkeypatch.setattr(op.subprocess, "run", fake_run)
-        try:
-            assert op.tesseract_languages() == frozenset({"chi_sim", "eng", "osd"})
-        finally:
-            op.tesseract_languages.cache_clear()
-
 
 @pytest.mark.unit
 class TestImageNormalisation:

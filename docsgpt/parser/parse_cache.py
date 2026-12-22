@@ -285,19 +285,13 @@ class ParseCache:
         self.user_id = str(user_id)
         self.hits = 0
         self.stored = 0
-        self._keys: Dict[int, Tuple[Any, str]] = {}
         # Set on the first database or storage failure, so a cache that is
         # down costs one warning, not one per file.
         self._broken = False
 
     def key_for(self, parser: Any) -> str:
-        """``parser_key(parser)``, computed once per parser object."""
-        cached = self._keys.get(id(parser))
-        if cached is not None and cached[0] is parser:
-            return cached[1]
-        key = parser_key(parser)
-        self._keys[id(parser)] = (parser, key)
-        return key
+        """Resolve the current settings and overrides, including on a reused parser."""
+        return parser_key(parser)
 
     def _fail(self, what: str, exc: BaseException) -> None:
         logger.warning("Parse cache %s failed; parsing without it: %s", what, exc, exc_info=True)

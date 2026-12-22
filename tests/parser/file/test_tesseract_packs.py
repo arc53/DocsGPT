@@ -204,7 +204,9 @@ def test_empty_partial_image_is_not_a_successful_extraction(binary: Tesseract, t
         op.NativeOcrImageParser().parse_file(_image(tmp_path / "scan.png"))
 
 
-def test_anydoc_mixed_pages_and_short_scan_keep_the_warning(binary: Tesseract, tmp_path: Path, monkeypatch) -> None:
+def test_anydoc_mixed_pages_and_short_scan_keep_the_warning(
+    binary: Tesseract, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The default parser must not discard a short, real partial result."""
     import anydoc
 
@@ -232,10 +234,243 @@ def test_reader_keeps_warning_out_of_the_document_text(binary: Tesseract, tmp_pa
     assert doc.parse["ocr"]["language_warning"] == {"unavailable": ["chi_sim"]}
 
 
-def test_ocr_check_fails_deployment_check_for_a_partial_installation(binary: Tesseract, capsys) -> None:
+def test_ocr_check_fails_deployment_check_for_a_partial_installation(
+    binary: Tesseract, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Reading the English sample cannot certify a missing second language."""
     binary.text = " ".join(ocr_check.SAMPLE_LINES)
     assert ocr_check.main(["--engine", "tesseract"]) == 1
     output = capsys.readouterr().out
     assert "chi_sim" in output and "TESSERACT_LANGS" in output
     assert "OCR CHECK: FAIL" in output
+
+
+class Docling:
+    """Record real adapter options while standing in for the optional layout models."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import sys
+        from importlib.machinery import ModuleSpec
+        from types import ModuleType, SimpleNamespace
+
+        self.converters: list[tuple[bool, list[str], bool]] = []
+        self.ranges: list[Any] = []
+        self.results: list[str] = []
+        self.options = ModuleType("docling.datamodel.pipeline_options")
+        self.options.PdfPipelineOptions = SimpleNamespace
+        self.options.TesseractCliOcrOptions = SimpleNamespace
+        converter = ModuleType("docling.document_converter")
+        converter.__spec__ = ModuleSpec("docling.document_converter", None)
+        converter.InputFormat = SimpleNamespace(PDF="pdf", IMAGE="image")
+        converter.PdfFormatOption = SimpleNamespace
+        converter.ImageFormatOption = SimpleNamespace
+        converter.DocumentConverter = self.build
+        monkeypatch.setitem(sys.modules, "docling.document_converter", converter)
+        monkeypatch.setitem(sys.modules, "docling.datamodel.pipeline_options", self.options)
+        monkeypatch.setattr("docsgpt.parser.file.docling_parser._apply_inference_settings", lambda: None)
+
+    def build(self, format_options: dict) -> Docling:
+        """Record whether OCR actually ran and with which options."""
+        pipeline = format_options["pdf"].pipeline_options
+        options = getattr(pipeline, "ocr_options", None)
+        self.converters.append(
+            (pipeline.do_ocr, getattr(options, "lang", []), getattr(options, "force_full_page_ocr", False))
+        )
+        return self
+
+    def convert(self, path: str, page_range: Any = None) -> Any:
+        """A conversion result suitable for text and structured reads."""
+        from types import SimpleNamespace
+
+        self.ranges.append(page_range)
+        content = self.results.pop(0)
+        return SimpleNamespace(
+            document=SimpleNamespace(
+                pages={1: object()},
+                texts=[],
+                tables=[],
+                export_to_markdown=lambda: content,
+                export_to_dict=lambda: {"texts": [content]},
+            )
+        )
+
+
+@pytest.fixture
+def docling(monkeypatch: pytest.MonkeyPatch) -> Docling:
+    """Use the Docling adapter without importing the optional dependency."""
+    return Docling(monkeypatch)
+
+
+def test_docling_detects_bitmap_regions_even_beside_long_text_and_rebuilds_after_repair(
+    binary: Tesseract,
+    docling: Docling,
+    tmp_path: Path,
+) -> None:
+    """A hybrid page can have both selectable text and an OCR region."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    pdf = tmp_path / "hybrid.pdf"
+    canvas = Canvas(str(pdf), pagesize=(300, 300))
+    canvas.drawString(10, 250, "A long caption, with more than thirty-two characters.")
+    canvas.drawImage(ImageReader(Image.new("L", (60, 60), 150)), 0, 0, 200, 200)
+    canvas.save()
+    parser = DoclingPDFParser()
+    parser.init_parser()
+    assert not binary.probes
+    docling.results = ["digital plus some of the image text", "digital plus all of the image text", "short"]
+    assert "some" in parser.parse_file(pdf)
+    assert docling.converters == [(True, ["eng"], False)]
+    assert parser.get_file_metadata(pdf)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+    binary.broken.clear()
+    assert "all" in parser.parse_file(pdf)
+    assert docling.converters[-1] == (True, ["eng", "chi_sim"], False)
+    assert "ocr_language_warning" not in parser.get_file_metadata(pdf)
+    parser.ocr_languages = ["deu"]
+    digital = _pdf(tmp_path / "text.pdf", ["short"])
+    assert parser.parse_file(digital) == "short"
+    assert "deu" not in binary.probes and docling.converters[-1][0] is False
+    assert "ocr_language_warning" not in parser.get_file_metadata(digital)
+
+
+def test_docling_no_requested_pack_keeps_only_embedded_text(
+    binary: Tesseract, docling: Docling, tmp_path: Path
+) -> None:
+    """Neither the installed English pack nor Docling's default engine may be used."""
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser, DoclingImageParser
+
+    parser = DoclingPDFParser(ocr_languages=["chi_sim"])
+    mixed = _pdf(tmp_path / "mixed.pdf", ["text", None])
+    docling.results = ["text", "<!-- image -->"]
+    assert parser.parse_file(mixed) == "text"
+    assert parser.get_file_metadata(mixed)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+    scan = _pdf(tmp_path / "scan.pdf", [None])
+    with pytest.raises(op.OcrLanguageError, match="chi_sim"):
+        parser.parse_file(scan)
+    with pytest.raises(op.OcrLanguageError, match="chi_sim"):
+        DoclingImageParser(ocr_languages=["chi_sim"]).parse_file(_image(tmp_path / "scan.png"))
+    assert docling.converters == [(False, [], False)]
+
+
+def test_docling_option_failure_reports_an_unverifiable_installation_and_reads_the_text_layer(
+    binary: Tesseract,
+    docling: Docling,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed Tesseract options constructor must never enable default OCR."""
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    def bad_options(**kwargs: Any) -> None:
+        raise ValueError("private path")
+
+    monkeypatch.setattr(docling.options, "TesseractCliOcrOptions", bad_options)
+    mixed = _pdf(tmp_path / "mixed.pdf", ["text", None])
+    parser = DoclingPDFParser(ocr_languages=["deu"])
+    docling.results = ["text"]
+    assert parser.parse_file(mixed) == "text"
+    assert docling.converters == [(False, [], False)]
+    assert parser.get_file_metadata(mixed)["ocr_language_warning"] == {"unverified": ["deu"]}
+
+
+def test_docling_full_page_retry_keeps_the_verified_subset(binary: Tesseract, docling: Docling, tmp_path: Path) -> None:
+    """The retry cannot revert to Docling's defaults or discard the first pass warning."""
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    scan = _pdf(tmp_path / "scan.pdf", [None])
+    docling.results = ["<!-- image -->", "read on the full page retry"]
+    parser = DoclingPDFParser()
+    assert "full page" in parser.parse_file(scan)
+    assert docling.converters == [(True, ["eng"], False), (True, ["eng"], True)]
+    assert parser.get_file_metadata(scan)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+
+
+def test_docling_selected_pages_carry_the_language_warning_through_anydoc(
+    binary: Tesseract, docling: Docling, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default mixed PDF path reads only the selected page."""
+    import anydoc
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    monkeypatch.setattr(settings, "PDF_TRUST_CHECK", False)
+    monkeypatch.setattr(anydoc, "to_markdown", lambda _: "digital text")
+    pdf = _pdf(tmp_path / "mixed.pdf", ["selectable first page", None])
+    fallback = DoclingPDFParser()
+    parser = AnydocParser(fallback_parser=fallback)
+    docling.results = ["scan words", "selectable first page"]
+    assert "scan words" in parser.parse_file(pdf)
+    assert docling.ranges == [(2, 2)]
+    assert parser.get_file_metadata(pdf)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+    fallback.ocr_languages = ["deu"]
+    assert fallback.ocr_pages(pdf, [0]) == {0: "selectable first page"}
+    assert "deu" not in binary.probes
+    assert not fallback.last_ocr_usage
+
+
+def test_attachment_fast_path_cannot_hide_a_scan_after_two_text_pages(binary: Tesseract, tmp_path: Path) -> None:
+    """The median page has text, but chat still needs the third page's OCR."""
+    from docsgpt.parser.file.pdfium_parser import PdfiumTextParser
+
+    pdf = _pdf(tmp_path / "fast.pdf", ["a digital page with enough characters"] * 2 + [None])
+    parser = PdfiumTextParser(fallback_parser=op.NativeOcrPdfParser())
+    assert "scanned text" in parser.parse_file(pdf)
+    assert parser.get_file_metadata(pdf)["ocr_language_warning"] == {"unavailable": ["chi_sim"]}
+
+
+@pytest.mark.parametrize("output", ["structured", "markdown"])
+def test_document_reader_uses_the_same_verified_options_for_structure_and_tables(
+    binary: Tesseract,
+    docling: Docling,
+    tmp_path: Path,
+    output: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A table or structure read cannot start a vanilla Docling OCR pass."""
+    from docsgpt.parser import document_reader
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *args, **kwargs: DoclingPDFParser())
+    pdf = _pdf(tmp_path / "source.pdf", ["digital text", None])
+    docling.results = ["digital text and partial OCR"]
+    result = document_reader.parse_document_bytes(
+        pdf.read_bytes(),
+        pdf.name,
+        output=output,
+        engine="docling",
+        ocr="on",
+        include_tables=True,
+    )
+    assert result["content"] == "digital text and partial OCR"
+    assert docling.converters == [(True, ["eng"], False)]
+    assert result["ocr_skipped"] == {"reason": "language_packs", "unavailable": ["chi_sim"]}
+    assert "source.pdf" in result["note"] and "TESSERACT_LANGS" in result["note"]
+
+
+def test_structured_read_respects_ocr_off(binary: Tesseract, docling: Docling, tmp_path: Path) -> None:
+    """Structured reads must not choose another OCR engine when OCR is disabled."""
+    from docsgpt.parser.document_reader import parse_document_bytes
+
+    pdf = _pdf(tmp_path / "source.pdf", ["digital text", None])
+    docling.results = ["digital text"]
+    result = parse_document_bytes(pdf.read_bytes(), pdf.name, output="structured", ocr="off")
+    assert result["content"] == "digital text" and "ocr_skipped" not in result
+    assert not binary.probes
+    assert docling.converters == [(False, [], False)]
+
+
+def test_structured_read_reports_empty_scan_as_a_pack_problem(
+    binary: Tesseract,
+    docling: Docling,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The failure must name the file and packs, not suggest installing Docling."""
+    from docsgpt.parser.document_reader import parse_document_bytes
+
+    monkeypatch.setattr(settings, "OCR_LANGS", "chi_sim")
+    pdf = _pdf(tmp_path / "source.pdf", [None])
+    docling.results = ["<!-- image -->"]
+    result = parse_document_bytes(pdf.read_bytes(), pdf.name, output="structured", ocr="on")
+    assert result["code"] == "ocr_language_packs"
+    assert all(s in result["error"] for s in ("source.pdf", "chi_sim", "TESSERACT_LANGS"))

@@ -25,7 +25,6 @@ that does install it keeps today's behaviour unchanged.
 """
 import base64
 import hashlib
-import functools
 import io
 import logging
 import random
@@ -85,7 +84,6 @@ _MIN_RENDER_DPI, _MAX_RENDER_DPI = 72, 600
 # usable ~125 dpi; anything larger renders at the scale that fits.
 _MAX_RENDER_PIXELS = 40_000_000
 _TESSERACT_TIMEOUT_SECONDS = 300
-_TESSERACT_LANG_RE = re.compile(r"^[A-Za-z0-9_/\-]+$")
 # Default instruction (``OCR_DEEPSEEK_PROMPT``). Measured 2026-09 on real
 # pages against their text layers, Ollama deepseek-ocr:3b: "Free OCR." kept
 # 94-100% of the words and wrote tables as Markdown; "Convert the document to
@@ -313,27 +311,6 @@ def fit_to_pixel_budget(image):
     return image.resize(
         (max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.BILINEAR
     )
-
-
-@functools.lru_cache(maxsize=1)
-def tesseract_languages() -> Optional[frozenset]:
-    """Language packs the ``tesseract`` binary reports (``--list-langs``), or None when unknown.
-
-    Cached for the process: packs are installed with the image, not at runtime.
-    """
-    if shutil.which("tesseract") is None:
-        return None
-    try:
-        completed = subprocess.run(
-            ["tesseract", "--list-langs"], capture_output=True, timeout=30, check=False
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    output = completed.stdout.decode("utf-8", "replace") + "\n" + completed.stderr.decode("utf-8", "replace")
-    langs = frozenset(
-        line.strip() for line in output.splitlines() if _TESSERACT_LANG_RE.match(line.strip())
-    )
-    return langs or None
 
 
 # ---------------------------------------------------------------------------

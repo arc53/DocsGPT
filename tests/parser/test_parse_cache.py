@@ -514,3 +514,20 @@ def test_parser_keys_include_language_overrides_through_delegates() -> None:
     key = parse_cache.parser_key(parser)
     parser.init_parser()
     assert parse_cache.parser_key(parser) == key
+
+
+def test_same_reader_cannot_reuse_a_key_after_a_language_override_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An in-place override or an updated OCR_LANGS affects the next file."""
+    from docsgpt.parser.file.anydoc_parser import AnydocParser
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    cache = parse_cache.ParseCache("alice")
+    parser = AnydocParser(fallback_parser=DoclingPDFParser(ocr_languages=["deu"]))
+    initial = cache.key_for(parser)
+    parser.fallback_parser.ocr_languages.append("eng")
+    assert cache.key_for(parser) != initial
+    parser.fallback_parser.ocr_languages = None
+    monkeypatch.setattr(parse_cache.settings, "OCR_LANGS", "eng")
+    english = cache.key_for(parser)
+    monkeypatch.setattr(parse_cache.settings, "OCR_LANGS", "eng+chi_sim")
+    assert cache.key_for(parser) != english

@@ -10,20 +10,21 @@ import importlib.util
 import logging
 import os
 import re
-import shutil
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from docsgpt.parser.file.base_parser import (
     BaseParser,
     DocumentParseError,
     delegate_parse as _delegate,
 )
+from docsgpt.parser.file.ocr_parser import IMAGE_SUFFIXES as _IMAGE_SUFFIXES
 from docsgpt.parser.file.ocr_parser import VALID_OCR_ENGINES as _VALID_OCR_ENGINES
-from docsgpt.parser.file.ocr_parser import collapse_cjk_spaces
+from docsgpt.parser.file.ocr_parser import OcrLanguageError, _page_has_image, collapse_cjk_spaces
+from docsgpt.parser.file.tesseract import LanguageSelection, check_languages
 from docsgpt.utils import truncate_to_line_boundary
 
 from docsgpt.core.optional_deps import install_hint
@@ -80,18 +81,16 @@ def _apply_inference_settings() -> None:
 
 
 def _resolve_ocr_engine(requested: Optional[str]) -> str:
-    """Resolve the OCR engine to build, degrading to ``auto`` when unavailable.
+    """Resolve the configured engine. Tesseract is checked only for files that need it.
 
-    ``auto`` is docling's own selection (ocrmac on macOS, rapidocr on a
-    typical Linux server). The degradation is deliberate: OCR is switched on
-    by deployments that expect scans to work, so a missing engine must warn
-    and OCR with what exists rather than fail every parse.
+    Docling's own auto-selection remains available for missing ocrmac and
+    rapidocr installations. A Tesseract failure must never switch engines.
 
     Args:
         requested: Engine name, or None to read ``settings.OCR_ENGINE``.
 
     Returns:
-        One of ``_VALID_OCR_ENGINES``, guaranteed buildable here.
+        The requested engine or Docling's auto-selection.
     """
     from docsgpt.core.settings import settings
     from docsgpt.parser.file.base_parser import module_available
@@ -107,13 +106,6 @@ def _resolve_ocr_engine(requested: Optional[str]) -> str:
         # resolve_ocr_backend always picks for it; a docling parser built with
         # it anyway (a direct construction) OCRs with docling's own engine.
         logger.warning("OCR_ENGINE=deepseek runs on the native OCR backend, not docling; using docling auto-selection")
-        return "auto"
-    if engine == "tesseract" and shutil.which("tesseract") is None:
-        logger.warning(
-            "OCR_ENGINE=tesseract but no tesseract binary is on PATH (install "
-            "tesseract-ocr plus language packs: Docker builds need "
-            "INSTALL_TESSERACT=true); using docling auto-selection"
-        )
         return "auto"
     if engine == "ocrmac" and (
         sys.platform != "darwin" or not module_available("ocrmac")
@@ -134,56 +126,26 @@ def _resolve_ocr_engine(requested: Optional[str]) -> str:
 
 def _build_ocr_options(
     engine: str, languages: Optional[List[str]], force_full_page_ocr: bool
-):
-    """docling OCR options for a resolved classic engine.
+) -> Any:
+    """Build options for an enabled engine. Tesseract receives only verified packs.
 
-    Returns None for ``auto`` (docling's default pipeline options already run
-    auto-selection) and on any build failure — the parse then proceeds on the
-    default engine rather than failing; the caller re-applies
-    ``force_full_page_ocr`` onto whatever options end up active.
-
-    Args:
-        engine: A ``_resolve_ocr_engine`` result.
-        languages: Engine-specific language list; None uses the engine's
-            default (tesseract reads ``settings.OCR_LANGS``).
-        force_full_page_ocr: OCR whole pages instead of only bitmap regions.
+    Raises:
+        OcrLanguageError: The Tesseract adapter could not be configured.
+            Returning None here would silently enable another engine.
     """
     if engine == "auto":
         return None
-    from docsgpt.core.settings import settings
-
-    try:
-        if engine == "tesseract":
+    if engine == "tesseract":
+        if not languages:
+            raise OcrLanguageError({"unverified": ["OCR_LANGS"]})
+        try:
             from docling.datamodel.pipeline_options import TesseractCliOcrOptions
 
-            from docsgpt.parser.file.ocr_parser import tesseract_languages
+            return TesseractCliOcrOptions(lang=languages, force_full_page_ocr=force_full_page_ocr)
+        except Exception as exc:
+            raise OcrLanguageError({"unverified": languages}) from exc
 
-            langs = (
-                languages
-                or [lang.strip() for lang in settings.OCR_LANGS.split("+") if lang.strip()]
-                or ["eng"]
-            )
-            # docling swallows tesseract's per-region failures: a language list
-            # with no installed pack logs an error per region and exports ''
-            # which the dropout guard then indexes as "text-sparse". Drop the
-            # packs that are not installed up front and say so.
-            installed = tesseract_languages()
-            if installed is not None:
-                missing = [lang for lang in langs if lang not in installed]
-                if missing:
-                    kept = [lang for lang in langs if lang in installed]
-                    if not kept and "eng" in installed:
-                        kept = ["eng"]
-                    logger.warning(
-                        "OCR_LANGS lists tesseract language pack(s) that are not installed: %s; "
-                        "OCR-ing with %s (install tesseract-ocr-<lang> for each missing pack)",
-                        "+".join(missing),
-                        "+".join(kept) if kept else "the requested list anyway",
-                    )
-                    langs = kept or langs
-            return TesseractCliOcrOptions(
-                lang=langs, force_full_page_ocr=force_full_page_ocr
-            )
+    try:
         if engine == "rapidocr":
             from docling.datamodel.pipeline_options import RapidOcrOptions
 
@@ -319,9 +281,6 @@ def _parse_markup_bounded(
 # covered by the near-empty-output dropout guard. Everything else docling
 # handles (docx/xlsx/html/vtt/...) has a native text layer and legitimately
 # short files, so the guard would only produce false alarms there.
-_IMAGE_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".webp"}
-)
 _OCR_GUARDED_SUFFIXES = _IMAGE_SUFFIXES | {".pdf"}
 
 # Chars-per-page floor below which an OCR parse is treated as a pipeline
@@ -429,6 +388,35 @@ def _pdf_text_layer_probe(file: Path) -> Tuple[int, int]:
         pdf.close()
 
 
+def _pdf_needs_ocr(file: Path, indices: Optional[List[int]] = None) -> bool:
+    """Whether any selected page could need hybrid OCR, even beside a long text layer."""
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(str(file))
+        try:
+            for index in indices if indices is not None else range(len(pdf)):
+                if not 0 <= index < len(pdf):
+                    continue
+                page = pdf[index]
+                try:
+                    if _page_has_image(page):
+                        return True
+                    text = page.get_textpage()
+                    try:
+                        if not text.count_chars():
+                            return True
+                    finally:
+                        text.close()
+                finally:
+                    page.close()
+        finally:
+            pdf.close()
+    except Exception:  # Let Docling read a PDF the probe cannot open.
+        return True
+    return False
+
+
 class DoclingParser(BaseParser):
     """Parser using docling for advanced document processing.
 
@@ -453,7 +441,7 @@ class DoclingParser(BaseParser):
         ocr_engine: Optional[str] = None,
         ocr_languages: Optional[List[str]] = None,
         force_full_page_ocr: bool = False,
-    ):
+    ) -> None:
         """Initialize DoclingParser.
 
         Args:
@@ -463,9 +451,8 @@ class DoclingParser(BaseParser):
             ocr_engine: OCR engine when OCR is enabled — one of
                 ``tesseract | auto | ocrmac | rapidocr`` (``deepseek`` belongs
                 to the native backend and becomes ``auto`` here). None
-                reads ``settings.OCR_ENGINE`` at converter build time; an
-                unavailable engine degrades to docling's auto-selection with
-                a warning.
+                reads ``settings.OCR_ENGINE`` at converter build time.
+                Unavailable Tesseract packs leave a partial extraction.
             ocr_languages: Engine-specific language list; None keeps the
                 engine's own default (tesseract reads ``settings.OCR_LANGS``).
             force_full_page_ocr: Force OCR on entire page (False = smart hybrid OCR)
@@ -481,6 +468,11 @@ class DoclingParser(BaseParser):
         # drives tesseract-specific post-processing of the export.
         self._active_ocr_engine: Optional[str] = None
         self._converter = None
+        # Reuse the expensive layout pipeline only for the same effective
+        # languages. No usable languages means a text-only converter.
+        self._packs: Optional[LanguageSelection] = None
+        if ocr_enabled:
+            self.parse_version = 2
         # (path, metadata) of the most recent parse: engine and page count.
         self._last_metadata: Optional[Tuple[Path, Dict]] = None
 
@@ -490,7 +482,7 @@ class DoclingParser(BaseParser):
         return dict(last[1]) if last is not None and last[0] == Path(file) else {}
 
     def _note_parse(self, file: Path, pages: Optional[int] = None) -> None:
-        metadata: Dict = {"parse_engine": "docling"}
+        metadata: Dict = {"parse_engine": "docling", **self._language_metadata()}
         if pages and Path(file).suffix.lower() == ".pdf":
             metadata["pdf_pages"] = pages
         self._last_metadata = (Path(file), metadata)
@@ -506,7 +498,44 @@ class DoclingParser(BaseParser):
         self._last_metadata = (Path(file), metadata)
         return result
 
-    def _create_converter(self):
+    def _language_metadata(self) -> Dict[str, Any]:
+        """Only the current file's pack warning, including for a text-only fallback."""
+        return {"ocr_language_warning": self._packs.warning} if self._packs and self._packs.warning else {}
+
+    def _prepare_converter(self, file: Path, indices: Optional[List[int]] = None) -> None:
+        """Check languages for OCR work and rebuild a stale converter after a repair."""
+        if self._converter is None and not self.parser_config_set:
+            self.init_parser()
+        if self.ocr_enabled and _resolve_ocr_engine(self.ocr_engine) == "tesseract":
+            suffix = Path(file).suffix.lower()
+            needs_ocr = suffix in _IMAGE_SUFFIXES or (
+                suffix == ".pdf" and (self.force_full_page_ocr or _pdf_needs_ocr(file, indices))
+            )
+            packs = check_languages(self.ocr_languages) if needs_ocr else LanguageSelection((), {})
+            if self._packs is not None and packs.usable != self._packs.usable:
+                self._converter = None
+            self._packs = packs
+            if not packs.usable and suffix in _IMAGE_SUFFIXES:
+                raise OcrLanguageError(packs.warning, Path(file).name)
+        if self._converter is None:
+            try:
+                self._converter = self._create_converter()
+            except OcrLanguageError as exc:
+                self._without_tesseract(file, exc.warning)
+
+    def _without_tesseract(self, file: Path, warning: Dict[str, List[str]]) -> None:
+        """Keep the embedded text when Docling cannot initialise the verified packs."""
+        previous = self._packs.warning if self._packs else {}
+        combined = {key: list(values) for key, values in previous.items()}
+        for key, values in warning.items():
+            combined.setdefault(key, []).extend(values)
+        self._packs = LanguageSelection((), combined)
+        self._converter = None
+        if Path(file).suffix.lower() != ".pdf":
+            raise OcrLanguageError(combined, Path(file).name)
+        self._converter = self._create_converter()
+
+    def _create_converter(self) -> Any:
         """Create a docling converter for the configured OCR engine.
 
         - ``ocr_enabled=False``: no OCR, native text extraction only.
@@ -529,17 +558,23 @@ class DoclingParser(BaseParser):
         _apply_inference_settings()
 
         engine = _resolve_ocr_engine(self.ocr_engine) if self.ocr_enabled else None
+        languages = self.ocr_languages
+        if engine == "tesseract":
+            packs = self._packs or check_languages(self.ocr_languages)
+            languages = list(packs.usable)
+            if not languages:
+                engine = None
         self._active_ocr_engine = engine
 
         pipeline_options = PdfPipelineOptions(
-            do_ocr=self.ocr_enabled,
+            do_ocr=engine is not None,
             do_table_structure=self.table_structure,
         )
         _apply_pipeline_caps(pipeline_options)
 
-        if self.ocr_enabled:
+        if engine is not None:
             ocr_options = _build_ocr_options(
-                engine, self.ocr_languages, self.force_full_page_ocr
+                engine, languages, self.force_full_page_ocr
             )
             if ocr_options is not None:
                 pipeline_options.ocr_options = ocr_options
@@ -580,8 +615,10 @@ class DoclingParser(BaseParser):
         if converter_spec is None:
             raise ImportError(f"docling is required for DoclingParser. {install_hint('docling')}")
 
-        # Create converter with hybrid OCR (smart: text direct, bitmaps OCR'd)
-        self._converter = self._create_converter()
+        # The Tesseract pipeline is built per effective selection, once
+        # we know whether this file has anything to OCR.
+        if not self.ocr_enabled or _resolve_ocr_engine(self.ocr_engine) != "tesseract":
+            self._converter = self._create_converter()
 
         logger.info("DoclingParser initialized successfully")
         return {
@@ -645,13 +682,14 @@ class DoclingParser(BaseParser):
         """Whether the near-empty-output dropout guard covers this parse."""
         return (
             bool(self.ocr_enabled)
+            and (self._packs is None or bool(self._packs.usable))
             and _ocr_min_chars_per_page() > 0
             and Path(file).suffix.lower() in _OCR_GUARDED_SUFFIXES
         )
 
     def _recover_from_ocr_dropout(
         self, file: Path, first_pass_chars: int, pages: int
-    ) -> Tuple[str, int]:
+    ) -> Tuple[str, int, Any]:
         """Retry a near-empty OCR parse once on a fresh full-page-OCR converter.
 
         Docling caches its pipeline (and the threaded page queue behind it) on
@@ -671,10 +709,10 @@ class DoclingParser(BaseParser):
             pages: Page count reported for the first pass.
 
         Returns:
-            ``(content, pages)``: the retry's content, either because it
+            ``(content, pages, document)``: the retry's content, either because it
             cleared the chars-per-page floor or because the document is
             genuinely text-sparse, and the page count the retry reported
-            (never below the first pass's).
+            (never below the first pass's), and its structured document.
 
         Raises:
             DocumentParseError: Only with positive evidence of a dropout — a
@@ -692,7 +730,11 @@ class DoclingParser(BaseParser):
         original_force_full_page_ocr = self.force_full_page_ocr
         try:
             self.force_full_page_ocr = True
-            result = self._create_converter().convert(str(file))
+            try:
+                self._converter = self._create_converter()
+            except OcrLanguageError as exc:
+                self._without_tesseract(file, exc.warning)
+            result = self._convert(file)
             content = self._export_content(result.document)
         finally:
             self.force_full_page_ocr = original_force_full_page_ocr
@@ -710,7 +752,7 @@ class DoclingParser(BaseParser):
                 retry_pages,
                 first_pass_chars,
             )
-            return content, retry_pages
+            return content, retry_pages, result.document
 
         detail = ""
         layer_pages = layer_chars = 0
@@ -734,6 +776,8 @@ class DoclingParser(BaseParser):
         # nothing (the observed incident). A photo, logo, chart or picture-led
         # catalogue is genuinely text-poor — failing it would reject the
         # upload permanently, since DocumentParseError skips autoretry.
+        if self._packs and self._packs.warning:
+            return content, retry_pages, result.document
         if layer_chars > 0 or (retry_chars == 0 and retry_pages > 1):
             raise DocumentParseError(
                 f"OCR produced {retry_chars} chars over {retry_pages} pages for "
@@ -750,7 +794,7 @@ class DoclingParser(BaseParser):
             retry_pages,
             detail,
         )
-        return content, retry_pages
+        return content, retry_pages, result.document
 
     def parse_file(self, file: Path, errors: str = "ignore") -> Union[str, List[str]]:
         """Parse file using docling with hybrid OCR.
@@ -776,16 +820,17 @@ class DoclingParser(BaseParser):
                 near-empty across both passes on a document that demonstrably
                 carried text.
         """
-        logger.info(f"parse_file called for: {file}")
+        return self.convert_document(file)[1]
+
+    def convert_document(self, file: Path) -> Tuple[Any, str]:
+        """Return the structured document and text from the same checked conversion."""
         self._last_metadata = None
-
-        if self._converter is None:
-            self._init_parser()
-
+        self._prepare_converter(file)
         try:
             logger.info(f"Converting file with hybrid OCR: {file}")
-            result = self._converter.convert(str(file))
-            content = self._export_content(result.document)
+            result = self._convert(file)
+            document = result.document
+            content = self._export_content(document)
             pages = _result_page_count(result, file)
             chars = _text_char_count(content)
             logger.info(
@@ -798,12 +843,15 @@ class DoclingParser(BaseParser):
                 chars / pages,
             )
 
-            if self._ocr_guard_applies(file) and chars < (
-                _ocr_min_chars_per_page() * pages
-            ):
-                content, pages = self._recover_from_ocr_dropout(file, chars, pages)
+            # A partial installation explains a sparse read. Never replace
+            # readable text with a full-page pass in the wrong language.
+            warning = self._packs.warning if self._packs else {}
+            if self._ocr_guard_applies(file) and chars < _ocr_min_chars_per_page() * pages and not (warning and chars):
+                content, pages, document = self._recover_from_ocr_dropout(file, chars, pages)
+            if self._packs and self._packs.warning and not _text_char_count(content):
+                raise OcrLanguageError(self._packs.warning, Path(file).name)
             self._note_parse(Path(file), pages)
-            return content
+            return document, content
 
         except DocumentParseError:
             # Already the loud, actionable failure — do not re-wrap it into a
@@ -820,6 +868,18 @@ class DoclingParser(BaseParser):
                 f"Failed to parse {Path(file).name} with docling: {e}"
             ) from e
 
+    def _convert(self, file: Path, **kwargs: Any) -> Any:
+        """Handle a Tesseract setup failure deferred until Docling builds its pipeline."""
+        try:
+            return self._converter.convert(str(file), **kwargs)
+        except Exception as exc:
+            if not (self._packs and self._packs.usable) or not (
+                type(exc).__name__ == "OcrLanguageNotSupportedError" or "tesseract is not available" in str(exc).lower()
+            ):
+                raise
+            self._without_tesseract(file, {"unverified": list(self._packs.usable)})
+            return self._converter.convert(str(file), **kwargs)
+
 
 class DoclingPDFParser(DoclingParser):
     """Docling-based PDF parser with advanced features and configurable OCR.
@@ -831,6 +891,8 @@ class DoclingPDFParser(DoclingParser):
     Set force_full_page_ocr=True only for fully scanned documents.
     """
 
+    batch_ocr_pages = True
+
     def __init__(
         self,
         ocr_enabled: bool = True,
@@ -838,7 +900,7 @@ class DoclingPDFParser(DoclingParser):
         ocr_engine: Optional[str] = None,
         ocr_languages: Optional[List[str]] = None,
         force_full_page_ocr: bool = False,
-    ):
+    ) -> None:
         super().__init__(
             ocr_enabled=ocr_enabled,
             table_structure=table_structure,
@@ -847,34 +909,45 @@ class DoclingPDFParser(DoclingParser):
             ocr_languages=ocr_languages,
             force_full_page_ocr=force_full_page_ocr,
         )
+        self.last_ocr_usage: Dict[str, Any] = {}
 
+    def ocr_pages(self, file: Path, indices: List[int], skip_failed: bool = False) -> Dict[int, str]:
+        """Read selected pages for AnyDoc, reporting the same pack issues as a whole-file read.
 
-    def ocr_pages(self, file: Path, indices: List[int]) -> Dict[int, str]:
-        """Convert only the given 0-based pages of ``file`` and return their text.
+        Args:
+            file: The PDF.
+            indices: Zero-based page indices.
+            skip_failed: Keep other pages when one fails, as AnyDoc already has the text layer.
 
-        The counterpart of ``NativeOcrPdfParser.ocr_pages`` for the docling
-        backend: ``AnydocParser`` calls it for the scanned pages of a mixed
-        document. Each page is a separate ``convert`` with ``page_range`` so
-        the layout model sees one page at a time; a fully scanned page is one
-        bitmap region, which hybrid OCR reads in full.
-
-        Raises:
-            DocumentParseError: docling failed on a page.
+        Returns:
+            Page index to text. AnyDoc copies ``last_ocr_usage`` into the file's parse record.
         """
-        if self._converter is None:
-            self._init_parser()
         path = Path(file)
+        self.last_ocr_usage = {}
+        requested = list(dict.fromkeys(index for index in indices if index >= 0))
+        if not requested:
+            return {}
+        self._prepare_converter(path, requested)
+        self.last_ocr_usage = self._language_metadata()
+        if skip_failed and self._packs and not self._packs.usable and self._packs.warning:
+            return {}
         texts: Dict[int, str] = {}
-        for index in indices:
-            if index < 0:
-                continue
+        for index in requested:
             try:
-                result = self._converter.convert(str(path), page_range=(index + 1, index + 1))
-                texts[index] = self._export_content(result.document).strip()
+                result = self._convert(path, page_range=(index + 1, index + 1))
+                self.last_ocr_usage = self._language_metadata()
+                text = self._export_content(result.document).strip()
+                if _text_char_count(text):
+                    texts[index] = text
             except Exception as exc:
+                if skip_failed:
+                    logger.warning("Could not OCR page %d of %s", index + 1, path.name, exc_info=True)
+                    continue
                 raise DocumentParseError(
                     f"Failed to OCR page {index + 1} of {path.name} with docling: {exc}"
                 ) from exc
+        if not texts and not skip_failed and self._packs and self._packs.warning:
+            raise OcrLanguageError(self._packs.warning, path.name)
         return texts
 
 
