@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 #: Endpoint the OpenAI client talks to when neither the model nor
 #: ``OPENAI_BASE_URL`` names one.
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DOCSGPT_BASE_URL = "https://oai.arc53.com"
 #: Endpoint the Anthropic client is given when the model names none. Passed
 #: explicitly, so the SDK's own ``ANTHROPIC_BASE_URL`` variable never applies.
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -84,6 +85,13 @@ def valid_model_endpoint(url: Optional[str]) -> bool:
         )
     except ValueError:
         return False
+
+
+def hosted_docsgpt_endpoint(url: Optional[str]) -> bool:
+    """Recognize the hosted service even under an OpenAI-compatible catalog or custom model alias."""
+    if not valid_model_endpoint(url):
+        return False
+    return urlsplit(url).hostname.rstrip(".") == urlsplit(DOCSGPT_BASE_URL).hostname
 
 
 def endpoint_origin(url: Optional[str]) -> str:

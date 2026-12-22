@@ -125,8 +125,7 @@ def _evidence_quote(quote: Any, text: str) -> Optional[str]:
 def _disabled_in_registry(model_id: str, user: Optional[str]) -> bool:
     """Whether the registry holds ``model_id`` (for ``user``) and it is disabled.
 
-    A model the registry doesn't know is not disabled: it still goes to
-    ``LLM_PROVIDER`` (see :func:`~docsgpt.llm.llm_creator.create_stateless_llm`).
+    An unknown id reaches the dispatch check, which refuses it without substituting another model.
     """
     from docsgpt.core.model_registry import ModelRegistry
 

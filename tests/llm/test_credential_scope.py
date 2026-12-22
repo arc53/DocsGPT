@@ -49,6 +49,7 @@ ANTHROPIC_URL = "https://api.anthropic.com"
 
 _LLM_SETTINGS = (
     "LLM_PROVIDER",
+    "ENABLE_HOSTED_DOCSGPT",
     "LLM_NAME",
     "API_KEY",
     "OPENAI_API_KEY",
@@ -141,17 +142,142 @@ class TestUnresolvableModels:
         # Existing handlers catch ValueError around create_llm.
         assert issubclass(ModelNotAvailableError, ValueError)
 
-    def test_an_unregistered_name_for_a_provider_with_its_own_endpoint_still_goes_there(self, monkeypatch):
-        # FALLBACK_LLM_NAME is documented to accept any name the provider serves.
-        configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", ANTHROPIC_API_KEY="sk-ant")
-        llm = LLMCreator.create_llm("anthropic", "sk-ant", None, None, model_id="claude-from-the-future")
+    @pytest.mark.parametrize("provider,model_id", [
+        ("docsgpt", "docsgpt-local"), ("docsgpt", "mystery"), ("docsgpt", None),
+        ("openai", "docsgpt-local"), ("openai", "mystery"), ("openai", None),
+        ("openai_compatible", None), ("anthropic", "claude-opus-4-7"), ("opeani", None),
+    ])
+    def test_missing_model_cannot_construct_a_client(self, monkeypatch, provider, model_id):
+        from unittest.mock import Mock
+
+        from docsgpt.llm.providers import ALL_PROVIDERS
+
+        configure(monkeypatch, LLM_PROVIDER="anthropic", OPENAI_API_KEY="sk-openai")
+        constructor = Mock()
+        for plugin in ALL_PROVIDERS:
+            monkeypatch.setattr(plugin, "llm_class", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm(provider, "stale-key", None, None, model_id=model_id)
+        constructor.assert_not_called()
+
+    @pytest.mark.parametrize("field,value", [
+        ("enabled", False), ("base_url", None), ("base_url", "  "), ("base_url", "https://"),
+        ("base_url", "http://host:abc"), ("provider", None), ("api_key", None),
+    ])
+    def test_invalid_registry_entry_cannot_reach_a_client(self, monkeypatch, field, value):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk")
+        model = ModelRegistry().get_model("deepseek-v4-flash")
+        setattr(model, field, value)
+        constructor = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("docsgpt", "old-key", None, None, model_id=model.id)
+        constructor.assert_not_called()
+
+    def test_hosted_opt_in_is_checked_again_at_dispatch(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="k", ENABLE_HOSTED_DOCSGPT=True)
+        assert ModelRegistry().get_model("docsgpt-local") is not None
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+        constructor = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("docsgpt", None, None, None, model_id="docsgpt-local")
+        constructor.assert_not_called()
+
+    def test_a_compatible_alias_for_the_hosted_service_also_needs_opt_in(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", OPENAI_BASE_URL="https://OAI.arc53.com./v1", LLM_NAME="alias",
+        )
+        assert ModelRegistry().default_model_id is None
+        client = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        with pytest.raises(ModelNotAvailableError):
+            chat("alias")
+        client.assert_not_called()
+
+        configure(monkeypatch, ENABLE_HOSTED_DOCSGPT=True)
+        assert ModelRegistry().get_model("alias").to_dict()["hosted_docsgpt"]
+        assert chat("alias").model_id == "alias"
+
+    def test_a_stale_compatible_endpoint_cannot_bypass_hosted_policy(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk")
+        model = ModelRegistry().get_model("deepseek-v4-flash")
+        model.base_url = "https://oai.arc53.com/v1"
+        client = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        with pytest.raises(ModelNotAvailableError):
+            chat(model.id)
+        client.assert_not_called()
+
+    def test_missing_provider_key_cannot_be_replaced_by_a_callers_key(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="k")
+        assert ModelRegistry().get_model("gpt-5.5") is not None
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("openai", "old-key", None, None, model_id="gpt-5.5")
+
+    def test_only_an_explicit_global_backup_can_use_a_non_catalog_name(self, monkeypatch):
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", FALLBACK_LLM_PROVIDER="anthropic",
+            FALLBACK_LLM_NAME="claude-from-the-future", FALLBACK_LLM_API_KEY="sk-ant",
+        )
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("anthropic", "sk-ant", None, None, model_id="claude-from-the-future")
+        llm = chat().fallback_llm
         assert isinstance(llm, AnthropicLLM)
         assert target(llm) == ("sk-ant", ANTHROPIC_URL)
         assert llm.model_id == "claude-from-the-future"
 
+    def test_hidden_hosted_model_is_never_a_global_backup(self, monkeypatch):
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", API_KEY="k", FALLBACK_LLM_PROVIDER="docsgpt",
+            FALLBACK_LLM_NAME="docsgpt-local",
+        )
+        assert chat().fallback_llm is None
+        configure(monkeypatch, ENABLE_HOSTED_DOCSGPT=True)
+        assert chat().fallback_llm._provider_plugin == "docsgpt"
+
+    def test_skips_a_disabled_backup_and_keeps_an_enabled_one(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", DEEPSEEK_API_KEY="dk")
+        ModelRegistry().get_model("gpt-5.4-mini").enabled = False
+        llm = LLMCreator.create_llm(
+            "openai", "k", None, None, model_id="gpt-5.5", backup_models=["gpt-5.4-mini", "deepseek-v4-flash"]
+        )
+        assert target(llm.fallback_llm) == ("dk", DEEPSEEK_URL)
+
 
 @pytest.mark.unit
 class TestTheModelDecidesItsProvider:
+    def test_explicit_model_with_a_typo_in_the_deployment_provider_reaches_only_its_endpoint(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="opeani", API_KEY="wrong", DEEPSEEK_API_KEY="dk")
+        client = Mock()
+        reply = SimpleNamespace(message=SimpleNamespace(content="ok"))
+        client.return_value.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        monkeypatch.setattr("docsgpt.llm.base.gen_cache", lambda method: method)
+        monkeypatch.setattr("docsgpt.llm.base.gen_token_usage", lambda method: method)
+        llm = LLMCreator.create_llm("opeani", "wrong", None, None, model_id="deepseek-v4-flash")
+        assert llm.gen(model=llm.model_id, messages=[{"role": "user", "content": "hello"}]) == "ok"
+        client.assert_called_once_with(api_key="dk", base_url=DEEPSEEK_URL)
+        client.return_value.chat.completions.create.assert_called_once()
+        assert client.return_value.chat.completions.create.call_args.kwargs["model"] == "deepseek-v4-flash"
+
+    def test_registered_model_uses_current_credential_even_with_matching_provider(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="current")
+        llm = LLMCreator.create_llm("openai", "stale", None, None, model_id="gpt-5.5")
+        assert target(llm) == ("current", OPENAI_URL)
+
     def test_a_stale_provider_name_does_not_pair_its_key_with_another_providers_model(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="sk-openai", DEEPSEEK_API_KEY="sk-ds")
         llm = LLMCreator.create_llm("openai", "sk-openai", None, None, model_id="deepseek-v4-flash")

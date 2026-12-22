@@ -78,6 +78,15 @@ def is_custom_source(model: object) -> bool:
     return getattr(model, "source", "builtin") in CUSTOM_MODEL_SOURCES
 
 
+def _hidden_hosted_endpoint(url: str) -> bool:
+    """Apply the instance's hosted-model policy to custom model aliases too."""
+    from docsgpt.core.settings import settings
+    from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
+    from docsgpt.llm.providers import PROVIDERS_BY_NAME
+
+    return hosted_docsgpt_endpoint(url) and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings)
+
+
 class ModelRegistry:
     """Singleton registry of available models.
 
@@ -276,6 +285,8 @@ class ModelRegistry:
                 repo = UserCustomModelsRepository(conn)
                 rows = repo.list_for_user(user_id)
                 for row in rows:
+                    if _hidden_hosted_endpoint(row["base_url"]):
+                        continue
                     api_key = repo._decrypt_api_key(
                         row.get("api_key_encrypted", ""), user_id
                     )
@@ -366,6 +377,24 @@ class ModelRegistry:
             if model_id in user_layer:
                 return user_layer[model_id]
         return self.models.get(model_id)
+
+    def get_dispatch_model(self, model_id: str, user_id: Optional[str] = None) -> Optional[AvailableModel]:
+        """Resolve the selected model, reloading a cached custom destination before using its credentials.
+
+        A different worker may have removed, disabled or edited it during a pause. The normal TTL remains
+        useful for listings, capability checks and token budgets, but must not authorize an outbound request.
+
+        Args:
+            model_id: The selected registry id.
+            user_id: The account that owns the model, including a team principal for team models.
+
+        Returns:
+            The current model in that account, or None if it is no longer available.
+        """
+        cached = self._user_models.get(user_id) if user_id else None
+        if cached and model_id in cached[0]:
+            self._user_models.pop(user_id, None)
+        return self.get_model(model_id, user_id=user_id)
 
     def get_all_models(
         self, user_id: Optional[str] = None
@@ -495,7 +524,7 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
         ValueError: A YAML names a provider no plugin is registered under.
     """
     from docsgpt.llm.credential_scope import valid_model_endpoint
-    from docsgpt.llm.providers import ALL_PROVIDERS
+    from docsgpt.llm.providers import ALL_PROVIDERS, PROVIDERS_BY_NAME
 
     # OCR models are not a plugin's to offer: an ``ocr`` catalog has no
     # plugin, and a ``kind: ocr`` model in another catalog is left out of it.
@@ -533,6 +562,8 @@ def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[
         ):
             if model.base_url is not None and not valid_model_endpoint(model.base_url):
                 logger.error("Model %s has an invalid base_url. Set a complete HTTP(S) endpoint.", model.id)
+                continue
+            if model.hosted_docsgpt and not PROVIDERS_BY_NAME["docsgpt"].is_enabled(settings):
                 continue
             models[model.id] = model
     return models
@@ -588,6 +619,7 @@ class ModelSetupProblem:
 
 def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableModel]) -> str:
     """Explain why the default is unavailable without printing endpoint credentials."""
+    from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
     provider_name = settings.LLM_PROVIDER
@@ -598,14 +630,15 @@ def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableMode
             "For a local or self-hosted server (Ollama, vLLM, llama.cpp server ...) set LLM_PROVIDER=openai, "
             "OPENAI_BASE_URL and LLM_NAME."
         )
-    if settings.OPENAI_BASE_URL and provider_name in ("openai", "openai_compatible", "docsgpt"):
-        return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
     hosted = PROVIDERS_BY_NAME["docsgpt"]
-    if "docsgpt-local" in _parse_model_names(settings.LLM_NAME) and not hosted.is_enabled(settings):
+    selected_hosted = "docsgpt-local" in _parse_model_names(settings.LLM_NAME)
+    if (selected_hosted or hosted_docsgpt_endpoint(settings.OPENAI_BASE_URL)) and not hosted.is_enabled(settings):
         return (
             "Hosted DocsGPT is disabled. Choose an enabled LLM_NAME or set ENABLE_HOSTED_DOCSGPT=true "
             "to allow prompts, chat history and retrieved text to be sent to https://oai.arc53.com."
         )
+    if settings.OPENAI_BASE_URL and provider_name in ("openai", "openai_compatible", "docsgpt"):
+        return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
     available = [m.id for m in models.values() if m.enabled and m.provider.value == provider_name]
     if provider_name == "openai_compatible":
         return (

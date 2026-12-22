@@ -131,6 +131,7 @@ class OpenAICompatibleProvider(Provider):
                         supported_attachment_types=attachments,
                     ),
                     api_key=api_key,
+                    keyless=not api_key,
                     display_provider="openai",
                 )
             )
@@ -157,4 +158,5 @@ class OpenAICompatibleProvider(Provider):
             upstream_model_id=model.upstream_model_id,
             source=model.source,
             api_key=api_key,
+            keyless=not api_key,
         )

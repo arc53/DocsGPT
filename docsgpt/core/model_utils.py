@@ -43,13 +43,11 @@ def resolve_dispatch_provider(
     ``/api/models`` reports ``display_provider`` when a catalog YAML sets one
     (``foundry``, ``azure_foundry``, ``cloudflare``, …), and clients persist
     that label as ``llm_name`` on agents and workflow nodes. Those labels are
-    presentation-only: they are absent from ``PROVIDERS_BY_NAME``, so passing
-    one to ``LLMCreator.create_llm`` raises ``No LLM class found for type
-    <label>``. Normalizing here keeps already-stored records working without a
-    migration.
+    presentation-only. Resolve them before choosing a handler or looking
+    up credentials, including when loading records that predate this check.
 
-    Resolution order: a stored name that is a real dispatch provider wins;
-    otherwise the model registry decides; otherwise ``fallback``.
+    The model's current provider takes precedence over any stale saved
+    provider, including one that still has a plugin of its own.
 
     Args:
         stored_llm_name: Provider string persisted on the record, possibly a
@@ -63,14 +61,12 @@ def resolve_dispatch_provider(
     """
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
-    # Return the *canonical* lowercase name, so every later lookup (key,
-    # handler, LLM class) agrees on which provider this is.
-    if stored_llm_name and stored_llm_name.lower() in PROVIDERS_BY_NAME:
-        return stored_llm_name.lower()
     if model_id:
         resolved = get_provider_from_model_id(model_id, user_id=user_id)
         if resolved:
             return resolved
+    if stored_llm_name and stored_llm_name.lower() in PROVIDERS_BY_NAME:
+        return stored_llm_name.lower()
     if fallback and fallback.lower() in PROVIDERS_BY_NAME:
         return fallback.lower()
     return fallback
