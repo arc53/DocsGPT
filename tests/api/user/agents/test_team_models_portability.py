@@ -22,6 +22,7 @@ from docsgpt.api.user.agents.portability import (
     ExportAgent,
     ImportAgent,
     ImportAgentPlan,
+    ImportRefused,
     agent_to_yaml,
     apply_import,
     plan_import,
@@ -191,7 +192,7 @@ class TestTeamApply:
             apply_import(pg_conn, ADMIN, _models_doc(SPEC), resolution, workspace=_team_ws(tid, principal, "admin"))
         assert UserCustomModelsRepository(pg_conn).list_for_user(principal) == []
 
-    def test_a_workflow_node_keeps_the_teams_model_and_drops_a_persons(self, pg_conn, any_model_id):
+    def test_a_workflow_node_keeps_the_teams_model_and_requires_a_choice_for_a_persons(self, pg_conn, any_model_id):
         tid, principal = _team(pg_conn)
         theirs = _model(pg_conn, principal)
         mine = _model(pg_conn, EDITOR, "Mine")
@@ -207,7 +208,11 @@ class TestTeamApply:
         node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["id"] == "agent-1")
         node["config"]["model_id"] = mine
         doc["spec"]["model"] = {"default": "", "available": []}
-        result = apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+        with pytest.raises(ImportRefused) as refused:
+            apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+        assert refused.value.body["error"] == "import_model_resolution_required"
+        choice = {"workflow_models": {"agent-1": {"decision": "inherit"}}}
+        result = apply_import(pg_conn, EDITOR, doc, choice, workspace=_team_ws(tid, principal))
         agent = _agent(pg_conn, result["agent_id"], principal)
         assert not _node_config(pg_conn, agent["workflow_id"], principal).get("model_id")
 

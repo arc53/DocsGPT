@@ -63,6 +63,8 @@ def dependencies(agent: dict, nodes: list[dict]) -> set[Dependency]:
             step = str(node["id"])
             refs.update(Dependency(step, k, rid.lower()) for k, rid in _node_refs([node]) if rid != "default")
             refs.update(Dependency(step, "folder", fid) for fid in _node_folder_refs([node]))
+            if node.get("type") == "agent" and (model := _node_settings(node).get("model_id")):
+                refs.add(Dependency(step, "model", str(model)))
             if node.get("type") == "ask_person":
                 refs.update(Dependency(step, "approver", p) for p in _people(_node_settings(node).get("ask")))
     return refs
@@ -202,7 +204,10 @@ class ImportTarget:
         """
         before = dependencies(self.agent, self.nodes)
         after = dependencies({**self.agent, **fields}, nodes)
-        lost = before - after
+        # Surviving steps have their own, stronger model decision gate.
+        # Removing a whole step still requires reviewing its lost model.
+        surviving = {str(n["id"]) for n in nodes if n.get("type") == "agent"}
+        lost = {d for d in before - after if not (d.kind == "model" and d.step and d.step in surviving)}
         titles = {str(n["id"]): n.get("title") or str(n["id"]) for n in self.nodes}
         removals = []
         counts = Counter((ref.step, ref.kind) for ref in lost)

@@ -62,6 +62,7 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
+from docsgpt.api.user.agents.import_models import replacement_models, resolve_step_models
 from docsgpt.api.user.agents.import_review import (
     ImportRefused,
     ImportTarget,
@@ -965,9 +966,19 @@ def _serialize_workflow(
         access, {"models": model_ids}, endpoints=model_endpoints, workflow=True
     )
     model_name_by_id: dict[str, str] = {}
-    for entry in model["available"]:
+    names = Counter(
+        entry.get("display_name") if isinstance(entry, dict) else entry for entry in model["available"]
+    )
+    for index, entry in enumerate(model["available"]):
         if isinstance(entry, dict):
-            model_name_by_id[str(entry.get("ref") or "")] = entry.get("display_name") or ""
+            name = entry.get("display_name") or ""
+            if not name or names[name] > 1:
+                # A custom model can even have a catalog id as its display name.
+                key = f"custom-model-{index}"
+                while key in names:
+                    key += "-"
+                entry["key"] = key
+            model_name_by_id[str(entry["ref"])] = entry.get("key") or name
         elif isinstance(entry, str):
             model_name_by_id[entry] = entry
     prompts, prompt_key_by_id = _serialize_node_prompts(access, prompt_ids)
@@ -997,7 +1008,9 @@ def _serialize_workflow(
                     if str(f).lower() in folder_key_by_id
                 ]
             if cfg.get("model_id"):
-                cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
+                # A deleted custom model has no safe description. Keep the fact
+                # that this was an explicit selection, without carrying its id.
+                cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]), {"unresolved": True})
             pid = cfg.get("prompt_id")
             if isinstance(pid, str) and looks_like_uuid(pid):
                 cfg["prompt_id"] = prompt_key_by_id[pid.lower()]
@@ -1605,7 +1618,8 @@ def plan_import(
         dict: ``target``, ``sources`` (folder entries also carry ``key``,
         ``path``, ``path_key`` and ``target_path``), ``tools``, ``prompt``,
         ``prompts`` (a workflow's step prompts: ``[{key, name, status}]``,
-        ``reuse`` or ``create``), ``models``, ``workflow``, ``warnings``, ``workspace`` and ``review``.
+        ``reuse`` or ``create``), ``models``, ``model_choices``, ``replacement_models``,
+        ``workflow``, ``warnings``, ``workspace`` and ``review``.
     """
     ws = workspace or _personal_workspace(user)
     owner = ws.owner_id
@@ -1727,32 +1741,10 @@ def plan_import(
             prompt_ids[key] = str(match["id"])
         node_prompts.append({"key": key, "name": name, "status": "reuse" if key in prompt_ids else "create"})
 
-    customs = UserCustomModelsRepository(conn).list_for_user(owner)
-    available_models = (spec.get("model") or {}).get("available") or []
-    refused_models = _unowned_models(conn, owner, [m for m in available_models if isinstance(m, str)])
-    add_refusal = _model_add_refusal(team, ws.role)
     models = []
-    for entry in available_models:
-        if isinstance(entry, str):
-            usable = entry.lower() not in refused_models and validate_model_id(entry, owner)
-            models.append({"id": entry, "status": "matched" if usable else "unavailable"})
-        elif isinstance(entry, dict):
-            display_name = entry.get("display_name") or ""
-            match = _find_custom_model(customs, entry, by_endpoint=team)
-            if match is None and add_refusal:
-                warnings.append(_model_left_off(display_name, add_refusal))
-                models.append(
-                    {"display_name": display_name, "status": "unavailable", "requires_secrets": [],
-                     "reason": add_refusal}
-                )
-                continue
-            models.append(
-                {
-                    "display_name": display_name,
-                    "status": "reuse" if match else "create",
-                    "requires_secrets": ["api_key"] if not match else [],
-                }
-            )
+    model_ids, default_id, model_map = _apply_models(
+        conn, owner, spec, resolution, warnings, add_refusal=_model_add_refusal(team, ws.role), plan=models,
+    )
 
     workflow_plan = None
     wf_spec = spec.get("workflow")
@@ -1775,13 +1767,15 @@ def plan_import(
 
     # Use the same resolvers as apply, without creating missing rows or collecting secrets.
     # New ids can never preserve an existing dependency.
-    model_ids, default_id, model_map = _apply_models(conn, owner, spec, resolution, [], dry_run=True)
     fields = _reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, model_ids, default_id)
     # Named people are never installed from a file, even a hand-edited one.
     fields["config"] = {}
     nodes = _import_nodes(
-        conn, owner, spec, live, tool_map, source_map, model_map, folder_map, prompt_ids, [], personal=not team,
+        conn, owner, spec, live, tool_map, source_map, folder_map, prompt_ids, [], personal=not team,
     )
+    choices = []
+    if spec.get("agent_type") == "workflow" and isinstance(wf_spec, dict):
+        choices = resolve_step_models(conn, owner, live.nodes, nodes, model_map, resolution, plan=models)
     if spec.get("agent_type") == "workflow" and "workflow" in spec and wf_spec is None:
         if target["status"] != "published":
             fields["workflow_id"] = None
@@ -1794,6 +1788,8 @@ def plan_import(
         "prompt": prompt,
         "prompts": node_prompts,
         "models": models,
+        "model_choices": choices,
+        "replacement_models": replacement_models(conn, owner) if choices else [],
         "workflow": workflow_plan,
         "warnings": warnings,
         "workspace": ws.payload(),
@@ -2350,8 +2346,8 @@ def _apply_models(
     *,
     created_by: Optional[str] = None,
     add_refusal: Optional[str] = None,
-    dry_run: bool = False,
-) -> tuple[Optional[list[str]], Optional[str], dict[str, str]]:
+    plan: Optional[list[dict]] = None,
+) -> tuple[Optional[list[str]], Optional[str], dict[str, Optional[str]]]:
     """Resolve the file's models for ``user`` (the workspace's owner); returns ``(models, default, name_to_id)``.
 
     A model id that names a custom model ``user`` doesn't own is dropped. In a team a described custom model
@@ -2366,7 +2362,7 @@ def _apply_models(
         warnings: Collects what was left off.
         created_by: The person importing, recorded on a model added for a team.
         add_refusal: Why no custom model may be added (from :func:`_model_add_refusal`), or None.
-        dry_run: Resolve existing models only, without creating any rows.
+        plan: Collect status entries instead of creating missing models during a dry run.
 
     Returns:
         ``(models or None, default model id or None, display name -> id)``.
@@ -2378,49 +2374,65 @@ def _apply_models(
     decisions = resolution.get("models")
     if not isinstance(decisions, dict):
         decisions = {}
-    name_to_id: dict[str, str] = {}
+    name_to_id: dict[str, Optional[str]] = {}
     models: list[str] = []
 
     available = model_spec.get("available") or []
-    # ``name_to_id`` (and a workflow node's ``model_id`` reference) keys on
-    # display_name alone, while custom-model identity is the full
-    # (display_name, upstream_model_id, base_url) triple — duplicates
-    # collapse onto the last entry, so surface that instead of silently
-    # rewiring nodes.
-    custom_names = [
-        e.get("display_name") or "" for e in available if isinstance(e, dict)
-    ]
-    for dup in sorted({n for n in custom_names if n and custom_names.count(n) > 1}):
-        warnings.append(
-            f"Multiple custom models share the display name '{dup}'; "
-            "references to it resolve to the last one in the file"
-        )
+    keys = Counter(
+        entry if isinstance(entry, str) else str(entry.get("key") or entry.get("display_name") or "")
+        for entry in available if isinstance(entry, (str, dict))
+    )
+    ambiguous = {key for key, count in keys.items() if count > 1}
+    for key in sorted(ambiguous):
+        warnings.append(f"Multiple models share the name '{key}'; select the model for each affected step")
 
     refused = _unowned_models(conn, user, [e for e in available if isinstance(e, str)])
     for entry in available:
         if isinstance(entry, str):
-            if entry.lower() in refused:
-                warnings.append(f"Model '{entry}' is a custom model of another workspace; skipped")
-            elif validate_model_id(entry, user):
+            usable = entry.lower() not in refused and validate_model_id(entry, user)
+            if plan is not None:
+                plan.append({"id": entry, "status": "matched" if usable else "unavailable"})
+            name_to_id[entry] = entry if usable and entry not in ambiguous else None
+            if usable:
                 models.append(entry)
-                name_to_id[entry] = entry
+            elif entry.lower() in refused:
+                warnings.append(f"Model '{entry}' is a custom model of another workspace; skipped")
             else:
                 warnings.append(f"Model '{entry}' not available; skipped")
             continue
         if not isinstance(entry, dict):
             continue
         display_name = entry.get("display_name") or ""
+        key = str(entry.get("key") or display_name)
+        # Reserve even unresolvable names: never substitute a catalog model
+        # or another custom model that happens to share the display name.
+        name_to_id[key] = None
         match = _find_custom_model(customs, entry, by_endpoint=team)
         if match:
             models.append(str(match["id"]))
-            name_to_id[display_name] = str(match["id"])
-            continue
-        if add_refusal:
+            if key not in ambiguous:
+                name_to_id[key] = str(match["id"])
+        if not match and add_refusal:
             warnings.append(_model_left_off(display_name, add_refusal))
+        if plan is not None:
+            status = "reuse" if match else "create"
+            if key in ambiguous or (not match and (add_refusal or not entry.get("base_url"))):
+                status = "unavailable"
+            if match and not match.get("enabled"):
+                status = "unavailable"
+            report = {
+                "display_name": display_name, "status": status,
+                "requires_secrets": ["api_key"] if status == "create" else [],
+            }
+            if entry.get("key"):
+                report["key"] = key
+            if not match and add_refusal:
+                report["reason"] = add_refusal
+            plan.append(report)
             continue
-        if dry_run:
+        if match or add_refusal or key in ambiguous:
             continue
-        decision = decisions.get(display_name)
+        decision = decisions.get(key)
         api_key = decision.get("api_key") if isinstance(decision, dict) else None
         if not api_key:
             warnings.append(f"Custom model '{display_name}' needs an API key; skipped")
@@ -2455,7 +2467,7 @@ def _apply_models(
         # A later entry for the same model reuses this one.
         customs.append(created)
         models.append(str(created["id"]))
-        name_to_id[display_name] = str(created["id"])
+        name_to_id[key] = str(created["id"])
 
     default_id = ""
     raw_default = model_spec.get("default") or ""
@@ -2495,7 +2507,6 @@ def _rewrite_node_refs(
     cfg: dict,
     tool_ids_by_key: dict,
     source_ids_by_name: dict,
-    model_ids_by_name: dict,
     warnings: list,
     folder_ids_by_name: Optional[dict] = None,
     prompt_ids_by_key: Optional[dict] = None,
@@ -2509,8 +2520,8 @@ def _rewrite_node_refs(
     ownership-check against ``user``, the workspace's owner (IDOR guard).
     Anything unresolvable is dropped with a warning so the graph imports
     degraded rather than pointing at foreign resources (a step without its
-    prompt runs its own text). A node keeps only a custom model the
-    workspace's owner owns.
+    prompt runs its own text). Model choices are checked separately by
+    ``resolve_step_models`` against the live graph.
     """
     tools_repo = UserToolsRepository(conn)
     sources_repo = SourcesRepository(conn)
@@ -2582,20 +2593,6 @@ def _rewrite_node_refs(
             warnings.append(f"Workflow node prompt '{raw_prompt}' not resolved; removed")
             cfg["prompt_id"] = None
 
-    raw_model = cfg.get("model_id")
-    if raw_model:
-        raw_model = str(raw_model)
-        if _unowned_models(conn, user, [raw_model]):
-            warnings.append(f"Workflow node model '{raw_model}' is a custom model of another workspace; removed")
-            cfg["model_id"] = None
-        elif raw_model in model_ids_by_name:
-            cfg["model_id"] = model_ids_by_name[raw_model]
-        elif validate_model_id(raw_model, user):
-            cfg["model_id"] = raw_model
-        else:
-            warnings.append(f"Workflow node model '{raw_model}' not resolved; removed")
-            cfg["model_id"] = None
-
 
 def _import_nodes(
     conn: Connection,
@@ -2604,7 +2601,6 @@ def _import_nodes(
     live: ImportTarget,
     tool_ids_by_key: dict,
     source_ids_by_name: dict,
-    model_ids_by_name: dict,
     folder_ids_by_name: dict,
     prompt_ids_by_key: dict,
     warnings: list,
@@ -2633,7 +2629,6 @@ def _import_nodes(
                 _effective_node_config(config),
                 tool_ids_by_key,
                 source_ids_by_name,
-                model_ids_by_name,
                 warnings,
                 folder_ids_by_name,
                 prompt_ids_by_key,
@@ -2977,9 +2972,11 @@ def _apply_locked(
             if isinstance(spec.get("workflow"), dict) else {}
         )
         nodes = _import_nodes(
-            conn, owner, spec, live, tool_ids_by_key, source_ids_by_name, model_ids_by_name,
+            conn, owner, spec, live, tool_ids_by_key, source_ids_by_name,
             folder_ids_by_name, prompt_ids, warnings, personal=not ws.is_team,
         )
+        if isinstance(spec.get("workflow"), dict):
+            resolve_step_models(conn, owner, live.nodes, nodes, model_ids_by_name, resolution)
         workflow_result = _apply_workflow(conn, owner, spec, live, nodes, created_by)
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
@@ -3266,7 +3263,8 @@ class ImportAgentPlan(Resource):
             "the resolution plan. A team needs the editor role. Knowledge-folder entries carry key, path, "
             "path_key and target_path; a team's plan marks a custom model or a personal-only tool "
             "unavailable with a reason. The review includes changes requiring confirmation and a token "
-            "bound to this file, caller, workspace, target and revision."
+            "bound to this file, caller, workspace, target and revision. model_choices lists workflow steps "
+            "that need an explicit replacement or inheritance decision."
         )
     )
     def post(self):
@@ -3306,7 +3304,8 @@ class ImportAgent(Resource):
             "agent and what the import creates are the team's. resolution.folders is keyed by a folder "
             "entry's key, its path_key, or its name when no other folder entry shares it. Resolve dependencies "
             "or send the reviewed token as resolution.confirm_removals before removing references or updating "
-            "a different agent by slug. An unconfirmed or stale destructive update returns 409."
+            "a different agent by slug. Supply resolution.workflow_models by step id with decision inherit "
+            "or replace and model_id for unresolved step models. Missing decisions and stale reviews return 409."
         )
     )
     def post(self):

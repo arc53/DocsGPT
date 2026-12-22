@@ -23,6 +23,7 @@ from docsgpt.api.user.agents.portability import (
     ExportAgent,
     ImportAgent,
     ImportAgentPlan,
+    ImportRefused,
     ImportWorkspaceMismatch,
     agent_to_yaml,
     apply_import,
@@ -339,7 +340,11 @@ class TestImportRefusals:
         # Even if the model registry would take the id, a team node never keeps a custom model.
         monkeypatch_validate = patch(f"{PORT}.validate_model_id", lambda model_id, user_id=None: True)
         with monkeypatch_validate:
-            result = apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+            with pytest.raises(ImportRefused) as refused:
+                apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+            assert refused.value.body["error"] == "import_model_resolution_required"
+            choice = {"workflow_models": {"agent-1": {"decision": "inherit"}}}
+            result = apply_import(pg_conn, EDITOR, doc, choice, workspace=_team_ws(tid, principal))
         agent = AgentsRepository(pg_conn).get(result["agent_id"], principal)
         cfg = _node_config(pg_conn, agent["workflow_id"], principal)
         assert cfg["tools"] == [] and cfg["sources"] == [] and cfg["folders"] == []
