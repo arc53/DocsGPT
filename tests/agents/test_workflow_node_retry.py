@@ -30,6 +30,7 @@ from docsgpt.agents.workflows.schemas import (
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, _LoopItemCancelled
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
 from docsgpt.core.run_budget import RunDeadlineExceeded, run_budget
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.service import QuotaExceededError
 
 _REQUEST = httpx2.Request("POST", "https://llm.example.com/v1/chat/completions")
@@ -330,6 +331,23 @@ def test_a_400_fails_at_once(scripted):
     log = _node_log(engine)
     assert log["status"] == "failed"
     assert "attempts" not in log
+
+
+def test_a_model_removed_between_attempts_ends_retries_without_disclosing_its_id(scripted: dict) -> None:
+    """A prior transport failure does not make a missing selection retryable."""
+    missing = ModelNotAvailableError("private-model-429")
+    missing.__cause__ = _status_error(503)
+    scripted["script"] = [_status_error(500), missing]
+    engine = _engine(_agent_node(retry=RETRY))
+
+    events = _run(engine)
+
+    assert scripted["waits"] == [2.0]
+    assert "private-model" not in str(events)
+    log = _node_log(engine)
+    assert "private-model" not in str(log)
+    assert "choose another model" in log["attempts"][1]["error"]
+    assert log["attempts"][1]["reason"] is None
 
 
 def test_failures_past_max_attempts_fail_the_run(scripted):

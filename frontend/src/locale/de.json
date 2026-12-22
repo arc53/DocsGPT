@@ -1774,7 +1774,8 @@
       "resumeModelUnavailable": "Das ursprüngliche Modell ist nicht verfügbar. Versuche es später erneut oder starte einen neuen Chat mit einem anderen Modell.",
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
-      "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert."
+      "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert.",
+      "workflowModelUnavailable": "Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow."
     },
     "exportMarkdown": "Als Markdown exportieren",
     "failedTitle": "Antwort konnte nicht erstellt werden",

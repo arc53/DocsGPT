@@ -91,6 +91,19 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('names the workflow step that needs another model', () => {
+    expect(
+      curatedErrorText(t, 'fallback', 'workflow_model_unavailable', {
+        step: 'Pricing / review',
+      }),
+    ).toBe(
+      'conversation.errors.workflowModelUnavailable {"step":"Pricing / review","interpolation":{"escapeValue":false}}',
+    );
+    expect(curatedErrorText(t, 'fallback', 'workflow_model_unavailable')).toBe(
+      'fallback',
+    );
+  });
+
   it("keeps the server's text for an unknown code or none", () => {
     expect(curatedErrorText(t, 'Quota used up.', 'quota_exceeded')).toBe(
       'Quota used up.',

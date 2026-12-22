@@ -73,6 +73,7 @@ from docsgpt.activity.flags import stream_cancelled
 from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
 from docsgpt.error import sanitize_api_error, user_facing_error
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
 from docsgpt.templates.template_engine import (
     LIMIT_INTEGER,
@@ -326,6 +327,26 @@ class _LoopItemFailed(Exception):
 
 class _LoopItemCancelled(Exception):
     """A loop item stopped between nodes because another item failed the loop."""
+
+
+def _step_error_text(node: WorkflowNode, error: Exception) -> str:
+    """Describe a failed step or attempt without exposing a private model ID.
+
+    Args:
+        node: The step that failed.
+        error: The underlying failure.
+
+    Returns:
+        The text to save with the run.
+    """
+    if isinstance(error, ModelNotAvailableError):
+        return (
+            f'The model for step "{node.title or node.type.value}" is unavailable. '
+            "Open the step in the workflow builder, choose another model and save the workflow."
+        )
+    if isinstance(error, SoftTimeLimitExceeded):
+        return _TIMED_OUT_STEP
+    return str(error)
 
 
 def _is_ai_decision(node: WorkflowNode) -> bool:
@@ -751,7 +772,7 @@ class WorkflowEngine:
             except Exception as e:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
-                log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
+                log_entry["error"] = _step_error_text(node, e)
                 # A prompt that failed to render: ``error`` is the short reason
                 # any reader of the run gets, the detail is kept for its author,
                 # with the saved prompt it describes, if any, so a reader also
@@ -787,22 +808,23 @@ class WorkflowEngine:
                         WorkflowPromptError,
                     ),
                 )
-                user_friendly_error = (
-                    f"{node.title or node.type.value}: {e}"
-                    if is_config_error
-                    else sanitize_api_error(e)
-                )
-                # A turn too big for the model's window gets the curated
-                # message, with the code and sizes the client words it from.
                 curated: Dict[str, Any] = {}
-                if not is_config_error and is_context_length_error(e):
+                if isinstance(e, ModelNotAvailableError):
+                    # Digits in a model UUID can look like an HTTP status to the sanitizer.
+                    user_friendly_error = log_entry["error"]
+                    curated = {"code": "workflow_model_unavailable", "params": {"step": node.title or node.type.value}}
+                elif is_config_error:
+                    user_friendly_error = f"{node.title or node.type.value}: {e}"
+                elif is_context_length_error(e):
                     public = user_facing_error(e)
                     user_friendly_error = public.message
                     curated = {"code": public.code}
                     if public.params:
                         curated["params"] = public.params
-                if isinstance(e, SoftTimeLimitExceeded):
+                elif isinstance(e, SoftTimeLimitExceeded):
                     user_friendly_error = _TIMED_OUT_STEP
+                else:
+                    user_friendly_error = sanitize_api_error(e)
                 # The builder's Preview gets a failed prompt's detail instead of
                 # the short reason; it names the step itself, so no title prefix.
                 shown_error = (
@@ -1119,7 +1141,7 @@ class WorkflowEngine:
                 if isinstance(exc, _LoopItemCancelled):
                     raise
                 reason = classify_failure(exc, node.type.value)
-                self._record_attempt(started_at, ExecutionStatus.FAILED, str(exc), reason)
+                self._record_attempt(started_at, ExecutionStatus.FAILED, _step_error_text(node, exc), reason)
                 delay = self._retry_delay(exc, reason, streamed)
                 if delay is None:
                     raise

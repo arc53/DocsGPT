@@ -13,15 +13,18 @@ stubbed.
 
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from types import SimpleNamespace
 from typing import Dict, Optional
+from unittest.mock import MagicMock
 
 import pytest
+from flask import Flask
 
 from docsgpt.agents.workflows.node_agent import WorkflowNodeAgentFactory
-from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowGraph, WorkflowNode
+from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
@@ -196,6 +199,73 @@ def test_a_pinned_model_the_owner_no_longer_has_still_fails(user_models, built_a
 
     with pytest.raises(ModelNotAvailableError):
         list(engine._execute_agent_node(_node(gone.id)))
+
+
+@pytest.mark.parametrize("digits", ["401", "429", "503"])
+@pytest.mark.parametrize("in_loop", [False, True], ids=["step", "loop"])
+def test_deleted_model_names_the_step_in_the_run_and_chat(
+    user_models: dict, built_agents: list, flask_app: Flask, digits: str, in_loop: bool
+) -> None:
+    """An owner's missing model fails once, even when its UUID resembles a provider error."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+    model_id = f"7ca{digits}ab-4365-4d3e-8f2c-e4270e845ecb"
+    callers_model = _custom_model("sk-callers-own")
+    callers_model.id = model_id
+    user_models[CALLER] = {model_id: callers_model}
+    engine = _engine()
+    step = _node(model_id)
+    step.title = "Review quota"  # Re-sanitizing the message would turn the title into a rate-limit error.
+    start = WorkflowNode(id="start", workflow_id=step.workflow_id, type=NodeType.START)
+    engine.graph.nodes = [start, step]
+    if in_loop:
+        step.config["parent_id"] = "each"
+        engine.graph.nodes.append(
+            WorkflowNode(
+                id="each",
+                workflow_id=step.workflow_id,
+                type=NodeType.LOOP,
+                title="Invoices",
+                config={"items": "invoices", "on_item_error": "fail"},
+            )
+        )
+    engine.graph.edges = [
+        WorkflowEdge(id="go", workflow_id=step.workflow_id, source=start.id, target="each" if in_loop else step.id)
+    ]
+
+    events = list(engine.execute({"invoices": ["one"]}, "hi"))
+    assert built_agents == []
+    failed = next(e for e in events if e.get("node_id") == step.id and e.get("status") == "failed")
+    (error,) = [e for e in events if e.get("type") == "error"]
+    assert error["user_facing"] is True
+    assert "Review quota" in failed["error"]
+    assert "choose another model" in failed["error"].lower()
+    assert failed["error"] in error["error"]
+    assert model_id not in str(events)
+    assert model_id not in str(engine.execution_log)
+    if in_loop:
+        assert "Invoices" in error["error"]
+        assert "item 1" in error["error"]
+        assert engine.execution_log[-1]["items"][0]["error"] == failed["error"]
+
+    agent = MagicMock()
+    agent.gen.return_value = iter(events)
+    with flask_app.app_context():
+        stream = list(
+            BaseAnswerResource().complete_stream(
+                question="hi",
+                agent=agent,
+                conversation_id=None,
+                user_api_key=None,
+                decoded_token={"sub": CALLER},
+                should_persist=False,
+            )
+        )
+    (streamed,) = [json.loads(line.split("data: ", 1)[1]) for line in stream if '"type": "error"' in line]
+    assert streamed["error"] == error["error"]
+    if not in_loop:
+        assert streamed["code"] == "workflow_model_unavailable"
+        assert streamed["params"] == {"step": step.title}
 
 
 def test_a_node_without_a_model_still_runs_in_the_callers_scope(user_models, built_agents):

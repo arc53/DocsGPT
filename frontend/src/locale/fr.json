@@ -1825,7 +1825,8 @@
       "resumeModelUnavailable": "Le modèle d’origine est indisponible. Réessayez plus tard ou lancez une nouvelle discussion avec un autre modèle.",
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
-      "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée."
+      "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée.",
+      "workflowModelUnavailable": "Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow."
     },
     "exportMarkdown": "Exporter en Markdown",
     "failedTitle": "Impossible de générer une réponse",

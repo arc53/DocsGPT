@@ -1795,7 +1795,8 @@
       "resumeModelUnavailable": "The original model is unavailable. Try again later or start a new chat with another model.",
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
-      "timeLimit": "Stopped: time limit. Progress so far is saved."
+      "timeLimit": "Stopped: time limit. Progress so far is saved.",
+      "workflowModelUnavailable": "The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow."
     },
     "exportMarkdown": "Export as Markdown",
     "failedTitle": "Couldn't generate a response",

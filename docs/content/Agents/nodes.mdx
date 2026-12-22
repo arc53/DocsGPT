@@ -136,8 +136,9 @@ and [The Tools page](/Tools/basics#the-tools-page).
 - **Model**: the model this node calls. The builder asks for one on every
   agent node; a node saved through the API without one runs on the agent's
   model. A [custom model](/Models/custom-models#where-the-model-appears) set
-  here is the workflow owner's: whoever runs the workflow agent, the node calls
-  it with the owner's endpoint and key.
+  here uses the workflow owner's endpoint and key, whoever runs the workflow.
+  If the owner loses access to that model or deletes it, the step fails.
+  Open the step named in the error, choose another **Model** and save the workflow.
 
 **Input and output**
 
