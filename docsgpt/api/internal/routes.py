@@ -17,6 +17,7 @@ from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.session import db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import SourceOperationalState
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -158,8 +159,6 @@ def upload_index_files():
             update_fields[total] = request.form[total]
     if file_name_map is not None:
         update_fields["file_name_map"] = file_name_map
-    # Only a new source takes the upload's config. A retry can arrive after
-    # a settings save and must not restore the chunking it was queued with.
 
     is_sync = request.form.get("operation") == "sync"
     confirmation = None
@@ -233,6 +232,12 @@ def upload_index_files():
                 if fingerprint:
                     stored_remote["sync_fingerprint"] = fingerprint
                 update_fields["remote_data"] = stored_remote
+        elif existing is not None and config is not None:
+            # A redelivered upload can predate a chunking change or an offer
+            # to rebuild in another store. Check both under the settings lock.
+            state = SourceOperationalState.parse(existing.get("metadata"))
+            if not state.rechunk_pending and not state.store_rebuild:
+                update_fields["config"] = config
         if existing is not None:
             # The row's own owner: a sync's source may have moved to another workspace since it was queued.
             repo.update(str(existing["id"]), existing.get("user_id") or user, update_fields)

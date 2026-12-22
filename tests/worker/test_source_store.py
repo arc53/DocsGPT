@@ -1,10 +1,12 @@
 """A source follows its last published index, including an upgrade with existing unmarked rows."""
 
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt import worker
 from docsgpt.core.settings import settings
@@ -107,27 +109,28 @@ def test_pending_or_unchanged_sync_state_does_not_publish(pg_conn, patch_worker_
 
 
 @pytest.mark.parametrize("worker_fields", [{"vector_store": "pgvector"}, {}])
-def test_a_retried_upload_preserves_later_chunk_settings_and_confirmation(
-    pg_conn, callback, monkeypatch, worker_fields,
-):
-    """An original upload can be delivered again even by a worker predating the store field."""
+@pytest.mark.parametrize("pending", ["chunking", "store", "both", "neither"])
+def test_an_upload_applies_its_config_unless_a_settings_change_is_pending(
+    pg_conn: Connection, callback: Callable, monkeypatch: pytest.MonkeyPatch, worker_fields: dict, pending: str,
+) -> None:
+    """Both older and current workers can redeliver an upload after a settings change."""
     monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
     repo = SourcesRepository(pg_conn)
-    metadata = {
-        "vector_store": "pgvector", "rechunk_pending": True,
-        "store_rebuild": {"indexed": "pgvector", "configured": "faiss", "token": "newer"},
-    }
+    metadata: dict = {"vector_store": "pgvector"}
+    if pending in {"chunking", "both"}:
+        metadata["rechunk_pending"] = True
+    if pending in {"store", "both"}:
+        metadata["store_rebuild"] = {"indexed": "pgvector", "configured": "faiss", "token": "newer"}
     row = repo.create(
         "Docs", user_id=OWNER, type="local", file_path="files", metadata=metadata,
         config={"chunking": {"max_tokens": 830}},
     )
     source_id = str(row["id"])
-    response = callback(
-        source_id, file_path="files", config=json.dumps({"chunking": {"max_tokens": 810}}), **worker_fields,
-    )
+    supplied = {"chunking": {"max_tokens": 810}}
+    response = callback(source_id, file_path="files", config=json.dumps(supplied), **worker_fields)
     assert response.json == {"status": "ok"}
     current = repo.get(source_id, OWNER)
-    assert current["config"] == row["config"]
+    assert current["config"] == (supplied if pending == "neither" else row["config"])
     assert current["metadata"] == metadata
 
 
