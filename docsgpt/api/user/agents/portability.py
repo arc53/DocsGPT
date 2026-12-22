@@ -5,10 +5,10 @@ translates those into portable identifiers and never emits a secret;
 import resolves them back inside the request's workspace — matching existing
 resources or creating them from the file plus user-supplied tokens. In a
 team every row an import writes is the team's (owned by its principal, with
-the importer as creator, secrets sealed to the team), and a reference
-resolves among the team's own items only; a Personal import never matches a
-team's items. A team's agent uses the team's custom models: a described
-model reuses the team's one with the same endpoint, and only a team Admin
+the importer as creator, secrets sealed to the team). New references resolve
+among the destination's own items. Only an exact round trip can retain a
+shared item already in use on that agent and step, subject to current access.
+A team agent reuses the team's custom model at the same endpoint. Only a team Admin
 adds a missing one (in the app, never with a token). An export shows a
 team model's endpoint only to the team's Admins.
 
@@ -62,7 +62,13 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
-from docsgpt.api.user.agents.import_review import ImportRefused, ImportTarget, require_confirmation, stale_review
+from docsgpt.api.user.agents.import_review import (
+    ImportRefused,
+    ImportTarget,
+    require_confirmation,
+    source_key,
+    stale_review,
+)
 from docsgpt.api.user.agents.starters import StartersError, normalize_starters, stored_starters
 from docsgpt.api.user.resource_access import (
     AccessDenied,
@@ -172,10 +178,8 @@ def _personal_workspace(user: str) -> Workspace:
 def _outside_workspace(conn, owner: str, refs) -> list[tuple[str, str]]:
     """The refs an import into ``owner``'s workspace may not bind.
 
-    A team's holder takes only the team's own items (:func:`workspace_mismatches`);
-    a person's holder takes nothing a team owns. The resolvers already look
-    only inside the workspace, so this is the check that would catch one that
-    didn't.
+    A team's holder takes the team's own items or live incoming shares
+    (:func:`workspace_mismatches`); a person's holder takes nothing a team owns.
 
     Args:
         conn: Open database connection.
@@ -675,6 +679,16 @@ def _serialize_sources(access: ExportAccess, agent: dict) -> list:
                 "ref": sid,
             }
         )
+    # Old files use names as workflow keys. Give same-named sources distinct
+    # handles without colliding with any literal source name in this file.
+    counts = Counter(entry["name"] for entry in out)
+    index = 0
+    for entry in out:
+        if counts[entry["name"]] > 1:
+            while f"source-{index}" in counts:
+                index += 1
+            entry["key"] = f"source-{index}"
+            index += 1
     return out
 
 
@@ -940,7 +954,7 @@ def _serialize_workflow(
     sources: list = []
     source_name_by_id: dict[str, str] = {}
     for entry in _serialize_sources(access, {"extra_source_ids": source_ids}):
-        source_name_by_id[str(entry["ref"])] = entry["name"]
+        source_name_by_id[str(entry["ref"])] = source_key(entry)
         sources.append(entry)
     folder_key_by_id: dict[str, str] = {}
     for fid, entry in _folder_entries(access, folder_ids):
@@ -1574,9 +1588,8 @@ def plan_import(
 ) -> dict:
     """Resolve every reference without writing; returns a resolution report.
 
-    References resolve inside the workspace only: its owner's sources, tools,
-    prompts, custom models and folder tree (the team's principal in a team,
-    the importer in Personal). A team can't take a personal-only tool, and a
+    New references resolve inside the workspace. An exact update can retain
+    a live share on the same agent and step. A team can't take a personal-only tool, and a
     custom model the team lacks is added only by an Admin, so those read
     ``unavailable`` with a ``reason`` code.
 
@@ -1605,18 +1618,18 @@ def plan_import(
     live = ImportTarget.read(conn, owner, target, metadata)
     resolution = resolution if isinstance(resolution, dict) else {}
 
-    sources_repo = SourcesRepository(conn)
-    sources = []
+    retained = live.retained(conn, user, spec)
     warnings: list[str] = []
     finder = _FolderFinder(conn, owner)
+    source_ids, source_map = _apply_sources(conn, owner, spec, resolution, warnings, retained=retained)
+    folder_ids, folder_map = _apply_folders(conn, owner, spec, resolution, warnings, finder=finder)
+    sources = []
     folder_handles = iter(_folder_handles(spec))
     for src in spec.get("sources") or []:
         if _is_folder_entry(src):
             handle = next(folder_handles)
             name = src.get("name") or ""
-            folder_id = finder.find(src)
-            if folder_id is None:
-                warnings.append(_folder_missing(name))
+            folder_id = folder_map.get(handle.key if src.get("key") else name)
             sources.append(
                 {
                     "name": name,
@@ -1631,22 +1644,21 @@ def plan_import(
             )
             continue
         name = src.get("name") or ""
-        match = sources_repo.find_by_name(owner, name)
-        sources.append(
-            {
-                "name": name,
-                "type": src.get("type") or "",
-                "status": "matched" if match else "missing",
-                "target_id": str(match["id"]) if match else None,
-            }
-        )
+        sid = source_map.get(source_key(src))
+        sources.append({
+            "name": name,
+            "type": src.get("type") or "",
+            "status": "matched" if sid else "missing",
+            "target_id": sid,
+            **({"key": source_key(src)} if src.get("key") else {}),
+        })
 
-    user_tools = UserToolsRepository(conn).list_for_user(owner)
+    tool_ids, tool_map = _apply_tools(conn, owner, spec, resolution, [], retained=retained, dry_run=True)
     tools = []
     for index, tool in enumerate(spec.get("tools") or []):
         tool_type = tool.get("type") or ""
         if tool.get("builtin"):
-            available = synthesize_tool_by_name(tool_type) is not None
+            available = tool_map.get(_tool_key(index))
             tools.append(
                 {
                     "key": _tool_key(index),
@@ -1658,7 +1670,7 @@ def plan_import(
             )
             continue
         custom_name = tool.get("name") or ""
-        match = _find_user_tool(user_tools, tool_type, custom_name)
+        match = tool_map.get(_tool_key(index))
         if match:
             tools.append(
                 {
@@ -1666,7 +1678,7 @@ def plan_import(
                     "type": tool_type,
                     "name": custom_name,
                     "status": "reuse",
-                    "target_id": str(match["id"]),
+                    "target_id": match,
                 }
             )
             continue
@@ -1689,7 +1701,9 @@ def plan_import(
     stored = _prompt_spec(spec)
     if stored is not None:
         name, content = stored
-        if match := PromptsRepository(conn).find(owner, name, content):
+        if prompt_id := retained.get(("prompt", "")):
+            status = "reuse"
+        elif match := PromptsRepository(conn).find(owner, name, content):
             status = "reuse"
             prompt_id = str(match["id"])
         elif match := _editable_prompt(conn, owner, target.get("agent_id"), name):
@@ -1707,10 +1721,11 @@ def plan_import(
     node_prompts = []
     prompt_ids = {}
     for key, name, content in _node_prompt_entries(spec):
-        match = prompts_repo.find(owner, name, content)
-        if match:
+        if rid := retained.get(("prompt", key)):
+            prompt_ids[key] = rid
+        elif match := prompts_repo.find(owner, name, content):
             prompt_ids[key] = str(match["id"])
-        node_prompts.append({"key": key, "name": name, "status": "reuse" if match else "create"})
+        node_prompts.append({"key": key, "name": name, "status": "reuse" if key in prompt_ids else "create"})
 
     customs = UserCustomModelsRepository(conn).list_for_user(owner)
     available_models = (spec.get("model") or {}).get("available") or []
@@ -1760,9 +1775,6 @@ def plan_import(
 
     # Use the same resolvers as apply, without creating missing rows or collecting secrets.
     # New ids can never preserve an existing dependency.
-    source_ids, source_map = _apply_sources(conn, owner, spec, resolution, [])
-    folder_ids, folder_map = _apply_folders(conn, owner, spec, resolution, [])
-    tool_ids, tool_map = _apply_tools(conn, owner, spec, resolution, [], dry_run=True)
     model_ids, default_id, model_map = _apply_models(conn, owner, spec, resolution, [], dry_run=True)
     fields = _reference_fields(live, spec, prompt_id, source_ids, folder_ids, tool_ids, model_ids, default_id)
     # Named people are never installed from a file, even a hand-edited one.
@@ -1899,7 +1911,10 @@ def _node_prompt_entries(spec: dict) -> list[tuple[str, str, str]]:
     return entries
 
 
-def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] = None) -> dict[str, str]:
+def _apply_node_prompts(
+    conn: Connection, user: str, spec: dict, created_by: Optional[str] = None,
+    *, retained: Optional[dict[tuple[str, str], str]] = None,
+) -> dict[str, str]:
     """The workspace's prompt for each of a workflow file's step prompts, made when missing.
 
     Matched like a classic agent's prompt, by name and content among the
@@ -1910,6 +1925,7 @@ def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] =
         user: The workspace's owner (the importer, or the team's principal).
         spec: The document's ``spec``.
         created_by: The person importing, recorded on a prompt made here.
+        retained: Existing references verified against all uses on this workflow.
 
     Returns:
         dict: Prompt id by the file's ``prompt-N`` key.
@@ -1917,6 +1933,9 @@ def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] =
     repo = PromptsRepository(conn)
     ids: dict[str, str] = {}
     for key, name, content in _node_prompt_entries(spec):
+        if rid := (retained or {}).get(("prompt", key)):
+            ids[key] = rid
+            continue
         # Locked until the steps naming it are written, as in _apply_prompt: an import editing
         # it in place waits, then counts those steps and leaves it alone.
         row = repo.find(user, name, content, for_update=True) or repo.create(
@@ -1926,57 +1945,41 @@ def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] =
     return ids
 
 
-def _apply_sources(conn, user: str, spec: dict, resolution: dict, warnings: list):
-    """Resolve spec sources among ``user``'s (the workspace's owner's); returns ``(ids, id_by_name)``.
+def _apply_sources(
+    conn: Connection, user: str, spec: dict, resolution: dict, warnings: list, *,
+    retained: dict[tuple[str, str], str],
+) -> tuple[list[str], dict[str, Optional[str]]]:
+    """Resolve sources by explicit pick, existing reference, then workspace name.
 
-    ``id_by_name`` maps each spec source name to its resolved id (or None) so
-    a workflow graph's node configs — which reference sources by name — can
-    be rewritten from the same resolution.
+    A workflow uses the same key as the file's source entry, or its name in a legacy file.
+    An ambiguous legacy name always resolves to the oldest match, subject to the loss review.
     """
     repo = SourcesRepository(conn)
     mapping = resolution.get("sources")
     if not isinstance(mapping, dict):
         mapping = {}
-    resolved: list[str] = []
-    id_by_name: dict[str, Optional[str]] = {}
     entries = [src for src in spec.get("sources") or [] if isinstance(src, dict) and not _is_folder_entry(src)]
-    # ``id_by_name`` (and a workflow node's source reference) keys on the name
-    # alone, but names aren't unique per user — ``find_by_name`` returns the
-    # oldest match, so duplicates collapse onto one source. Same hazard the
-    # custom-model display names carry below; surface it rather than silently
-    # rewiring a node to a different source.
-    names = [src.get("name") or "" for src in entries]
-    for dup in sorted({n for n in names if n and names.count(n) > 1}):
-        warnings.append(
-            f"Multiple sources share the name '{dup}'; references to it all "
-            "resolve to the oldest one"
-        )
+    counts = Counter(source_key(src) for src in entries)
+    for dup in sorted(key for key, count in counts.items() if key and count > 1):
+        warnings.append(f"Multiple sources share the name '{dup}'; references to it all resolve to the oldest one")
+    id_by_key = {}
     for src in entries:
+        key = source_key(src)
         name = src.get("name") or ""
-        id_by_name.setdefault(name, None)
-        mapped = mapping.get(name)
-        if mapped:
-            # Ownership-check the client-supplied id before linking (IDOR guard).
-            owned = repo.get_any(str(mapped), user)
-            if owned:
-                resolved.append(str(owned["id"]))
-                id_by_name[name] = str(owned["id"])
-            else:
-                warnings.append(f"Source mapping for '{name}' {_not_here(user)}; ignored")
-            continue
-        match = repo.find_by_name(user, name)
-        if match:
-            resolved.append(str(match["id"]))
-            id_by_name[name] = str(match["id"])
-        else:
-            warnings.append(f"Source '{name}' not found; left unattached")
-    seen: set = set()
-    out = []
-    for sid in resolved:
-        if sid not in seen:
-            seen.add(sid)
-            out.append(sid)
-    return out, id_by_name
+        sid = retained.get(("source", key))
+        if mapped := mapping.get(key):
+            if str(mapped) != sid:
+                owned = repo.get_any(str(mapped), user)
+                sid = str(owned["id"]) if owned else None
+                if not sid:
+                    warnings.append(f"Source mapping for '{name}' {_not_here(user)}; ignored")
+        elif not sid:
+            match = repo.find_by_name(user, name)
+            sid = str(match["id"]) if match else None
+            if not sid:
+                warnings.append(f"Source '{name}' not found; left unattached")
+        id_by_key[key] = sid
+    return list(dict.fromkeys(sid for sid in id_by_key.values() if sid)), id_by_key
 
 
 def _folder_missing(name: str) -> str:
@@ -2096,7 +2099,10 @@ def _hand_picked(mapping: dict, handles: list[_FolderHandle], warnings: list) ->
     return out
 
 
-def _apply_folders(conn, user: str, spec: dict, resolution: dict, warnings: list):
+def _apply_folders(
+    conn: Connection, user: str, spec: dict, resolution: dict, warnings: list, *,
+    finder: Optional[_FolderFinder] = None,
+) -> tuple[list[str], dict[str, Optional[str]]]:
     """Resolve the file's knowledge folders in the workspace's tree; returns ``(ids, id_by_ref)``.
 
     A ``resolution["folders"]`` entry picks a folder by hand (see
@@ -2112,13 +2118,14 @@ def _apply_folders(conn, user: str, spec: dict, resolution: dict, warnings: list
         spec: The document's ``spec``.
         resolution: The client's picks.
         warnings: Gets a note per folder left off.
+        finder: Reuse the tree loaded for a plan's folder paths.
     """
     from docsgpt.api.user.folder_knowledge import owned_source_folders
 
     mapping = resolution.get("folders")
     if not isinstance(mapping, dict):
         mapping = {}
-    finder = _FolderFinder(conn, user)
+    finder = finder or _FolderFinder(conn, user)
     entries = [entry for entry in spec.get("sources") or [] if _is_folder_entry(entry)]
     picks = _hand_picked(mapping, _folder_handles(spec), warnings)
     resolved: list[str] = []
@@ -2258,7 +2265,7 @@ def _create_tool_from_spec(
 
 def _apply_tools(
     conn: Connection, user: str, spec: dict, resolution: dict, warnings: list, created_by: Optional[str] = None,
-    *, dry_run: bool = False,
+    *, retained: dict[tuple[str, str], str], dry_run: bool = False,
 ) -> tuple[list[str], dict[str, Optional[str]]]:
     """Resolve spec tools among ``user``'s (the workspace's owner's); returns ``(ids, id_by_key)``.
 
@@ -2300,6 +2307,10 @@ def _apply_tools(
 
         if choice == "skip":
             _resolve(key, None)
+            continue
+        existing = retained.get(("tool", key))
+        if existing and choice != "create" and (choice != "reuse" or decision.get("tool_id") == existing):
+            _resolve(key, existing)
             continue
         if choice == "reuse" and decision.get("tool_id"):
             # Ownership-check the client-supplied id before linking (IDOR guard).
@@ -2857,8 +2868,8 @@ def apply_import(
 
     Everything resolves and lands in the workspace: in a team the agent and
     any prompt, tool or workflow made for it are owned by the team's
-    principal with ``user`` as creator, and only the team's own items are
-    matched; in Personal nothing a team owns is. The caller has already
+    principal with ``user`` as creator. New matches stay in that workspace.
+    Existing shared items are checked again by agent and step. The caller has already
     checked the importer may create there (Editor in a team). A new agent is
     a draft with no key, so an import never publishes a team's agent.
 
@@ -2902,15 +2913,16 @@ def _apply_locked(
     live = ImportTarget.read(conn, owner, target, metadata, lock=True)
     before = _items_before_import(conn, live)
 
-    prompt_id = _apply_prompt(conn, owner, spec, created_by, target.get("agent_id"))
-    source_ids, source_ids_by_name = _apply_sources(conn, owner, spec, resolution, warnings)
+    retained = live.retained(conn, user, spec)
+    prompt_id = retained.get(("prompt", "")) or _apply_prompt(conn, owner, spec, created_by, target.get("agent_id"))
+    source_ids, source_ids_by_name = _apply_sources(conn, owner, spec, resolution, warnings, retained=retained)
     folder_ids, folder_ids_by_name = _apply_folders(conn, owner, spec, resolution, warnings)
-    tool_ids, tool_ids_by_key = _apply_tools(conn, owner, spec, resolution, warnings, created_by)
+    tool_ids, tool_ids_by_key = _apply_tools(conn, owner, spec, resolution, warnings, created_by, retained=retained)
     models, default_model_id, model_ids_by_name = _apply_models(
         conn, owner, spec, resolution, warnings,
         created_by=created_by, add_refusal=_model_add_refusal(ws.is_team, ws.role),
     )
-    # The resolvers look only inside the workspace; this would catch one that didn't.
+    # Check new matches and retained shares against the same workspace boundary as a save.
     _refuse_outside(
         conn, owner, user,
         [("source", sid) for sid in source_ids]
@@ -2961,7 +2973,8 @@ def _apply_locked(
         prior_workflow_id = live.agent.get("workflow_id")
         published = (target.get("status") or "") == "published"
         prompt_ids = (
-            _apply_node_prompts(conn, owner, spec, created_by) if isinstance(spec.get("workflow"), dict) else {}
+            _apply_node_prompts(conn, owner, spec, created_by, retained=retained)
+            if isinstance(spec.get("workflow"), dict) else {}
         )
         nodes = _import_nodes(
             conn, owner, spec, live, tool_ids_by_key, source_ids_by_name, model_ids_by_name,

@@ -240,3 +240,73 @@ def test_refusal_rolls_back_new_resources_and_prompt_edits_in_direct_calls(pg_co
     with pytest.raises(ImportRefused):
         apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, owner))
     assert not PromptsRepository(pg_conn).find(owner, "New", "New")
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_complete_export_round_trips_editable_shared_refs_on_the_same_agent(pg_conn: Connection, graph: bool) -> None:
+    """An exact round trip keeps mixed lists and shared tools without cloning prompts or asking for credentials."""
+    tid, owner, agent, shared = _team_agent(pg_conn, graph)
+    ws = _team_ws(tid, owner)
+    doc = serialize_agent(pg_conn, agent, owner, exporter=EDITOR)
+    plan = plan_import(pg_conn, EDITOR, doc, workspace=ws)
+    assert plan["review"]["removals"] == []
+    assert all(src["status"] == "matched" for src in plan["sources"])
+    assert plan["tools"][0]["status"] == "reuse"
+    assert (plan["prompts"][0] if graph else plan["prompt"])["status"] == "reuse"
+    result = apply_import(pg_conn, EDITOR, doc, {"review_token": plan["review"]["token"]}, workspace=ws)
+    assert not result["warnings"]
+    updated = AgentsRepository(pg_conn).get(result["agent_id"], owner)
+    row = _node_config(pg_conn, updated["workflow_id"], owner)["config"] if graph else updated
+    sources = row["sources" if graph else "extra_source_ids"]
+    assert len(set(sources)) == 2 and shared["source"] in sources
+    assert row["tools"] == [shared["tool"]]
+    assert str(row["prompt_id"]) == shared["prompt"]
+    assert not PromptsRepository(pg_conn).find(owner, "Private instructions", "private body")
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_removing_a_share_after_a_plan_prevents_reusing_its_ref(pg_conn: Connection, graph: bool) -> None:
+    """Even with ongoing Editor access in the sending team, the recipient cannot keep a withdrawn share."""
+    tid, owner, agent, shared = _team_agent(pg_conn, graph)
+    ws = _team_ws(tid, owner)
+    doc = serialize_agent(pg_conn, agent, owner, exporter=EDITOR)
+    review = plan_import(pg_conn, EDITOR, doc, workspace=ws)["review"]
+    assert not review["removals"]
+    assert TeamItemSharesRepository(pg_conn).revoke(tid, "source", shared["source"])
+    with pytest.raises(ImportRefused) as refused:
+        apply_import(pg_conn, EDITOR, doc, {"review_token": review["token"]}, workspace=ws)
+    assert refused.value.body["error"] == "import_review_stale"
+    plan = plan_import(pg_conn, EDITOR, doc, workspace=ws)
+    assert [r["kind"] for r in plan["review"]["removals"]] == ["source"]
+    assert shared["source"] not in json.dumps(plan)
+    with pytest.raises(ImportRefused):
+        apply_import(pg_conn, EDITOR, doc, workspace=ws)
+
+
+@pytest.mark.parametrize("change", ["agent", "step", "additional_step", "create"])
+def test_a_file_ref_is_never_a_grant_for_another_agent_or_step(pg_conn: Connection, change: str) -> None:
+    """The matching step id is part of the right to retain a shared item, even when a key has several uses."""
+    tid, owner, agent, shared = _team_agent(pg_conn, True)
+    ws = _team_ws(tid, owner)
+    doc = serialize_agent(pg_conn, agent, owner, exporter=EDITOR)
+    if change == "create":
+        doc["metadata"] = {}
+    elif change == "agent":
+        doc["metadata"]["id"] = str(uuid.uuid4())
+    else:
+        graph = doc["spec"]["workflow"]
+        node = next(n for n in graph["nodes"] if n["type"] == "agent")
+        if change == "additional_step":
+            graph["nodes"].append(copy.deepcopy(node))
+        node["id"] = "other"
+    plan = plan_import(pg_conn, EDITOR, doc, workspace=ws)
+    assert all(rid not in json.dumps(plan) for rid in shared.values())
+    assert plan["tools"][0]["status"] != "reuse"
+    assert plan["prompts"][0]["status"] == "create"
+    if change != "create":
+        assert {r["kind"] for r in plan["review"]["removals"]} >= {"source", "tool", "prompt"}
+    else:
+        result = apply_import(pg_conn, EDITOR, doc, workspace=ws)
+        new_agent = AgentsRepository(pg_conn).get(result["agent_id"], owner)
+        config = _node_config(pg_conn, new_agent["workflow_id"], owner)
+        assert all(rid not in json.dumps(config) for rid in shared.values())

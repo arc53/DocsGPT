@@ -351,7 +351,7 @@ class TestImportRefusals:
         # A resolver that let a personal item through is caught before anything is written.
         monkeypatch.setattr(
             f"{PORT}._apply_sources",
-            lambda conn, owner, spec, resolution, warnings: ([str(mine_src["id"])], {"KB": str(mine_src["id"])}),
+            lambda *args, **kwargs: ([str(mine_src["id"])], {"KB": str(mine_src["id"])}),
         )
         doc = _doc(prompt={"name": "House", "content": "Be brief."})
         resp = _post(app, pg_conn, ImportAgent, EDITOR, {"yaml": agent_to_yaml(doc)}, team=tid)
@@ -371,7 +371,7 @@ class TestImportRefusals:
         team_src = SourcesRepository(pg_conn).create("KB", user_id=principal, type="file", created_by=EDITOR)
         monkeypatch.setattr(
             f"{PORT}._apply_sources",
-            lambda conn, owner, spec, resolution, warnings: ([str(team_src["id"])], {"KB": str(team_src["id"])}),
+            lambda *args, **kwargs: ([str(team_src["id"])], {"KB": str(team_src["id"])}),
         )
         with pytest.raises(ImportWorkspaceMismatch):
             apply_import(pg_conn, EDITOR, _doc())

@@ -586,8 +586,8 @@ def test_null_workflow_deletion_is_warned_about(pg_conn):
     assert any("was deleted" in w and "run history" in w for w in result["warnings"])
 
 
-def test_duplicate_source_names_warn_and_dedupe(pg_conn):
-    """Two sources sharing a name collapse onto the oldest — say so."""
+def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(pg_conn):
+    """A new file keeps both references. A name-only legacy file still reports its ambiguous match."""
     user = "u_wf_dup_src"
     repo = SourcesRepository(pg_conn)
     older = repo.create("KB", user_id=user, type="file")
@@ -616,6 +616,16 @@ def test_duplicate_source_names_warn_and_dedupe(pg_conn):
     doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
     assert [s["name"] for s in doc["spec"]["sources"]] == ["KB", "KB"]
 
+    assert [s["key"] for s in doc["spec"]["sources"]] == ["source-0", "source-1"]
+    assert not apply_import(pg_conn, user, doc)["warnings"]
+    graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), user))
+    agent_node = next(n for n in graph_nodes if n["node_type"] == "agent")
+    assert agent_node["config"]["sources"] == [str(older["id"]), str(newer["id"])]
+
+    for entry in doc["spec"]["sources"]:
+        del entry["key"]
+    node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    node["config"]["sources"] = ["KB", "KB"]
     result = _apply_confirmed(pg_conn, user, doc)
     assert any("share the name 'KB'" in w for w in result["warnings"])
 

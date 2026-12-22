@@ -5,15 +5,19 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
 from sqlalchemy import Connection
 
-from docsgpt.api.user.resource_access import agent_refs
+from docsgpt.api.user.resource_access import REF_USE_ACTION, agent_refs, ref_access, resolve
+from docsgpt.core.secret_key import resolve_jwt_secret_key
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.prompts import PromptsRepository
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 
 
@@ -62,6 +66,24 @@ def dependencies(agent: dict, nodes: list[dict]) -> set[Dependency]:
             if node.get("type") == "ask_person":
                 refs.update(Dependency(step, "approver", p) for p in _people(_node_settings(node).get("ask")))
     return refs
+
+
+def source_key(entry: dict) -> str:
+    """Use the unique key for same-named sources and the original name for older files."""
+    key = entry.get("key")
+    return key if isinstance(key, str) and key else str(entry.get("name") or "")
+
+
+def _same_item(conn: Connection, kind: str, owner: str, rid: str, entry: dict) -> bool:
+    """Match the same fields as normal reuse. Never edit another owner's item from a file."""
+    if kind == "source":
+        row = SourcesRepository(conn).get(rid, owner)
+        return bool(row and row.get("name") == entry.get("name") and row.get("type") == entry.get("type"))
+    if kind == "tool":
+        row = UserToolsRepository(conn).get(rid, owner)
+        return bool(row and row["name"] == entry.get("type") and (row.get("custom_name") or "") == entry.get("name"))
+    row = PromptsRepository(conn).get(rid, owner)
+    return bool(row and row.get("name") == entry.get("name") and row.get("content") == entry.get("content"))
 
 
 def stale_review() -> ImportRefused:
@@ -114,6 +136,56 @@ class ImportTarget:
                 raise stale_review()
         return cls(agent, workflow, stored_nodes(conn, workflow), target["matched_by"])
 
+    def retained(self, conn: Connection, actor: str, spec: dict) -> dict[tuple[str, str], str]:
+        """Keep a matching file ref only where this exact agent already uses it with current access.
+
+        A workflow key may be used by several steps. It is safe to resolve it to a shared item only
+        when *every* use was already there. A new use, changed prompt or revoked share falls back to
+        normal destination-only matching and the loss review. A slug never proves identity.
+        """
+        from docsgpt.api.user.workflows.routes import _node_refs
+
+        if self.matched_by != "id":
+            return {}
+        graph = spec.get("agent_type") == "workflow"
+        holder_type, holder = ("workflow", self.workflow) if graph else ("agent", self.agent)
+        if not holder or graph != (self.agent.get("agent_type") == "workflow"):
+            return {}
+        before = dependencies(self.agent, self.nodes)
+        uses: dict[tuple[str, str], set[str]] = defaultdict(set)
+        if graph:
+            for node in (spec.get("workflow") or {}).get("nodes") or []:
+                config = node.get("config")
+                if isinstance(config, dict):
+                    for key in _node_refs([{"type": node.get("type"), "data": config}]):
+                        uses[key].add(str(node.get("id")))
+
+        entries = [
+            ("source", source_key(src), src) for src in spec.get("sources") or [] if src.get("type") != "folder"
+        ]
+        entries.extend(("tool", f"tool-{i}", t) for i, t in enumerate(spec.get("tools") or []) if not t.get("builtin"))
+        if graph:
+            entries.extend(("prompt", str(p.get("key")), p) for p in spec.get("prompts") or [] if isinstance(p, dict))
+        elif isinstance(spec.get("prompt"), dict):
+            entries.append(("prompt", "", spec["prompt"]))
+        counts = Counter((kind, key) for kind, key, _ in entries)
+        retained = {}
+        for kind, key, entry in entries:
+            rid = str(entry.get("ref") or "").lower()
+            steps = uses[kind, key] if graph else {""}
+            if not rid or not steps or counts[kind, key] != 1:
+                continue
+            if any(Dependency(step, kind, rid) not in before for step in steps):
+                continue
+            access = resolve(conn, kind, rid, actor)
+            if not access or not access.can(REF_USE_ACTION[kind]):
+                continue
+            if not ref_access(conn, holder_type, holder, kind, rid).principal:
+                continue
+            if _same_item(conn, kind, access.owner_id, rid, entry):
+                retained[kind, key] = rid
+        return retained
+
     def review(self, actor: str, owner: str, document: str, metadata: dict, fields: dict, nodes: list[dict]) -> dict:
         """Report losses by kind and step, signing the exact changes without exposing private ids.
 
@@ -147,9 +219,8 @@ class ImportTarget:
             actor, owner, hashlib.sha256(document.encode()).hexdigest(), self.matched_by, revision,
             (self.workflow or {}).get("current_graph_version"), sorted(before), sorted(lost),
         ], default=str, separators=(",", ":")).encode()
-        token = hmac.new(
-            settings.JWT_SECRET_KEY.encode(), b"docsgpt:import-review:v1\0" + payload, "sha256",
-        ).hexdigest()
+        secret = resolve_jwt_secret_key(settings.JWT_SECRET_KEY, settings.DEPLOYMENT_TYPE)
+        token = hmac.new(secret.encode(), b"docsgpt:import-review:v1\0" + payload, "sha256").hexdigest()
         return {
             "token": token, "target_name": self.agent.get("name"),
             "slug_collision": collision, "removals": removals,
