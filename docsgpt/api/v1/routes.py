@@ -95,22 +95,22 @@ def _lookup_agent(api_key: str) -> Optional[Dict]:
         return None
 
 
-def _owner_paused(agent: Dict) -> Optional[AgentPausedError]:
-    """Why the key's agent refuses outside traffic: its owner or payer is deactivated, or nobody pays.
+def _check_outside_access(agent: Dict) -> tuple[bool, Optional[AgentPausedError]]:
+    """Check whether the key's agent accepts outside traffic.
 
     Args:
         agent: The agent the key resolved to.
 
     Returns:
-        The refusal (``code``, ``message``), or None. A failed read is not a
-        pause: the run's own check repeats it.
+        Whether the check succeeded and any refusal. A normal run repeats
+        the check in the processor, but early replay skips that step.
     """
     try:
         with db_readonly() as conn:
-            return outside_access_refusal(conn, agent)
+            return True, outside_access_refusal(conn, agent)
     except Exception:
         logger.warning("Failed to read the agent owner's account state", exc_info=True)
-        return None
+        return False, None
 
 
 def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
@@ -452,7 +452,7 @@ def chat_completions():
             jsonify({"error": {"message": "Invalid API key", "type": "auth_error"}}),
             401,
         )
-    paused = _owner_paused(agent_doc)
+    access_checked, paused = _check_outside_access(agent_doc)
     if paused is not None:
         return make_response(
             jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
@@ -545,6 +545,11 @@ def chat_completions():
     replay = None
     if idem_key and not internal_data.get("tool_actions"):
         replay = v1_idempotency.replay_completed(idem_key)
+        if replay is not None and not access_checked:
+            return make_response(
+                jsonify({"error": {"message": "Could not verify agent access. Please retry.", "type": "server_error"}}),
+                503,
+            )
 
     # Storing inline files and queueing their parses costs storage and worker
     # time, so an exhausted quota refuses the request before either happens.

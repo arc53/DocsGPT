@@ -387,6 +387,32 @@ class TestV1IdempotencyRoute:
                 check.assert_called_once()
                 build.assert_not_called()
 
+    def test_retry_requires_a_successful_access_check(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A failed policy read cannot release or consume a completed response."""
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            agent_id = _seed_agent(conn, user, key)
+
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            scoped = scoped_key("retry", agent_id)
+            assert claim_or_replay(scoped)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            with (
+                patch("docsgpt.api.v1.routes.outside_access_refusal", side_effect=RuntimeError("read failed")),
+                patch("docsgpt.api.v1.routes.StreamProcessor.build_agent") as build,
+            ):
+                response = _post_chat(client, self.QUESTION, key, idem_key="retry")
+                assert response.status_code == 503
+                assert response.get_json()["error"]["type"] == "server_error"
+                build.assert_not_called()
+            replay = _post_chat(client, self.QUESTION, key, idem_key="retry")
+            assert replay.status_code == 200
+            assert replay.get_json() == {"cached": True}
+
     def test_replay_skips_inline_file_processing(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
         """A completed request must not store files or enqueue OCR a second time."""
         from tests.api.v1.test_v1_file_attachments_route import BODY
