@@ -103,6 +103,14 @@ def _is_http_401_error(error_msg: str) -> bool:
     )
 
 
+class _ToolCallUnauthorized(Exception):
+    """The tools/call POST itself was refused with HTTP 401."""
+
+
+class _ToolHeaderMismatch(Exception):
+    """The server rejected tools/call before dispatch over its MCP headers."""
+
+
 @dataclass
 class _MCPRequestStatus:
     status_code: int | None = None
@@ -130,6 +138,8 @@ async def _capture_mcp_http_status(response: httpx2.Response) -> None:
 
 
 class _MCPHTTPDispatcher(JSONRPCDispatcher):
+    """Associate transport evidence with the individual RPC that produced it."""
+
     async def send_raw_request(
         self,
         method: str,
@@ -138,13 +148,25 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
         *,
         _related_request_id: RequestId | None = None,
     ) -> dict[str, Any]:
+        """Identify a refused tool request before the SDK starts result validation."""
         status = _MCPRequestStatus()
         token = _mcp_request_status.set(status)
         try:
             return await super().send_raw_request(method, params, opts, _related_request_id=_related_request_id)
         except MCPError as exc:
+            # FastMCP may call tools/list to validate the result *after* a
+            # successful write. Only a refusal of tools/call itself is safe
+            # to retry. Neither exception text nor an earlier cause proves it.
             if status.status_code == HTTPStatus.UNAUTHORIZED:
+                if method == "tools/call":
+                    raise _ToolCallUnauthorized("HTTP 401 Unauthorized") from exc
                 exc.docsgpt_http_status = status.status_code
+            if (
+                method == "tools/call"
+                and exc.code == HEADER_MISMATCH
+                and status.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.OK)
+            ):
+                raise _ToolHeaderMismatch(exc.message) from exc
             raise
         finally:
             _mcp_request_status.reset(token)
@@ -293,6 +315,10 @@ def _param_header_hook(header_maps: Dict[str, Dict[tuple, str]]) -> Callable:
             return
         if not isinstance(body, dict) or body.get("method") != "tools/call":
             return
+        # A challenge handler can send this request again. If it then
+        # disconnects, the earlier 401 says nothing about the last attempt.
+        if (status := _mcp_request_status.get()) is not None:
+            status.status_code = None
         params = body.get("params") or {}
         header_map = header_maps.get(params.get("name"))
         if not header_map:
@@ -302,26 +328,6 @@ def _param_header_hook(header_maps: Dict[str, Dict[tuple, str]]) -> Callable:
         request.headers.update(mcp_param_headers(header_map, params.get("arguments") or {}))
 
     return add_param_headers
-
-
-def _is_header_mismatch(error: BaseException) -> bool:
-    """Whether a server refused a call over its ``Mcp-Param-*`` headers.
-
-    Only the protocol's ``HEADER_MISMATCH`` error counts: the request was
-    rejected before the tool ran. A tool's own failure (``ToolError``) may
-    come after a write took effect, so it is never retried, whatever its text.
-    """
-    seen: set = set()
-    pending: List[Optional[BaseException]] = [error]
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, MCPError) and current.code == HEADER_MISMATCH:
-            return True
-        pending.extend([current.__cause__, current.__context__, *getattr(current, "exceptions", ())])
-    return False
 
 
 def _field(obj: Any, *names: str) -> Any:
@@ -772,6 +778,8 @@ class MCPTool(Tool):
             finally:
                 # The caller waits no longer than the timeout; a late worker finishes on its own.
                 executor.shutdown(wait=False)
+        except (_ToolCallUnauthorized, _ToolHeaderMismatch):
+            raise
         except Exception as e:
             raise self._map_error(operation, e) from e
 
@@ -810,7 +818,7 @@ class MCPTool(Tool):
             loop.close()
 
     def _map_error(self, operation: str, exc: Exception) -> Exception:
-        if isinstance(exc, ToolError):
+        if isinstance(exc, (ToolError, MCPError)):
             logger.error("MCP %s failed: %s", operation, exc)
             return exc
         for exc_type, msg_fn in self._ERROR_MAP:
@@ -843,7 +851,16 @@ class MCPTool(Tool):
         except Exception as e:
             raise Exception(f"Failed to discover tools from MCP server: {str(e)}")
 
-    def execute_action(self, action_name: str, **kwargs) -> Any:
+    def execute_action(self, action_name: str, **kwargs: Any) -> Any:
+        """Call an MCP tool, retrying once only on a proven pre-execution refusal.
+
+        Args:
+            action_name: Name of the server tool.
+            **kwargs: Arguments for this call.
+
+        Returns:
+            The formatted result, or a local error for a pinned parameter conflict.
+        """
         # Images a failed earlier call queued are not this call's.
         self._native_queue = []
         self._app_result = None
@@ -864,47 +881,25 @@ class MCPTool(Tool):
             result = self._run_async_operation(
                 "call_tool", action_name, **cleaned_kwargs
             )
-            return self._format_result(result, action_name)
-        except Exception as e:
-            error_msg = str(e)
-            # A tool may have already performed a write before reporting an error.
-            if isinstance(e, ToolError):
+        except _ToolHeaderMismatch as exc:
+            return self._retry_with_listed_schemas(action_name, cleaned_kwargs, exc)
+        except _ToolCallUnauthorized as exc:
+            if self.auth_type == "oauth":
+                # The OAuth handler already had its chance to refresh.
                 raise Exception(
-                    f"Failed to execute action '{action_name}': {error_msg}"
-                ) from e
-            if _is_header_mismatch(e):
-                return self._retry_with_listed_schemas(action_name, cleaned_kwargs, e)
-            lower_msg = error_msg.lower()
-            is_http_401 = _is_http_401_error(error_msg)
-            is_auth_error = (
-                is_http_401
-                or "unauthorized" in lower_msg
-                or "session expired" in lower_msg
-                or "re-authorize" in lower_msg
-            )
-            if is_auth_error:
-                if self.auth_type == "oauth":
-                    raise Exception(
-                        f"Action '{action_name}' failed: OAuth session expired. "
-                        "Please re-authorize this MCP server in tool settings."
-                    ) from e
-                global _mcp_clients_cache
-                _mcp_clients_cache.pop(self._cache_key, None)
-                self._client = None
-                self._setup_client()
-                try:
-                    result = self._run_async_operation(
-                        "call_tool", action_name, **cleaned_kwargs
-                    )
-                    return self._format_result(result, action_name)
-                except Exception as retry_e:
-                    raise Exception(
-                        f"Action '{action_name}' failed after re-auth attempt: {retry_e}. "
-                        "Your credentials may have expired — please re-authorize in tool settings."
-                    ) from retry_e
-            raise Exception(
-                f"Failed to execute action '{action_name}': {error_msg}"
-            ) from e
+                    f"Action '{action_name}' failed: OAuth session expired. "
+                    "Please re-authorize this MCP server in tool settings."
+                ) from exc
+            _mcp_clients_cache.pop(self._cache_key, None)
+            self._client = None
+            self._setup_client()
+            try:
+                result = self._run_async_operation("call_tool", action_name, **cleaned_kwargs)
+            except Exception as retry_error:
+                raise Exception(f"Action '{action_name}' failed after re-auth attempt: {retry_error}") from retry_error
+        except Exception as exc:
+            raise Exception(f"Failed to execute action '{action_name}': {exc}") from exc
+        return self._format_result(result, action_name)
 
     def _retry_with_listed_schemas(self, action_name: str, arguments: Dict, error: Exception) -> Any:
         """Retry a call the server refused over its ``Mcp-Param-*`` headers, with the tool's current schema.
@@ -1092,9 +1087,7 @@ class MCPTool(Tool):
             return {"content": [{"type": "text", "text": conflict}], "isError": True}
         try:
             result = self._run_async_operation("call_tool_raw", action_name, arguments)
-        except Exception as e:
-            if not _is_header_mismatch(e):
-                raise
+        except _ToolHeaderMismatch:
             # As ``execute_action``: the stored schema predates the server's header annotations.
             self._run_async_operation("list_tools")
             conflict = self._pinned_param_conflict(action_name, arguments)

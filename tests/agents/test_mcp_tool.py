@@ -771,10 +771,9 @@ class TestMcpAppsResults:
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
     def test_app_call_retries_with_listed_schemas_after_a_header_mismatch(self, mock_setup, mcp_config):
         from fastmcp.client.client import CallToolResult
-        from mcp.shared.exceptions import MCPError
-        from mcp.types import HEADER_MISMATCH, TextContent
+        from mcp.types import TextContent
 
-        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.agents.tools.mcp_tool import MCPTool, _ToolHeaderMismatch
 
         tool = MCPTool(mcp_config)
         tool._client = MagicMock()
@@ -784,7 +783,7 @@ class TestMcpAppsResults:
         def run(operation, *args, **kwargs):
             calls.append(operation)
             if operation == "call_tool_raw" and calls.count("call_tool_raw") == 1:
-                raise MCPError(HEADER_MISMATCH, "missing Mcp-Param-repo")
+                raise _ToolHeaderMismatch("missing Mcp-Param-repo")
             return [] if operation == "list_tools" else result
 
         with patch.object(MCPTool, "_run_async_operation", side_effect=run):
