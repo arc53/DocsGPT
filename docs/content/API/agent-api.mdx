@@ -645,7 +645,16 @@ Agents can be exported to a portable YAML file and imported into another DocsGPT
 
 Export requires **Editor or higher on the agent and every item it uses**. This includes shared prompts, tools, sources, Knowledge folders and the sources inside them, including items used by workflow steps. DocsGPT checks the person exporting. Access held by an owner or sponsor cannot stand in for yours. A locked team cannot export its agents or contribute its items to another agent's export.
 
-If any item is inaccessible or Viewer-only, the API returns `403 export_access_required` without a file or details of the private item. Ask for Editor access or ask a colleague with all the required permissions to export it. A lock on the agent's own team returns `403 team_locked`.
+If you can't export an item, the API returns `403 export_access_required` without a file. The response lists every item that blocks the export under `items`, each as `{type, id, name, reason}`. `name` is `null` when you can't see the item's name. `items` is empty when the agent itself is what you can't export. A lock on the agent's own team returns `403 team_locked`.
+
+| `reason` | What to do |
+| --- | --- |
+| `access` | Ask for Editor access to the item, or ask a colleague who has it to export the agent. |
+| `private` | Access to a custom model, personal folder or workflow can't be shared. Ask its owner to export the agent, or take it off the agent. |
+| `team_locked` | The item belongs to a locked team. The team has to unlock first, or take the item off the agent. |
+| `token` | Your access token doesn't cover the item. Use one that does. |
+
+An export leaves out references to deleted items, and to the built-in sources and prompt of an adopted template. The agent runs without them too. A deleted prompt is written as `default`, and a workflow's deleted model asks for a replacement on import.
 
 Send the YAML as an uploaded `file`, as the raw body with a YAML content type, or inside a JSON body. Only the JSON form can carry a `resolution` (see below).
 

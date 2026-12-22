@@ -359,6 +359,18 @@
     "exportAccessRequired": "Du brauchst für den Agenten und alle verwendeten Elemente mindestens die Rolle „Bearbeiter“. Fordere die fehlenden Bearbeitungsrechte an oder bitte jemanden mit den nötigen Rechten, den Agenten zu exportieren.",
     "exportAgent": "Als YAML exportieren",
     "exportAgentFailed": "Agent konnte nicht exportiert werden",
+    "exportBlocked": {
+      "access": "Du brauchst die Rolle „Bearbeiter“ für: {{items}}. Bitte um Zugriff oder bitte jemanden, der ihn hat, den Agenten zu exportieren.",
+      "named": {
+        "folder": "Ordner „{{name}}“",
+        "model": "Modell „{{name}}“",
+        "prompt": "Prompt „{{name}}“",
+        "source": "Quelle „{{name}}“",
+        "tool": "Tool „{{name}}“"
+      },
+      "private": "Nur vom Eigentümer exportierbar: {{items}}. Der Zugriff darauf lässt sich nicht teilen. Bitte den Eigentümer, den Agenten zu exportieren, oder entferne sie zuerst vom Agenten.",
+      "teamLocked": "Elemente eines gesperrten Teams können nicht exportiert werden: {{items}}. Das Team muss zuerst entsperrt werden, oder du entfernst sie vom Agenten."
+    },
     "filters": {
       "all": "Alle",
       "byMe": "Von mir",
@@ -693,9 +705,12 @@
         "removeLabel": "{{name}} entfernen",
         "title": "Einige Tools, Quellen oder Prompts laufen nicht",
         "unnamed": {
+          "folder": "Ordner {{id}}",
+          "model": "Modell {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Quelle {{id}}",
-          "tool": "Tool {{id}}"
+          "tool": "Tool {{id}}",
+          "workflow": "Workflow {{id}}"
         }
       },
       "sections": {

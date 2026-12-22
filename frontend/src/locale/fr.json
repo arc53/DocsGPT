@@ -377,6 +377,18 @@
     "exportAccessRequired": "Vous devez avoir au moins le rôle Éditeur sur l’agent et sur chaque élément qu’il utilise. Demandez les droits de modification manquants ou demandez à un collègue qui les possède d’exporter l’agent.",
     "exportAgent": "Exporter en YAML",
     "exportAgentFailed": "Échec de l’exportation de l’agent",
+    "exportBlocked": {
+      "access": "Vous devez avoir le rôle Éditeur sur : {{items}}. Demandez-le ou demandez à un collègue qui l’a d’exporter l’agent.",
+      "named": {
+        "folder": "Dossier « {{name}} »",
+        "model": "Modèle « {{name}} »",
+        "prompt": "Prompt « {{name}} »",
+        "source": "Source « {{name}} »",
+        "tool": "Outil « {{name}} »"
+      },
+      "private": "Seul le propriétaire peut exporter : {{items}}. L’accès à ces éléments ne peut pas être partagé. Demandez au propriétaire d’exporter l’agent ou retirez-les d’abord de l’agent.",
+      "teamLocked": "Les éléments d’une équipe verrouillée ne peuvent pas être exportés : {{items}}. L’équipe doit d’abord être déverrouillée, ou retirez-les de l’agent."
+    },
     "filters": {
       "all": "Tous",
       "byMe": "Mes agents",
@@ -713,9 +725,12 @@
         "removeLabel": "Retirer {{name}}",
         "title": "Certains outils, sources ou prompts ne s’exécutent pas",
         "unnamed": {
+          "folder": "Dossier {{id}}",
+          "model": "Modèle {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Source {{id}}",
-          "tool": "Outil {{id}}"
+          "tool": "Outil {{id}}",
+          "workflow": "Workflow {{id}}"
         }
       },
       "sections": {

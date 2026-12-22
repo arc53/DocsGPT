@@ -534,7 +534,8 @@ class TestTeamExport:
         resp = _export(app, pg_conn, EDITOR, str(agent["id"]))
         assert resp.status_code == 403
         assert "Private clients" not in resp.get_data(as_text=True)
-        assert "EU" not in resp.get_data(as_text=True)
+        # Its own name is on the agent page already, unlike the folders above it.
+        assert resp.get_json()["items"] == [{"type": "folder", "id": theirs, "name": "EU", "reason": "private"}]
         assert _export(app, pg_conn, ADMIN, str(agent["id"])).status_code == 200
 
 

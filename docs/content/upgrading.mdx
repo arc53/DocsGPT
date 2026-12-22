@@ -457,7 +457,8 @@ with. Fix the prompt: the prompt page shows the syntax faults it can find.
 
 The person exporting now needs **Editor** access or higher on the agent and everything it uses,
 including shared items, folder contents and workflow steps. Check the permissions of any account
-that exports agents for deployment. An inaccessible item stops the entire export.
+that exports agents for deployment. An inaccessible item stops the entire export,
+and the `403` response names it. Deleted items and an adopted template's own items are left out.
 
 Imports no longer choose the oldest source when names collide. Check `plan.sources` for
 `reason: ambiguous` and [map each source by its plan key](/API/agent-api#the-resolution),

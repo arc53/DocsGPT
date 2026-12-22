@@ -69,7 +69,7 @@ Through the API, agent folders are `/api/folders` with `type=agent`, and `POST /
 
 ## Import an agent from YAML
 
-**Export as YAML** requires Editor access or higher on the agent and every item it uses. This includes shared items, folders and their sources, and resources used inside workflow steps. If any item is inaccessible or Viewer-only, no file is downloaded. Request Editor access or ask a colleague who can edit everything to export it. A locked team's items cannot be exported. The file leaves out credentials and named approvers. When the review flags omitted approvers, requests go to team Admins or to you in Personal. You can choose specific people again after importing.
+**Export as YAML** requires Editor access or higher on the agent and every item it uses. This includes shared items, folders and their sources, and resources used inside workflow steps. If any item is inaccessible or Viewer-only, no file is downloaded and a message names the items to resolve. Request Editor access or ask a colleague who can edit everything to export it. Deleted items, and the built-in sources and prompt of an adopted template, are left out of the file. A locked team's items cannot be exported. The file leaves out credentials and named approvers. When the review flags omitted approvers, requests go to team Admins or to you in Personal. You can choose specific people again after importing.
 
 For a workflow, **Import** and **Export as YAML** count nodes across all
 branches, including the contents of loops. The default is 50 nodes per file.

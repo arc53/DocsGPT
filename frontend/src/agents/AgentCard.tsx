@@ -54,6 +54,7 @@ import CreatorMeta, { showsCreator } from '../workspace/CreatorMeta';
 import SharedFromMeta, { showsSharedFrom } from '../workspace/SharedFromMeta';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import { canAgent } from './agentAccess';
+import { exportAccessLines } from './exportRefusal';
 import { Agent } from './types';
 import { fileLimitMessage, fileLimitRefusal } from './workflow/limits';
 
@@ -296,7 +297,7 @@ export default function AgentCard({
             if (data?.error === 'team_locked')
               return t(TEAM_ERROR_KEYS.team_locked);
             if (data?.error === 'export_access_required')
-              return t('agents.exportAccessRequired');
+              return exportAccessLines(t, data.items).join('\n');
             return fileLimitRefusal(t, data) ?? data?.message;
           })
           .catch(() => null);
@@ -465,7 +466,9 @@ export default function AgentCard({
           </Button>
         }
       >
-        <p className="text-muted-foreground text-sm">{exportError}</p>
+        <p className="text-muted-foreground text-sm wrap-break-word whitespace-pre-line">
+          {exportError}
+        </p>
       </Modal>
       {moveOpen && agent.id ? (
         <MoveToFolderModal

@@ -377,6 +377,18 @@
     "exportAccessRequired": "Necesitas el rol de Editor o superior en el agente y en todos los elementos que usa. Solicita acceso de edición a los elementos que te faltan o pide a un compañero con acceso que exporte el agente.",
     "exportAgent": "Exportar como YAML",
     "exportAgentFailed": "No se pudo exportar el agente",
+    "exportBlocked": {
+      "access": "Necesitas acceso de Editor a: {{items}}. Solicítalo o pide a un compañero que lo tenga que exporte el agente.",
+      "named": {
+        "folder": "Carpeta «{{name}}»",
+        "model": "Modelo «{{name}}»",
+        "prompt": "Prompt «{{name}}»",
+        "source": "Fuente «{{name}}»",
+        "tool": "Herramienta «{{name}}»"
+      },
+      "private": "Solo el propietario puede exportar: {{items}}. El acceso a estos elementos no se puede compartir. Pide al propietario que exporte el agente o quítalos antes del agente.",
+      "teamLocked": "Los elementos de un equipo bloqueado no se pueden exportar: {{items}}. El equipo debe desbloquearse primero, o puedes quitarlos del agente."
+    },
     "filters": {
       "all": "Todos",
       "byMe": "Por mí",
@@ -713,9 +725,12 @@
         "removeLabel": "Quitar {{name}}",
         "title": "Algunas herramientas, fuentes o prompts no se están ejecutando",
         "unnamed": {
+          "folder": "Carpeta {{id}}",
+          "model": "Modelo {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Fuente {{id}}",
-          "tool": "Herramienta {{id}}"
+          "tool": "Herramienta {{id}}",
+          "workflow": "Flujo de trabajo {{id}}"
         }
       },
       "sections": {

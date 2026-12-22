@@ -380,6 +380,18 @@
     "exportAccessRequired": "You need Editor access to the agent and every item it uses. Request Editor access to the missing items or ask a colleague with access to export the agent.",
     "exportAgent": "Export as YAML",
     "exportAgentFailed": "Failed to export agent",
+    "exportBlocked": {
+      "access": "You need Editor access to: {{items}}. Ask for it, or ask a colleague who has it to export the agent.",
+      "named": {
+        "folder": "Folder “{{name}}”",
+        "model": "Model “{{name}}”",
+        "prompt": "Prompt “{{name}}”",
+        "source": "Source “{{name}}”",
+        "tool": "Tool “{{name}}”"
+      },
+      "private": "Only the owner can export: {{items}}. Access to these can't be shared. Ask the owner to export the agent, or take them off it first.",
+      "teamLocked": "A locked team's items can't be exported: {{items}}. The team has to unlock first, or take them off the agent."
+    },
     "filters": {
       "all": "All",
       "byMe": "My agents",
@@ -714,9 +726,12 @@
         "removeLabel": "Remove {{name}}",
         "title": "Some tools, sources or prompts aren't running",
         "unnamed": {
+          "folder": "Folder {{id}}",
+          "model": "Model {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Source {{id}}",
-          "tool": "Tool {{id}}"
+          "tool": "Tool {{id}}",
+          "workflow": "Workflow {{id}}"
         }
       },
       "sections": {

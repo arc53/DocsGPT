@@ -62,7 +62,9 @@ from docsgpt.agents.default_tools import (
 from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.pat.tokens import is_pat
-from docsgpt.api.user.agents.export_access import ExportAccess, ExportAccessDenied, check_token
+from docsgpt.api.user.agents.export_access import (
+    REASON_PRIVATE, REASON_TOKEN, SYSTEM_OWNERS, ExportAccess, ExportAccessDenied, token_covers,
+)
 from docsgpt.api.user.agents.import_models import complete_custom_model, replacement_models, resolve_workflow_models
 from docsgpt.api.user.agents.import_review import (
     ImportRefused,
@@ -646,7 +648,7 @@ def _apply_action_overrides(base_actions: list, overrides, tool_type: str, warni
 
 
 def _serialize_prompt(access: ExportAccess, agent: dict) -> str | dict:
-    """A preset name or an editable prompt, including a shared one."""
+    """A preset name or an editable prompt, including a shared one. A missing one runs as the default."""
     prompt_id = agent.get("prompt_id")
     if not prompt_id or prompt_id == "default":
         return "default"
@@ -654,6 +656,8 @@ def _serialize_prompt(access: ExportAccess, agent: dict) -> str | dict:
         # A preset has no row: the file carries its name.
         return str(prompt_id)
     row = access.row("prompt", str(prompt_id))
+    if row is None:
+        return "default"
     entry = {"name": row.get("name") or "", "content": row.get("content") or ""}
     if row["user_id"] != access.owner:
         entry["ref"] = str(row["id"])
@@ -661,7 +665,7 @@ def _serialize_prompt(access: ExportAccess, agent: dict) -> str | dict:
 
 
 def _serialize_sources(access: ExportAccess, agent: dict) -> list:
-    """All direct source references, in order, with the same checks on primary and extra sources."""
+    """All direct source references that resolve, in order, with the same checks on primary and extra sources."""
     ids: list[str] = []
     if agent.get("source_id"):
         ids.append(str(agent["source_id"]))
@@ -674,6 +678,8 @@ def _serialize_sources(access: ExportAccess, agent: dict) -> list:
         if sid == "default":
             continue
         row = access.row("source", sid)
+        if row is None:
+            continue
         out.append(
             {
                 "name": row.get("name") or "",
@@ -729,12 +735,12 @@ def _folder_entries(access: ExportAccess, folder_ids: list) -> list[tuple[str, d
     from docsgpt.storage.db.repositories.folders import FoldersRepository
 
     ids = list(dict.fromkeys(str(f).lower() for f in folder_ids or [] if f))
-    if any(not looks_like_uuid(fid) for fid in ids):
-        raise ExportAccessDenied()
     owners = access.folders(ids)
     paths: dict[str, dict] = {}
     out: list[tuple[str, dict]] = []
     for fid in ids:
+        if fid not in owners:
+            continue
         owner = owners[fid]
         if owner not in paths:
             paths[owner] = folder_paths(FoldersRepository(access.conn).list_for_user(owner, "source"))
@@ -762,6 +768,8 @@ def _serialize_tools(access: ExportAccess, agent: dict) -> list:
             )
             continue
         row = access.row("tool", tid_str)
+        if row is None:
+            continue
         requirements = row.get("config_requirements") or {}
         requires_secrets = _secret_field_names(requirements)
         config = _safe_export_config(row.get("config") or {}, requirements)
@@ -799,7 +807,8 @@ def _serialize_models(
         access: The caller and the model-owning workspace.
         agent: The agent row (or the ids a workflow's nodes name).
         endpoints: Whether a team's model may carry its base URL. Only Admins see it.
-        workflow: A deleted model travels as an unresolved run default or step selection.
+        workflow: A deleted model travels as an unresolved run default or step selection. On another agent
+            it is left out.
 
     Returns:
         ``{default, available}``.
@@ -810,11 +819,14 @@ def _serialize_models(
         mid = str(model_id)
         if looks_like_uuid(mid):
             row = repo.get_by_id(mid)
-            if row is None and workflow:
+            if row is None or row["user_id"] in SYSTEM_OWNERS:
                 return None
-            if not row or row["user_id"] != access.owner:
-                raise ExportAccessDenied()
-            role = access.check_owner(access.owner)
+            if row["user_id"] != access.owner or access.owner_refusal(access.owner):
+                # The workflow builder shows an Editor the owner's models by name. No other page does.
+                named = access.holder[0] == "workflow" and row["user_id"] == access.owner
+                access.block("model", mid, REASON_PRIVATE, row.get("display_name") if named else None)
+                return None
+            role = access.role(access.owner)
             described = {
                 "type": "custom",
                 "display_name": row.get("display_name") or "",
@@ -850,8 +862,8 @@ def _serialize_models(
         if isinstance(default_only, dict):
             available.append({**default_only, "default_only": True})
         else:
-            # Only a deleted workflow selection can be unavailable here.
-            default_value = {"unresolved": True}
+            # Only a workflow's import asks for a replacement.
+            default_value = {"unresolved": True} if workflow else ""
 
     names = Counter(entry["display_name"] if isinstance(entry, dict) else entry for entry in available)
     if raw_default and not looks_like_uuid(raw_default):
@@ -911,13 +923,16 @@ def _serialize_node_prompts(access: ExportAccess, prompt_ids: list[str]) -> tupl
     """The ``spec.prompts`` section for the saved prompts a workflow's nodes name, and each id's key.
 
     Each prompt the exporter can edit travels as ``{key, name, content}``, like a classic agent's prompt.
+    One that no longer resolves has no entry, and its nodes are written with the ``default`` preset they run.
     """
     section: list = []
     key_by_id: dict[str, str] = {}
     for prompt_id in prompt_ids:
-        key = _prompt_key(len(section))
-        key_by_id[prompt_id.lower()] = key
-        section.append({"key": key, **_serialize_prompt(access, {"prompt_id": prompt_id})})
+        prompt = _serialize_prompt(access, {"prompt_id": prompt_id})
+        if isinstance(prompt, dict):
+            key = _prompt_key(len(section))
+            key_by_id[prompt_id.lower()] = key
+            section.append({"key": key, **prompt})
     return section, key_by_id
 
 
@@ -943,10 +958,15 @@ def _serialize_workflow(
         model = _serialize_models(access, run_default, endpoints=model_endpoints, workflow=True)
         return None, [], [], model, []
     conn = access.conn
-    check_token("workflows", str(workflow_id))
     row = WorkflowsRepository(conn).get(str(workflow_id), access.owner)
-    if row is None:
-        raise ExportAccessDenied()
+    if row is None or not token_covers("workflows", str(workflow_id)):
+        stored = row or WorkflowsRepository(conn).get_by_id(str(workflow_id))
+        # A run can't read a template's own graph, so the file goes without one.
+        if stored and stored["user_id"] not in SYSTEM_OWNERS:
+            access.block("workflow", str(workflow_id), REASON_TOKEN if row else REASON_PRIVATE)
+        model = _serialize_models(access, run_default, endpoints=model_endpoints, workflow=True)
+        return None, [], [], model, []
+    access.holder = ("workflow", row)
     # Lazy import, same as _apply_workflow — keeps route modules decoupled at load.
     from docsgpt.api.user.workflows.routes import get_workflow_graph_version
 
@@ -965,11 +985,8 @@ def _serialize_workflow(
             continue
         cfg = _effective_node_config(n.get("config") or {})
         pid = cfg.get("prompt_id")
-        if pid and pid not in ("default", *STORED_PROMPT_PRESETS):
-            if not isinstance(pid, str) or not looks_like_uuid(pid):
-                raise ExportAccessDenied()
-            if pid.lower() not in prompt_ids:
-                prompt_ids.append(pid.lower())
+        if isinstance(pid, str) and looks_like_uuid(pid) and pid.lower() not in prompt_ids:
+            prompt_ids.append(pid.lower())
         for tid in _node_values(cfg.get("tools")):
             if str(tid) and str(tid) not in tool_ids:
                 tool_ids.append(str(tid))
@@ -1042,8 +1059,9 @@ def _serialize_workflow(
                 # that this was an explicit selection, without carrying its id.
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]), {"unresolved": True})
             pid = cfg.get("prompt_id")
-            if isinstance(pid, str) and looks_like_uuid(pid):
-                cfg["prompt_id"] = prompt_key_by_id[pid.lower()]
+            if pid and pid not in ("default", *STORED_PROMPT_PRESETS):
+                # A prompt that no longer resolves runs as the default preset, so it travels as one.
+                cfg["prompt_id"] = prompt_key_by_id.get(str(pid).lower(), "default")
             _strip_shadowed_ref_keys(config)
         elif n.get("node_type") == "ask_person":
             # The people an Ask a Person step names are this workspace's users: their ids stay here, and
@@ -1195,7 +1213,10 @@ def serialize_agent(
             Owner see it, so an Editor's export leaves it out.
 
     Returns:
-        dict: The export document.
+        dict: The export document. References to deleted items and to a template's own are left out.
+
+    Raises:
+        ExportAccessDenied: The exporter has no Editor access to an item, or may not export it.
     """
     access = ExportAccess(conn, exporter or user, user)
     access.agent(agent)
@@ -1242,6 +1263,7 @@ def serialize_agent(
         if node_prompts:
             # The saved prompts the graph's steps run, keyed ``prompt-N`` in their configs.
             spec["prompts"] = node_prompts
+    access.require_complete()
     _check_export_bounds(spec)
     return {
         "apiVersion": API_VERSION,
@@ -3311,10 +3333,17 @@ def _restricted_token_denial(
     return None
 
 
-def _export_access_refusal() -> Response:
-    """The same actionable message for every dependency refusal, with no private details."""
+def _export_access_refusal(denied: ExportAccessDenied) -> Response:
+    """The 403 for an export the caller may not make.
+
+    Args:
+        denied: What blocks it. ``items`` is empty when the agent itself does.
+
+    Returns:
+        A Flask response with what to do and each blocking item's ``type``, ``id``, ``name`` and ``reason``.
+    """
     return make_response(jsonify({
-        "success": False, "error": ExportAccessDenied.code, "message": ExportAccessDenied.message,
+        "success": False, "error": denied.code, "message": denied.message, "items": denied.items,
     }), 403)
 
 
@@ -3350,7 +3379,7 @@ def _export_refusal(conn, agent_id: str, user: str, denied: AccessDenied):
                 }),
                 403,
             )
-        return _export_access_refusal()
+        return _export_access_refusal(ExportAccessDenied())
     return make_response(jsonify({"success": False, "message": denied.message}), denied.status)
 
 
@@ -3361,7 +3390,7 @@ class ExportAgent(Resource):
         description="Export an agent as YAML. Requires Editor access to the agent and every item it uses.",
     )
     def get(self) -> Response:
-        """Return one complete YAML file or a refusal without dependency details."""
+        """Return one YAML file, or a refusal naming the items the caller may not export."""
         if not (decoded_token := request.decoded_token):
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
@@ -3385,8 +3414,8 @@ class ExportAgent(Resource):
                 body = agent_to_yaml(export)
                 # Import measures the file in bytes; refuse here a file it would refuse.
                 check_export_size(body)
-            except ExportAccessDenied:
-                return _export_access_refusal()
+            except ExportAccessDenied as denied:
+                return _export_access_refusal(denied)
             except AgentExportError as exc:
                 return exc.response()
         filename = f"{export['metadata'].get('slug') or 'agent'}.agent.yaml"

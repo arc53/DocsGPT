@@ -885,8 +885,11 @@ def test_export_refuses_a_prompt_the_owner_cant_edit(pg_conn):
     agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id=str(foreign["id"]))
     with pytest.raises(ExportAccessDenied) as refused:
         serialize_agent(pg_conn, agent, user)
-    assert "secret text" not in str(refused.value)
-    assert str(foreign["id"]) not in str(refused.value)
+    # The owner sees which reference blocks the file, not what it is called or says.
+    assert refused.value.items == [
+        {"type": "prompt", "id": str(foreign["id"]), "name": None, "reason": "access"},
+    ]
+    assert "secret text" not in str(refused.value) and "Theirs" not in str(refused.value)
 
 
 def test_round_trip_reuses_the_steps_prompt(pg_conn):

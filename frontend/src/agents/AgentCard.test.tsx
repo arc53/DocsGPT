@@ -412,21 +412,29 @@ describe('AgentCard menu', () => {
     );
   });
 
-  it('explains the access needed for a complete export without disclosing a dependency', async () => {
+  it.each([
+    [
+      [{ type: 'tool', id: 't1', name: 'Search', reason: 'access' }],
+      'agents.exportBlocked.access',
+    ],
+    // An older API lists no items.
+    [undefined, 'agents.exportAccessRequired'],
+  ])('explains what blocks an export (%j)', async (items, expected) => {
     mocks.exportAgent.mockResolvedValue({
       ok: false,
       json: async () => ({
         error: 'export_access_required',
         message: 'Server text',
+        items,
       }),
     });
     await render(agentWith('owner', OWNER_ACTIONS), 'user');
-    const items = await openMenu();
+    const menu = await openMenu();
     await act(async () =>
-      items.find((i) => i.textContent === 'agents.exportAgent')!.click(),
+      menu.find((i) => i.textContent === 'agents.exportAgent')!.click(),
     );
     await act(async () => undefined);
-    expect(document.body.textContent).toContain('agents.exportAccessRequired');
+    expect(document.body.textContent).toContain(expected);
     expect(document.body.textContent).not.toContain('Server text');
   });
 

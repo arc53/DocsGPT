@@ -358,6 +358,18 @@
     "exportAccessRequired": "您需要對代理及其使用的所有項目擁有編輯者或更高權限。請申請缺少的編輯權限，或請具備權限的同事匯出代理。",
     "exportAgent": "匯出為 YAML",
     "exportAgentFailed": "無法匯出代理",
+    "exportBlocked": {
+      "access": "您需要以下項目的編輯者權限：{{items}}。請申請權限，或請具備權限的同事匯出代理。",
+      "named": {
+        "folder": "資料夾「{{name}}」",
+        "model": "模型「{{name}}」",
+        "prompt": "提示詞「{{name}}」",
+        "source": "來源「{{name}}」",
+        "tool": "工具「{{name}}」"
+      },
+      "private": "以下項目只有擁有者可以匯出：{{items}}。它們的存取權限無法分享。請擁有者匯出代理，或先將它們從代理中移除。",
+      "teamLocked": "已鎖定團隊的項目無法匯出：{{items}}。需要該團隊先解除鎖定，或將它們從代理中移除。"
+    },
     "filters": {
       "all": "全部",
       "byMe": "我的",
@@ -691,9 +703,12 @@
         "removeLabel": "移除 {{name}}",
         "title": "部分工具、來源或提示詞未在執行",
         "unnamed": {
+          "folder": "資料夾 {{id}}",
+          "model": "模型 {{id}}",
           "prompt": "提示詞 {{id}}",
           "source": "來源 {{id}}",
-          "tool": "工具 {{id}}"
+          "tool": "工具 {{id}}",
+          "workflow": "工作流程 {{id}}"
         }
       },
       "sections": {

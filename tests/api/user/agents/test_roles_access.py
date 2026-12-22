@@ -517,7 +517,9 @@ class TestExportAgent:
 
         denied = _call(app, pg_conn, ExportAgent, "get", path, EDITOR)
         assert _status(denied) == 403
-        assert "EU" not in denied.get_data(as_text=True)
+        # Its own name is on the agent page already, unlike the folders above it.
+        assert "Private clients" not in denied.get_data(as_text=True)
+        assert denied.get_json()["items"] == [{"type": "folder", "id": eu, "name": "EU", "reason": "private"}]
         # The folder's owner still gets its path.
         assert _folder_entries(OWNER) == [
             {"name": "EU", "type": "folder", "key": "folder-0", "path": ["Private clients", "EU"], "ref": eu}

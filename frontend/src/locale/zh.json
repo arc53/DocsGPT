@@ -358,6 +358,18 @@
     "exportAccessRequired": "你需要对智能体及其使用的所有项目拥有编辑者或更高权限。请申请缺少的编辑权限，或请有权限的同事导出智能体。",
     "exportAgent": "导出为 YAML",
     "exportAgentFailed": "导出智能体失败",
+    "exportBlocked": {
+      "access": "你需要以下项目的编辑者权限：{{items}}。请申请权限，或请拥有权限的同事导出智能体。",
+      "named": {
+        "folder": "文件夹“{{name}}”",
+        "model": "模型“{{name}}”",
+        "prompt": "提示词“{{name}}”",
+        "source": "来源“{{name}}”",
+        "tool": "工具“{{name}}”"
+      },
+      "private": "以下项目只有所有者可以导出：{{items}}。它们的访问权限无法共享。请让所有者导出智能体，或先将它们从智能体中移除。",
+      "teamLocked": "已锁定团队的项目无法导出：{{items}}。需要该团队先解除锁定，或将它们从智能体中移除。"
+    },
     "filters": {
       "all": "全部",
       "byMe": "我的",
@@ -691,9 +703,12 @@
         "removeLabel": "移除 {{name}}",
         "title": "部分工具、来源或提示词未在运行",
         "unnamed": {
+          "folder": "文件夹 {{id}}",
+          "model": "模型 {{id}}",
           "prompt": "提示词 {{id}}",
           "source": "来源 {{id}}",
-          "tool": "工具 {{id}}"
+          "tool": "工具 {{id}}",
+          "workflow": "工作流 {{id}}"
         }
       },
       "sections": {
