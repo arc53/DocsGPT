@@ -18,7 +18,9 @@ from sqlalchemy import text as sql_text
 from docsgpt.agents.headless_runner import run_agent_headless
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.core.settings import settings
+from docsgpt.error import user_facing_error
 from docsgpt.events.publisher import publish_user_event
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.agent_limits import AgentLimitExceeded
 from docsgpt.quotas.pause import NO_PAYER, PAYER_OUT_OF_ALLOWANCE, PAUSE_REASONS, Pause, schedule_pause
 from docsgpt.quotas.service import NoPayerError, QuotaExceededError
@@ -732,6 +734,12 @@ def execute_scheduled_run_body(run_id: str, celery_task_id: Optional[str]) -> Di
         outcome = {"answer": "", "tool_calls": [], "sources": [], "thought": ""}
         error_type = _quota_failure_type(exc)
         error_text = str(exc)
+    except ModelNotAvailableError as exc:
+        # As in chat: the exception names the model, which can be the agent owner's custom one.
+        outcome = {"answer": "", "tool_calls": [], "sources": [], "thought": ""}
+        error_type = "agent_error"
+        error_text = user_facing_error(exc).message
+        logger.exception("scheduler: agent run failed run=%s", run_id)
     except Exception as exc:
         outcome = {"answer": "", "tool_calls": [], "sources": [], "thought": ""}
         error_type = "agent_error"
