@@ -2,6 +2,7 @@
 
 import io
 import json
+from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -1097,3 +1098,19 @@ class TestObjectFactsAndParserMetadata:
 
         facts = object_facts({"Metadata": {"team": "ops", "author": "ada"}})
         assert facts["origin"]["metadata"] == [{"name": "author", "value": "ada"}, {"name": "team", "value": "ops"}]
+
+
+def test_ocr_pack_failures_name_the_object_and_never_the_temporary_file(s3_loader: Any) -> None:
+    """Both a partial document and an unreadable scan have the S3 key as their public path."""
+    from docsgpt.parser.file.ocr_parser import OcrLanguageError
+    from docsgpt.parser.schema.base import Document
+
+    problem = {"unavailable": ["chi_sim"]}
+    partial = Document(text="digital layer", extra_info={"ocr_language_warning": problem})
+    with patch("docsgpt.parser.file.bulk.SimpleDirectoryReader") as reader:
+        reader.return_value.load_data.side_effect = [[partial], OcrLanguageError(problem, "tmp-private.pdf")]
+        assert s3_loader._process_document(b"pdf", "reports/mixed.pdf") == "digital layer"
+        assert s3_loader._process_document(b"pdf", "reports/scan.pdf") is None
+    assert s3_loader.ocr_language_warnings == {"reports/mixed.pdf": problem, "reports/scan.pdf": problem}
+    assert "tmp-private" not in s3_loader.fetch_failed["reports/scan.pdf"]
+    assert "chi_sim" in s3_loader.fetch_failed["reports/scan.pdf"]

@@ -48,7 +48,7 @@ from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
-from docsgpt.parser.file.tesseract import summarize_warnings
+from docsgpt.parser.file.tesseract import LanguageWarning, summarize_warnings, warning_text
 from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.ingest_limits import (
     TokenBudget,
@@ -551,6 +551,34 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
         return {}
     paths = [os.path.relpath(str(path), start=base_dir) for path, _ in failed]
     return {"files_unparsed": len(paths), "unparsed_files": paths[:_UNPARSED_FILES_LISTED]}
+
+
+def _reader_language_warnings(reader: Any, paths: Optional[Dict[str, str]] = None) -> Dict[str, LanguageWarning]:
+    """Return per-file pack issues, restoring the original upload paths when available."""
+    warnings = getattr(reader, "ocr_language_warnings", None)
+    if not isinstance(warnings, dict):
+        return {}
+    return {(paths or {}).get(name, name): value for name, value in warnings.items()}
+
+
+def _connector_language_warning(failed: Dict[str, incremental.FailedFile]) -> LanguageWarning:
+    """Include unresolved files a sync didn't read, under their current names."""
+    return summarize_warnings({file.path: file.language_warning for file in failed.values() if file.language_warning})
+
+
+def _ocr_language_fields(warning: Optional[LanguageWarning]) -> Dict[str, LanguageWarning]:
+    """The same actionable pack warning for event-stream and polling clients."""
+    return {"ocr_language_warning": warning} if warning else {}
+
+
+def _source_failure_fields(error: BaseException, file_name_map: Any = None) -> Dict[str, Any]:
+    """Provide language codes and original names even if no file could be indexed."""
+    if isinstance(error, OcrLanguageError):
+        names = _normalize_file_name_map(file_name_map)
+        files = error.warning.get("files") or ([error.filename] if error.filename else [])
+        warning = {**error.warning, "files": [_get_display_name(names, path) or path for path in files]}
+        return {"reason": "ocr_language_packs", "ocr_language_warning": warning}
+    return failure_fields(error)
 
 
 def filename_metadata(name: str) -> Dict[str, str]:
@@ -1451,6 +1479,9 @@ def ingest_worker(
                 previous=_previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
                 if old_entries is not None else None,
             )
+            language_warning = summarize_warnings(
+                _reader_language_warnings(reader, recorded_original_paths(stored_entries))
+            )
             if file_name_map:
                 directory_structure = _apply_display_names_to_structure(
                     directory_structure, file_name_map
@@ -1544,7 +1575,9 @@ def ingest_worker(
                 _replace_source_documents(source_id_for_events, documents, legacy_chunk_count(docs))
             if rebuild_source is None:
                 _save_source_ocr(source_id_for_events, user, ocr_tally)
-            _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
+            _save_ocr_skipped(
+                source_id_for_events, user, ocr_tally.refused(), actor_id, language_warning=language_warning,
+            )
             if rebuild_source is not None:
                 if not store_rebuild:
                     # A missing file-based index rebuilt on the same backend.
@@ -1559,7 +1592,7 @@ def ingest_worker(
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
-            if getattr(reader, "failed_files", None):
+            if getattr(reader, "failed_files", None) or language_warning:
                 read_all = False
             _record_sync_manifest(source_id_for_events, user, sync_manifest if read_all else None)
             _publish_source_event(
@@ -1571,6 +1604,7 @@ def ingest_worker(
                     "filename": filename,
                     "tokens": tokens,
                     "operation": "upload",
+                    **_ocr_language_fields(language_warning),
                     # Forward-looking contract: ``limited`` is always
                     # ``False`` today but is carried on the wire so a
                     # future token-cap detection path can flip it and
@@ -1595,7 +1629,7 @@ def ingest_worker(
                 "filename": filename,
                 "operation": "upload",
                 "error": str(e)[:1024],
-                **failure_fields(e),
+                **_source_failure_fields(e, file_name_map),
             },
             scope={"kind": "source", "id": source_id_for_events},
         )
@@ -1607,6 +1641,7 @@ def ingest_worker(
         "filename": filename,
         "user": user,  # Use original user
         "limited": False,
+        **_ocr_language_fields(language_warning),
     }
 
 
@@ -1719,6 +1754,7 @@ def reingest_source_worker(
     # Files a reingest could not read: reported with its warnings, but they
     # don't hold back its clean finish (they are retried by hash anyway).
     read_notes: list[str] = []
+    language_warning: LanguageWarning = {}
     # Holds the source's index lock once taken; released on every way out.
     held = ExitStack()
 
@@ -2113,7 +2149,10 @@ def reingest_source_worker(
                             # the source's.
                             ocr_left_out, ocr_kept = _ocr_refused_files(reader_new, raw_docs_new, temp_dir)
                             unread |= set(ocr_left_out) | set(ocr_kept)
-                            _save_ocr_skipped(str(source_id), user, ocr_tally.refused(), actor_id)
+                            language_warning = summarize_warnings(_reader_language_warnings(reader_new, original_paths))
+                            _save_ocr_skipped(
+                                str(source_id), user, ocr_tally.refused(), actor_id, language_warning=language_warning,
+                            )
                             unsynced.update(unread)
                             scanned_all = scanned_all and not unread
                             # The old chunks of an edited file go before its new ones
@@ -2126,7 +2165,7 @@ def reingest_source_worker(
                             if unread:
                                 # The completed event says so. Reported only: they are
                                 # stored without a hash, so the next reingest tries them again.
-                                read_notes.append(f"{len(unread)} edited file(s) could not be read and were left out")
+                                read_notes.append(f"{len(unread)} edited file(s) could not be read in full")
                             chunker_new = ChunkerCreator.create_chunker(
                                 cfg.chunking.strategy,
                                 chunking_strategy=cfg.chunking.strategy,
@@ -2216,7 +2255,7 @@ def reingest_source_worker(
                     # A file waiting for OCR has no hash and is read on every
                     # reingest, so a run that reads none leaves none waiting:
                     # the last was removed.
-                    _save_ocr_skipped(str(source_id), user, None, actor_id)
+                    _save_ocr_skipped(str(source_id), user, None, actor_id, language_warning={})
 
                 if undeleted:
                     inner_warnings.append(f"chunks of {len(undeleted)} files could not be deleted")
@@ -2290,6 +2329,7 @@ def reingest_source_worker(
                 )
 
                 completed_payload: dict = {
+                    **_ocr_language_fields(language_warning),
                     "source_id": source_id,
                     "name": source_name,
                     "filename": source_name,
@@ -2322,6 +2362,7 @@ def reingest_source_worker(
                     "chunks_deleted": deleted,
                     "reembedded": reembedded or 0,
                     "index_current": index_current,
+                    **_ocr_language_fields(language_warning),
                 }
             except Exception as e:
                 logging.error(
@@ -2860,6 +2901,7 @@ def _ocr_skipped_state(
 
 def _save_ocr_skipped(
     source_id: str, owner: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+    *, language_warning: Optional[LanguageWarning] = None,
 ) -> None:
     """Write (or, for ``None``, clear) a source's ``metadata.ocr_skipped``; best effort.
 
@@ -2878,6 +2920,8 @@ def _save_ocr_skipped(
         owner: Its owner.
         state: ``{reason, files}``, or None when no file waits for OCR.
         actor_id: The person who started the ingest or sync, if any.
+        language_warning: Affected files and Tesseract packs. An empty mapping clears
+            the warning after repair. None leaves it untouched.
     """
     notice: Optional[sync_health.SourceNotice] = None
     try:
@@ -2886,7 +2930,13 @@ def _save_ocr_skipped(
             row = repo.get_for_update(str(source_id), owner)
             if row is None:
                 return
-            stored = _json_object(row.get("metadata")).get("ocr_skipped")
+            metadata = _json_object(row.get("metadata"))
+            if language_warning is not None and language_warning != (metadata.get("ocr_language_warning") or {}):
+                if language_warning:
+                    repo.set_metadata_key(str(row["id"]), owner, "ocr_language_warning", language_warning)
+                else:
+                    repo.remove_metadata_key(str(row["id"]), owner, "ocr_language_warning")
+            stored = metadata.get("ocr_skipped")
             if not state:
                 if stored is not None:
                     repo.remove_metadata_key(str(row["id"]), owner, "ocr_skipped")
@@ -3202,6 +3252,9 @@ def remote_worker(
         if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
             raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
         empty_linear = loader == "linear" and not raw_docs
+        language_warning = summarize_warnings(_reader_language_warnings(remote_loader))
+        if language_warning and not raw_docs and operation_mode == "upload":
+            raise OcrLanguageError(language_warning, ", ".join(language_warning["files"]))
         if operation_mode == "upload" and skipped and not raw_docs:
             raise DocumentParseError(
                 f"No objects could be indexed. S3 skipped {len(skipped)} file(s), including {next(iter(skipped))}. "
@@ -3352,7 +3405,7 @@ def remote_worker(
                     # waits for OCR now, newly refused or read at last.
                     _save_ocr_skipped(
                         source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None,
-                        actor_id,
+                        actor_id, language_warning=language_warning,
                     )
                 return outcome
 
@@ -3514,6 +3567,7 @@ def remote_worker(
         # what this run counted is what waits for OCR.
         _save_ocr_skipped(
             source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
+            language_warning=language_warning,
         )
         warnings = s3_sync.report(skipped, carried.manifest)
         if content_files is not None:
@@ -3555,6 +3609,7 @@ def remote_worker(
                 **_remote_coverage(remote_loader),
                 **warnings,
                 **website_fields,
+                **_ocr_language_fields(language_warning),
                 **_task_id_field(self),
             },
             scope={"kind": "source", "id": source_id_for_events},
@@ -3582,7 +3637,7 @@ def remote_worker(
                 "loader": loader,
                 "operation": operation_mode,
                 "error": str(e)[:1024],
-                **failure_fields(e),
+                **_source_failure_fields(e),
                 **({"reason": "linear_incomplete"} if isinstance(e, LinearSyncError) else {}),
                 **_task_id_field(self),
             },
@@ -3596,6 +3651,7 @@ def remote_worker(
     return {
         "id": source_id_for_events,
         "urls": source_data,
+        **_ocr_language_fields(language_warning),
         "name_job": name_job,
         "user": user,
         **_remote_coverage(remote_loader),
@@ -4042,7 +4098,7 @@ def _kept_on_rebuild(
 
 
 def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
-    """The tree paths of the loaded documents read without every page: OCR failed for some (``pages_failed``).
+    """Tree paths requiring another read because OCR missed pages or requested languages.
 
     A path as :func:`_content_files` names it (``legacy_path_key``).
     """
@@ -4051,7 +4107,11 @@ def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
     out = set()
     for doc in raw_docs:
         meta = getattr(doc, "extra_info", None) or {}
-        if meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed"):
+        ocr = _parse_ocr(doc)
+        if (
+            meta.get("ocr_pages_failed") or ocr.get("pages_failed")
+            or meta.get("ocr_language_warning") or ocr.get("language_warning")
+        ):
             path = legacy_path_key(meta) or getattr(doc, "doc_id", None)
             if path:
                 out.add(str(path))
@@ -4634,6 +4694,7 @@ def _sync_remote_changes(
         # Kept with their earlier chunks: their fetch failed (D1).
         **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
         **s3_sync.report(skipped, kept),
+        **_ocr_language_fields(summarize_warnings(_reader_language_warnings(remote_loader))),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
@@ -6446,7 +6507,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 # Why OCR was not run for its scanned pages (``budget``,
                 # ``no_payer``), so the chip can say it; absent when it ran.
                 **({"ocr_refused": metadata["ocr_refused"]} if metadata.get("ocr_refused") else {}),
-                **({"ocr_language_warning": warning} if (warning := metadata.get("ocr_language_warning")) else {}),
+                **_ocr_language_fields(metadata.get("ocr_language_warning")),
             },
             scope={"kind": "attachment", "id": str(attachment_id)},
         )
@@ -6617,7 +6678,7 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
     metadata = {
         **(row.get("metadata") or {}),
         "archive": summary,
-        **({"ocr_language_warning": language_warning} if language_warning else {}),
+        **_ocr_language_fields(language_warning),
         "extraction": {
             "status": "ok",
             "parser": "archive",
@@ -6635,7 +6696,7 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
         "token_count": member_tokens,
         "mime_type": "application/zip",
         "extraction_status": "ok",
-        **({"ocr_language_warning": language_warning} if language_warning else {}),
+        **_ocr_language_fields(language_warning),
         "archive": {"members": len(planned), "skipped": skipped_count, "failed": len(failed_members)},
     }
 
@@ -8238,7 +8299,7 @@ def _parse_ocr(doc: Any) -> Dict[str, Any]:
 
 
 def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Dict[str, Tuple[str, str]]:
-    """``{path: (kind, error)}`` for files indexed without every page: OCR left some out (``ocr_pages_failed``).
+    """Files indexed without every OCR page or language, as ``{path: (kind, error)}``.
 
     They count as passing failures, so a later sync reads them again. ``docs``
     may be parsed documents or their chunks (read through their parse record).
@@ -8246,11 +8307,14 @@ def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Di
     out: Dict[str, Tuple[str, str]] = {}
     for doc in docs:
         meta = getattr(doc, "extra_info", None) or {}
-        missing = meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed")
+        ocr = _parse_ocr(doc)
+        missing = meta.get("ocr_pages_failed") or ocr.get("pages_failed")
+        warning = meta.get("ocr_language_warning") or ocr.get("language_warning")
         source = meta.get("source")
-        if missing and source:
+        if (missing or warning) and source:
             path = os.path.relpath(source, start=base_dir) if base_dir and os.path.isabs(source) else str(source)
-            out[path] = (incremental.TRANSIENT, f"{missing} page(s) could not be OCR'd")
+            reason = warning_text(warning) if warning else f"{missing} page(s) could not be OCR'd"
+            out[path] = (incremental.TRANSIENT, reason)
     return out
 
 
@@ -8342,6 +8406,7 @@ def _connector_failed_files(
     previous: Dict[str, "incremental.FailedFile"],
     left_out: Iterable[str] = (),
     config: Any = None,
+    language_warnings: Optional[Dict[str, LanguageWarning]] = None,
 ) -> Dict[str, "incremental.FailedFile"]:
     """The files a full connector ingest left out: not downloaded, or not parsed.
 
@@ -8358,6 +8423,7 @@ def _connector_failed_files(
         left_out: Ids left out on purpose (over the token limit): they may
             never have been downloaded, and are not failures.
         config: The source's config, for the parse settings the failures are recorded under.
+        language_warnings: Tesseract pack issues by path, retained for later incremental syncs.
 
     Returns:
         ``{id: FailedFile}``.
@@ -8394,6 +8460,7 @@ def _connector_failed_files(
     # A full ingest tried every listed file.
     return incremental.record_failures(
         previous, entries, failures, listing, parse_key=_parse_settings_key(config),
+        language_warnings=language_warnings,
     )
 
 
@@ -8869,10 +8936,12 @@ def _sync_connector_changes(
                 limit=token_limit,
             ), actor_id)
         ocr_state = _ocr_skipped_state(plan.skipped)
-        if plan.skipped != skipped or ocr_state is not None:
+        if plan.skipped != skipped or ocr_state is not None or remaining != failed:
             # Also when nothing changed while files still wait: in a new quota
             # period the owner is told again (the writer tells once a period).
-            _save_ocr_skipped(source_id, user, ocr_state, actor_id)
+            _save_ocr_skipped(
+                source_id, user, ocr_state, actor_id, language_warning=_connector_language_warning(remaining),
+            )
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.
@@ -9312,6 +9381,7 @@ def _apply_connector_plan(
     )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
+        language_warnings=_reader_language_warnings(reading.reader if reading is not None else None),
     )
 
     files = incremental.structure_files(_json_object(row.get("directory_structure")))
@@ -9371,7 +9441,8 @@ def _apply_connector_plan(
     )
     _save_ingest_limit(source_id, user, limit_state, actor_id)
     ocr_state = _ocr_skipped_state(new_skipped)
-    _save_ocr_skipped(source_id, user, ocr_state, actor_id)
+    language_warning = _connector_language_warning(new_failed)
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id, language_warning=language_warning)
 
     # A file whose listed facts alone changed (or predate the facts) is a metadata update, not a move.
     refreshed = sum(1 for record, entry in plan.moved if incremental.facts_only(record, entry))
@@ -9407,6 +9478,7 @@ def _apply_connector_plan(
             **_listing_skipped(listing),
             **_limit_fields(limit_state),
             **_ocr_skipped_fields(ocr_state),
+            **_ocr_language_fields(language_warning),
         },
         scope={"kind": "source", "id": source_id},
     )
@@ -9424,6 +9496,7 @@ def _apply_connector_plan(
         **_listing_skipped(listing),
         **_limit_fields(limit_state),
         **_ocr_skipped_fields(ocr_state),
+        **_ocr_language_fields(language_warning),
     }
 
 
@@ -10046,6 +10119,11 @@ def _ingest_connector(
             failed_files = _connector_failed_files(
                 listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
                 previous_failed, left_out=not_indexed, config=config,
+                language_warnings=_reader_language_warnings(reader),
+            )
+            language_warning = (
+                _connector_language_warning(failed_files) if listing is not None
+                else summarize_warnings(_reader_language_warnings(reader))
             )
             indexed_anyway = {listed_by_path[p].id for p in partly if p in listed_by_path}
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
@@ -10257,7 +10335,9 @@ def _ingest_connector(
             if listing is not None:
                 # Partial while files are left out as over the limit; cleared when everything fits.
                 _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
-            _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
+            _save_ocr_skipped(
+                source_id_for_events, user, ocr_state, actor_id, language_warning=language_warning,
+            )
             try:
                 # Neither manifest nor fingerprint for an index the row doesn't describe: the next sync rebuilds.
                 if recorded:
@@ -10291,6 +10371,7 @@ def _ingest_connector(
                     **skipped,
                     **_limit_fields(limit_state),
                     **_ocr_skipped_fields(ocr_state),
+                    **_ocr_language_fields(language_warning),
                 },
                 scope={"kind": "source", "id": source_id_for_events},
             )
@@ -10315,6 +10396,7 @@ def _ingest_connector(
                 **skipped,
                 **_limit_fields(limit_state),
                 **_ocr_skipped_fields(ocr_state),
+                **_ocr_language_fields(language_warning),
             }
     except Exception as e:
         logging.error(f"Error during remote ingestion: {e}", exc_info=True)
@@ -10330,7 +10412,7 @@ def _ingest_connector(
                 "operation": operation_mode,
                 **_task_id_field(self),
                 "error": _CONNECTOR_RECONNECT_MESSAGE if auth_rejected else str(e)[:1024],
-                **({"reason": CONNECTOR_RECONNECT_REASON} if auth_rejected else failure_fields(e)),
+                **({"reason": CONNECTOR_RECONNECT_REASON} if auth_rejected else _source_failure_fields(e)),
             },
             scope={"kind": "source", "id": source_id_for_events},
         )

@@ -208,7 +208,8 @@ class SourceOperationalState(BaseModel):
     ``store_rebuild`` (a pending chunk-setting confirmation for a store change),
     ``ocr`` (remote OCR billed: last run and period totals,
     ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
-    reason, files, since), ``s3_skipped`` (policy skips and retained copies),
+    reason, files, since), ``ocr_language_warning`` (affected files and packs),
+    ``s3_skipped`` (policy skips and retained copies),
     ``ingest_limit`` (partly indexed under the token
     limit), ``website`` (the last crawl report: pages, sites, fetched_at),
     ``sync_failures`` and ``sync_paused`` (``parser/sync_health.py``),
@@ -237,6 +238,7 @@ class SourceOperationalState(BaseModel):
     store_rebuild: Optional[Dict[str, str]] = None
     ocr: Optional[Dict[str, Any]] = None
     ocr_skipped: Optional[Dict[str, Any]] = None
+    ocr_language_warning: Optional[Dict[str, Any]] = None
     s3_skipped: Optional[Dict[str, int]] = None
     ingest_limit: Optional[Dict[str, Any]] = None
     website: Optional[Dict[str, Any]] = None

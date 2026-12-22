@@ -13,6 +13,8 @@ from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG, ListingFilter, listed_size
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
+from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.parser.file.tesseract import LanguageWarning
 from docsgpt.parser.incremental import SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
@@ -200,6 +202,7 @@ class S3Loader(BaseRemote):
         #: it (``{key: reason}``): they have no text without OCR. Not gone
         #: from the bucket, so a sync keeps what the source has of them.
         self.ocr_refused: Dict[str, str] = {}
+        self.ocr_language_warnings: Dict[str, LanguageWarning] = {}
         #: What the last load read about each object (M04), by key: the
         #: parser's metadata of a parsed document (``carried_parser_metadata``)
         #: and the ``GetObject`` response's facts (``object_facts``).
@@ -568,11 +571,17 @@ class S3Loader(BaseRemote):
             documents = reader.load_data()
             if documents:
                 self.parser_metadata[key] = carried_parser_metadata(documents, os.path.basename(tmp_path))
+                if warning := self.parser_metadata[key].get("ocr_language_warning"):
+                    self.ocr_language_warnings[key] = warning
                 # The file's parse record (engine, pages, OCR...), for the document's row (M05).
                 record = getattr(documents[0], "parse", None)
                 if isinstance(record, dict):
                     self.parse_records[key] = record
                 return "\n\n".join(doc.text for doc in documents if doc.text)
+            return None
+        except OcrLanguageError as exc:
+            self.ocr_language_warnings[key] = exc.warning
+            self.fetch_failed[key] = str(OcrLanguageError(exc.warning, key))[:300]
             return None
         except OcrRefusedError as refused:
             # Not the object's fault: OCR may not run for this load.
@@ -608,6 +617,7 @@ class S3Loader(BaseRemote):
         self.listing_complete = False
         bucket, prefix = self._open(inputs)
         self.ocr_refused = {}
+        self.ocr_language_warnings = {}
         self.parser_metadata = {}
         self.parse_records = {}
         self.object_facts = {}

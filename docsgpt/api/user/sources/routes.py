@@ -77,6 +77,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.graphrag import graphrag_available
 from docsgpt.parser import incremental
+from docsgpt.parser.file.tesseract import public_warning
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
 from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
@@ -435,6 +436,20 @@ def _s3_skipped(row: dict) -> dict:
     return {"s3_skipped": {key: stored.get(key, 0) for key in ("files", "retained")}}
 
 
+def _ocr_language_warning(row: dict) -> Optional[dict]:
+    """Return the affected relative paths and language codes, without internal diagnostics."""
+    stored = _metadata(row).get("ocr_language_warning")
+    warning = public_warning(stored)
+    if not warning or not isinstance(stored.get("files"), list):
+        return None
+    files = [
+        name for name in stored["files"]
+        if isinstance(name, str) and name and not name.startswith(("/", "\\"))
+        and ".." not in name.replace("\\", "/").split("/")
+    ]
+    return {**warning, "files": files} if files else None
+
+
 def _with_access(
     entry: dict,
     access: Optional[str],
@@ -645,6 +660,7 @@ class CombinedJson(Resource):
                     "ingest_limit": _ingest_limit(index),
                     "ocr_skipped": _ocr_skipped(index),
                     **_s3_skipped(index),
+                    "ocr_language_warning": _ocr_language_warning(index),
                     # The caller's own filing: folder_id and its path, top-level folder first.
                     **filing.fields(index["id"]),
                     "created_by": created_by_payload(index, creators),
@@ -698,7 +714,8 @@ class PaginatedSources(Resource):
             "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
             "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
             "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
-            "may not run, or that the source has turned off; else null). ``blank`` is true for a source with no "
+            "may not run, or that the source has turned off; else null). ``ocr_language_warning`` lists the "
+            "affected files and unavailable or unverified Tesseract packs. ``blank`` is true for a source with no "
             "files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` "
             "counts every "
             "kind with the "
@@ -909,6 +926,7 @@ class PaginatedSources(Resource):
                     "ingest_limit": _ingest_limit(doc),
                     "ocr_skipped": _ocr_skipped(doc),
                     **_s3_skipped(doc),
+                    "ocr_language_warning": _ocr_language_warning(doc),
                     "used_by": used_by.get(str(doc["id"])) or empty_usage(),
                     **filing.fields(doc["id"]),
                     "created_by": created_by_payload(doc, creators),
