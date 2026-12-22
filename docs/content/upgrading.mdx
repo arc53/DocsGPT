@@ -417,6 +417,10 @@ The person exporting now needs **Editor** access or higher on the agent and ever
 including shared items, folder contents and workflow steps. Check the permissions of any account
 that exports agents for deployment. An inaccessible item stops the entire export.
 
+Imports no longer choose the oldest source when names collide. Check `plan.sources` for
+`reason: ambiguous` and [map each source by its plan key](/API/agent-api#the-resolution),
+or by name if it has no key. Unresolved sources stay unattached with a warning.
+
 Update clients that [apply agent YAML](/API/agent-api#review-an-update) to handle `409`. Review
 removals and mismatched agent IDs that resolve by slug before confirming. Choose a replacement
 or explicitly use the run's model for a workflow step whose model is missing. The checks also

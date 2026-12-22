@@ -694,7 +694,7 @@ The response reports `agent_id`, `action` (`created` or `updated`), `status`, `a
 | `target` | `action`: `create`, or `update` with the `agent_id` it matched and `matched_by` (`id` or `slug`) |
 | `review` | The matched agent's `target_name`, any `slug_collision`, `removals` by kind and step, whether the change `deletes_workflow`, and a `token` for this review |
 | `approvers_omitted` | True when the file reports that it left out named recipients or the importer removes names supplied in the file |
-| `sources` | `matched` or `missing`. A new match uses the oldest source of that name in the destination. Same-named sources can have distinct keys. A Knowledge folder has `type: folder` and a key such as `folder-0`. It matches by path, then by name |
+| `sources` | `matched` or `missing`. A new automatic match requires a unique name in both the file and the destination, ignoring case. An ambiguous entry has `status: missing`, `reason: ambiguous` and a `warning`. A Knowledge folder has `type: folder` and a key such as `folder-0`. It matches by path, then by name |
 | `tools` | `builtin`, `reuse` (one of your tools matches its type and name), `create` (a new tool is created; `requires_secrets` lists what you must supply) or `unavailable` |
 | `prompt` | `reuse`, `update` (the agent's own prompt takes the file's text), `create` or `default` |
 | `prompts` | A workflow agent's step prompts, one entry per `spec.prompts` entry with its `key` and `name`: `reuse` (one of your prompts has that name and text) or `create` |
@@ -747,7 +747,7 @@ The server checks the live agent and workflow again under lock, even for old fil
 }
 ```
 
-- `sources` maps a source entry's `key`, or its name when it has no key, to a source ID in the destination.
+- `sources` maps each source's `key` from `plan.sources`, or its name when it has no key, to a destination source ID. The plan assigns distinct keys even for older files. If two Handbook entries have keys `source-0` and `source-1`, send `"sources": {"source-0": "<first ID>", "source-1": "<second ID>"}`. An unresolved source stays unattached and appears in `warnings`.
 - `tools` takes a decision per tool key: `reuse` an existing tool, `create` a new one with the given secrets, or `skip` it.
 - `models` supplies the API key for a custom model to create. Use the entry's `key` when present, otherwise its display name.
 - `workflow_default` sets the model for workflow runs. Use `replace` with an enabled `model_id` from the destination, or `inherit` to use the instance default.
@@ -781,6 +781,8 @@ including Start, End and repeats. Each Loop item gets its own 50 visits.
 If the file limit allows a larger graph and the review finds a path over the
 visit limit on a runnable update, `plan.workflow.overlong_path` gives the
 `visits`, `limit` and, for a Loop item, `loop`. Import checks again before writing.
+
+Step source references use the same keys as `spec.sources`. In older files, a step that lists a repeated name once for every source of that name uses the mappings in file order. If it lists only some of them, the import skips that name on the step and warns you. Re-export the agent or give each source a unique `key` and use those keys on the steps.
 
 A saved step prompt travels in `spec.prompts` with a `key` such as `prompt-0`, its name and its content. A preset travels by name. Step references use the same destination and access checks as the agent. Named tool approvers and **Ask a Person** recipients stay out of the file. The affected `spec` or step carries `approvers_omitted: true`. The imported setting asks team Admins or the owner in Personal. Removing named recipients from an existing agent requires review even without this marker.
 
