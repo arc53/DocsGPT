@@ -247,6 +247,42 @@ def test_retrieval_test_only_sends_text_to_an_enabled_prescreen_model(corpus, mo
         assert response.json["code"] == "model_unavailable"
 
 
+@pytest.mark.parametrize("removed_before_search", [True, False])
+def test_retrieval_test_reports_a_deleted_prescreen_model_even_on_the_first_request(
+    corpus, pg_conn, monkeypatch, removed_before_search: bool,
+) -> None:
+    """A stale catalogue entry must never turn a test into a successful unscreened search."""
+    from uuid import uuid4
+
+    from flask import Flask
+
+    from docsgpt.core.model_settings import AvailableModel, ModelProvider
+    from tests.api.user.sources.test_retrieval_test import _RankedStore, _patch_db, _post, _seed_source
+
+    source = _seed_source(pg_conn)
+    model_id = str(uuid4())
+    cached = AvailableModel(
+        id=model_id, provider=ModelProvider.OPENAI_COMPATIBLE, display_name="Removed", source="user",
+        base_url=DESTINATION, upstream_model_id=ALTERNATIVE, api_key="old-key",
+    )
+    registry = ModelRegistry.get_instance()
+    monkeypatch.setattr(registry, "_user_models_for", lambda user: {model_id: cached})
+    # The row disappears before testing or between validation and screening.
+    store = Mock(return_value=_RankedStore(["first", "second"]))
+    fresh = Mock(side_effect=lambda *args, **kw: None if removed_before_search or store.called else cached)
+    monkeypatch.setattr(registry, "get_dispatch_model", fresh)
+    monkeypatch.setattr("docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", store)
+    with _patch_db(pg_conn):
+        response = _post(
+            Flask(__name__), str(source["id"]), {"query": "private query", "retrieval": _retrieval(model_id)},
+        )
+    assert response.status_code == 400
+    assert response.json["code"] == "model_unavailable"
+    assert "chunks" not in response.json
+    assert store.called is not removed_before_search
+    corpus.assert_not_called()
+
+
 @pytest.mark.parametrize(("choice", "status"), [("team", 200), ("personal", 400), ("outside", 404)])
 def test_retrieval_test_resolves_models_in_the_selected_workspace(corpus, pg_conn, monkeypatch, choice, status):
     """A team test can send text only to a model the caller can use in that workspace."""

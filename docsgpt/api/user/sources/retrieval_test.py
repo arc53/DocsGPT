@@ -23,16 +23,19 @@ import math
 import time
 from typing import Any, Optional
 
-from flask import jsonify, make_response, request
+from flask import Response, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from pydantic import ValidationError
 
 from docsgpt.api import api
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.core.model_utils import get_default_model_id, model_is_usable
+from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.retriever.dispatcher import Dispatcher
 from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS, MAX_NAME_LENGTH, MAX_NAME_WORDS, DocumentFilter
 from docsgpt.retriever.labels import PROMPT_FIELDS
@@ -245,16 +248,11 @@ class SourceSearch(Resource):
         # the deployment has no default. Plain retrieval needs neither.
         default_model_id = get_default_model_id()
         prescreen = retrieval.prescreen_config()
-        if prescreen and not model_is_usable(prescreen.model or default_model_id, user_id=model_owner):
-            return make_response(
-                jsonify({
-                    "success": False,
-                    "code": "model_unavailable",
-                    "message": "Choose an available prescreen model, turn off prescreening or ask an administrator "
-                    "to configure a default model.",
-                }),
-                400,
-            )
+        if prescreen:
+            model_id = prescreen.model or default_model_id
+            model = ModelRegistry.get_instance().get_dispatch_model(model_id, user_id=model_owner) if model_id else None
+            if not model or not model.enabled:
+                return _unavailable_prescreen()
 
         compare = body.get("compare") is True
         decisions_seen = record.DecisionRecord()
@@ -274,6 +272,7 @@ class SourceSearch(Resource):
                 sources=[{"id": resolved_id, "retrieval": retrieval}],
                 include_scores=True,
                 usage_source=USAGE_SOURCE,
+                require_prescreen_model=True,
                 relevance_feature=USAGE_SOURCE,
                 apply_rollout=False,
                 record_candidates=compare,
@@ -285,6 +284,9 @@ class SourceSearch(Resource):
             with record.activate(decisions_seen):
                 docs = retriever.search(query) or []
             latency_ms = int((time.monotonic() - started) * 1000)
+        except (ModelNotAvailableError, CredentialScopeError):
+            # The model can disappear while retrieval is collecting candidates.
+            return _unavailable_prescreen()
         except Exception as e:
             logger.error(f"Retrieval test failed: {e}", exc_info=True)
             return make_response(
@@ -330,6 +332,19 @@ class SourceSearch(Resource):
                 for idx, c in enumerate(retriever.last_candidates, start=1)
             ]
         return make_response(jsonify(payload), 200)
+
+
+def _unavailable_prescreen() -> Response:
+    """Explain why the requested screening could not be tested without disclosing the endpoint."""
+    return make_response(
+        jsonify({
+            "success": False,
+            "code": "model_unavailable",
+            "message": "Choose an available prescreen model, turn off prescreening or ask an administrator "
+            "to configure a default model.",
+        }),
+        400,
+    )
 
 
 def _too_broad_message(name: str) -> str:
