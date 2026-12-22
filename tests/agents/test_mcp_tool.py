@@ -196,7 +196,7 @@ class TestCreateTransport:
         assert transport is not None
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
-    def test_auto_detects_sse(self, mock_setup):
+    def test_auto_starts_with_http_even_on_sse_path(self, mock_setup):
         from docsgpt.agents.tools.mcp_tool import MCPTool
 
         tool = MCPTool(
@@ -207,7 +207,9 @@ class TestCreateTransport:
             }
         )
         transport = tool._create_transport()
-        assert transport is not None
+        from fastmcp.client.transports import StreamableHttpTransport
+
+        assert isinstance(transport, StreamableHttpTransport)
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
     def test_stdio_transport_disabled(self, mock_setup):

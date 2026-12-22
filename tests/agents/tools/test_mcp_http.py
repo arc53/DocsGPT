@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Generator
+from collections.abc import AsyncIterator, Generator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -19,6 +20,7 @@ from docsgpt.agents.tools import mcp_tool
 from docsgpt.agents.tools.mcp_tool import MCPTool
 
 URL = "https://mcp.example.com/mcp"
+EVENTS = "https://mcp.example.com/events"
 ACTION = "create_issue"
 SUCCESS = {"content": [{"type": "text", "text": "Created"}]}
 
@@ -33,12 +35,40 @@ def _error(payload: dict, message: str, status: int = 200, code: int = -32000) -
     return _reply(payload, status, error={"code": code, "message": message})
 
 
+def _initialize(payload: dict) -> httpx2.Response:
+    """Accept the proposed protocol revision."""
+    return _reply(
+        payload,
+        result={
+            "protocolVersion": payload["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "test-mcp", "version": "1.0"},
+        },
+    )
+
+
+class _Events(httpx2.AsyncByteStream):
+    """Send an endpoint event and stream replies to the client's legacy POSTs."""
+
+    def __init__(self, first: bytes) -> None:
+        self.first = first
+        self.messages: asyncio.Queue[bytes] = asyncio.Queue()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.first
+        while True:
+            yield await self.messages.get()
+
+
 class Server:
     """Answer the handshake and let tests control each subsequent RPC."""
 
     def __init__(self) -> None:
         self.requests: list[httpx2.Request] = []
         self.calls: list[dict] = []
+        self.discover = Mock(side_effect=lambda payload: _error(payload, "Method not found", code=-32601))
+        self.initialize = Mock(side_effect=_initialize)
+        self.endpoint = b": comment\n\nevent: endpoint\ndata: /messages?sessionId=123\n\n"
         self.call = Mock(side_effect=lambda payload: _reply(payload, result=SUCCESS))
         self.list_tools = Mock(
             side_effect=lambda payload: _reply(
@@ -54,21 +84,26 @@ class Server:
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         """Record each actual request, including SDK-initiated schema checks."""
         self.requests.append(request)
+        if request.method == "GET":
+            self.events = _Events(self.endpoint)
+            return httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, stream=self.events)
         if request.method != "POST":
             return httpx2.Response(405)
         payload = json.loads(request.content)
+        legacy = request.url.path == "/messages"
+        response = self.respond(payload, legacy)
+        if legacy and "id" in payload:
+            self.events.messages.put_nowait(b"event: message\ndata: " + response.content + b"\n\n")
+            return httpx2.Response(202)
+        return response
+
+    def respond(self, payload: dict, legacy: bool) -> httpx2.Response:
+        """Share a tool implementation across both transports."""
         method = payload["method"]
         if method == "server/discover":
-            return _error(payload, "Method not found", code=-32601)
+            return self.discover(payload)
         if method == "initialize":
-            return _reply(
-                payload,
-                result={
-                    "protocolVersion": payload["params"]["protocolVersion"],
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "test-mcp", "version": "1.0"},
-                },
-            )
+            return _initialize(payload) if legacy else self.initialize(payload)
         if method.startswith("notifications/"):
             return httpx2.Response(202)
         if method == "tools/list":
@@ -76,6 +111,18 @@ class Server:
         assert method == "tools/call"
         self.calls.append(payload["params"])
         return self.call(payload)
+
+    def legacy_only(self, status: int = 405) -> None:
+        """Reject all Streamable HTTP POSTs, as a GET-only SSE endpoint does."""
+        self.discover.side_effect = self.initialize.side_effect = lambda payload: httpx2.Response(status)
+
+    @property
+    def methods(self) -> list[str]:
+        """Include each actual HTTP request and distinguish the SDK's two handshakes."""
+        return [
+            f"{r.url.path} {json.loads(r.content)['method'] if r.method == 'POST' else r.method}"
+            for r in self.requests
+        ]
 
 
 @pytest.fixture
@@ -191,3 +238,249 @@ def test_do_not_reuse_challenge_status_after_a_disconnect(server: Server, monkey
     with pytest.raises(Exception, match=ACTION):
         tool.execute_action(ACTION)
     assert len(server.calls) == 2
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/sse"])
+def test_auto_always_attempts_http_first(server: Server, path: str) -> None:
+    """Both protocols work here. Neither the host nor the path selects SSE."""
+    tool = MCPTool({"server_url": "https://assets.example.com" + path, "timeout": 1})
+    assert tool.discover_tools()[0]["name"] == ACTION
+    assert server.methods == [
+        f"{path} server/discover",
+        f"{path} initialize",
+        f"{path} notifications/initialized",
+        f"{path} tools/list",
+    ]
+
+
+@pytest.mark.parametrize("status", [400, 404, 405])
+def test_auto_attempts_legacy_only_after_http_initialize(server: Server, status: int) -> None:
+    """The same guarded endpoint, credentials and custom headers apply to both attempts."""
+    server.legacy_only(status)
+    config = {
+        "server_url": EVENTS,
+        "auth_type": "bearer",
+        "auth_credentials": {"bearer_token": "access"},
+        "headers": {"X-Workspace": "alpha"},
+        "timeout": 1,
+    }
+    assert MCPTool(config).discover_tools()[0]["name"] == ACTION
+    assert server.methods == [
+        "/events server/discover",
+        "/events initialize",
+        "/events GET",
+        "/messages initialize",
+        "/messages notifications/initialized",
+        "/messages tools/list",
+    ]
+    for request in server.requests:
+        assert request.headers["host"] == "mcp.example.com"
+        assert request.url.host != "mcp.example.com"  # The guard dialled the pinned IP.
+        assert request.headers["authorization"] == "Bearer access"
+        assert request.headers["x-workspace"] == "alpha"
+    assert "text/event-stream" in server.requests[0].headers["accept"]
+    assert "application/json" in server.requests[0].headers["accept"]
+    assert "transport_type" not in config
+
+
+def test_discovery_failure_alone_is_not_a_reason_to_switch(server: Server) -> None:
+    server.discover.side_effect = lambda payload: httpx2.Response(405)
+    assert MCPTool({"server_url": URL}).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/mcp tools/list"
+    assert "/mcp GET" not in server.methods
+
+
+@pytest.mark.parametrize("status", [401, 403, 408, 429, 500, 502, 503])
+@pytest.mark.parametrize("stage", ["discover", "initialize"])
+def test_failure_status_never_switches_transport(server: Server, status: int, stage: str) -> None:
+    """The SDK normalizes several of these into the same -32603 error as 405."""
+    server.legacy_only()
+    getattr(server, stage).side_effect = lambda payload: httpx2.Response(status)
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()
+    assert "/events GET" not in server.methods
+
+
+@pytest.mark.parametrize("stage", ["discover", "initialize"])
+@pytest.mark.parametrize("error", ["json", "text", "no-id", "challenge", "retry", "timeout", "disconnect"])
+def test_http_rejection_requires_unambiguous_evidence(server: Server, stage: str, error: str) -> None:
+    """A protocol error or a transient/auth failure must not cause a downgrade."""
+    server.legacy_only()
+
+    def refuse(payload: dict) -> httpx2.Response:
+        if error == "json":
+            return _error(payload, "Header mismatch", 400, HEADER_MISMATCH)
+        if error == "text":
+            return httpx2.Response(
+                404,
+                text=json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32601, "message": "Unknown"}}),
+            )
+        if error == "no-id":
+            return httpx2.Response(
+                400, json={"jsonrpc": "2.0", "error": {"code": HEADER_MISMATCH, "message": "Missing header"}}
+            )
+        if error == "challenge":
+            return httpx2.Response(400, headers={"WWW-Authenticate": "Bearer"})
+        if error == "retry":
+            return httpx2.Response(405, headers={"Retry-After": "2"})
+        if error == "timeout":
+            raise httpx2.ReadTimeout("Timed out")
+        raise httpx2.ReadError("Disconnected")
+
+    getattr(server, stage).side_effect = refuse
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()
+    assert "/events GET" not in server.methods
+
+
+@pytest.mark.parametrize("choice", ["http", "sse"])
+def test_explicit_transport_never_probes_the_other_protocol(server: Server, choice: str) -> None:
+    server.legacy_only()
+    tool = MCPTool({"server_url": EVENTS, "transport_type": choice, "timeout": 1})
+    if choice == "http":
+        with pytest.raises(Exception):
+            tool.discover_tools()
+        assert server.methods == ["/events server/discover", "/events initialize"]
+    else:
+        assert tool.discover_tools()[0]["name"] == ACTION
+        assert server.methods[0] == "/events GET"
+        assert "/events server/discover" not in server.methods
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        b"event: other\ndata: /messages\n\nevent: endpoint\ndata: /messages\n\n",
+        b"event: endpoint\ndata: https://other.example.com/messages\n\n",
+        b"event: endpoint\ndata: \n\n",
+        b"event: message\ndata: {}\n\n",
+    ],
+)
+def test_legacy_requires_an_initial_same_origin_endpoint_event(server: Server, endpoint: bytes) -> None:
+    server.legacy_only()
+    server.endpoint = endpoint
+    tool = MCPTool({"server_url": EVENTS, "timeout": 0.25})
+    with pytest.raises(Exception):
+        tool.discover_tools()
+    assert server.methods == ["/events server/discover", "/events initialize", "/events GET"]
+    server.initialize.side_effect = _initialize
+    assert MCPTool(tool.config).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/events tools/list"
+
+
+def test_successful_legacy_hint_is_scoped_to_account_and_transport(server: Server) -> None:
+    server.legacy_only()
+    alice = {"server_url": EVENTS, "connection_id": "account-a", "transport_type": "auto", "timeout": 1}
+    assert MCPTool(alice).discover_tools()[0]["name"] == ACTION
+    assert alice["transport_type"] == "auto"
+    server.initialize.side_effect = _initialize
+    server.requests.clear()
+    assert MCPTool({**alice, "connection_id": "account-b"}).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/events tools/list"
+    assert MCPTool({**alice, "transport_type": "http"}).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/events tools/list"
+    server.requests.clear()
+    assert MCPTool(alice).discover_tools()[0]["name"] == ACTION
+    assert server.methods[0] == "/events GET"
+    assert server.methods[-1] == "/messages tools/list"
+
+
+def test_test_connection_negotiates_once(server: Server) -> None:
+    """Ping and discovery must not start two separate negotiations."""
+    server.legacy_only()
+    result = MCPTool({"server_url": EVENTS, "timeout": 1}).test_connection()
+    assert result["success"], result
+    assert result["tools_count"] == 1
+    assert server.methods.count("/events GET") == 1
+    assert server.methods.count("/events initialize") == 1
+
+
+def test_a_tool_failure_does_not_switch_transport(server: Server) -> None:
+    server.call.side_effect = lambda payload: httpx2.Response(405)
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).execute_action(ACTION)
+    assert "/events GET" not in server.methods
+    assert len(server.calls) == 1
+
+
+def test_successful_modern_probe_needs_no_older_handshake(server: Server) -> None:
+    """The SDK can complete discovery directly on modern servers."""
+    from mcp_types.version import LATEST_MODERN_VERSION
+
+    fields = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0}
+    server.discover.side_effect = lambda payload: _reply(
+        payload, result={"supportedVersions": [LATEST_MODERN_VERSION], "capabilities": {"tools": {}}, **fields}
+    )
+    server.list_tools.side_effect = lambda payload: _reply(
+        payload, result={"tools": [{"name": ACTION, "inputSchema": {"type": "object"}}], **fields}
+    )
+    assert MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()[0]["name"] == ACTION
+    assert server.methods == ["/events server/discover", "/events tools/list"]
+
+
+def test_server_answering_discovery_is_not_legacy_sse(server: Server) -> None:
+    """A successful HTTP discovery is protocol evidence even if the later handshake fails."""
+    server.legacy_only()
+    server.discover.side_effect = lambda payload: _reply(
+        payload, result={"supportedVersions": ["2025-11-25"], "capabilities": {"tools": {}}}
+    )
+    with pytest.raises(Exception):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()
+    assert server.methods == ["/events server/discover", "/events initialize"]
+
+
+def test_failed_legacy_handshake_has_no_hint_and_no_second_get(server: Server) -> None:
+    """An endpoint alone does not prove the server completed initialization."""
+    server.legacy_only()
+    respond = server.respond
+
+    def broken(payload: dict, legacy: bool) -> httpx2.Response:
+        if legacy and payload["method"] == "initialize":
+            return _error(payload, "Sign-in denied")
+        return respond(payload, legacy)
+
+    server.respond = broken
+    config = {"server_url": EVENTS, "timeout": 1}
+    assert not MCPTool(config).test_connection()["success"]
+    assert server.methods == ["/events server/discover", "/events initialize", "/events GET", "/messages initialize"]
+    server.initialize.side_effect = _initialize
+    assert MCPTool(config).discover_tools()[0]["name"] == ACTION
+    assert server.methods[-1] == "/events tools/list"
+
+
+def test_both_protocols_spend_one_opening_budget(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Advance the loop clock by less than the budget on each attempt, but more in total."""
+    server.legacy_only()
+    offset = 0.0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal offset
+        response = server(request)
+        if len(server.requests) == 1:
+            loop = asyncio.get_running_loop()
+            clock = loop.time
+            monkeypatch.setattr(loop, "time", lambda: clock() + offset)
+        if server.methods[-1] in ("/events initialize", "/events GET"):
+            offset += 0.6
+        return response
+
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", lambda **kwargs: httpx2.MockTransport(handle))
+    with pytest.raises(Exception, match="Timed out"):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).discover_tools()
+    assert server.methods.count("/events GET") == 1
+    assert "/messages tools/list" not in server.methods
+
+
+def test_teardown_error_cannot_reopen_a_completed_operation(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even an error shaped like a handshake rejection belongs only to its original stage."""
+    original = mcp_tool.Client.__aexit__
+
+    async def fail_close(self: Any, *args: Any) -> None:
+        await original(self, *args)
+        raise mcp_tool._LegacyEndpointCandidate(-32603, "Teardown failed")
+
+    monkeypatch.setattr(mcp_tool.Client, "__aexit__", fail_close)
+    with pytest.raises(Exception, match="Teardown failed"):
+        MCPTool({"server_url": EVENTS, "timeout": 1}).execute_action(ACTION)
+    assert "/events GET" not in server.methods
+    assert len(server.calls) == 1

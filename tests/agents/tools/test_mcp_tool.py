@@ -391,14 +391,16 @@ class TestCreateTransport:
         transport = tool._create_transport()
         assert transport is not None
 
-    def test_auto_detects_sse(self):
+    def test_auto_starts_with_http_even_on_sse_path(self):
         tool = _make_tool({
             "server_url": "https://mcp.example.com/sse",
             "transport_type": "auto",
             "auth_type": "none",
         })
         transport = tool._create_transport()
-        assert transport is not None
+        from fastmcp.client.transports import StreamableHttpTransport
+
+        assert isinstance(transport, StreamableHttpTransport)
 
     def test_auto_defaults_to_http(self):
         tool = _make_tool({
@@ -1372,38 +1374,23 @@ class TestTestConnection:
     def test_regular_connection_success(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            None,  # ping
-            [{"name": "t1", "description": "d1"}],  # list_tools
-        ]
+        mock_run.return_value = [{"name": "t1", "description": "d1"}]
 
         result = tool.test_connection()
         assert result["success"] is True
         assert result["tools_count"] == 1
+        mock_run.assert_called_once_with("test_connection")
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_regular_connection_ping_fails_tools_work(self, mock_run, mcp_config):
+    def test_regular_connection_failure_does_not_retry(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),  # ping
-            [{"name": "t1", "description": "d1"}],  # list_tools
-        ]
-
-        result = tool.test_connection()
-        assert result["success"] is True
-
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_regular_connection_both_fail(self, mock_run, mcp_config):
-        tool = _make_tool(mcp_config)
-        tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),
-            Exception("tools failed"),
-        ]
+        mock_run.side_effect = Exception("negotiation failed")
 
         result = tool.test_connection()
         assert result["success"] is False
+        assert "negotiation failed" in result["message"]
+        mock_run.assert_called_once_with("test_connection")
 
     def test_client_init_failure(self):
         from docsgpt.agents.tools.mcp_tool import MCPTool
@@ -2919,30 +2906,22 @@ class TestTestConnectionExtended:
         result = tool.test_connection()
         assert result["success"] is False
 
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_no_tools_and_no_ping_fails(self, mock_run, mcp_config):
-        tool = _make_tool(mcp_config)
-        tool._client = MagicMock()
-        # ping succeeds but discover_tools returns empty
-        mock_run.side_effect = [
-            None,  # ping ok
-        ]
-        with patch.object(tool, "discover_tools", return_value=[]):
-            result = tool.test_connection()
-            # ping_ok is True but tools is empty, should still succeed
-            assert result["success"] is True
+    @pytest.mark.parametrize("ping_ok", [True, False])
+    def test_empty_listing_checks_ping_in_the_same_session(self, mcp_config, ping_ok):
+        from unittest.mock import AsyncMock
 
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_ping_fails_no_tools_fails(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),
-        ]
-        with patch.object(tool, "discover_tools", return_value=[]):
-            result = tool.test_connection()
-            assert result["success"] is False
+        tool._client.list_tools = AsyncMock(return_value=[])
+        tool._client.ping = AsyncMock(side_effect=None if ping_ok else Exception("ping failed"))
+
+        result = tool.test_connection()
+        assert result["success"] is ping_ok
+        assert result["tools_count"] == 0
+        if not ping_ok:
             assert "ping failed" in result["message"]
+        tool._client.__aenter__.assert_awaited_once()
+        tool._client.ping.assert_awaited_once()
 
     def test_oauth_connection_with_valid_tokens(self):
         from docsgpt.agents.tools.mcp_tool import MCPTool
@@ -3110,29 +3089,24 @@ class TestRegularConnectionExtended:
     def test_regular_connection_message_format(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [None]  # ping ok
-        with patch.object(tool, "discover_tools", return_value=[
-            {"name": "single_tool", "description": "only one"},
-        ]):
-            result = tool.test_connection()
-            assert result["success"] is True
-            assert "1 tool" in result["message"]
-            # Singular form for 1 tool
-            assert "tools" not in result["message"]
+        mock_run.return_value = [{"name": "single_tool", "description": "only one"}]
+        result = tool.test_connection()
+        assert result["success"] is True
+        assert "1 tool" in result["message"]
+        assert "tools" not in result["message"]
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
     def test_regular_connection_multiple_tools(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [None]  # ping ok
-        with patch.object(tool,"discover_tools",return_value=[
+        mock_run.return_value = [
             {"name": "t1", "description": "d1"},
             {"name": "t2", "description": "d2"},
-        ]):
-            result = tool.test_connection()
-            assert result["success"] is True
-            assert "2 tools" in result["message"]
-            assert len(result["tools"]) == 2
+        ]
+        result = tool.test_connection()
+        assert result["success"] is True
+        assert "2 tools" in result["message"]
+        assert len(result["tools"]) == 2
 
 
 # =====================================================================
