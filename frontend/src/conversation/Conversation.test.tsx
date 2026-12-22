@@ -11,7 +11,11 @@ const state = {
   },
   conversation: {
     conversationId: null,
-    queries: [] as { prompt: string; errorCode?: string }[],
+    queries: [] as {
+      prompt: string;
+      errorCode?: string;
+      compressionSummary?: boolean;
+    }[],
     status: 'idle',
   },
   upload: { attachments: [] },
@@ -36,7 +40,9 @@ vi.mock('../components/MessageInput', () => ({
   ),
 }));
 vi.mock('../Hero', () => ({
-  HeroModelSelect: () => <div data-testid="model-picker" />,
+  HeroModelSelect: ({ requireChoice }: { requireChoice?: boolean }) => (
+    <div data-testid="model-picker" data-require-choice={requireChoice} />
+  ),
 }));
 vi.mock('../components/ArtifactPanel', () => ({ default: () => null }));
 vi.mock('./ArtifactsPanel', () => ({ default: () => null }));
@@ -110,9 +116,10 @@ describe('Conversation model selection', () => {
     expect(picker()).toBeNull();
     state.conversation.queries = [
       { prompt: 'Hello', errorCode: 'model_unavailable' },
+      { prompt: 'Hidden summary', compressionSummary: true },
     ];
     await act(async () => root.render(<Conversation />));
-    expect(picker()).not.toBeNull();
+    expect(picker()?.getAttribute('data-require-choice')).toBe('true');
   });
 });
 

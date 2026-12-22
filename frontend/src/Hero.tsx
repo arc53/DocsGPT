@@ -35,7 +35,12 @@ import type { Model } from './models/types';
  * offers no one's own custom models): it loads again after a sign-in or a
  * switch, and an answer from before a switch is dropped.
  */
-export function HeroModelSelect() {
+export function HeroModelSelect({
+  requireChoice = false,
+}: {
+  /** Refresh a refused model without implicitly switching to a new default. */
+  requireChoice?: boolean;
+}) {
   const dispatch = useDispatch();
   const selectedModel = useSelector(selectSelectedModel);
   const availableModels = useSelector(selectAvailableModels);
@@ -59,8 +64,13 @@ export function HeroModelSelect() {
         const data = await response.json();
         if (cancelled || !workspace.isCurrent()) return;
         const transformed = modelService.transformModels(data.models || []);
+        // After a refusal, refresh the list without choosing a new default
+        // for the user or replacing a selection made during the request.
         dispatch(
-          setAvailableModels(transformed, data.default_model_id ?? null),
+          setAvailableModels(
+            transformed,
+            requireChoice ? undefined : (data.default_model_id ?? null),
+          ),
         );
         setLoadedFor({ token, workspace: workspace.id, failed: false });
       } catch {
@@ -72,11 +82,14 @@ export function HeroModelSelect() {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, token, workspaceId]);
+  }, [dispatch, token, workspaceId, requireChoice]);
 
+  // Don't offer the refused model from the old list during a refresh.
+  const awaitingReplacement =
+    requireChoice && (!listIsCurrent || loadedFor.failed);
   return (
     <ModelSelect
-      availableModels={availableModels ?? []}
+      availableModels={awaitingReplacement ? [] : (availableModels ?? [])}
       selectedModel={selectedModel}
       onSelect={(model) => dispatch(setSelectedModel(model))}
       listIsCurrent={listIsCurrent}

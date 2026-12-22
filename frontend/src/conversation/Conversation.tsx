@@ -113,6 +113,8 @@ export default function Conversation() {
   const selectedAgent = useSelector(selectSelectedAgent);
   const selectedModel = useSelector(selectSelectedModel);
   const needsModel = !selectedAgent && !selectedModel;
+  const modelRefused =
+    queries[lastShownIndex(queries)]?.errorCode === 'model_unavailable';
   const agents = useSelector(selectAgents);
   const draftKey = composerDraftKey({
     token,
@@ -743,10 +745,9 @@ export default function Conversation() {
               !isLoadingUrlChat &&
               !selectedAgent &&
               !answeringQuestion &&
-              (needsModel ||
-                queries.at(-1)?.errorCode === 'model_unavailable') && (
+              (needsModel || modelRefused) && (
                 <div className="mb-2 w-72 max-w-full self-center">
-                  <HeroModelSelect />
+                  <HeroModelSelect requireChoice={modelRefused} />
                 </div>
               )}
             <div className="flex w-full items-center rounded-full px-2">
