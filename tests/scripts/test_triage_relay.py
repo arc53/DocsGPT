@@ -872,6 +872,26 @@ class TestLastBotReview:
         last = relay.last_bot_review(comments, BOT)
         assert (last["sha"], last["reviews_posted"]) == ("bbb", 1)
 
+    def test_a_reply_updates_the_list_but_not_the_reviewed_commit(self):
+        review = "- Add tests\n- Drop the setting\n<!-- docsgpt-triage sha=aaa ci=failure verdict=changes_needed -->"
+        reply = (
+            "@dev Agreed, the setting stays. Still open:\n- Add tests\n"
+            "<!-- docsgpt-triage kind=reply sha=bbb ci=success verdict=changes_needed -->"
+        )
+        last = relay.last_bot_review([_bot_comment(review, "2026-12-01", 1), _bot_comment(reply, "2026-12-02", 2)], BOT)
+        assert (last["sha"], last["ci"], last["reviews_posted"], last["comment_id"]) == ("aaa", "failure", 1, 2)
+        assert last["body"].startswith("@dev Agreed, the setting stays. Still open:")
+
+    def test_a_reply_can_change_the_verdict(self):
+        review = "- Add tests\n<!-- docsgpt-triage sha=aaa ci=success verdict=changes_needed -->"
+        reply = "@dev Right, the tests are there.\n<!-- docsgpt-triage kind=reply verdict=ready -->"
+        last = relay.last_bot_review([_bot_comment(review, "2026-12-01", 1), _bot_comment(reply, "2026-12-02", 2)], BOT)
+        assert (last["sha"], last["verdict"]) == ("aaa", "ready")
+
+    def test_a_reply_before_any_review_is_ignored(self):
+        reply = "@dev Still open:\n- Add tests\n<!-- docsgpt-triage kind=reply verdict=changes_needed -->"
+        assert relay.last_bot_review([_bot_comment(reply, "2026-12-01")], BOT) is None
+
     def test_a_marker_someone_else_pasted_is_not_a_review(self):
         pasted = "<!-- docsgpt-triage sha=zzz ci=success verdict=ready -->"
         comments = [_bot_comment(pasted, "2026-12-01T00:00:00Z", login="dev")]

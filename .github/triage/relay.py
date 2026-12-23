@@ -813,7 +813,9 @@ def check_facts(gh: GitHub, sha: str) -> tuple[list[dict], list[dict], list[dict
 def last_bot_review(comments: list[dict[str, Any]], bot: str) -> Optional[dict[str, Any]]:
     """The bot's last review of a PR: its marker, its text, and how many reviews it posted.
 
-    The quick pass on a new PR (``verdict=opened``) is not a review.
+    The quick pass on a new PR (``verdict=opened``) is not a review. A reply to the author
+    (``kind=reply``) brings the open items and the verdict up to date but keeps the commit
+    and CI state of the review before it, since a reply doesn't review a new commit.
     """
     last: Optional[dict[str, Any]] = None
     posted = 0
@@ -823,13 +825,17 @@ def last_bot_review(comments: list[dict[str, Any]], bot: str) -> Optional[dict[s
         marker = parse_marker(comment.get("body"))
         if not marker or marker.get("verdict") == "opened":
             continue
-        posted += 1
-        last = {
-            **marker,
+        text = {
             "comment_id": comment["id"],
             "at": comment["created_at"],
             "body": truncate(clean_bot_text(comment.get("body")), LAST_REVIEW_LIMIT),
         }
+        if marker.get("kind") == "reply":
+            if last:
+                last.update(text, verdict=marker.get("verdict", last.get("verdict")))
+            continue
+        posted += 1
+        last = {**marker, **text}
     if last:
         last["reviews_posted"] = posted
     return last

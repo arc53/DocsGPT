@@ -339,9 +339,11 @@ spec:
         put it in the Telegram report.
       - Nothing to answer ("thanks"): post nothing.
 
-      Always drop `stale`. Update `waiting-on-author` and `maintainer-review` as `pr_review` would, end
-      any comment with the marker, and send Telegram only when the verdict becomes `ready` or a
-      maintainer must decide.
+      Always drop `stale`, and update `waiting-on-author` and `maintainer-review` as `pr_review` would.
+      When the reply drops an item or says what is still open, list every item still open and end with
+      `<!-- docsgpt-triage kind=reply verdict=<verdict> -->` on its own line, so your next review starts
+      from that list; any other reply carries no marker. Send Telegram only when the verdict becomes
+      `ready` or a maintainer must decide.
 
       # Mentions
 
