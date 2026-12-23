@@ -201,7 +201,9 @@ def key_backs_promptable_link(conn: Connection, api_key: str) -> bool:
 def key_may_use_conversation(
     conn: Connection, conversation: Optional[Dict[str, Any]], api_key: Optional[str], agent_id: Optional[Any]
 ) -> bool:
-    """Whether a request made with an agent's key may act on a chat: continue it, rate it, read its files.
+    """Whether a request made with an agent's key may act on a chat: continue it, read its files.
+
+    Rating a chat by key also needs a chat that very key started (``SubmitFeedback``).
 
     A key acts as the agent's owner, who can read all of their own chats, so
     the chat has to be this agent's. It also has to be hidden, as a key's

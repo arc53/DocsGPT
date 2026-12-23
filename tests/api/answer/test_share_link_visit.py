@@ -1105,6 +1105,26 @@ class TestOtherRoutesTakingAKeyAndAChat:
         assert not ConversationsRepository(db).get_messages(listed)[0].get("feedback")
         assert self._feedback(db, agent["key"], hidden)[0] == 200
 
+    @pytest.mark.parametrize("started_with", [None, "the-old-key"])
+    @pytest.mark.parametrize("visibility", ["hidden", "listed"])
+    def test_a_key_rates_only_chats_started_with_it(self, db, started_with, visibility):
+        """The agent's other chats can be continued with the key, but their ratings aren't the key holder's."""
+        agent = _agent(db)
+        fields = {"api_key": started_with} if started_with else {}
+        chat = _chat(db, agent_id=str(agent["id"]), visibility=visibility, **fields)
+
+        assert self._feedback(db, agent["key"], chat) == (404, {"success": False, "message": "Not found"})
+        assert not ConversationsRepository(db).get_messages(chat)[0].get("feedback")
+        assert _Visitor().ask("q", api_key=agent["key"], conversation_id=chat)[0] == 200
+
+    def test_a_visitor_rates_an_answer_of_the_visit(self, db):
+        agent = _agent(db)
+        body = {"api_key": agent["key"], "share_link_id": _link(db, _chat(db), agent["key"])}
+        _, visit, _ = _Visitor().ask("first", **body)
+
+        assert self._feedback(db, agent["key"], visit)[0] == 200
+        assert ConversationsRepository(db).get_messages(visit)[0]["feedback"]["text"] == "like"
+
     def test_artifacts_follow_the_same_rule(self, db):
         from docsgpt.api.user.artifacts import authz
         from docsgpt.api.user.artifacts.routes import GetArtifact, ListArtifacts

@@ -400,7 +400,8 @@ On `/stream` and `/api/answer`, a request with an agent's API key and a `convers
 the conversation must also be hidden, so an integration that continues conversations it created with
 `visibility: "listed"` needs an agent whose key no promptable link uses.
 
-The same rule covers rating a conversation (`/api/feedback`) and reading its artifacts with the key. While a
+The same rule covers reading a conversation's artifacts with the key, and it applies to rating one
+(`/api/feedback`) on top of the earlier rule that the conversation was started with that key. While a
 promptable link uses the key, a request also can't use a file that was sent anywhere outside that agent's
 hidden conversations: its attachment ID is treated as a file that isn't there. A file sent only in that agent's
 hidden conversations stays usable with the key, whichever of them it was sent in. The public

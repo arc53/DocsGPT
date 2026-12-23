@@ -507,8 +507,8 @@ class SubmitFeedback(Resource):
         decoded_token = request.decoded_token
         # api_key callers (widgets) carry no JWT; resolve the key to its owner.
         key_agent = None
+        api_key = data.get("api_key")
         if not decoded_token:
-            api_key = data.get("api_key")
             if api_key:
                 with db_readonly() as conn:
                     key_agent = AgentsRepository(conn).find_by_key(api_key)
@@ -541,9 +541,13 @@ class SubmitFeedback(Resource):
             with db_session() as conn:
                 repo = ConversationsRepository(conn)
                 conv = repo.get_any(data["conversation_id"], user_id)
-                # A key may only rate the conversations it may continue.
+                # A key may only rate conversations it started, and of those the ones it may continue.
                 if conv is None or (
-                    key_agent and not key_may_use_conversation(conn, conv, key_agent["key"], key_agent["id"])
+                    key_agent
+                    and (
+                        conv.get("api_key") != api_key
+                        or not key_may_use_conversation(conn, conv, key_agent["key"], key_agent["id"])
+                    )
                 ):
                     return make_response(
                         jsonify({"success": False, "message": "Not found"}), 404
