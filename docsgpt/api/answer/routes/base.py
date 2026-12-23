@@ -81,6 +81,9 @@ STREAM_HEARTBEAT_MAX_SECONDS = 3600
 # (Activity › Now). Cheap: one Redis EXISTS per running answer.
 STREAM_STOP_POLL_SECONDS = 2
 
+# The ``tool_call`` statuses a turn pauses on: nothing more is answered until the call is.
+_PAUSING_CALL_STATUSES = frozenset({"awaiting_approval", "awaiting_answer", "requires_client_execution"})
+
 
 class ClientDisconnected(GeneratorExit):
     """Raised inside a stream whose client the route saw go away.
@@ -1472,6 +1475,24 @@ class BaseAnswerResource:
             journal_writer.record(seq, event_type, normalised)
             return format_sse_event(normalised, seq)
 
+        def _release_held() -> list[str]:
+            """Take the held structured text out as an ordinary ``answer`` event.
+
+            For whatever cuts the answer or joins other text to it: what follows is then
+            sent as text too, and the answer is not labelled structured.
+
+            Returns:
+                The event to send, journaled already; empty when nothing was held.
+            """
+            nonlocal is_structured, schema_info, text_sent
+            held = "".join(structured_chunks)
+            structured_chunks.clear()
+            is_structured, schema_info = False, None
+            if not held:
+                return []
+            text_sent = True
+            return [_emit({"type": "answer", "answer": held})]
+
         try:
             # Surface the placeholder id before any LLM tokens so a
             # mid-handshake disconnect still has a row to tail-poll.
@@ -1597,11 +1618,7 @@ class BaseAnswerResource:
                     else:
                         if chunk and structured_chunks:
                             # Other text joins it: the answer is no longer one structured document.
-                            held = "".join(structured_chunks)
-                            structured_chunks.clear()
-                            is_structured, schema_info = False, None
-                            if held:
-                                yield _emit({"type": "answer", "answer": held})
+                            yield from _release_held()
                         text_sent = text_sent or bool(chunk)
                         yield _emit(
                             {"type": "answer", "answer": chunk}
@@ -1700,9 +1717,15 @@ class BaseAnswerResource:
                                     "retract": True,
                                 }
                             )
+                        else:
+                            # A client stops reading at the error.
+                            yield from _release_held()
                         yield _emit({"type": "error", "error": error_text, **error_extra})
                     elif line.get("type") == "tool_call":
                         segments.tool_call(line.get("data"))
+                        if (line.get("data") or {}).get("status") in _PAUSING_CALL_STATUSES:
+                            # The turn waits at this call, so the text comes before its card.
+                            yield from _release_held()
                         yield _emit({**line, "data": artifact_describer.tool_call(line.get("data"))})
                     elif line.get("type") == "notice":
                         # Non-fatal, non-terminal notice (e.g. some workflow input
@@ -1733,11 +1756,10 @@ class BaseAnswerResource:
             _record_answered_by(agent, query_metadata)
             if is_structured and (stream_error or paused):
                 # Cut by an error, or going on after the pause: not a whole document yet.
-                is_structured, schema_info = False, None
-                held = "".join(structured_chunks)
-                if held:
-                    yield _emit({"type": "answer", "answer": held})
+                yield from _release_held()
             elif is_structured and structured_chunks:
+                # Sent from here on: a failure or a close while saving must not send it again.
+                structured_chunks.clear()
                 yield _emit(
                     {
                         "type": "structured_answer",
@@ -2182,6 +2204,8 @@ class BaseAnswerResource:
             # is idempotent; pairing it with ``flush`` matches the
             # normal-exit and error branches so any future ``record()``
             # past this point would log instead of silently buffering.
+            # Text still held is saved below, so the journal gets it too.
+            held_events = _release_held()
             if journal_writer is not None:
                 journal_writer.flush()
                 journal_writer.close()
@@ -2367,11 +2391,14 @@ class BaseAnswerResource:
                     passthrough=passthrough,
                     extra={"stopped": True},
                 )
-            if isinstance(stream_exit, StreamStopped) and terminal is not None:
-                # The client is still listening: send it the terminal event,
-                # numbered as journaled. Yielding is only safe because this
-                # was raised here; after a real close() it would fail.
-                yield format_sse_event(terminal, sequence_no)
+            if isinstance(stream_exit, StreamStopped):
+                # The client is still listening: send it the text still held
+                # and the terminal event, numbered as journaled. Yielding is
+                # only safe because this was raised here; after a real close()
+                # it would fail.
+                yield from held_events
+                if terminal is not None:
+                    yield format_sse_event(terminal, sequence_no)
             if isinstance(stream_exit, ClientDisconnected):
                 # Raised here, not by a close(): the generator ends normally.
                 return
@@ -2420,7 +2447,9 @@ class BaseAnswerResource:
                 surface="v1" if getattr(agent, "is_v1", False) is True else "chat",
                 image_names=_native_image_names(agent),
             )
-            # Before the row turns ``failed``, as on the normal exit.
+            # Before the row turns ``failed``, as on the normal exit. The held
+            # text is sent once the turn is saved: a client can leave at a yield.
+            held_events = _release_held()
             if journal_writer is not None:
                 journal_writer.flush()
             error_event = {
@@ -2445,11 +2474,13 @@ class BaseAnswerResource:
                     )
                 except Exception:
                     logger.exception("Failed to release resume claim after a failed resume")
+                    yield from held_events
                     yield _unrecorded_error(error_event)
                     return
                 if not claim_released:
                     # A successor may own the same message. Leave recovery to
                     # the current worker or the stale-claim cleanup.
+                    yield from held_events
                     yield _unrecorded_error()
                     return
             if recovered is None and reserved_message_id is not None:
@@ -2501,8 +2532,10 @@ class BaseAnswerResource:
                 # A retry can claim the pause even after the failure commits.
                 # For retries and interrupted decisions, let the replay watchdog
                 # read the current message status instead of ending replay here.
+                yield from held_events
                 yield _unrecorded_error(error_event)
                 return
+            yield from held_events
             yield _emit(error_event)
             # Drain the terminal ``error`` event we just yielded so a
             # reconnecting client sees it on snapshot.

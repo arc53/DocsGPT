@@ -265,6 +265,125 @@ class TestCompleteStreamStructuredOutput:
             assert result["answer"] == '{"a":'
             assert result["extra"]["pending_tool_calls"] == [{"call_id": "c1"}]
 
+    def _saved_stream(self, flask_app, events, *, close_at=None):
+        """Run ``events`` as a stored turn: its frames, its journal and the text it saved.
+
+        ``events`` may hold an exception, raised there. ``close_at`` closes the stream at that event's frame.
+        """
+        from docsgpt.api.answer.routes import base as base_mod
+
+        journal, sent = [], []
+
+        def _gen(**_kwargs):
+            for event in events:
+                if isinstance(event, BaseException):
+                    raise event
+                yield event
+
+        writer = MagicMock()
+        writer.record.side_effect = lambda _seq, _kind, payload: journal.append(payload)
+        with flask_app.app_context(), patch.object(
+            base_mod, "BatchedJournalWriter", return_value=writer
+        ), patch.object(
+            base_mod, "record_event", side_effect=lambda _id, _seq, _kind, payload: journal.append(payload)
+        ), patch.object(base_mod, "stop_requested", return_value=False):
+            resource = base_mod.BaseAnswerResource()
+            service = resource.conversation_service = MagicMock()
+            service.save_user_question.return_value = {"conversation_id": "conv1", "message_id": "msg1"}
+            service.finalize_message.return_value = base_mod.MessageUpdateOutcome.UPDATED
+            agent = MagicMock(tool_calls=[], _pending_continuation=None)
+            agent.gen.side_effect = _gen
+            stream = resource.complete_stream(
+                question="Q", agent=agent, conversation_id="conv1", user_api_key=None,
+                decoded_token={"sub": "u"}, should_persist=True,
+            )
+            for frame in stream:
+                sent += [json.loads(line[6:]) for line in frame.splitlines() if line.startswith("data: ")]
+                if close_at and sent[-1]["type"] == close_at:
+                    stream.close()
+                    break
+        saves = service.finalize_message.call_args_list
+        return sent, journal, saves[-1].args[1] if saves else None
+
+    @staticmethod
+    def _text_before(events, *kinds):
+        """The answer text a reader has when the first event of ``kinds`` arrives (it must arrive)."""
+        stop = next(i for i, event in enumerate(events) if event["type"] in kinds)
+        return "".join(e["answer"] for e in events[:stop] if e["type"] in ("answer", "structured_answer"))
+
+    @pytest.mark.parametrize(
+        "failure",
+        [{"type": "error", "error": "node broke", "user_facing": True}, RuntimeError("provider down")],
+        ids=["yielded", "raised"],
+    )
+    def test_held_structured_text_comes_before_the_error(self, mock_mongo_db, flask_app, failure):
+        """A client, live or reconnected, stops reading at the first error."""
+        parts = [{"answer": part, "structured": True, "schema": {"type": "object"}} for part in ('{"a":', " 1")]
+
+        sent, journal, saved = self._saved_stream(flask_app, [*parts, failure])
+
+        assert self._text_before(sent, "error") == self._text_before(journal, "error") == saved == '{"a": 1'
+        assert [e["type"] for e in sent if "answer" in e] == ["answer"]
+        assert journal == sent
+
+    def test_text_after_an_error_is_not_held(self, mock_mongo_db, flask_app):
+        event = {"answer": "{}", "structured": True, "schema": None}
+        error = {"type": "error", "error": "node broke", "user_facing": True}
+
+        sent, _journal, saved = self._saved_stream(flask_app, [event, error, event, {"thought": "x"}])
+
+        assert [e["type"] for e in sent[1:5]] == ["answer", "error", "answer", "thought"]
+        assert saved == "{}{}"
+
+    def test_a_guardrail_does_not_send_the_held_text(self, mock_mongo_db, flask_app):
+        sent, journal, saved = self._saved_stream(flask_app, [
+            {"answer": "SECRET", "structured": True, "schema": None},
+            {"type": "error", "error": "Blocked.", "user_facing": True, "guardrail": {"rule": "r"}},
+        ])
+
+        assert "SECRET" not in json.dumps([sent, journal, saved])
+        assert [e["type"] for e in sent if e["type"] in ("answer", "guardrail", "error")] == ["guardrail", "error"]
+
+    def test_a_stop_sends_and_journals_the_held_text_before_the_end(self, mock_mongo_db, flask_app):
+        from docsgpt.api.answer.routes.base import StreamStopped
+
+        sent, journal, saved = self._saved_stream(
+            flask_app, [{"answer": '{"a":', "structured": True, "schema": None}, StreamStopped()]
+        )
+
+        assert self._text_before(sent, "end") == self._text_before(journal, "end") == saved == '{"a":'
+        assert journal == sent
+
+    def test_a_client_that_leaves_finds_the_held_text_in_the_journal(self, mock_mongo_db, flask_app):
+        sent, journal, saved = self._saved_stream(
+            flask_app,
+            [{"answer": '{"a":', "structured": True, "schema": None}, {"thought": "x"}, {"thought": "y"}],
+            close_at="thought",
+        )
+
+        assert not [e for e in sent if "answer" in e]
+        assert self._text_before(journal, "end") == saved == '{"a":'
+
+    @pytest.mark.parametrize("close_at", ["structured_answer", "end"])
+    def test_a_client_that_leaves_after_the_whole_answer_gets_it_once(self, mock_mongo_db, flask_app, close_at):
+        _sent, journal, saved = self._saved_stream(
+            flask_app, [{"answer": "{}", "structured": True, "schema": None}], close_at=close_at
+        )
+
+        assert self._text_before(journal, "end") == saved == "{}"
+        assert [e["type"] for e in journal if "answer" in e] == ["structured_answer"]
+
+    @pytest.mark.parametrize("status", ["awaiting_approval", "awaiting_answer", "requires_client_execution"])
+    def test_held_text_comes_before_the_call_the_turn_waits_on(self, mock_mongo_db, flask_app, status):
+        sent, journal, _saved = self._saved_stream(flask_app, [
+            {"answer": '{"a":', "structured": True, "schema": None},
+            {"type": "tool_call", "data": {"call_id": "c1", "status": status}},
+            {"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}},
+        ])
+
+        assert self._text_before(sent, "tool_call") == self._text_before(journal, "tool_call") == '{"a":'
+        assert self._text_before(sent, "tool_calls_pending") == '{"a":'
+
     def test_a_structured_answer_after_a_pause_does_not_repeat_the_text_before_it(self, mock_mongo_db, flask_app):
         sent, _result, saved = self._stream(
             flask_app, [{"answer": "{}", "structured": True, "schema": None}], prior="Checking. "
