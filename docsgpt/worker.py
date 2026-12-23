@@ -3921,7 +3921,9 @@ def _kept_from_nothing(
     The last takes a listing read whole (``listing_complete``), or a load that
     says what became of its pages (some gone, or failed) and names no address
     that could be the file's: one that failed or gave no text (``undecided``)
-    may be any page whose leaf doesn't say what led to it.
+    may be any page whose leaf doesn't say what led to it. An address only a
+    redirect led to (``redirect_targets``) is the page's own: it keeps the file
+    indexed under it, and stands for no other.
 
     Args:
         remote_loader: The loader, after its load.
@@ -3939,7 +3941,11 @@ def _kept_from_nothing(
     refused, gone, undecided = reported("ocr_refused"), reported("gone"), reported("undecided")
     gone_keys = {_web_page_key(address) for address in gone}
     # Addresses only: a repository names its files by path, which is what the tree holds.
-    open_keys = {_web_page_key(key) for key in reported("fetch_failed") | undecided if "://" in key}
+    failed = reported("fetch_failed")
+    open_keys = {_web_page_key(key) for key in failed | undecided if "://" in key}
+    asked_keys = {
+        _web_page_key(key) for key in failed | (undecided - reported("redirect_targets")) if "://" in key
+    }
     scopes = getattr(remote_loader, "incomplete_scopes", None)
     whole = getattr(remote_loader, "listing_complete", None) is True
     indexed = set(indexed)
@@ -3949,7 +3955,7 @@ def _kept_from_nothing(
         for path, leaf in leaves.items() if path in indexed and leaf.get("url")
     }
     matched = {key for page_keys in keys.values() for key in page_keys}
-    accounted = whole or (bool(unfetched or gone) and open_keys <= matched)
+    accounted = whole or (bool(unfetched or gone) and asked_keys <= matched)
     out = {}
     for path in indexed - refused - unfetched.keys() - gone:
         page_keys = keys.get(path)

@@ -322,6 +322,9 @@ class BaseRemote:
     #: The addresses or paths the last load asked for, or found listed, that gave it neither a document nor a
     #: reason to remove one (a page or file with no text): a load of nothing is no proof that they are gone.
     undecided: AbstractSet[str] = frozenset()
+    #: Those of ``undecided`` that only a redirect of an address asked for led to: the page is known by this very
+    #: address, so one that matches no indexed page casts no doubt on the others.
+    redirect_targets: AbstractSet[str] = frozenset()
     #: The tree path of each document in ``previous``, by ``doc_key`` (set by a sync with it).
     held_paths: Mapping[str, str] = MappingProxyType({})
 

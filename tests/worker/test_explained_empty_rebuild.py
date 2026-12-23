@@ -34,7 +34,7 @@ from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken b
 )
 
 SITE = "https://docs.example.com/"
-A, B = f"{SITE}a", f"{SITE}b"
+A, B, C, D = (f"{SITE}{name}" for name in "abcd")
 ROBOTS, SITEMAP = f"{SITE}robots.txt", f"{SITE}sitemap.xml"
 BLANK = ("text/html", "<html><body></body></html>")
 RULED_OUT = ("text/plain", "User-agent: *\nDisallow: /\n")
@@ -42,6 +42,10 @@ REPOSITORY = "https://github.com/Acme/Handbook"
 HAND = "A note added by hand to no page at all."
 WHOLE_SITE = {"entries": [{"url": SITE, "mode": "site"}], "respect_robots": True}
 TWO_PAGES = {"entries": [{"url": A, "mode": "page"}, {"url": B, "mode": "page"}]}
+
+
+def _pages(*urls) -> dict:
+    return {"entries": [{"url": url, "mode": "page"} for url in urls]}
 
 
 def _web() -> dict:
@@ -285,6 +289,48 @@ class TestAnUnexplainedEmptyRebuild:
         del sites[B]
         remote_world.sync("website", TWO_PAGES)
         assert _texts(remote_world) == [] and remote_world.tree() == {}
+
+    @pytest.mark.parametrize("staged", [False, True])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    @pytest.mark.parametrize("through", [False, True])
+    @pytest.mark.parametrize("answer", [
+        pytest.param(BLANK, id="no text"),
+        pytest.param(requests.Timeout("read timed out"), id="out of reach"),
+    ])
+    def test_a_page_another_one_now_leads_to_stays_when_its_old_address_is_gone(
+        self, remote_world, fake_web, answer, through, rebuild, staged,
+    ):
+        """B was listed as C; now only A leads to it, and nothing says B is gone. D is no longer listed."""
+        sites = {A: page("A"), B: page("B"), C: (301, "/b"), D: page("D")}
+        fake_web(sites)
+        remote_world.ingest("website", _pages(A, C, D))
+        assert set(remote_world.rows()) == {A, B, D}
+        remote_world.staged = staged
+        if rebuild:
+            remote_world.forget_manifest()
+        del sites[C]
+        sites.update({A: (301, "/b"), B: answer})
+        if through:
+            sites.update({B: (301, "/new"), f"{SITE}new": answer})
+
+        remote_world.sync("website", _pages(A, C))
+
+        assert set(remote_world.rows()) == {A, B} and len(_texts(remote_world)) == 2
+
+    @pytest.mark.parametrize("rebuild", [False, True])
+    @pytest.mark.parametrize("answer", [BLANK, requests.Timeout("read timed out")])
+    def test_a_page_leading_to_an_address_never_indexed_keeps_no_other(self, remote_world, fake_web, answer, rebuild):
+        sites = {A: page("A"), B: page("B"), D: page("D")}
+        fake_web(sites)
+        remote_world.ingest("website", _pages(A, B, D))
+        if rebuild:
+            remote_world.forget_manifest()
+        del sites[B]
+        sites.update({A: (301, "/new"), f"{SITE}new": answer})
+
+        remote_world.sync("website", _pages(A, B))
+
+        assert set(remote_world.rows()) == {A}
 
     @pytest.mark.parametrize("answers, limit, stays", [
         pytest.param({A: BLANK, B: BLANK}, 100, {A, B}, id="listed pages without text"),

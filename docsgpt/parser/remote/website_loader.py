@@ -949,8 +949,10 @@ class WebsiteLoader(BaseRemote):
         # The addresses that answered 404 or 410: gone even within such a site.
         self.gone: Set[str] = set()
         # The pages a load of nothing says nothing about (``BaseRemote.undecided``): a page entry left
-        # without an answer, whatever kept it from one, and a site's page with no text.
+        # without an answer, whatever kept it from one, a site's page with no text, and where they redirected
+        # (a page entry's targets also in ``redirect_targets``).
         self.undecided: Set[str] = set()
+        self.redirect_targets: Set[str] = set()
         # True after a load of nothing that robots.txt wholly explains, but for
         # the pages in ``undecided``: a sync takes it at its word. ``None`` after any other.
         self.listing_complete: Optional[bool] = None
@@ -1010,6 +1012,7 @@ class WebsiteLoader(BaseRemote):
             as written, a site's page as its site would (``_move_site_page``).
         """
         self.fetch_failed, self.incomplete_scopes, self.gone, self.undecided = {}, [], set(), set()
+        self.redirect_targets = set()
         self.listing_complete = None
         self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
@@ -1061,6 +1064,8 @@ class WebsiteLoader(BaseRemote):
                 docs = page_loader.load_data([entry["url"]])
                 self.fetch_failed.update(page_loader.fetch_failed)
                 self.gone.update(page_loader.gone)
+                self.undecided.update(page_loader.undecided)
+                self.redirect_targets.update(page_loader.redirect_targets)
                 self.not_modified.update(page_loader.not_modified)
                 listed_unchanged.update(page_loader.not_modified)
             else:
@@ -1137,6 +1142,8 @@ class WebsiteLoader(BaseRemote):
             self.not_modified.difference_update(key for key in moved if key in answered)
             self.fetch_failed.update(page_loader.fetch_failed)
             self.gone.update(page_loader.gone)
+            self.undecided.update(page_loader.undecided)
+            self.redirect_targets.update(page_loader.redirect_targets)
             for doc in docs:
                 doc.extra_info.setdefault("requested_urls", [])
                 key = page_key(doc.extra_info["source"])
@@ -1164,10 +1171,13 @@ class WebsiteLoader(BaseRemote):
             self._unanswered = {
                 _page_key_or_none(entry["url"]) for entry in entries if entry["mode"] == "page"
             } - self._loaded - answered - {None}
-            self.undecided.update(
+            asked = {
                 entry["url"] for entry in entries
                 if entry["mode"] == "page" and _page_key_or_none(entry["url"]) in self._unanswered
-            )
+            }
+            self.undecided |= asked
+            # Another entry may redirect to one that is asked for itself.
+            self.redirect_targets -= asked
         if self._robots is not None and not (
             documents or self.not_modified or self.incomplete_scopes or self._unanswered
         ):
@@ -1219,6 +1229,7 @@ class WebsiteLoader(BaseRemote):
             if site.guard is not None:
                 site.report["robots_skipped"] = site.guard.skipped
             self.fetch_failed.update(loader.fetch_failed)
+            self.undecided.update(loader.undecided)
             if loader.gone:
                 self.gone.update(loader.gone)
                 self.not_modified.discard(key)

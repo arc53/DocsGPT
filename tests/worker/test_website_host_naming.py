@@ -248,3 +248,15 @@ class TestMovingASitesPage:
         remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
 
         assert late() and _paths(remote_world)[SETUP_URL] == "guide/setup.md"
+
+    @pytest.mark.parametrize("entry", [WHOLE_SITE, {"url": SETUP_URL, "mode": "page"}])
+    def test_where_it_leads_is_reported_when_the_page_there_has_no_text(self, site_web, entry):
+        loader = website_loader.WebsiteLoader()
+        loader.previous = {SETUP_URL: {"http_etag": VALIDATORS["ETag"]}}
+        loader.held_paths = {SETUP_URL: "guide/setup.md"}
+        site_web.target = MOVED
+        site_web.sites[MOVED] = ("text/html", "<html><body></body></html>")
+
+        loader.load_data({"entries": [entry, self.BLOG], "respect_robots": True})
+
+        assert SETUP_URL in loader.not_modified and {SETUP_URL, MOVED} <= loader.undecided
