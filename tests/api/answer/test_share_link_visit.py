@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -302,10 +303,11 @@ class TestAFailedTurnsRetry:
                    {"at": began, "id": retried["id"]})
         self._save_points(db, conversation_id, {
             "compressed_summary": "the visit so far",
-            # The retry's own summary is stored at its end, after the other turn failed.
+            # Either is stored at its call's end, after the other turn failed.
             **({"query_index": 0, "turn_index": 2, "turn_message_id": str(retried["id"]),
                 "timestamp": "2099-01-02T00:00:00+00:00"}
-               if mid_turn else {"query_index": 1, "timestamp": f"{began}T00:00:00+00:00"}),
+               if mid_turn else {"query_index": 1, "history_read_at": f"{began}T00:00:00+00:00",
+                                 "timestamp": "2099-01-02T00:00:00+00:00"}),
         })
 
         visitor.ask("next", conversation_id=conversation_id, **body)
@@ -319,6 +321,73 @@ class TestAFailedTurnsRetry:
             assert _turns(visitor.history) == [
                 ("q0", "a0"), ("q1", "a1"), ("first", "re: first"), ("retried", "re: retried")
             ]
+
+    @pytest.mark.parametrize("link", [{}, {"turn_index": 2, "turn_message_id": str(uuid.uuid4())}])
+    def test_a_summary_that_cannot_say_what_it_read_is_not_used(self, db, monkeypatch, link):
+        """A point saved without its read time, or whose own turn is gone, may hold the failed question."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        self._save_points(db, conversation_id, {
+            "query_index": 1, "compressed_summary": "the visit so far", "timestamp": "2099-01-01T00:00:00+00:00", **link,
+        })
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert not getattr(visitor.processor, "compressed_summary", None)
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
+    @pytest.mark.parametrize("fails_during_the_call", [True, False])
+    def test_a_turn_that_fails_while_the_summary_is_written_is_not_in_later_history(
+        self, db, monkeypatch, fails_during_the_call
+    ):
+        """The retry reads the visit, a model summarizes it, and only then is the summary stored."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        # Every row update of the test's one transaction carries its time, so the clock moves around it.
+        failed_at = db.execute(text("SELECT now()")).scalar()
+        clock = {"now": failed_at + timedelta(seconds=-10 if fails_during_the_call else 10)}
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock["now"]
+
+        services = "docsgpt.api.answer.services.compression"
+        monkeypatch.setattr(f"{services}.service.datetime", _Clock)
+        monkeypatch.setattr(f"{services}.orchestrator.datetime", _Clock, raising=False)
+
+        def _set_broken(status: str) -> None:
+            db.execute(text("UPDATE conversation_messages SET status = :status, message_metadata = '{}' WHERE id = :id"),
+                       {"status": status, "id": turns[1]["id"]})
+
+        _set_broken("pending" if fails_during_the_call else "failed")
+        prompts: list[str] = []
+
+        def _summarize(*_args, messages, **_kwargs) -> str:
+            prompts.append(str(messages))
+            _set_broken("failed")
+            clock["now"] = failed_at + timedelta(seconds=20)
+            return "<summary>ok</summary>"
+
+        llm = MagicMock(model_id="m")
+        llm.gen.side_effect = _summarize
+        with patch(f"{services}.orchestrator.LLMCreator.create_llm", return_value=llm), patch(
+            f"{services}.orchestrator.get_provider_from_model_id", return_value="openai"
+        ), patch(f"{services}.orchestrator.get_api_key_for_provider", return_value="k"), patch(
+            f"{services}.threshold_checker.CompressionThresholdChecker.should_compress", return_value=True
+        ):
+            visitor.ask("retried", conversation_id=conversation_id, **body)
+        assert len(prompts) == 1 and ("broken" in prompts[0]) is fails_during_the_call
+        stored = ConversationsRepository(db).get_any(conversation_id, "olga")["compression_metadata"]
+        assert [point["compressed_summary"] for point in stored["compression_points"]] == ["ok"]
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        summary = getattr(visitor.processor, "compressed_summary", None)
+        if fails_during_the_call:
+            assert not summary
+            assert ("first", "re: first") in _turns(visitor.history)
+        else:
+            assert summary == "ok"
+        assert "broken" not in [prompt for prompt, _ in _turns(visitor.history)]
 
     def test_the_failed_turns_size_does_not_start_a_compression(self, db, monkeypatch):
         """Counted, a long failed question would summarize a chat that is nowhere near the limit."""

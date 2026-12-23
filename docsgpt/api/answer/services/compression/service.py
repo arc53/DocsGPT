@@ -57,6 +57,7 @@ class CompressionService:
         persist_query_index: Optional[int] = None,
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
+        history_read_at: Optional[datetime] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation history up to specified index.
@@ -73,6 +74,7 @@ class CompressionService:
             turn_index: Position of the in-flight turn whose tool work a
                 mid-turn summary holds; recorded on the point.
             turn_message_id: That turn's row id; recorded on the point.
+            history_read_at: When ``conversation`` was read; recorded on the point.
 
         Returns:
             CompressionMetadata with compression details
@@ -215,6 +217,7 @@ class CompressionService:
                 compression_prompt_version=self.prompt_builder.version,
                 turn_index=turn_index,
                 turn_message_id=turn_message_id,
+                history_read_at=history_read_at,
             )
 
             return compression_metadata
@@ -232,6 +235,7 @@ class CompressionService:
         persist_query_index: Optional[int] = None,
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
+        history_read_at: Optional[datetime] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation and save to database.
@@ -240,6 +244,7 @@ class CompressionService:
             conversation_id: Conversation ID
             conversation: Full conversation document
             compress_up_to_index: Last query index to include
+            history_read_at: When ``conversation`` was read; recorded on the point
 
         Returns:
             CompressionMetadata
@@ -260,6 +265,7 @@ class CompressionService:
             persist_query_index=persist_query_index,
             turn_index=turn_index,
             turn_message_id=turn_message_id,
+            history_read_at=history_read_at,
         )
 
         # Save to database

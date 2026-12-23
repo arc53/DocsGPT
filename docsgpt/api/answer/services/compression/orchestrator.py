@@ -1,6 +1,7 @@
 """High-level compression orchestration."""
 
 import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from docsgpt.api.answer.services.compression.service import CompressionService
@@ -88,6 +89,9 @@ class CompressionOrchestrator:
             CompressionResult with summary and recent queries
         """
         try:
+            # Taken before the read: a turn that fails from here on may still
+            # be running in it, so its question can end up in the summary.
+            history_read_at = datetime.now(timezone.utc)
             # Conversation row is owned by the caller, not the model owner.
             conversation = self.conversation_service.get_conversation(
                 conversation_id, user_id
@@ -154,6 +158,7 @@ class CompressionOrchestrator:
                 user_id=user_id,
                 model_user_id=model_user_id,
                 keep_recent_tokens=history_token_limit // 2 if history_full else None,
+                history_read_at=history_read_at,
             )
 
         except Exception as e:
@@ -181,6 +186,7 @@ class CompressionOrchestrator:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
+        history_read_at: Optional[datetime] = None,
     ) -> CompressionResult:
         """
         Perform the actual compression operation.
@@ -199,6 +205,8 @@ class CompressionOrchestrator:
             turn_message_id: That turn's row id.
             persist_point: Store the point; False keeps it for the caller's
                 turn only.
+            history_read_at: When ``conversation`` was read, for a point made
+                before a turn; recorded on the point.
 
         Returns:
             CompressionResult
@@ -316,6 +324,7 @@ class CompressionOrchestrator:
                     persist_query_index=persist_query_index,
                     turn_index=turn_index,
                     turn_message_id=turn_message_id,
+                    history_read_at=history_read_at,
                 )
             else:
                 # For this turn only: nothing is stored.

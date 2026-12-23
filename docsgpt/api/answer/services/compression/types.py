@@ -87,8 +87,11 @@ def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
 
     It holds the tool work of the turn it was made in. It also holds every
     turn it reaches that had not failed yet: a page that lost its stream asks
-    again while the first turn still runs. A point made after the failure left
-    the turn out.
+    again while the first turn still runs. A point whose history was read after
+    the failure left the turn out. When that read was is the start of the turn
+    it was made in, else the point's ``history_read_at``: its ``timestamp`` is
+    only set once the summary is written, and a turn can fail meanwhile. A
+    point that has neither is taken to hold the turn.
 
     Args:
         point: A saved compression point.
@@ -102,7 +105,7 @@ def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
     turn_id = str(point.get("turn_message_id") or "")
     made_in = next((q for q in queries if turn_id and isinstance(q, dict) and str(q.get("id")) == turn_id), None)
     # A turn reads its history when it starts, whenever its summary is made.
-    read_at = _moment(made_in.get("timestamp") if made_in else point.get("timestamp"))
+    read_at = _moment(made_in.get("timestamp") if made_in else point.get("history_read_at"))
     reach = max((i for i in (point.get("query_index"), point.get("turn_index")) if isinstance(i, int)), default=-1)
     for index, query in enumerate(queries):
         if not _turn_failed(query):
@@ -173,6 +176,9 @@ class CompressionMetadata:
     # are replayed; the point is not stored once that row is gone.
     turn_index: Optional[int] = None
     turn_message_id: Optional[str] = None
+    # Points made before a turn: when the conversation was read for the
+    # summary, which is earlier than ``timestamp`` by the summarizing call.
+    history_read_at: Optional[datetime] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for DB storage."""
@@ -190,6 +196,8 @@ class CompressionMetadata:
             data["turn_index"] = self.turn_index
         if self.turn_message_id:
             data["turn_message_id"] = self.turn_message_id
+        if self.history_read_at is not None:
+            data["history_read_at"] = self.history_read_at
         return data
 
 
