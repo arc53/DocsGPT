@@ -11,7 +11,9 @@ on:
   # zizmor: ignore[dangerous-triggers] needs secrets for fork PRs; never checks out or runs PR code
   pull_request_target:
     types: [opened, reopened, ready_for_review]
-  status:
+  # Only CodeRabbit's finished check starts a review (see the job's if).
+  check_run:
+    types: [completed]
   # zizmor: ignore[dangerous-triggers] reads the finished run's facts only; never checks out PR code
   workflow_run:
     workflows:
@@ -20,6 +22,9 @@ on:
       - Docs site
       - Build the Python package
     types: [completed]
+  # Reviews the PRs the events missed, such as forks whose CI waits for approval.
+  schedule:
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -38,17 +43,21 @@ env:
   CLI_VERSION: v1.13.0
 
 concurrency:
-  group: triage-${{ github.event.issue.number || github.event.pull_request.number || github.event.sha || github.event.workflow_run.head_sha || github.run_id }}
+  group: >-
+    triage-${{ github.event.issue.number || github.event.pull_request.number ||
+    github.event.check_run.head_sha || github.event.workflow_run.head_sha ||
+    (github.event_name == 'schedule' && 'sweep') || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   relay:
     if: >-
       github.repository == 'arc53/DocsGPT' && vars.TRIAGE_MODE != '' &&
-      (github.event_name == 'status' || github.event_name == 'workflow_run' || github.event.sender.type != 'Bot') &&
-      (github.event_name != 'status' || (github.event.context == 'CodeRabbit' && github.event.state == 'success'))
+      (github.event_name == 'check_run' || github.event_name == 'workflow_run' || github.event.sender.type != 'Bot') &&
+      (github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A sweep sends several reviews and waits for each.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}
     permissions:
       actions: read
       checks: read

@@ -10,6 +10,7 @@ maintainer on Telegram.
 GitHub event ──► triage.yml ──► relay.py ──► docsgpt-cli agents trigger ──► DocsGPT Triage
                  (filters,       collects facts,  posts each payload to        labels, assigns,
                   skips bots)    writes payloads  the agent webhook, --wait    comments, Telegram
+Every 3 hours ─► triage.yml ──► relay.py (sweep) ─────────────────────────────────────┤
 DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ──────────────────────┘
 ```
 
@@ -21,6 +22,15 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   the PR. It writes one payload file per job with its idempotency key; it
   never sees the webhook secret. Standard library only; tests in
   `tests/scripts/test_triage_relay.py`.
+- **The sweep.** Every three hours `triage.yml` runs the relay with no
+  event: it sends a review for each open contributor PR whose current commit
+  the bot has not reviewed, oldest first and at most six a run. It catches
+  what the events miss: a first-time contributor's PR, whose CI waits for a
+  maintainer's approval and so never finishes, and a review skipped while
+  checks were still running. A commit already reviewed is reviewed again only
+  once its CI has finished, so the sweep never comments on an idle PR and
+  resets its stale clock. PRs labeled `blocked`, `duplicate`, `invalid`,
+  `wontfix` or `spam` are left alone.
 - **`docsgpt-cli agents trigger`** (pinned in both workflows as `CLI_VERSION`,
   checksum-verified) posts each payload with its `Idempotency-Key`, so a
   redelivered event returns the earlier run instead of running the agent again,
@@ -53,7 +63,8 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
 | Comment asking to work on an issue | `issue_claim` | Assigns the first person who asks; an author who answered "willing to submit a PR" in the issue form counts as the first. Reassigns when the current assignment is stale; declines when someone already has a PR, a merged PR already fixes it, or the claimant is over-committed (2 open assignments, counting claims they made elsewhere in the last 30 minutes, or 3 open PRs) |
 | Issue author replies to `needs-info` | `issue_author_reply` | Removes `needs-info` when answered |
 | PR opened or ready | `pr_opened` | Quick pass: `needs-screenshot`, `heavy-dependency`, competing PRs, spam |
-| CodeRabbit or CI finished | `pr_review` | Verdict `ready`, `changes_needed`, `not_a_fit` or `spam`; a new review comment when the verdict or the open items change; `waiting-on-author` / `maintainer-review`; Telegram only when a maintainer has to act and the verdict changed. Skipped when the only new commits merge the base branch in |
+| CodeRabbit's check or CI finished, or the sweep | `pr_review` | Verdict `ready`, `changes_needed`, `not_a_fit` or `spam`; a new review comment when the verdict or the open items change, checked against the last review's text; `waiting-on-author` / `maintainer-review`; Telegram only when a maintainer has to act and the verdict changed. A fork PR whose CI waits for approval is reviewed before CI runs and again once it finishes. Skipped when the only new commits merge the base branch in |
+| PR author comments while it waits on them | `pr_author_reply` | Judges a disputed item or a "done" against the last review; drops `stale` |
 | Comment that @-mentions the bot | `issue_mention`, `pr_mention` | Replies on the issue or PR; a maintainer's mention is a request it carries out, like a chat |
 | Daily schedule | `stale_sweep` | `stale` after 14 idle days waiting on the author, closes 30 days later, frees assignments idle for 30 days |
 
@@ -96,6 +107,12 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
    | `TRIAGE_MODE` | variable | `shadow` to start; both workflows stay off while it is unset |
    | `TRIAGE_BOT_LOGIN` | variable | Optional, defaults to `arc53-machine` |
    | `TRIAGE_MAINTAINERS` | variable | Optional, comma-separated logins; defaults to the list in `relay.py` |
+6. **Actions policy.** GitHub blocks `pull_request_target` on public
+   repositories by default. An admin allows it in Settings → Actions →
+   Policies for `.github/workflows/triage.yml` and `.github/workflows/labeler.yml`.
+   Without it every run of both fails at startup: `pr_opened` never runs and
+   the labeler labels nothing (CodeRabbit's check and the sweep still review
+   every PR).
 
 ## Modes
 
@@ -109,7 +126,9 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
 - Actions → *Triage* → *Run workflow* with an issue or PR number. A manual run
   always reports to Telegram.
 - Locally, to see the facts without sending anything:
-  `GITHUB_TOKEN=$(gh auth token) python .github/triage/relay.py --pr 2838`
+  `GITHUB_TOKEN=$(gh auth token) python .github/triage/relay.py --pr 2838`.
+  `--sweep` instead of `--pr` lists what the next sweep would review and
+  prints those payloads.
 - To send one by hand (`--out` writes `jobs.tsv` and the payload files):
 
   ```bash

@@ -133,10 +133,30 @@ class TestRoute:
         event = {"action": "opened", "pull_request": pr, "sender": _sender("dev")}
         assert relay.route("pull_request_target", event, BOT, SKIP)["kind"] is None
 
-    def test_coderabbit_status(self):
-        sender = _sender("coderabbitai[bot]", "Bot")
-        event = {"context": "CodeRabbit", "state": "success", "sha": "abc", "sender": sender}
-        assert relay.route("status", event, BOT, SKIP) == {"kind": "pr_review", "sha": "abc"}
+    def test_coderabbit_check_run(self):
+        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "pull_requests": []}
+        event = {"action": "completed", "check_run": run, "sender": _sender("coderabbitai[bot]", "Bot")}
+        assert relay.route("check_run", event, BOT, SKIP) == {"kind": "pr_review", "sha": "abc"}
+
+    def test_coderabbit_check_run_lists_same_repository_prs(self):
+        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}}
+        run["pull_requests"] = [{"number": 5}]
+        event = {"action": "completed", "check_run": run, "sender": _sender("coderabbitai[bot]", "Bot")}
+        assert relay.route("check_run", event, BOT, SKIP) == {"kind": "pr_review", "sha": "abc", "numbers": [5]}
+
+    @pytest.mark.parametrize(
+        ("action", "run"),
+        [
+            ("completed", {"head_sha": "abc", "name": "ruff", "app": {"slug": "github-actions"}}),
+            ("created", {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}}),
+        ],
+    )
+    def test_other_check_runs_are_skipped(self, action, run):
+        event = {"action": action, "check_run": run, "sender": _sender("coderabbitai[bot]", "Bot")}
+        assert relay.route("check_run", event, BOT, SKIP)["kind"] is None
+
+    def test_schedule_sweeps_open_pull_requests(self):
+        assert relay.route("schedule", {"schedule": "17 */3 * * *"}, BOT, SKIP) == {"kind": "pr_review", "sweep": True}
 
     def test_workflow_run_started_by_a_bot(self):
         run = {"event": "pull_request", "head_sha": "def"}
@@ -152,8 +172,10 @@ class TestRoute:
         }
         assert relay.route("issue_comment", event, BOT, SKIP)["kind"] is None
 
-    def test_other_status_is_skipped(self):
-        event = {"context": "Vercel – docs", "state": "failure", "sha": "abc", "sender": _sender("vercel")}
+    def test_status_events_are_not_handled(self):
+        # A commit status (Vercel's, codecov's) starts nothing.
+        sender = _sender("coderabbitai[bot]", "Bot")
+        event = {"context": "CodeRabbit", "state": "success", "sha": "abc", "sender": sender}
         assert relay.route("status", event, BOT, SKIP)["kind"] is None
 
     def test_workflow_run_from_pull_request(self):
@@ -270,6 +292,50 @@ class TestCiState:
     def test_success(self):
         checks = [{"name": "pytest", "status": "completed", "conclusion": "success"}]
         assert relay.ci_state(checks, [], [{"context": "ci/other", "state": "success"}])["state"] == "success"
+
+    def test_coderabbit_check_is_not_ci_that_ran(self):
+        # A first-time contributor's fork: CodeRabbit reviewed it, every workflow waits for approval.
+        checks = [{"name": "CodeRabbit", "status": "completed", "conclusion": "success"}]
+        runs = [{"name": "Python linting", "conclusion": "action_required"}]
+        assert relay.ci_state(checks, runs, [])["state"] == "awaiting_approval"
+
+    def test_runs_waiting_for_approval_mean_ci_is_not_done(self):
+        checks = [{"name": "zizmor", "status": "completed", "conclusion": "success"}]
+        runs = [{"name": "Run python tests with pytest", "conclusion": "action_required"}]
+        assert relay.ci_state(checks, runs, [])["state"] == "awaiting_approval"
+
+    def test_coverage_previews_and_our_own_checks_are_not_ci(self):
+        checks = [
+            {"name": "pytest", "status": "completed", "conclusion": "success"},
+            {"name": "CodeRabbit", "status": "in_progress", "conclusion": None},
+            {"name": "Vercel – oss-docsgpt", "status": "completed", "conclusion": "failure"},
+            {"name": "codecov/patch", "status": "completed", "conclusion": "failure"},
+            {"name": "relay", "status": "completed", "conclusion": "failure"},
+        ]
+        statuses = [{"context": "codecov/project", "state": "failure"}]
+        result = relay.ci_state(checks, [], statuses)
+        assert (result["state"], result["failed"], result["pending"]) == ("success", [], [])
+
+
+class TestCodeRabbitStatus:
+    @pytest.mark.parametrize(
+        ("check", "expected"),
+        [
+            ({"status": "in_progress", "conclusion": None}, "pending"),
+            ({"status": "queued", "conclusion": None}, "pending"),
+            ({"status": "completed", "conclusion": "success"}, "success"),
+            ({"status": "completed", "conclusion": "skipped"}, "skipped"),
+        ],
+    )
+    def test_from_the_check_run(self, check, expected):
+        checks = [{"name": "ruff", "status": "completed", "conclusion": "success"}, {"name": "CodeRabbit", **check}]
+        assert relay.coderabbit_status(checks, []) == expected
+
+    def test_falls_back_to_a_commit_status(self):
+        assert relay.coderabbit_status([], [{"context": "CodeRabbit", "state": "pending"}]) == "pending"
+
+    def test_absent(self):
+        assert relay.coderabbit_status([{"name": "ruff", "status": "completed"}], []) == "absent"
 
 
 class TestRateLimit:
@@ -771,3 +837,194 @@ class TestPrMentionJob:
         assert (kind, facts["number"], key) == ("pr_mention", 3009, "pr-3009-pr_mention-99")
         assert trigger["comment"]["body"] == "@arc53-machine Done"
         assert trigger["commenter"]["is_maintainer"] is False
+
+
+def _bot_comment(body: str, at: str, comment_id: int = 1, login: str = BOT) -> dict:
+    return {"id": comment_id, "body": body, "created_at": at, "user": {"login": login}}
+
+
+class TestLastBotReview:
+    def test_carries_the_text_of_the_last_review(self):
+        comments = [
+            _bot_comment(
+                "- Add tests\n<!-- docsgpt-triage sha=aaa ci=failure verdict=changes_needed -->",
+                "2026-12-01T00:00:00Z",
+                1,
+            ),
+            _bot_comment("Thanks, done", "2026-12-02T00:00:00Z", 2, login="dev"),
+            _bot_comment(
+                "Reviewed again at bbb1234:\n- Restore `docs/data/swagger.json`\n\n<sub>Automated triage.</sub>\n"
+                "<!-- docsgpt-triage sha=bbb ci=success verdict=changes_needed -->",
+                "2026-12-03T00:00:00Z",
+                3,
+            ),
+        ]
+        last = relay.last_bot_review(comments, BOT)
+        assert (last["sha"], last["verdict"], last["comment_id"]) == ("bbb", "changes_needed", 3)
+        assert last["reviews_posted"] == 2
+        assert last["body"].startswith("Reviewed again at bbb1234:\n- Restore `docs/data/swagger.json`")
+        assert "docsgpt-triage" not in last["body"]
+
+    def test_a_marker_someone_else_pasted_is_not_a_review(self):
+        pasted = "<!-- docsgpt-triage sha=zzz ci=success verdict=ready -->"
+        comments = [_bot_comment(pasted, "2026-12-01T00:00:00Z", login="dev")]
+        assert relay.last_bot_review(comments, BOT) is None
+
+    def test_long_reviews_are_cut(self):
+        body = "x" * (relay.LAST_REVIEW_LIMIT + 500) + "\n<!-- docsgpt-triage sha=a ci=none verdict=changes_needed -->"
+        last = relay.last_bot_review([_bot_comment(body, "2026-12-01T00:00:00Z")], BOT)
+        assert len(last["body"]) < relay.LAST_REVIEW_LIMIT + 100
+
+
+class TestSweepSkipReason:
+    def _facts(self, last=None, ci="success", coderabbit="success", head="abc123"):
+        return {
+            "draft": False,
+            "author": {"association": "NONE", "login": "dev"},
+            "ci": {"state": ci},
+            "coderabbit": {"status": coderabbit},
+            "head_sha": head,
+            "last_bot_review": last,
+        }
+
+    def test_never_reviewed(self):
+        assert relay.sweep_skip_reason(self._facts(), SKIP, BOT) is None
+
+    def test_never_reviewed_while_ci_waits_for_approval(self):
+        assert relay.sweep_skip_reason(self._facts(ci="awaiting_approval"), SKIP, BOT) is None
+
+    def test_only_the_quick_pass(self):
+        last = {"sha": "abc123", "ci": "awaiting_approval", "verdict": "opened"}
+        assert relay.sweep_skip_reason(self._facts(last), SKIP, BOT) is None
+
+    def test_pushed_since_the_review(self):
+        last = {"sha": "old", "ci": "failure", "verdict": "changes_needed"}
+        assert relay.sweep_skip_reason(self._facts(last), SKIP, BOT) is None
+
+    def test_ci_finished_after_approval(self):
+        last = {"sha": "abc123", "ci": "awaiting_approval", "verdict": "ready"}
+        assert relay.sweep_skip_reason(self._facts(last, ci="failure"), SKIP, BOT) is None
+
+    def test_reviewed_commit_whose_ci_reading_changed_is_left_alone(self):
+        # Reviewed with CI read as failure (codecov), read as success now: a comment would reset the stale clock.
+        last = {"sha": "abc123", "ci": "failure", "verdict": "changes_needed"}
+        assert "already reviewed" in relay.sweep_skip_reason(self._facts(last), SKIP, BOT)
+
+    def test_checks_still_running(self):
+        assert "running" in relay.sweep_skip_reason(self._facts(coderabbit="pending"), SKIP, BOT)
+
+
+class _SweepGitHub:
+    """Answers the calls ``sweep_candidates`` makes."""
+
+    def __init__(self, prs: list, comments: dict) -> None:
+        self.prs, self.comments = prs, comments
+
+    def pages(self, path: str, limit: int = 300, **params) -> list:
+        if path == "/pulls":
+            assert params["state"] == "open"
+            return self.prs
+        if path.startswith("/issues/"):
+            return self.comments.get(int(path.split("/")[2]), [])
+        return []
+
+    def get(self, path: str, **params) -> dict:
+        assert path.endswith("/status")
+        return {"statuses": []}
+
+
+def _open_pr(number: int, login: str = "dev", association: str = "NONE", draft: bool = False, labels=(), kind="User"):
+    return {
+        "number": number,
+        "draft": draft,
+        "user": {"login": login, "type": kind},
+        "author_association": association,
+        "labels": [{"name": name} for name in labels],
+        "head": {"sha": f"sha{number}"},
+    }
+
+
+class TestSweepCandidates:
+    def test_only_contributor_prs_without_a_review_of_their_head(self):
+        prs = [
+            _open_pr(1),
+            _open_pr(2, draft=True),
+            _open_pr(3, login="dependabot[bot]", kind="Bot"),
+            _open_pr(4, login="dartpain", association="CONTRIBUTOR"),
+            _open_pr(5, labels=["blocked"]),
+            _open_pr(6),
+            _open_pr(7),
+        ]
+        reviewed = "<!-- docsgpt-triage sha={} ci=none verdict=changes_needed -->"
+        comments = {
+            6: [_bot_comment(reviewed.format("sha6"), "2026-12-01T00:00:00Z")],
+            7: [_bot_comment(reviewed.format("older"), "2026-12-01T00:00:00Z")],
+        }
+        assert relay.sweep_candidates(_SweepGitHub(prs, comments), BOT, SKIP) == [1, 7]
+
+
+class TestSweepJobs:
+    def test_stops_at_the_limit(self, monkeypatch):
+        def facts(gh, number, bot):
+            return {
+                "number": number,
+                "head_sha": f"sha{number}",
+                "draft": False,
+                "author": {"association": "NONE", "login": "dev"},
+                "ci": {"state": "awaiting_approval"},
+                "coderabbit": {"status": "success"},
+                "last_bot_review": None,
+            }
+
+        monkeypatch.setattr(relay, "pr_facts", facts)
+        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers: list(range(1, 20)))
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
+        assert [job[1]["number"] for job in jobs] == list(range(1, relay.SWEEP_LIMIT + 1))
+        assert jobs[0][2] == "pr-1-pr_review-sha1-awaiting_approval"
+
+
+class TestPrAuthorReply:
+    def _event(self, body="Fixed the locale keys", login="dev", labels=("waiting-on-author",), state="open"):
+        issue = _issue(
+            user={"login": "dev", "type": "User"},
+            labels=[{"name": name} for name in labels],
+            state=state,
+            pull_request={"url": "x"},
+        )
+        return {"action": "created", "issue": issue, "comment": _comment(body, login=login), "sender": _sender(login)}
+
+    @pytest.mark.parametrize("labels", [("waiting-on-author",), ("waiting-on-author", "stale"), ("stale",)])
+    def test_author_replies_while_the_pr_waits_on_them(self, labels):
+        assert relay.route("issue_comment", self._event(labels=labels), BOT, SKIP) == {
+            "kind": "pr_author_reply", "number": 7, "comment_id": 99,
+        }
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"labels": ("maintainer-review",)},
+            {"labels": ()},
+            {"login": "someone-else"},
+            {"state": "closed"},
+        ],
+    )
+    def test_other_pull_request_comments_are_skipped(self, overrides):
+        assert relay.route("issue_comment", self._event(**overrides), BOT, SKIP)["kind"] is None
+
+    def test_a_mention_from_the_author_stays_a_mention(self):
+        event = self._event(body="@arc53-machine done, please check")
+        assert relay.route("issue_comment", event, BOT, SKIP)["kind"] == "pr_mention"
+
+    def test_job_carries_the_comment(self, monkeypatch):
+        monkeypatch.setattr(relay, "pr_facts", lambda gh, number, bot: {"number": number, "author": {"login": "dev"}})
+        monkeypatch.setattr(relay, "author_facts", lambda gh, login, association: {"login": login})
+
+        class Comments:
+            def get(self, path: str, **params) -> dict:
+                return _comment("Fixed the locale keys", login="dev") | {"created_at": "2026-12-22T10:00:00Z"}
+
+        decision = {"kind": "pr_author_reply", "number": 3523, "comment_id": 99}
+        [(kind, facts, key, trigger)] = relay.jobs_for(Comments(), decision, {}, BOT, SKIP)
+        assert (kind, key) == ("pr_author_reply", "pr-3523-pr_author_reply-99")
+        assert trigger["comment"]["body"] == "Fixed the locale keys"
