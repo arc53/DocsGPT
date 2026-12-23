@@ -3891,9 +3891,9 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     A loader reports a file it could not fetch by its path (GitHub) or a page
     by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
     whose pages it could not all list by the site's ``accepts``
-    (``incomplete_scopes``); a page whose own address answered 404 or 410
-    (``gone``) is not kept for its site, nor for an old address of its that
-    failed. An address is matched to its path through the source's tree, whose
+    (``incomplete_scopes``; one with a ``reason`` says why); a page whose own
+    address answered 404 or 410 (``gone``) is not kept for its site, nor for an
+    old address of its that failed. An address is matched to its path through the source's tree, whose
     page leaves keep the address they were fetched from and the ones that led there.
 
     Args:
@@ -3929,8 +3929,9 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
             gone_paths.add(path)
         if path in out or keys[0] in gone:
             continue
-        if any(scope(address) for scope in scopes for address in addresses):
-            out[path] = "The site's pages could not all be listed"
+        scope = next((scope for scope in scopes if any(scope(address) for address in addresses)), None)
+        if scope is not None:
+            out[path] = getattr(scope, "reason", None) or "The site's pages could not all be listed"
     for key, reason in failed.items():
         path = by_address.get(_web_page_key(str(key)))
         # An old address failing doesn't bring back a page whose own address is gone.

@@ -3242,6 +3242,70 @@ class TestRemoteIncrementalSync:
         after = remote.store.by_source()
         assert "guide/p3.md" in after and "guide/p2.md" not in after
 
+    @staticmethod
+    def _robots_site(monkeypatch, robots) -> None:
+        """Sync the source with the real Website loader, from a site whose robots.txt answers ``robots``."""
+        import requests
+
+        from docsgpt.parser.remote import page_content
+        from docsgpt.parser.remote.website_loader import WebsiteLoader
+
+        listed = "".join(f"<url><loc>https://x/guide/p{i}.md</loc></url>" for i in range(4))
+
+        def fetch(url, **kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            if url == "https://x/robots.txt":
+                if isinstance(robots, Exception):
+                    raise robots
+                body = robots
+            elif url == "https://x/sitemap.xml":
+                body, response.headers["Content-Type"] = f"<urlset>{listed}</urlset>", "application/xml"
+            else:
+                body, response.headers["Content-Type"] = f"The text of {url} " * 30, "text/plain"
+            return body.encode(), response
+
+        monkeypatch.setattr(page_content, "pinned_fetch_bytes", fetch)
+        monkeypatch.setattr("docsgpt.core.url_validation.resolve_hostname", lambda host: "93.184.216.34")
+        loader = WebsiteLoader()
+        load = loader.load_data
+        config = {"entries": [{"url": "https://x/", "mode": "site"}], "respect_robots": True}
+        monkeypatch.setattr(loader, "load_data", lambda inputs: load(config))
+        monkeypatch.setattr(worker.RemoteCreator, "create_loader", staticmethod(lambda kind: loader))
+
+    def test_a_site_whose_robots_txt_could_not_be_read_keeps_its_pages_and_says_why(self, remote, monkeypatch):
+        import requests
+
+        remote.sync()
+        remote.sync()
+        before = remote.store.by_source()
+        self._robots_site(monkeypatch, requests.Timeout("read timed out"))
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (0, 4)
+        assert remote.store.by_source() == before
+        failures = remote.row()["metadata"]["fetch_failures"]
+        assert {failure["error"] for failure in failures.values()} == {"robots.txt could not be read"}
+
+    def test_a_site_that_disallows_everything_has_its_pages_removed(self, remote, monkeypatch):
+        remote.sync()
+        remote.sync()
+        self._robots_site(monkeypatch, "User-agent: *\nDisallow: /\n")
+
+        result = remote.sync()
+
+        assert result["files_removed"] == 4 and "files_failed" not in result
+        assert remote.store.by_source() == {}
+
+    def test_a_site_that_disallows_a_page_has_only_that_page_removed(self, remote, monkeypatch):
+        remote.sync()
+        remote.sync()
+        self._robots_site(monkeypatch, "User-agent: *\nDisallow: /guide/p2\n")
+
+        assert remote.sync()["files_removed"] == 1
+        assert set(remote.store.by_source()) == {f"guide/p{i}.md" for i in (0, 1, 3)}
+
     def test_a_load_that_returns_nothing_and_reports_no_failure_keeps_every_page(self, remote):
         remote.sync()
         remote.sync()
