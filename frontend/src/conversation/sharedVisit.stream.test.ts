@@ -70,6 +70,8 @@ const visit = () => {
       store.dispatch(addQuery({ prompt: question }));
       return store.dispatch(fetchSharedAnswer({ question }) as never);
     },
+    retry: (question: string) =>
+      store.dispatch(fetchSharedAnswer({ question }) as never),
     state: () => store.getState().sharedConversation,
   };
 };
@@ -216,5 +218,27 @@ describe('an answer streamed to a shared page', () => {
     await page.ask('first');
     expect(page.state().status).toBe('failed');
     expect(page.state().queries[0].error).toBe('Something went wrong');
+  });
+
+  it('starts a retried answer over, without the error or the part it had', async () => {
+    service.answerStream
+      .mockResolvedValueOnce(
+        sse([
+          frame(0, { type: 'thought', thought: 'Hm' }),
+          frame(1, { type: 'answer', answer: 'Part' }),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        sse([
+          frame(0, { type: 'answer', answer: 'Whole' }),
+          frame(1, { type: 'end' }),
+        ]),
+      );
+    const page = visit();
+    await page.ask('first');
+    await page.retry('first');
+    expect(page.state().queries).toEqual([
+      { prompt: 'first', response: 'Whole' },
+    ]);
   });
 });

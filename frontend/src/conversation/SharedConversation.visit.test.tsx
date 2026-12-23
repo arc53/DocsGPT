@@ -10,8 +10,10 @@ import type { Query } from './conversationModels';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+const answer = vi.hoisted(() => vi.fn());
 vi.mock('../api/services/conversationService', () => ({
   default: {
+    answer,
     getSharedConversation: async () =>
       new Response(
         JSON.stringify({
@@ -24,12 +26,33 @@ vi.mock('../api/services/conversationService', () => ({
       ),
   },
 }));
-vi.mock('../components/MessageInput', () => ({ default: () => null }));
+const composer = vi.hoisted(() => ({ submit: (_text: string) => {} }));
+vi.mock('../components/MessageInput', () => ({
+  default: ({ onSubmit }: { onSubmit: (text: string) => void }) => {
+    composer.submit = onSubmit;
+    return null;
+  },
+}));
 vi.mock('./ConversationMessages', () => ({
-  default: ({ queries }: { queries: Query[] }) => (
+  default: ({
+    queries,
+    handleQuestion,
+  }: {
+    queries: Query[];
+    handleQuestion: (args: { question: string; isRetry: boolean }) => void;
+  }) => (
     <ul>
       {queries.map((query, index) => (
-        <li key={index}>{query.prompt}</li>
+        <li key={index}>
+          {query.prompt}
+          {query.error && (
+            <button
+              onClick={() =>
+                handleQuestion({ question: query.prompt, isRetry: true })
+              }
+            />
+          )}
+        </li>
       ))}
     </ul>
   ),
@@ -55,11 +78,11 @@ describe('a visit to a shared chat', () => {
     localStorage.clear();
   });
 
-  it('starts with the shared chat only, not follow-ups saved by an earlier version', async () => {
-    localStorage.setItem(
-      'link-1',
-      JSON.stringify([{ prompt: 'an old follow-up', response: 'x' }]),
+  const prompts = () =>
+    Array.from(container.querySelectorAll('li')).map(
+      (item) => item.textContent,
     );
+  const open = async () => {
     const store = configureStore({
       reducer: {
         sharedConversation,
@@ -82,13 +105,70 @@ describe('a visit to a shared chat', () => {
         </Provider>,
       ),
     );
-    await vi.waitFor(() =>
-      expect(
-        Array.from(container.querySelectorAll('li')).map(
-          (item) => item.textContent,
-        ),
-      ).toEqual(['the shared question']),
+    await vi.waitFor(() => expect(prompts()).toEqual(['the shared question']));
+    return store;
+  };
+
+  it('starts with the shared chat only, not follow-ups saved by an earlier version', async () => {
+    localStorage.setItem(
+      'link-1',
+      JSON.stringify([{ prompt: 'an old follow-up', response: 'x' }]),
     );
+    const store = await open();
     expect(store.getState().sharedConversation.conversationId).toBeNull();
+  });
+
+  describe('after a question failed', () => {
+    const answered = (text: string) =>
+      new Response(JSON.stringify({ answer: text, sources: [] }));
+    const sent = () => answer.mock.calls.map(([body]) => body.question);
+
+    const failFirst = async () => {
+      answer
+        .mockReset()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'Broken.' }), { status: 500 }),
+        );
+      const store = await open();
+      await act(async () => composer.submit('OLD question'));
+      const last = () => store.getState().sharedConversation.queries.at(-1);
+      await vi.waitFor(() => expect(last()?.error).toBe('Broken.'));
+      return last;
+    };
+
+    it('sends the new question typed, in the place of the failed one', async () => {
+      const last = await failFirst();
+      answer.mockResolvedValueOnce(answered('done'));
+      await act(async () => composer.submit('NEW question'));
+      await vi.waitFor(() => expect(last()?.response).toBe('done'));
+      expect(sent()).toEqual(['OLD question', 'NEW question']);
+      expect(prompts()).toEqual(['the shared question', 'NEW question']);
+      expect(last()?.error).toBeUndefined();
+    });
+
+    it('sends the failed question again on Retry, and shows its answer', async () => {
+      const last = await failFirst();
+      answer.mockResolvedValueOnce(answered('done'));
+      await act(async () => container.querySelector('button')!.click());
+      await vi.waitFor(() => expect(last()?.response).toBe('done'));
+      expect(sent()).toEqual(['OLD question', 'OLD question']);
+      expect(prompts()).toEqual(['the shared question', 'OLD question']);
+      expect(last()?.error).toBeUndefined();
+    });
+
+    it('adds the next question after a retry that answered', async () => {
+      const last = await failFirst();
+      answer.mockResolvedValueOnce(answered('done'));
+      await act(async () => container.querySelector('button')!.click());
+      await vi.waitFor(() => expect(last()?.response).toBe('done'));
+      answer.mockResolvedValueOnce(answered('more'));
+      await act(async () => composer.submit('next'));
+      await vi.waitFor(() => expect(last()?.response).toBe('more'));
+      expect(prompts()).toEqual([
+        'the shared question',
+        'OLD question',
+        'next',
+      ]);
+    });
   });
 });

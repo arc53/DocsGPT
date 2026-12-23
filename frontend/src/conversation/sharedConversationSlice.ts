@@ -342,6 +342,14 @@ export const sharedConversationSlice = createSlice({
       .addCase(fetchSharedAnswer.pending, (state, action) => {
         state.status = 'loading';
         state.requestId = action.meta.requestId;
+        // The question asked is the last one. A retry starts its answer over:
+        // an error left on it would hide the new answer.
+        const asked = state.queries.at(-1);
+        if (asked)
+          state.queries[state.queries.length - 1] = {
+            prompt: asked.prompt,
+            attachments: asked.attachments,
+          };
       })
       .addCase(fetchSharedAnswer.rejected, (state, action) => {
         if (state.requestId !== action.meta.requestId) return;

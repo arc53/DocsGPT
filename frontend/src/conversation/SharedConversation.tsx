@@ -49,7 +49,6 @@ export const SharedConversation = () => {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
 
-  const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
   // The share whose chat has loaded. Until then the page draws a loading
   // chat: the empty chat's hero (and its clickable suggestions) is not this
   // page's.
@@ -58,13 +57,6 @@ export const SharedConversation = () => {
   // empty chat. Retry bumps `attempt`, which runs the same read again.
   const [failedFor, setFailedFor] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (queries.length) {
-      queries[queries.length - 1].error && setLastQueryReturnedErr(true);
-      queries[queries.length - 1].response && setLastQueryReturnedErr(false); //considering a query that initially returned error can later include a response property on retry
-    }
-  }, [queries[queries.length - 1]]);
 
   // Before the paint: coming back to a share whose read had finished must
   // not draw its emptied slice as a loaded chat.
@@ -125,20 +117,17 @@ export const SharedConversation = () => {
 
   const handleQuestionSubmission = (question?: string) => {
     if (question && status !== 'loading') {
-      if (lastQueryReturnedErr) {
-        // update last failed query with new prompt
+      const last = queries.at(-1);
+      if (last?.error && !last.response) {
+        // The new question takes the failed one's place, with the files that
+        // go out with it now.
         dispatch(
           updateQuery({
             index: queries.length - 1,
-            query: {
-              prompt: question,
-            },
+            query: { prompt: question, attachments: sendableAttachments },
           }),
         );
-        handleQuestion({
-          question: queries[queries.length - 1].prompt,
-          isRetry: true,
-        });
+        handleQuestion({ question, isRetry: true });
       } else {
         handleQuestion({ question });
       }
