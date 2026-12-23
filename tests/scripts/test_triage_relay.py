@@ -817,6 +817,57 @@ class TestBaseMergesOnly:
         assert "only main merged in" in relay.review_is_due(facts, SKIP, BOT)
 
 
+class _FilesCompare:
+    """Answers one ``/compare`` call with a status and the files it lists."""
+
+    def __init__(self, status: str, files: list) -> None:
+        self.status, self.files = status, files
+
+    def get(self, path: str, **params) -> dict:
+        assert path == "/compare/reviewed...head"
+        return {"status": self.status, "files": self.files}
+
+
+class TestChangesSinceReview:
+    FILES = [
+        {"filename": "docsgpt/api.py", "changes": 1, "patch": "+    return 1"},
+        {"filename": "docsgpt/merged_from_main.py", "changes": 1, "patch": "+x = 2"},
+        {"filename": "frontend/src/logo.svg", "changes": 3},
+        # The same content on both sides once main was merged in.
+        {"filename": "docsgpt/untouched.py", "changes": 0},
+    ]
+
+    def test_only_the_pr_own_files(self):
+        gh = _FilesCompare("ahead", self.FILES)
+        paths = ["docsgpt/api.py", "frontend/src/logo.svg", "docsgpt/untouched.py"]
+        changes = relay.changes_since_review(gh, "reviewed", "head", paths)
+        assert changes == {
+            "files": ["docsgpt/api.py", "frontend/src/logo.svg"],
+            "diff": [{"file": "docsgpt/api.py", "patch": "+    return 1"}],
+        }
+
+    def test_a_compare_at_github_file_cap_is_unknown(self):
+        files = [{"filename": f"f{n}.py", "changes": 1, "patch": "+x"} for n in range(relay.COMPARE_FILES_CAP)]
+        assert relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", ["f1.py"]) is None
+
+    def test_rewritten_history_is_unknown(self):
+        assert relay.changes_since_review(_FilesCompare("diverged", self.FILES), "reviewed", "head", []) is None
+
+    def test_compare_refused(self):
+        class Refusing:
+            def get(self, path: str, **params) -> dict:
+                raise relay.urllib.error.HTTPError("u", 404, "not found", {}, None)
+
+        assert relay.changes_since_review(Refusing(), "reviewed", "head", []) is None
+
+    def test_long_diffs_are_cut(self):
+        files = [{"filename": f"f{n}.py", "changes": 1, "patch": "+" + "x" * relay.PATCH_LIMIT} for n in range(10)]
+        paths = [item["filename"] for item in files]
+        changes = relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", paths)
+        assert len(changes["files"]) == 10
+        assert sum(len(item["patch"]) for item in changes["diff"]) <= relay.CHANGES_LIMIT + 100
+
+
 class TestPrMentionJob:
     def test_mention_job_carries_the_comment(self, monkeypatch):
         def pr_facts(gh, number, bot):

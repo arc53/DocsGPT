@@ -48,6 +48,9 @@ COMMENT_LIMIT = 400
 LAST_REVIEW_LIMIT = 2500
 PATCH_LIMIT = 1500
 DIFF_LIMIT = 14000
+CHANGES_LIMIT = 6000
+# GitHub's compare lists at most this many files, so a list that long may be missing some.
+COMPARE_FILES_CAP = 300
 FILES_LIMIT = 60
 
 # Reviews one sweep sends; each waits for the agent.
@@ -761,12 +764,12 @@ def coderabbit_facts(gh: GitHub, number: int, check_runs: list[dict], statuses: 
     }
 
 
-def diff_excerpt(files: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Per-file patches, UI files first, capped so the payload stays small."""
+def diff_excerpt(files: list[dict[str, Any]], limit: int = DIFF_LIMIT) -> list[dict[str, str]]:
+    """Per-file patches, UI files first, capped at ``limit`` characters so the payload stays small."""
     skip = ("package-lock.json", "uv.lock", ".svg", ".snap")
     ordered = sorted(files, key=lambda f: not f["filename"].startswith(("frontend/src/", "extensions/")))
     excerpt: list[dict[str, str]] = []
-    budget = DIFF_LIMIT
+    budget = limit
     for item in ordered:
         if budget <= 0 or item["filename"].endswith(skip) or not item.get("patch"):
             continue
@@ -802,6 +805,28 @@ def base_merges_only(gh: GitHub, since_sha: str, head_sha: str, base: str) -> bo
         print(f"Compare {since_sha[:7]}...{head_sha[:7]} unavailable ({error.code})", file=sys.stderr)
         return False
     return True
+
+
+def changes_since_review(
+    gh: GitHub, reviewed_sha: str, head_sha: str, pr_paths: list[str]
+) -> Optional[dict[str, list]]:
+    """The PR's own files changed since the reviewed commit, and their patches.
+
+    Files only the base branch changed (merged in since) are left out. None when the reviewed
+    commit is gone or no longer behind the head, as after a force-push, or when the compare
+    is too large for GitHub to list every file.
+    """
+    try:
+        compare = gh.get(f"/compare/{reviewed_sha}...{head_sha}")
+    except GITHUB_ERRORS as error:
+        print(f"Compare {reviewed_sha[:7]}...{head_sha[:7]} unavailable ({error})", file=sys.stderr)
+        return None
+    files = compare.get("files") or []
+    if compare.get("status") != "ahead" or len(files) >= COMPARE_FILES_CAP:
+        return None
+    own = set(pr_paths)
+    changed = [item for item in files if item["filename"] in own and item.get("changes")]
+    return {"files": [item["filename"] for item in changed], "diff": diff_excerpt(changed, CHANGES_LIMIT)}
 
 
 def check_facts(gh: GitHub, sha: str) -> tuple[list[dict], list[dict], list[dict]]:
@@ -886,6 +911,11 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
         and reviewed_sha != sha
         and base_merges_only(gh, reviewed_sha, sha, pr["base"]["ref"])
     )
+    changed: Optional[dict[str, list]] = None
+    if reviewed_sha and (reviewed_sha == sha or merges_only):
+        changed = {"files": [], "diff": []}
+    elif reviewed_sha:
+        changed = changes_since_review(gh, reviewed_sha, sha, paths)
     return {
         "number": number,
         "url": pr["html_url"],
@@ -914,6 +944,7 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
         "human_reviews": latest_review,
         "last_bot_review": last_marker,
         "base_merges_only_since_review": merges_only,
+        "changed_since_review": changed,
         "recent_comments": [
             comment_view(c)
             for c in comments

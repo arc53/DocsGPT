@@ -310,10 +310,12 @@ spec:
          `zh-TW` keys for `settings.rrfK`", not "improve i18n"). For unresolved CodeRabbit threads, name
          the file and the gist and ask them to fix or reply on the thread. For `ready`, one line saying a
          maintainer will review. Do not comment for `not_a_fit` or `spam`.
-         A re-review keeps the earlier list: an item may be new only when it is about code changed
-         since `last_bot_review.sha`, or a bug you confirmed in the diff that would block the merge.
-         Don't raise points about unchanged code that you didn't raise before, and keep an open
-         item's wording so the author sees it is the same ask.
+         A re-review keeps the earlier list: an item may be new only when it is about code in
+         `changed_since_review` (the PR's files changed since `last_bot_review.sha`, with their
+         patches), or a bug you confirmed in the diff that would block the merge. Don't raise points
+         about unchanged code that you didn't raise before, and keep an open item's wording so the
+         author sees it is the same ask. `changed_since_review` is null after a force-push or when
+         too much changed to list; then judge the whole diff.
          Each review is a new comment (`add_issue_comment`), so the author is notified. When an earlier
          review exists, start with "Reviewed again at <first 7 characters of pr.head_sha>:" and say in
          one line what got fixed. When nothing changed since the last review (same verdict, same open
