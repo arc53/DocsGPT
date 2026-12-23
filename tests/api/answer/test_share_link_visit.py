@@ -719,6 +719,54 @@ class TestTheFilesAKeyMayName:
         assert after.converted == {}
         assert [entry[1] for entry in after.pending] == ["fresh"]
 
+    def test_v1_stores_a_resent_zip_again_when_one_of_its_files_is_off_limits(self, db):
+        """The zip's own row is open to the key, but the turn would lose the member the owner sent elsewhere."""
+        from docsgpt.api.v1 import attachments as ingest
+        from docsgpt.api.v1.translator import InlineFile
+
+        agent = _agent(db)
+        shared = _chat(db)
+        bundle = _file(db, "all.zip", content_hash="z1", metadata={"archive": {"status": "complete"}})
+        member = _file(db, "a.txt", metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": 0})
+        _file(db, "b.txt", metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": 1})
+        _link(db, shared, agent["key"])
+        inline = MagicMock(spec=InlineFile, content_hash="z1", data=b"x", filename="all.zip")
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        with patch("docsgpt.storage.db.session.db_readonly", _yield), patch.object(
+            ingest, "_store_original", return_value={"attachment_id": "fresh"}
+        ), patch.object(ingest, "_dispatch_parse"), patch.object(ingest, "_parse_timeout", return_value=1.0):
+            before = ingest.start_inline_files([inline], "olga", str(agent["id"]))
+            _send(db, shared, member)
+            after = ingest.start_inline_files([inline], "olga", str(agent["id"]))
+
+        assert before.converted == {"z1": str(bundle["id"])}
+        assert after.converted == {}
+        assert [entry[1] for entry in after.pending] == ["fresh"]
+
+    def test_an_earlier_zip_and_a_resumed_one_keep_a_refused_member_out(self, db):
+        agent = _agent(db)
+        shared = _chat(db)
+        bundle = _file(db, "all.zip", metadata={"archive": {"status": "complete"}})
+        members = [
+            _file(db, name, metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": index})
+            for index, name in enumerate(["a.txt", "b.txt"])
+        ]
+        visit = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="hidden")
+        _send(db, visit, bundle)
+        _send(db, shared, members[0])
+        _link(db, shared, agent["key"])
+        visitor = _Visitor()
+
+        visitor.ask("q", api_key=agent["key"], conversation_id=visit)
+
+        assert _names(visitor.processor.earlier_attachments) == ["all.zip", "b.txt"]
+        added = visitor.processor._resume_added_attachments(None, None, [str(bundle["id"])])
+        assert _names(added) == ["all.zip", "b.txt"]
+
 
 @pytest.mark.unit
 class TestOtherRoutesTakingAKeyAndAChat:
