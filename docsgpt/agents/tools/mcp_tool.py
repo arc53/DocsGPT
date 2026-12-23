@@ -40,7 +40,7 @@ from mcp.client.auth.utils import (
     issuers_match,
     validate_metadata_issuer,
 )
-from mcp.shared.dispatcher import CallOptions
+from mcp.shared.dispatcher import CallOptions, DispatchContext, OnRequest
 from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 from mcp.shared.inbound import (
@@ -145,6 +145,7 @@ class _MCPRequestStatus:
     status_code: int | None = None
     legacy_candidate: bool = False
     challenged: bool = False
+    server_asked: bool = False
 
 
 _mcp_request_status: ContextVar[_MCPRequestStatus | None] = ContextVar("_mcp_request_status", default=None)
@@ -200,6 +201,24 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
     """Associate transport evidence with the individual RPC that produced it."""
 
     _allow_legacy = True
+    # Server requests that came outside any RPC's own response, on the session's GET stream.
+    _unplaced_requests = 0
+
+    async def run(self, on_request: OnRequest, *args: Any, **kwargs: Any) -> None:
+        """Note each request the server makes, before it is answered.
+
+        The SDK handles one in the context of the POST whose response carried
+        it, so it sees that RPC's status. The GET stream has none.
+        """
+
+        async def note_request(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+            if (status := _mcp_request_status.get()) is not None:
+                status.server_asked = True
+            else:
+                self._unplaced_requests += 1
+            return await on_request(dctx, method, params)
+
+        await super().run(note_request, *args, **kwargs)
 
     async def send_raw_request(
         self,
@@ -211,6 +230,7 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
     ) -> dict[str, Any]:
         """Identify refused HTTP handshakes and tool requests before SDK result validation."""
         status = _MCPRequestStatus()
+        unplaced_requests = self._unplaced_requests
         token = _mcp_request_status.set(status)
         try:
             result = await super().send_raw_request(method, params, opts, _related_request_id=_related_request_id)
@@ -229,12 +249,16 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
             # FastMCP may call tools/list to validate the result *after* a
             # successful write. Only a refusal of tools/call itself is safe
             # to retry. Neither exception text nor an earlier cause proves it.
+            # A server that made a request of its own meanwhile may have run the
+            # tool. One on the GET stream could belong to any call in flight.
+            server_asked = status.server_asked or self._unplaced_requests != unplaced_requests
+            can_retry = method == "tools/call" and not server_asked
             if status.status_code == HTTPStatus.UNAUTHORIZED:
-                if method == "tools/call":
+                if can_retry:
                     raise _ToolCallUnauthorized("HTTP 401 Unauthorized") from exc
                 exc.docsgpt_http_status = status.status_code
             if (
-                method == "tools/call"
+                can_retry
                 and exc.code == HEADER_MISMATCH
                 and status.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.OK)
             ):

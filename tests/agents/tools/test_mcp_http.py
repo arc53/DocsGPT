@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import httpx2
 import pytest
+from mcp.shared.exceptions import MCPError
 from mcp.types import HEADER_MISMATCH
 
 import docsgpt.api.user  # noqa: F401 (import through the package to avoid a cycle)
@@ -206,10 +207,11 @@ def test_retry_only_an_actual_auth_refusal(server: Server, status: int) -> None:
     assert len(server.calls) == (2 if status == 401 else 1)
 
 
+@pytest.mark.parametrize("status", [400, 200])
 @pytest.mark.parametrize("app", [True, False])
-def test_a_real_header_refusal_is_retried_only_once(server: Server, app: bool) -> None:
+def test_a_real_header_refusal_is_retried_only_once(server: Server, app: bool, status: int) -> None:
     """Both agent and app calls may refresh an outdated schema once after a refusal."""
-    server.call.side_effect = lambda payload: _error(payload, "Rejected", 400, HEADER_MISMATCH)
+    server.call.side_effect = lambda payload: _error(payload, "Rejected", status, HEADER_MISMATCH)
     tool = MCPTool({"server_url": URL})
     with pytest.raises(Exception, match="Rejected"):
         (tool.call_app_tool if app else tool.execute_action)(ACTION)
@@ -217,21 +219,51 @@ def test_a_real_header_refusal_is_retried_only_once(server: Server, app: bool) -
     assert server.list_tools.call_count == 1
 
 
-def _ping_during_the_call(server: Server, reply_status: int, code: int) -> list[dict]:
-    """Have the server ping DocsGPT mid-call, refuse or accept the reply, then fail the call with ``code``."""
+def _request_during_the_call(
+    server: Server,
+    *,
+    method: str = "ping",
+    reply_status: int = 202,
+    code: int = HEADER_MISMATCH,
+    get_stream: bool = False,
+    answered: bool = True,
+) -> list[dict]:
+    """Have the server ask DocsGPT something mid-call, then fail the call with ``code`` over HTTP 200.
+
+    Args:
+        server: The server to script.
+        method: What it asks.
+        reply_status: The HTTP status DocsGPT's reply is answered with.
+        code: The JSON-RPC error the call ends with.
+        get_stream: Ask over the session's GET stream, not in the call's own response.
+        answered: Wait for the reply before failing the call; otherwise send both at once.
+
+    Returns:
+        DocsGPT's replies, filled in as they arrive.
+    """
     replies: list[dict] = []
+    question = json.dumps({"jsonrpc": "2.0", "id": "server-1", "method": method}).encode()
+    question = b"event: message\ndata: " + question + b"\n\n"
 
     class Stream(httpx2.AsyncByteStream):
         def __init__(self, payload: dict) -> None:
-            self.payload = payload
+            self.failure = b"event: message\ndata: " + _error(payload, "Failed", code=code).content + b"\n\n"
 
         async def __aiter__(self) -> AsyncIterator[bytes]:
             before = len(replies)
-            yield b'event: message\ndata: {"jsonrpc":"2.0","id":"server-1","method":"ping"}\n\n'
+            if not answered:
+                yield question + self.failure
+                return
+            if get_stream:
+                while not hasattr(server, "events"):
+                    await asyncio.sleep(0)
+                server.events.messages.put_nowait(question)
+            else:
+                yield question
             while len(replies) == before:
                 await asyncio.sleep(0)
             await asyncio.sleep(0.02)  # Let the client finish handling the reply's response.
-            yield b"event: message\ndata: " + _error(self.payload, "Failed", code=code).content + b"\n\n"
+            yield self.failure
 
     respond = server.respond
 
@@ -241,6 +273,14 @@ def _ping_during_the_call(server: Server, reply_status: int, code: int) -> list[
         replies.append(payload)
         return httpx2.Response(reply_status)
 
+    def initialize(payload: dict) -> httpx2.Response:
+        response = _initialize(payload)
+        response.headers["Mcp-Session-Id"] = "session-1"  # The SDK opens the GET stream only for a session.
+        return response
+
+    if get_stream:
+        server.endpoint = b": comment\n\n"
+        server.initialize.side_effect = initialize
     server.respond = handle
     server.call.side_effect = lambda payload: httpx2.Response(
         200, headers={"Content-Type": "text/event-stream"}, stream=Stream(payload)
@@ -250,7 +290,7 @@ def _ping_during_the_call(server: Server, reply_status: int, code: int) -> list[
 
 def test_a_refused_reply_to_a_mid_call_ping_never_replays_the_call(server: Server) -> None:
     """The 401 answers DocsGPT's own reply. The server accepted the call and may have run it."""
-    replies = _ping_during_the_call(server, 401, -32000)
+    replies = _request_during_the_call(server, reply_status=401, code=-32000)
     tool = MCPTool({"server_url": URL, "auth_type": "bearer", "auth_credentials": {"bearer_token": "test"}})
     with pytest.raises(Exception, match="Failed"):
         tool.execute_action(ACTION)
@@ -258,13 +298,95 @@ def test_a_refused_reply_to_a_mid_call_ping_never_replays_the_call(server: Serve
     assert [reply["id"] for reply in replies] == ["server-1"]
 
 
-def test_a_mid_call_reply_keeps_the_calls_own_status(server: Server) -> None:
-    """A header refusal is retried once, as it is without a ping, whatever the reply was answered with."""
-    replies = _ping_during_the_call(server, 202, HEADER_MISMATCH)
+@pytest.mark.parametrize("method", ["ping", "sampling/createMessage", "elicitation/create", "roots/list"])
+@pytest.mark.parametrize("app", [True, False])
+def test_a_header_refusal_after_a_mid_call_request_never_replays_the_call(
+    server: Server, app: bool, method: str
+) -> None:
+    """A server that asked for something mid-call may have run the tool, whatever error follows."""
+    replies = _request_during_the_call(server, method=method)
+    tool = MCPTool({"server_url": URL})
+    with pytest.raises(Exception, match="Failed"):
+        (tool.call_app_tool if app else tool.execute_action)(ACTION)
+    assert len(server.calls) == 1
+    assert len(replies) == 1
+
+
+def test_a_mid_call_request_counts_before_it_is_answered(server: Server) -> None:
+    """The failure can follow the request at once, before DocsGPT has sent its reply."""
+    _request_during_the_call(server, answered=False)
     with pytest.raises(Exception, match="Failed"):
         MCPTool({"server_url": URL}).execute_action(ACTION)
-    assert len(replies) == 2
-    assert len(server.calls) == 2
+    assert len(server.calls) == 1
+
+
+@pytest.mark.parametrize("status", [401, 400])
+def test_a_request_on_the_get_stream_never_replays_the_call(server: Server, status: int) -> None:
+    """Nothing says which call it belongs to, so even a refusal of the call itself is not retried."""
+    replies = _request_during_the_call(server, get_stream=True)
+    ask = server.call.side_effect
+
+    async def refuse(payload: dict) -> httpx2.Response:
+        await ask(payload).aread()
+        return _error(payload, "Rejected", status, HEADER_MISMATCH)
+
+    server.call.side_effect = refuse
+    tool = MCPTool({"server_url": URL, "auth_type": "bearer", "auth_credentials": {"bearer_token": "test"}})
+    with pytest.raises(Exception, match="401 Unauthorized" if status == 401 else "Rejected"):
+        tool.execute_action(ACTION)
+    assert len(server.calls) == 1
+    assert len(replies) == 1
+
+
+def test_a_mid_call_request_does_not_affect_the_tools_next_call(server: Server) -> None:
+    """The next call is refused outright, so it is retried once."""
+    tool = MCPTool({"server_url": URL})
+    _request_during_the_call(server)
+    with pytest.raises(Exception, match="Failed"):
+        tool.execute_action(ACTION)
+    assert len(server.calls) == 1
+    server.call.side_effect = lambda payload: _error(payload, "Rejected", 400, HEADER_MISMATCH)
+    with pytest.raises(Exception, match="Rejected"):
+        tool.execute_action(ACTION)
+    assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize("get_stream", [True, False])
+def test_a_mid_call_request_does_not_affect_the_next_call_in_its_session(server: Server, get_stream: bool) -> None:
+    """A mark outlives neither its call nor, on the GET stream, the calls it could belong to."""
+    replies = _request_during_the_call(server, get_stream=get_stream)
+
+    async def two_calls() -> None:
+        async with MCPTool({"server_url": URL})._build_client() as client:
+            with pytest.raises(MCPError, match="Failed"):
+                await client.call_tool(ACTION)
+            server.call.side_effect = lambda payload: _error(payload, "Rejected", 400, HEADER_MISMATCH)
+            with pytest.raises(mcp_tool._ToolHeaderMismatch, match="Rejected"):
+                await client.call_tool(ACTION)
+
+    asyncio.run(two_calls())
+    assert len(replies) == 1
+
+
+def test_a_mid_call_request_marks_only_the_call_it_arrived_on(server: Server) -> None:
+    """Two calls share a session. One's ping must not hide that the other was refused outright."""
+    replies = _request_during_the_call(server)
+    ask = server.call.side_effect
+
+    async def refuse(payload: dict) -> httpx2.Response:
+        while not replies:
+            await asyncio.sleep(0)
+        return _error(payload, "Rejected", 400, HEADER_MISMATCH)
+
+    server.call.side_effect = lambda payload: (ask if payload["params"]["name"] == ACTION else refuse)(payload)
+
+    async def both() -> list[Any]:
+        async with MCPTool({"server_url": URL})._build_client() as client:
+            return await asyncio.gather(client.call_tool(ACTION), client.call_tool("other"), return_exceptions=True)
+
+    asked, refused = asyncio.run(both())
+    assert isinstance(asked, MCPError)
+    assert isinstance(refused, mcp_tool._ToolHeaderMismatch)
 
 
 def test_do_not_reuse_challenge_status_after_a_disconnect(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
