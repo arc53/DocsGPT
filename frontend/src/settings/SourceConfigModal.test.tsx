@@ -1217,6 +1217,70 @@ describe('SourceConfigModal first section, by kind', () => {
     expect(button('settings.sources.syncNow')).toBeDefined();
   });
 
+  const respectRobots = () =>
+    document.body.querySelector<HTMLButtonElement>(
+      'button[id$="-respect-robots"]',
+    )!;
+  const website = () =>
+    doc({
+      website: { hosts: ['docs.x.io'], pages: 9 },
+      syncFrequency: 'weekly',
+    });
+
+  it('a website saved before the robots.txt setting shows it off, and saves it on', async () => {
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.website.respectRobotsHint',
+    );
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => respectRobots().click());
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledWith(
+      { source_id: 'src-1', ...WEBSITE, respect_robots: true },
+      null,
+    );
+  });
+
+  const loadWebsite = (
+    config: Record<string, unknown>,
+    site: Record<string, unknown>,
+  ) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, ...config },
+        sync_frequency: 'weekly',
+        report: { sites: [{ url: 'https://docs.x.io/', ...site }] },
+      }),
+    });
+
+  it('shows a stored robots.txt setting as on', async () => {
+    loadWebsite({ respect_robots: true }, {});
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('true');
+  });
+
+  const SKIPPED = 'settings.sources.website.robotsSkipped';
+
+  it('says on the site how many addresses robots.txt skipped, beside the page limit', async () => {
+    loadWebsite({}, { robots_skipped: 14, limit_reached: true });
+    await render(website());
+    expect(document.body.textContent).toContain(
+      `settings.sources.website.limitReached · ${SKIPPED}(14)`,
+    );
+  });
+
+  it.each([{ robots_skipped: 0 }, {}])(
+    'says nothing of robots.txt when it skipped none (%o)',
+    async (site) => {
+      loadWebsite({}, site);
+      await render(website());
+      expect(document.body.textContent).toContain('docs.x.io');
+      expect(document.body.textContent).not.toContain(SKIPPED);
+    },
+  );
+
   it('a website edit leaves a schedule set to Never in another tab alone', async () => {
     await render(
       doc({
@@ -1252,6 +1316,7 @@ describe('SourceConfigModal first section, by kind', () => {
         entries: [WEBSITE.entries[0]],
         skip: ['https://docs.x.io/Deploying/*'],
         keep_links: false,
+        respect_robots: false,
       },
       null,
     );
@@ -1272,7 +1337,12 @@ describe('SourceConfigModal first section, by kind', () => {
     await pickSchedule('never');
     await act(async () => saveButton().click());
     expect(service.saveWebsite).toHaveBeenCalledWith(
-      { source_id: 'src-1', ...WEBSITE, sync_frequency: 'never' },
+      {
+        source_id: 'src-1',
+        ...WEBSITE,
+        respect_robots: false,
+        sync_frequency: 'never',
+      },
       null,
     );
     expect(service.manageSync).not.toHaveBeenCalled();

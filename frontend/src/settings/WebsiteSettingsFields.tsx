@@ -30,7 +30,12 @@ import {
 } from '../upload/website';
 import { EMPTY_VALUE, formatRelative } from '../utils/dateTimeUtils';
 
-type SiteReport = { url: string; limit_reached?: boolean };
+type SiteReport = {
+  url: string;
+  limit_reached?: boolean;
+  /** Addresses robots.txt left out; missing in a report from before the setting. */
+  robots_skipped?: number;
+};
 
 /**
  * A stable React key per item, so the same value listed twice (a config
@@ -50,6 +55,7 @@ export type WebsiteSettings = {
   entries: WebsiteEntry[];
   skip: string[];
   keepLinks: boolean;
+  respectRobots: boolean;
   syncFrequency: SyncFrequency;
 };
 
@@ -87,6 +93,7 @@ export function useWebsiteSettings(sourceId: string, enabled: boolean) {
           entries: data.config.entries,
           skip: data.config.skip,
           keepLinks: !!data.config.keep_links,
+          respectRobots: !!data.config.respect_robots,
           syncFrequency: (data.sync_frequency || 'never') as SyncFrequency,
         };
         setSettings(loaded);
@@ -231,10 +238,18 @@ export default function WebsiteSettingsFields({
       find: ur(`discovery.${entry.discovery ?? 'auto'}`),
       max: entry.max_pages ?? EMPTY_VALUE,
     });
-    const reached = reports.some(
-      (report) => report.url === entry.url && report.limit_reached,
+    const crawled = reports.filter((report) => report.url === entry.url);
+    const robotsSkipped = Math.max(
+      0,
+      ...crawled.map((report) => report.robots_skipped ?? 0),
     );
-    return reached ? `${summary} · ${tr('limitReached')}` : summary;
+    return [
+      summary,
+      crawled.some((report) => report.limit_reached) && tr('limitReached'),
+      robotsSkipped > 0 && tr('robotsSkipped', { count: robotsSkipped }),
+    ]
+      .filter(Boolean)
+      .join(' · ');
   };
 
   const entryKeys = rowKeys(
@@ -335,6 +350,18 @@ export default function WebsiteSettingsFields({
             id={`${id}-links`}
             checked={settings.keepLinks}
             onCheckedChange={(checked) => set({ keepLinks: checked })}
+          />
+        </SettingRow>
+        <SettingRow
+          label={ur('respectRobots')}
+          description={tr('respectRobotsHint')}
+          htmlFor={`${id}-respect-robots`}
+          alignStart
+        >
+          <Switch
+            id={`${id}-respect-robots`}
+            checked={settings.respectRobots}
+            onCheckedChange={(checked) => set({ respectRobots: checked })}
           />
         </SettingRow>
         <ScheduleRow
