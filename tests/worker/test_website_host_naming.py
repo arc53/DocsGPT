@@ -12,10 +12,15 @@ The tracer's real ``remote_worker`` and ``WebsiteLoader`` over a fake web
 from __future__ import annotations
 
 import pytest
+import requests
 
-from tests.parser.remote.test_website_loader import page
+from docsgpt.parser.remote import page_content
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from tests.parser.remote.test_website_loader import page, urlset
 from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken by name
+    OWNER,
     SETUP_URL,
+    SOURCE_ID,
     _site,
     fake_web,
     remote_world,
@@ -73,3 +78,120 @@ class TestHostNaming:
 
         assert web.fetched == [SETUP_URL] and remote_world.embedded == []
         assert _paths(remote_world) == {SETUP_URL: "guide/setup.md"}
+
+
+SITE = "https://docs.example.com/"
+SITEMAP, ROBOTS = f"{SITE}sitemap.xml", f"{SITE}robots.txt"
+KEPT, PRIVATE, OTHER = f"{SITE}kept", f"{SITE}private/setup", "https://login.example.org/setup"
+PRIVATE_DISALLOWED = ("text/plain", "User-agent: *\nDisallow: /private\n")
+WHOLE_SITE = {"url": SITE, "mode": "site", "discovery": "sitemap"}
+
+
+@pytest.fixture
+def site_web(fake_web, monkeypatch):
+    """A site of two unchanged pages beside a blog page; ``target`` is where the setup page sends a whole read."""
+    sites = {
+        SITEMAP: urlset(SETUP_URL, KEPT),
+        SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.") + (VALIDATORS,),
+        KEPT: page("Kept", "A page that stays where it is, written out in full.") + (VALIDATORS,),
+        PRIVATE: page("Private", "What the site keeps from crawlers, written out in full."),
+        OTHER: page("Sign in", "Sign in to read the setup guide, written out in full."),
+        BLOG_URL: page("Post", "A post about the rollout, written out in full on the blog."),
+    }
+    web = fake_web(sites)
+    web.target = None
+    fetch = page_content.pinned_fetch_bytes
+
+    def _fetch(url, *, headers=None, **kwargs):
+        if url == SETUP_URL and web.target and "If-None-Match" not in (headers or {}):
+            kept, sites[SETUP_URL] = sites[SETUP_URL], (302, web.target)
+            try:
+                return fetch(url, headers=headers, **kwargs)
+            finally:
+                sites[SETUP_URL] = kept
+        return fetch(url, headers=headers, **kwargs)
+
+    monkeypatch.setattr(page_content, "pinned_fetch_bytes", _fetch)
+    return web
+
+
+@pytest.mark.unit
+class TestMovingASitesPage:
+    """A site's page fetched whole to move is still the site's: its scope and robots.txt cover where it leads."""
+
+    BLOG = {"url": BLOG_URL, "mode": "page"}
+
+    def _report(self, world):
+        return SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"]["website"]["sites"][0]
+
+    @pytest.mark.parametrize("respect", [True, False])
+    def test_it_moves_when_it_is_still_there(self, remote_world, site_web, respect):
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": respect})
+        assert _paths(remote_world)[SETUP_URL] == "guide/setup.md"
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": respect})
+
+        assert _paths(remote_world) == {
+            SETUP_URL: "docs.example.com/guide/setup.md", KEPT: "docs.example.com/kept.md",
+            BLOG_URL: "blog.example.org/post.md",
+        }
+
+    def test_a_disallowed_address_it_now_leads_to_is_neither_requested_nor_indexed(self, remote_world, site_web):
+        site_web.sites[ROBOTS] = PRIVATE_DISALLOWED
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
+        site_web.target = PRIVATE
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert PRIVATE not in site_web.fetched
+        assert set(_paths(remote_world)) == {KEPT, BLOG_URL}
+        report = self._report(remote_world)
+        assert (report["pages"], report["robots_skipped"]) == (1, 1)
+
+    @pytest.mark.parametrize("respect", [True, False])
+    def test_an_address_out_of_scope_it_now_leads_to_is_not_indexed(self, remote_world, site_web, respect):
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": respect})
+        site_web.target = OTHER
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": respect})
+
+        assert set(_paths(remote_world)) == {KEPT, BLOG_URL}
+
+    def test_it_stays_as_indexed_while_the_rules_of_where_it_leads_cannot_be_read(self, remote_world, site_web):
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
+        site_web.target = OTHER
+        site_web.sites["https://login.example.org/robots.txt"] = requests.Timeout("read timed out")
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert OTHER not in site_web.fetched
+        assert _paths(remote_world)[SETUP_URL] == "guide/setup.md"
+
+    def test_it_is_removed_when_it_is_gone(self, remote_world, site_web):
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
+        # A redirect to a page of the site that is no longer there.
+        site_web.target = f"{SITE}retired"
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert set(_paths(remote_world)) == {KEPT, BLOG_URL}
+
+    def test_a_site_left_with_no_page_keeps_the_one_it_had(self, remote_world, site_web):
+        site_web.sites[SITEMAP] = urlset(SETUP_URL)
+        site_web.sites[ROBOTS] = PRIVATE_DISALLOWED
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
+        site_web.target = PRIVATE
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert _paths(remote_world) == {SETUP_URL: "guide/setup.md", BLOG_URL: "blog.example.org/post.md"}
+
+    def test_a_page_entry_the_site_lists_too_goes_where_it_leads(self, remote_world, site_web):
+        entry = {"url": SETUP_URL, "mode": "page"}
+        site_web.sites[ROBOTS] = PRIVATE_DISALLOWED
+        remote_world.ingest("website", {"entries": [entry, WHOLE_SITE], "respect_robots": True})
+        site_web.target = PRIVATE
+
+        remote_world.sync("website", {"entries": [entry, WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert set(_paths(remote_world)) == {PRIVATE, KEPT, BLOG_URL}

@@ -249,6 +249,9 @@ class SitemapLoader:
         self.fetch_failed: Dict[str, str] = {}
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
+        # The pages left out because they redirect where ``accept`` or
+        # ``check_hop`` doesn't let the site reach.
+        self.dropped: Set[str] = set()
         # What the index holds of each page (``BaseRemote.previous``), and the
         # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
         self.previous: Mapping[str, Mapping[str, Any]] = {}
@@ -359,6 +362,7 @@ class SitemapLoader:
                         continue
                     if not within_url_limits(page_url) or (self.accept is not None and not self.accept(page_url)):
                         logger.info(f"Dropping {url}: it redirects out of scope to {page_url}")
+                        self.dropped.add(url)
                         continue
                     loaded.add(landed)
                 # A shared extractor, so sitemap pages get a title like the
@@ -379,6 +383,7 @@ class SitemapLoader:
                 processed_urls += 1  # Increment the counter after processing each URL
             except DisallowedRedirectError as e:
                 logger.info(f"Dropping {url}: {e}")
+                self.dropped.add(url)
                 continue
             except Exception as e:
                 logger.error(f"Error processing URL {url}: {e}", exc_info=True)
