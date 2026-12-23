@@ -19,6 +19,7 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.user.artifacts.authz import (
     _shared_row_for,
+    agent_key_reads_conversation,
     authorize_artifact,
     authorize_artifact_write,
     resolve_principal,
@@ -149,7 +150,11 @@ class ListArtifacts(Resource):
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
                     if not conversation_id:
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
-                    rows = repo.list_artifacts_for_agent(principal.agent_id, user_id, conversation_id=conversation_id)
+                    rows = (
+                        repo.list_artifacts_for_agent(principal.agent_id, user_id, conversation_id=conversation_id)
+                        if agent_key_reads_conversation(conn, conversation_id, principal)
+                        else []
+                    )
                 elif conversation_id:
                     if not user_can_access_conversation(conn, conversation_id, user_id, share_token):
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)

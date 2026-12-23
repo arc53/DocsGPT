@@ -24,6 +24,7 @@ from docsgpt.api.answer.services.compression.types import CompressionResult
 from docsgpt.api.answer.services.stream_processor import ChatWorkspaceError, StreamProcessor
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
 from tests.api.answer.test_base_routes import _patch_db_session
@@ -410,6 +411,13 @@ class TestTheChatAKeyCarriesOn:
         assert (status, code) == (404, "conversation_not_found")
         claim.assert_not_called()
 
+    def test_the_keys_letter_case_does_not_lift_the_rule(self, db):
+        """Agent keys match in any letter case, so the check on the links must too."""
+        agent = _agent(db)
+        _link(db, _chat(db), agent["key"])
+        owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
+        self._refused(db, api_key=agent["key"].upper(), conversation_id=owners)
+
     def test_v1_answers_with_its_own_not_found(self, db):
         from docsgpt.api.v1.routes import v1_bp
 
@@ -432,6 +440,71 @@ class TestTheChatAKeyCarriesOn:
 
         assert response.status_code == 400
         assert response.json["error"]["code"] == "conversation_not_found"
+
+
+@pytest.mark.unit
+class TestOtherRoutesTakingAKeyAndAChat:
+    def _chats(self, db) -> tuple[dict, str, str]:
+        agent = _agent(db)
+        fields = {"agent_id": str(agent["id"]), "api_key": agent["key"]}
+        return agent, _chat(db, visibility="listed", **fields), _chat(db, visibility="hidden", **fields)
+
+    def _feedback(self, db, key: str, conversation_id: str) -> tuple[int, dict]:
+        from docsgpt.api.user.conversations.routes import SubmitFeedback
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        payload = {"feedback": "like", "question_index": 0, "conversation_id": conversation_id, "api_key": key}
+        with patch("docsgpt.api.user.conversations.routes.db_readonly", _yield), patch(
+            "docsgpt.api.user.conversations.routes.db_session", _yield
+        ), Flask(__name__).test_request_context("/api/feedback", method="POST", json=payload):
+            request.decoded_token = None
+            response = SubmitFeedback().post()
+        return response.status_code, response.json
+
+    def test_feedback_follows_the_same_rule(self, db):
+        agent, listed, hidden = self._chats(db)
+        assert self._feedback(db, agent["key"], listed)[0] == 200
+        ConversationsRepository(db).set_feedback(listed, 0, None)
+
+        _link(db, _chat(db), agent["key"])
+
+        assert self._feedback(db, agent["key"], listed) == self._feedback(db, agent["key"], str(uuid.uuid4()))
+        assert self._feedback(db, agent["key"], listed)[0] == 404
+        assert not ConversationsRepository(db).get_messages(listed)[0].get("feedback")
+        assert self._feedback(db, agent["key"], hidden)[0] == 200
+
+    def test_artifacts_follow_the_same_rule(self, db):
+        from docsgpt.api.user.artifacts import authz
+        from docsgpt.api.user.artifacts.routes import GetArtifact, ListArtifacts
+
+        agent, listed, hidden = self._chats(db)
+        artifacts = {
+            chat: str(ArtifactsRepository(db).create_artifact("olga", "document", conversation_id=chat)["id"])
+            for chat in (listed, hidden)
+        }
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        def _read(resource, chat, *args):
+            query = {"api_key": agent["key"], "conversation_id": chat}
+            with patch.object(authz, "db_readonly", _yield), patch(
+                "docsgpt.api.user.artifacts.routes.db_readonly", _yield
+            ), Flask(__name__).test_request_context(query_string=query):
+                request.decoded_token = None
+                return resource().get(*args)
+
+        assert _read(GetArtifact, listed, artifacts[listed]).status_code == 200
+        _link(db, _chat(db), agent["key"])
+
+        assert _read(GetArtifact, listed, artifacts[listed]).status_code == 403
+        assert _read(ListArtifacts, listed).json["artifacts"] == []
+        assert _read(GetArtifact, hidden, artifacts[hidden]).status_code == 200
+        assert [a["id"] for a in _read(ListArtifacts, hidden).json["artifacts"]] == [artifacts[hidden]]
 
 
 @pytest.mark.unit

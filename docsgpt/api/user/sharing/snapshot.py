@@ -189,8 +189,41 @@ def key_backs_promptable_link(conn: Connection, api_key: str) -> bool:
     """
     return (
         conn.execute(
-            text("SELECT 1 FROM shared_conversations WHERE api_key = :key AND is_promptable LIMIT 1"),
+            # ``agents.key`` matches in any letter case, so a key sent in another case is the same key.
+            text("SELECT 1 FROM shared_conversations WHERE lower(api_key) = lower(:key) AND is_promptable LIMIT 1"),
             {"key": api_key},
         ).fetchone()
         is not None
+    )
+
+
+def key_may_use_conversation(
+    conn: Connection, conversation: Optional[Dict[str, Any]], api_key: Optional[str], agent_id: Optional[Any]
+) -> bool:
+    """Whether a request made with an agent's key may act on a chat: continue it, rate it, read its files.
+
+    A key acts as the agent's owner, who can read all of their own chats, so
+    the chat has to be this agent's. It also has to be hidden, as a key's
+    chats are, while the key belongs to a promptable share link: everyone who
+    opens the link gets that key, and could name a chat from the owner's
+    sidebar. Other keys may use a listed chat, since the API lets a client
+    list the chats it starts (``visibility: "listed"``) and nothing stored
+    tells those from the owner's.
+
+    Args:
+        conn: Open connection.
+        conversation: The chat's row (``agent_id``, ``api_key``, ``visibility``), or None.
+        api_key: The key the request came with.
+        agent_id: The key's agent.
+
+    Returns:
+        False also for a chat that doesn't exist: the caller answers both the same way.
+    """
+    if not conversation or not api_key:
+        return False
+    same_agent = (conversation.get("api_key") or "").lower() == api_key.lower() or (
+        bool(agent_id) and str(conversation.get("agent_id") or "") == str(agent_id)
+    )
+    return same_agent and (
+        conversation.get("visibility") == "hidden" or not key_backs_promptable_link(conn, api_key)
     )

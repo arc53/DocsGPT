@@ -2198,13 +2198,7 @@ class StreamProcessor:
     def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
         """Refuse a key request that names a chat its agent's key may not carry on.
 
-        A key acts as the agent's owner, who can read all of their own chats,
-        so the chat has to be this agent's. It also has to be hidden, as a
-        key's chats are, when the key belongs to a promptable share link:
-        everyone who opens the link gets that key, and could name a chat from
-        the owner's sidebar. Other keys may carry on a listed chat, since the
-        API lets a client list the chats it starts (``visibility: "listed"``)
-        and nothing stored tells those from the owner's.
+        The rule is :func:`key_may_use_conversation`'s.
 
         Args:
             owner: The user the key runs as.
@@ -2216,19 +2210,13 @@ class StreamProcessor:
         key = self.data.get("api_key")
         if not key or not self.conversation_id:
             return
-        conversation = self._existing_conversation(owner)
-        if conversation is not None and (
-            conversation.get("api_key") == key
-            or (agent_id and str(conversation.get("agent_id") or "") == str(agent_id))
-        ):
-            if conversation.get("visibility") == "hidden":
-                return
-            if not self.share_link_id:
-                from docsgpt.api.user.sharing.snapshot import key_backs_promptable_link
+        from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
 
-                with db_readonly() as conn:
-                    if not key_backs_promptable_link(conn, key):
-                        return
+        conversation = self._existing_conversation(owner)
+        if conversation is not None:
+            with db_readonly() as conn:
+                if key_may_use_conversation(conn, conversation, key, agent_id):
+                    return
         raise ChatWorkspaceError(
             404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
         )
