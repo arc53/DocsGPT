@@ -419,16 +419,17 @@ class RobotsFilter:
         """How many distinct addresses robots.txt left out."""
         return len(self._skipped)
 
-    def permits(self, url: str) -> bool:
-        """Whether robots.txt lets ``url`` be fetched, whatever the scope says; one it disallows is counted.
+    def permits(self, url: str, count: bool = True) -> bool:
+        """Whether robots.txt lets ``url`` be fetched, whatever the scope says.
 
         Reads the robots.txt of the address's host on its first use. False
-        too for a host whose robots.txt could not be read (``unread``), and once the
-        load's deadline has passed (``cut_short``): nothing is fetched then,
-        and a sitemap may still list millions of addresses to check.
+        too for a host whose robots.txt could not be read (``unread``), and
+        once the load's deadline has passed (``cut_short``): nothing is fetched
+        then, and a sitemap may still list millions of addresses to check.
 
         Args:
-            url: An address on the site.
+            url: The address.
+            count: Count it in ``skipped`` when it is disallowed.
 
         Returns:
             False when the address must not be fetched.
@@ -446,7 +447,7 @@ class RobotsFilter:
                 return False
             if rules.allows(url):
                 return True
-            if len(self._skipped) < _MAX_ROBOTS_SKIPPED:
+            if count and len(self._skipped) < _MAX_ROBOTS_SKIPPED:
                 self._skipped.add(hash(page_key(url)))
         except ValueError:
             pass
@@ -464,6 +465,13 @@ class RobotsFilter:
         if not self._scope.accepts(url):
             return False
         return self._files.known(url) is None or self.permits(url)
+
+    def may_read(self, url: str) -> bool:
+        """Whether a page the start address redirected to, out of scope, may be read for its links.
+
+        Not counted: what another site's robots.txt disallows says nothing of this site's pages.
+        """
+        return self.permits(url, count=False)
 
     def may_hold(self, url: str) -> bool:
         """Whether an indexed page may still belong to the site: in scope, and not disallowed as far as is known."""
@@ -1154,7 +1162,7 @@ class WebsiteLoader(BaseRemote):
             loader = CrawlerLoader(
                 accepts, limit=limit, keep_links=keep_links, budget=fetches,
                 accept_link=guard.accepts_link if guard is not None else None,
-                may_read=guard.permits if guard is not None else None,
+                may_read=guard.may_read if guard is not None else None,
             )
             docs = loader.load_data(url)
             found_with = "links" if docs else None

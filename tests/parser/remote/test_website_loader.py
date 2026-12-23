@@ -2148,6 +2148,21 @@ class TestRespectRobots:
         assert docs == [] and "https://x.io/b" not in fake.fetched
         assert loader.report["sites"][0]["robots_skipped"] == 1 and loader.incomplete_scopes == []
 
+    def test_a_start_page_that_redirects_to_another_site_that_disallows_it_is_no_proof(self, web):
+        # A sign-in host that disallows everything says nothing of this site's pages: they are kept.
+        fake = web({
+            "https://x.io/": (302, "https://login.y.io/"),
+            "https://login.y.io/robots.txt": self._text("User-agent: *\nDisallow: /\n"),
+            "https://login.y.io/": page("Sign in", links=["https://x.io/a"]),
+            "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert docs == [] and "https://x.io/a" not in fake.fetched
+        assert loader.report["sites"][0]["robots_skipped"] == 0 and loader.listing_complete is None
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
+
     @pytest.mark.parametrize("answer", [None, 401, 403, 410])
     def test_a_missing_or_refused_robots_txt_disallows_nothing(self, web, answer):
         sites = {"https://x.io/": page("Home", links=["/a"]), "https://x.io/a": page("A")}
