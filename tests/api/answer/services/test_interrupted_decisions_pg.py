@@ -525,7 +525,7 @@ def test_a_resume_that_loses_the_message_between_its_check_and_its_write_writes_
 def test_an_answer_that_goes_on_after_a_check_is_journaled_whatever_happens_to_the_claim(
     pg_conn: Connection, flask_app: Flask,
 ) -> None:
-    """A later turn that pauses replaces the conversation's one pause row, and this answer is still its own."""
+    """Once the answer streams on, its pause is deleted and its message completed elsewhere: it journals to its end."""
     result = _cut_resume(pg_conn, flask_app, "text", owner="retired", lost_after="flush")
 
     assert "".join(event["payload"].get("answer", "") for event in result["journal"]) == HELD["answer"] + " and text"
