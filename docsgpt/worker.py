@@ -4740,6 +4740,8 @@ def _sync_remote_changes(
     refused = refused if isinstance(refused, dict) else {}
     skipped = s3_sync.skipped_revisions(remote_loader, stored_manifest) if loader == "s3" else {}
     retained = s3_sync.keeps_copy(skipped)
+    if loader == "s3":
+        manifest = s3_sync.without_failed_validators(manifest, remote_loader)
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
     if (

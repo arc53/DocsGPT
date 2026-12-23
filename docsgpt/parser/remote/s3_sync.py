@@ -100,6 +100,20 @@ def _image_not_read(record: SkippedFile) -> bool:
     )
 
 
+def without_failed_validators(files: Mapping[str, dict], loader: Any) -> dict[str, dict]:
+    """The indexed files' records, less the fetch validators of the objects this load tried and could not read.
+
+    An object is read only when its validators did not vouch for it. An unchanged one (an image left out
+    while OCR was off) would match them at the next sync, which would then keep the older copy without the
+    read it still needs, and call the failure over.
+    """
+    failed = {*loader.fetch_failed, *loader.ocr_refused}
+    return {
+        path: {key: value for key, value in record.items() if key != "fetch"} if path in failed else record
+        for path, record in files.items()
+    }
+
+
 def reported(skipped: Mapping[str, SkippedFile]) -> dict[str, SkippedFile]:
     """The skips to tell a user about: an empty file has nothing to index, so the source misses nothing."""
     return {path: record for path, record in skipped.items() if record.reason != incremental.EMPTY}

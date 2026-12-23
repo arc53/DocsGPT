@@ -41,6 +41,11 @@ def _source_warning(world: RemoteWorld) -> dict | None:
     return SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"].get("ocr_language_warning")
 
 
+def _failures(world: RemoteWorld) -> dict:
+    """The indexed files whose last read failed, as the source keeps them."""
+    return SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"].get(worker.FETCH_FAILURES_KEY) or {}
+
+
 @pytest.fixture
 def packs(monkeypatch: pytest.MonkeyPatch) -> dict[bytes, dict]:
     """Read the same text before and after repair, using the object bytes to select a pack."""
@@ -476,6 +481,41 @@ def test_an_image_ocr_could_not_read_is_no_longer_said_to_be_skipped_by_type(
 
     assert not _skips(remote_world) and not _status(remote_world)
     assert _image_texts(remote_world) == ({READ_IMAGE} if indexed else set())
+    if indexed and isinstance(error, RuntimeError):
+        # Still failing: read again, and still said to have failed.
+        bucket.reads.clear()
+        _sync(remote_world)
+        assert bucket.reads.count(IMAGE) == 1
+        assert _failures(remote_world)[IMAGE]["failures"] == 2
     images.clear()
+    bucket.reads.clear()
     _sync(remote_world)
+    assert bucket.reads.count(IMAGE) == 1
+    assert _image_texts(remote_world) == {READ_IMAGE}
+    assert not _failures(remote_world)
+    bucket.reads.clear()
+    assert _sync(remote_world)["no_changes"]
+    assert not bucket.reads
+
+
+def test_a_failed_image_is_read_again_after_a_sync_that_stopped_part_way(
+    remote_world: RemoteWorld, bucket: FakeBucket, images: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The manifest saved before the index changes must not vouch for the image either."""
+    remote_world.ingest("s3", S3_DATA)
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    _sync(remote_world)
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    images[".png"] = RuntimeError("engine down")
+    bucket.objects["notes.md"] = b"Changed notes."
+    with monkeypatch.context() as broken:
+        broken.setattr(incremental, "add_chunks", lambda *args, **kwargs: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _sync(remote_world)
+    images.clear()
+    bucket.reads.clear()
+
+    _sync(remote_world)
+
+    assert IMAGE in bucket.reads
     assert _image_texts(remote_world) == {READ_IMAGE}
