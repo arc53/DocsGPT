@@ -62,7 +62,7 @@ def _set_enum(schema: dict, values: list) -> None:
     """
     if None in values:
         schema["nullable"] = True
-        values = [value for value in values if value is not None]
+        values = [value for value in values if value is not None] or values
     if not values:
         return
     if schema.get("type", "STRING") == "STRING" and all(isinstance(value, str) and value for value in values):

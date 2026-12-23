@@ -175,6 +175,7 @@ def test_non_string_enum_is_accepted_by_genai_and_listed_in_the_description(llm)
                     "archived": {"type": "boolean", "enum": [True]},
                     "sort": {"type": "string", "enum": ["", "asc"]},
                     "state": {"type": ["string", "null"], "enum": ["open", None]},
+                    "cursor": {"type": ["string", "null"], "enum": [None]},
                 },
             },
         },
@@ -184,6 +185,7 @@ def test_non_string_enum_is_accepted_by_genai_and_listed_in_the_description(llm)
         "archived": {"type": "BOOLEAN", "description": "Allowed values: true."},
         "sort": {"type": "STRING", "description": 'Allowed values: "", "asc".'},
         "state": {"type": "STRING", "nullable": True, "enum": ["open"]},
+        "cursor": {"type": "STRING", "nullable": True, "description": "Allowed values: null."},
     }
 
 
