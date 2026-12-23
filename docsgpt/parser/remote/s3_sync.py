@@ -88,8 +88,14 @@ def skipped_revisions(loader: Any, previous: Any = None) -> dict[str, SkippedFil
     return skipped
 
 
+def reported(skipped: Mapping[str, SkippedFile]) -> dict[str, SkippedFile]:
+    """The skips to tell a user about: an empty file has nothing to index, so the source misses nothing."""
+    return {path: record for path, record in skipped.items() if record.reason != incremental.EMPTY}
+
+
 def report(skipped: Mapping[str, SkippedFile], indexed: Iterable[str]) -> dict[str, Any]:
     """Return event counts and a compact source status, keeping the names in the manifest."""
+    skipped = reported(skipped)
     if not skipped:
         return {}
     return {

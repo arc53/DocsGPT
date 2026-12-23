@@ -366,7 +366,7 @@ the source keeps the copy. A sync that confirms deletion from S3 removes it. If 
 preserve the indexed text or fit it within the source's token limit, it stops before replacing the index.
 
 Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
-they keep no indexed copy.
+they keep no indexed copy. Empty files are left out without a warning.
 
 #### Delete all conversations is a `DELETE` and keeps agent chats
 

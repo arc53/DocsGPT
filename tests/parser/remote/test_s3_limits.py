@@ -8,7 +8,7 @@ import pytest
 from docsgpt.core.settings import settings
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
-from docsgpt.parser.incremental import NO_TEXT, UNDECODABLE
+from docsgpt.parser.incremental import EMPTY, NO_TEXT, UNDECODABLE
 from docsgpt.parser.remote.s3_loader import S3Loader
 from docsgpt.parser.schema.base import Document
 
@@ -183,9 +183,11 @@ def _parses_to(monkeypatch: pytest.MonkeyPatch, *documents: Document) -> None:
 @pytest.mark.parametrize(
     "key, data, reason",
     [
-        ("pkg/__init__.py", b"", NO_TEXT),
-        ("blank.md", b" \n\t ", NO_TEXT),
-        ("empty.docx", b"", NO_TEXT),
+        ("pkg/__init__.py", b"", EMPTY),
+        ("blank.md", b" \n\t ", EMPTY),
+        ("wide.txt", "\u3000\u00a0\n".encode(), EMPTY),
+        ("blank.mdx", b" \n\t ", EMPTY),
+        ("empty.docx", b"", EMPTY),
         ("latin.txt", "caf\xe9".encode("latin-1"), UNDECODABLE),
         ("clip.ts", MPEG_TS, UNDECODABLE),
     ],
@@ -197,6 +199,21 @@ def test_an_object_read_whole_with_no_text_is_a_skip(loader: S3Loader, key: str,
     assert loader.load_data(INPUT) == []
     assert loader.skipped[key].to_dict() == {"id": key, "path": key, "version": '"e"', "reason": reason}
     assert not loader.fetch_failed and not loader.listing_changed
+
+
+def test_a_zero_byte_object_is_empty_whatever_its_type(loader: S3Loader) -> None:
+    """The listing gives the size of a file the loader never reads, so its type is no reason to warn."""
+    _list(loader, {"Key": "_SUCCESS", "Size": 0}, {"Key": "empty.log", "Size": 0}, {"Key": "empty.txt", "Size": 0})
+    loader.s3_client.get_object.return_value = {
+        "Body": Body(b""), "ContentLength": 0, "ContentType": "application/zip",
+    }
+
+    assert loader.load_data(INPUT) == []
+    loader.s3_client.get_object.assert_called_once_with(Bucket="b", Key="empty.txt")
+    assert {key: entry.reason for key, entry in loader.skipped.items()} == dict.fromkeys(
+        ("_SUCCESS", "empty.log", "empty.txt"), EMPTY,
+    )
+    assert not loader.fetch_failed
 
 
 @pytest.mark.parametrize("documents", [[], [Document(text="")], [Document(text=" \n")]])

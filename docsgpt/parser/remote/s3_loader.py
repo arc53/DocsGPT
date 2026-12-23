@@ -15,7 +15,7 @@ from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
 from docsgpt.parser.file.tesseract import LanguageWarning
-from docsgpt.parser.incremental import NO_TEXT, UNDECODABLE, SkippedFile
+from docsgpt.parser.incremental import EMPTY, NO_TEXT, UNDECODABLE, SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
@@ -467,11 +467,13 @@ class S3Loader(BaseRemote):
 
     def _eligible(self, key: str, policy: ListingFilter) -> bool:
         """Apply the rules available at listing time before counting files or trusting an old ETag."""
-        reason = policy.skip_reason(key, size=self.listed.get(key, {}).get("Size"))
+        size = listed_size(self.listed.get(key, {}).get("Size"))
+        reason = policy.skip_reason(key, size=size)
         if not reason and not (self.is_text_file(key) or self.is_supported_document(key)):
             reason = EXCLUDED_TYPE
         if reason:
-            self._skip(key, reason)
+            # A zero-byte marker (``_SUCCESS``, ``.gitkeep``) is empty whatever its type.
+            self._skip(key, EMPTY if size == 0 else reason)
             return False
         return True
 
@@ -508,7 +510,7 @@ class S3Loader(BaseRemote):
                 ):
                     self.listing_changed = True
                 reason = policy.skip_reason(key, mime, length)
-                if reason:
+                if reason and length != 0:
                     self._skip(key, reason, response)
                     return None
                 content = _read_body(body, settings.INGEST_MAX_FILE_BYTES)
@@ -524,13 +526,15 @@ class S3Loader(BaseRemote):
                     return None
             self.object_facts[key] = object_facts(response)
 
-            reason = NO_TEXT
             if self.is_text_file(key):
+                reason = EMPTY
                 try:
                     text = content.decode("utf-8").strip()
                 except UnicodeDecodeError:
                     text, reason = None, UNDECODABLE
             else:
+                # Some text files (``.mdx``) are parsed as documents.
+                reason = EMPTY if not content or content.isspace() else NO_TEXT
                 text = self._process_document(content, key) if content else None
                 if key in self.fetch_failed or key in self.ocr_refused:
                     return None

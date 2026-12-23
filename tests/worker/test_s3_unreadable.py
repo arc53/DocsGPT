@@ -11,6 +11,8 @@ from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.parser import incremental
 from docsgpt.parser.file.base_parser import DocumentParseError
+from docsgpt.parser.file.bulk import SimpleDirectoryReader
+from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken by name
     NOTES,
@@ -27,7 +29,8 @@ from tests.worker.test_s3_retention import LARGE, _manifest, _status
 pytestmark = pytest.mark.unit
 OLD = "reports/old.md"
 OTHER = "other.md"
-UNREADABLE = [(b"", "no_text"), ("caf\xe9".encode("latin-1"), "undecodable")]
+LATIN = "caf\xe9".encode("latin-1")
+UNREADABLE = [(b"", "empty"), (b" \n\t", "empty"), (LATIN, "undecodable")]
 
 
 @pytest.fixture
@@ -45,6 +48,18 @@ def _reasons(world) -> dict:
     return {path: record.reason for path, record in incremental.stored_skipped_files(_manifest(world)).items()}
 
 
+def _warning(reason: str, retained: int = 0) -> dict:
+    """What a sync that skipped one file for this reason reports: nothing for an empty one."""
+    if reason == "empty":
+        return {}
+    return {"skipped": {reason: 1}, "s3_skipped": {"files": 1, "retained": retained}}
+
+
+def _reported(result: dict) -> dict:
+    """The skip fields of a sync's result or event."""
+    return {key: result[key] for key in ("skipped", "s3_skipped") if key in result}
+
+
 def _confirm_store_change(world, monkeypatch) -> dict:
     """Move the source to another store, as a confirmed rebuild does."""
     repo = SourcesRepository(world.pg)
@@ -60,7 +75,7 @@ def _confirm_store_change(world, monkeypatch) -> dict:
 
 @pytest.mark.parametrize("data, reason", UNREADABLE)
 @pytest.mark.parametrize("rebuild", [False, True])
-def test_a_blanked_object_loses_its_chunks_and_is_not_read_again(world, bucket, data, reason, rebuild):
+def test_a_blanked_object_loses_its_chunks_and_is_not_read_again(world, bucket, published, data, reason, rebuild):
     bucket.objects[OLD] = data
     if rebuild:
         world.staged = True
@@ -72,18 +87,42 @@ def test_a_blanked_object_loses_its_chunks_and_is_not_read_again(world, bucket, 
     assert set(world.rows()) == {f"s3://tracer-bucket/{OTHER}"}
     assert set(incremental.structure_files(world.tree())) == {OTHER}
     assert not result.get("files_failed")
-    assert result["skipped"] == {reason: 1}
+    assert _reported(result) == _reported(published[-1][1]) == _warning(reason)
     assert _reasons(world) == {OLD: reason}
-    assert _status(world) == {"files": 1, "retained": 0}
+    assert _status(world) == _warning(reason).get("s3_skipped")
     assert incremental.manifest_fingerprint(_manifest(world))
     bucket.reads.clear()
-    assert world.sync("s3", S3_DATA)["no_changes"]
+    unchanged = world.sync("s3", S3_DATA)
+    assert unchanged["no_changes"]
+    assert _reported(unchanged) == _reported(published[-1][1]) == _warning(reason)
     assert not bucket.reads
 
     bucket.objects[OLD] = NOTES
     world.sync("s3", S3_DATA)
     assert _keys(world) == {OLD, OTHER}
     assert _status(world) is None
+
+
+def test_a_mixed_bucket_warns_only_of_files_that_hold_something(remote_world, bucket, monkeypatch, published):
+    monkeypatch.setattr(SimpleDirectoryReader, "load_data", lambda self: [Document(text="")])
+    bucket.objects.update({
+        "_SUCCESS": b"", "pkg/__init__.py": b"", "blank.md": b" \n", "empty.docx": b"",
+        "latin.txt": LATIN, "scan.docx": b"docx", OTHER: NOTES,
+    })
+    warning = {"skipped": {"undecodable": 1, "no_text": 1}, "s3_skipped": {"files": 2, "retained": 0}}
+
+    results = [remote_world.ingest("s3", S3_DATA), published[-1][1]]
+    assert _keys(remote_world) == {OTHER}
+    bucket.reads.clear()
+    results += [remote_world.sync("s3", S3_DATA), published[-1][1]]
+
+    assert results[2]["no_changes"] and not bucket.reads
+    assert [_reported(result) for result in results] == [warning] * 4
+    assert _status(remote_world) == warning["s3_skipped"]
+    assert _reasons(remote_world) == {
+        **dict.fromkeys(("_SUCCESS", "pkg/__init__.py", "blank.md", "empty.docx"), "empty"),
+        "latin.txt": "undecodable", "scan.docx": "no_text",
+    }
 
 
 @pytest.mark.parametrize("manifest", ["current", "missing", "without_the_path"])
@@ -100,7 +139,8 @@ def test_a_source_with_every_object_blanked_is_emptied(world, bucket, manifest):
 
     assert not _keys(world)
     assert not world.rows()
-    assert _status(world) == {"files": 2, "retained": 0}
+    assert _reasons(world) == {OLD: "empty", OTHER: "empty"}
+    assert _status(world) is None
 
 
 @pytest.mark.parametrize("data, reason", UNREADABLE)
@@ -148,16 +188,18 @@ def test_a_cut_listing_still_removes_an_object_it_read_as_blank(world, bucket, m
     assert not incremental.manifest_fingerprint(_manifest(world))
 
 
-def test_a_failed_read_after_an_interrupted_removal_keeps_the_live_copy(world, bucket):
+@pytest.mark.parametrize("data, reason", UNREADABLE)
+def test_a_failed_read_after_an_interrupted_removal_keeps_the_live_copy(world, bucket, data, reason):
     """The skip recorded by a rebuild that died describes a revision, not the copy still in the index."""
-    bucket.objects[OLD] = b""
+    bucket.objects[OLD] = data
     world.forget_manifest()
     world.staged = True
     world.fail_after = 0
     with pytest.raises(RuntimeError, match="embedding service down"):
         world.sync("s3", S3_DATA)
     assert _keys(world) == {OLD, OTHER}
-    assert _status(world) == {"files": 1, "retained": 1}
+    assert _reasons(world) == {OLD: reason}
+    assert _status(world) == _warning(reason, retained=1).get("s3_skipped")
     world.fail_after = None
     bucket.failing[OLD] = "SlowDown"
 
@@ -179,13 +221,26 @@ def test_an_unreadable_replacement_ends_an_older_retained_copy(world, bucket, mo
     world.sync("s3", S3_DATA)
 
     assert _keys(world) == {OTHER}
-    assert _reasons(world) == {OLD: "no_text"}
+    assert _reasons(world) == {OLD: "empty"}
+    assert _status(world) is None
+
+
+def test_an_emptied_object_of_a_type_now_excluded_keeps_no_copy(world, bucket, monkeypatch):
+    """The listing alone shows it is empty: it is not read."""
+    monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", [".md"])
+    bucket.objects[OLD] = b""
+
+    result = world.sync("s3", S3_DATA)
+
+    assert not bucket.reads
+    assert _keys(world) == {OTHER}
+    assert _reported(result) == {"skipped": {"excluded_type": 1}, "s3_skipped": {"files": 1, "retained": 1}}
 
 
 def test_a_new_source_of_only_blank_objects_says_so(remote_world, bucket):
-    bucket.objects[OLD] = b""
+    bucket.objects.update({OLD: b"", "reports/z.md": b" \n"})
 
-    with pytest.raises(DocumentParseError, match=f"{OLD}.*readable text"):
+    with pytest.raises(DocumentParseError, match=rf"skipped 2 file\(s\), including {OLD}.*readable text"):
         remote_world.ingest("s3", S3_DATA)
 
 
@@ -196,9 +251,6 @@ def test_a_new_source_of_only_blank_objects_says_so(remote_world, bucket):
 def test_a_misleading_content_type_neither_retains_a_copy_nor_refuses_a_store_change(
     remote_world, bucket, monkeypatch, key, mime,
 ):
-    from docsgpt.parser.file.bulk import SimpleDirectoryReader
-    from docsgpt.parser.schema.base import Document
-
     monkeypatch.setattr(
         SimpleDirectoryReader, "load_data", lambda self: [Document(text=self.input_files[0].read_text())],
     )

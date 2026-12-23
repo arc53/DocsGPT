@@ -68,7 +68,9 @@ OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
 #: is text. Unlike an object skipped by size or type, nothing older of it is kept.
 NO_TEXT = "no_text"
 UNDECODABLE = "undecodable"
-UNREADABLE_REASONS = (NO_TEXT, UNDECODABLE)
+#: ... or it is zero bytes or only whitespace. Kept as a record of the revision, never reported (``s3_sync.reported``).
+EMPTY = "empty"
+UNREADABLE_REASONS = (NO_TEXT, UNDECODABLE, EMPTY)
 
 
 def ocr_skip_reason(refusal: str) -> str:

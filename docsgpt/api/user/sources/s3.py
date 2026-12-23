@@ -37,7 +37,7 @@ def _revision(source_id: str, skipped: incremental.SkippedFile, indexed: dict) -
 
 def _details(source_id: str, manifest: dict, page: int, rows: int) -> dict:
     """Page through the skipped keys with potentially stale copies first."""
-    skipped = incremental.stored_skipped_files(manifest)
+    skipped = s3_sync.reported(incremental.stored_skipped_files(manifest))
     indexed = manifest.get("files") or {}
     paths = sorted(skipped, key=lambda path: (path not in indexed, path))
     start = (page - 1) * rows
@@ -169,7 +169,7 @@ class S3SkippedFiles(Resource):
                     if refusal is not None:
                         return refusal
                     manifest = SourcesRepository(conn).get_remote_files(resolved) or {}
-                skipped = incremental.stored_skipped_files(manifest).get(path)
+                skipped = s3_sync.reported(incremental.stored_skipped_files(manifest)).get(path)
                 indexed = (manifest.get("files") or {}).get(path)
                 if not skipped or indexed is None or body["revision"] != _revision(resolved, skipped, indexed):
                     return error_response(

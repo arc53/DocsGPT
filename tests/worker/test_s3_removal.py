@@ -84,6 +84,38 @@ def test_detail_lists_retained_keys_first_and_only_returns_display_fields(api, s
     assert "secret" not in response.get_data(as_text=True)
 
 
+def test_empty_files_are_in_neither_the_list_nor_its_totals(api, source, bucket):
+    bucket.objects.update({"a.md": b"", "blank.md": b" \n", "_SUCCESS": b"", "latin.txt": "caf\xe9".encode("latin-1")})
+    source.sync("s3", S3_DATA)
+    assert {"a.md", "blank.md", "_SUCCESS"} < set(incremental.stored_skipped_files(_manifest(source)))
+
+    pages = [api(query=f"?page={page}&rows=2").json for page in (1, 2)]
+
+    assert [[item["path"] for item in page["files"]] for page in pages] == [[OLD, "latin.txt"], [NEW]]
+    assert all((page["total"], page["retained"]) == (3, 1) for page in pages)
+    assert _status(source) == {"files": 3, "retained": 1}
+
+
+def test_a_copy_an_interrupted_sync_left_of_an_emptied_file_is_not_listed(api, source, bucket):
+    """The next sync that finishes removes that copy, so there is nothing to confirm."""
+    from docsgpt.api.user.sources import s3
+
+    bucket.objects[OLD] = b""
+    source.forget_manifest()
+    source.staged = True
+    source.fail_after = 0
+    with pytest.raises(RuntimeError, match="embedding service down"):
+        source.sync("s3", S3_DATA)
+    manifest = _manifest(source)
+    assert _keys(source) == {OLD, OTHER} and OLD in manifest["files"]
+
+    listing = api().json
+    assert [item["path"] for item in listing["files"]] == [NEW]
+    assert (listing["total"], listing["retained"]) == (1, 0)
+    revision = s3._revision(SOURCE_ID, incremental.stored_skipped_files(manifest)[OLD], manifest["files"][OLD])
+    assert api("DELETE", {"path": OLD, "revision": revision}).status_code == 409
+
+
 def test_a_fresh_list_explicitly_clears_an_open_sources_last_warning(source, monkeypatch):
     from docsgpt.api.user.sources.routes import CombinedJson
 
