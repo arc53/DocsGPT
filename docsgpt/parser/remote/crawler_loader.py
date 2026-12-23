@@ -38,6 +38,8 @@ class CrawlerLoader(BaseRemote):
         limit: Optional[int] = None,
         keep_links: bool = False,
         budget: Optional[FetchBudget] = None,
+        accept_link: Optional[Callable[[str], bool]] = None,
+        may_read: Optional[Callable[[str], bool]] = None,
     ):
         """
         Args:
@@ -45,9 +47,18 @@ class CrawlerLoader(BaseRemote):
             limit: Most pages to fetch (``None`` for no cap).
             keep_links: Keep the URL of links inside sentences in page text.
             budget: Fetches the whole load may still make; ``None`` for no cap.
+            accept_link: Which links to queue, when ``accept`` may itself need a
+                fetch (the robots.txt of a link's host): ``accept`` is then
+                asked only when a queued link's turn comes. ``None`` queues
+                what ``accept`` takes.
+            may_read: Whether a start page that redirected may be read for its
+                links where it landed, when ``accept`` leaves that page out;
+                ``None`` when it always may.
         """
         self.limit = limit
         self.accept = accept
+        self.accept_link = accept_link
+        self.may_read = may_read
         self.keep_links = keep_links
         self.budget = budget
         # Whether the last crawl stopped at the limit with pages left to visit.
@@ -124,19 +135,25 @@ class CrawlerLoader(BaseRemote):
             # toward the limit too instead of letting the crawl run past it.
             if self.limit is not None and charged >= self.limit:
                 # Left over only if a queued page wasn't reached by a redirect.
-                self.limit_reached = any(page_key(link) not in done for link in queue)
+                self.limit_reached = any(
+                    page_key(link) not in done and (self.accept_link is None or self.accept_link(link))
+                    for link in queue
+                )
                 break
             current_url = queue.popleft()
             current_key = page_key(current_url)
             if current_key in done:
                 # An earlier page redirected here.
                 continue
+            is_seed = current_key == seed_key
+            if self.accept_link is not None and not is_seed and not self.accept(current_url):
+                # Queued before the rules of its host were known.
+                continue
             done.add(current_key)
             if self.budget is not None and not self.budget.take():
                 self.limit_reached = True
                 self.cut_short = True
                 break
-            is_seed = current_key == seed_key
             if keep_seed or not is_seed:
                 charged += 1
 
@@ -161,8 +178,8 @@ class CrawlerLoader(BaseRemote):
                             continue
                         done.add(final_key)
                         seen.add(final_key)
-                    keep = self._on_site(page_url)
-                    if not keep and not is_seed:
+                    keep = self._on_site(page_url, self.accept)
+                    if not keep and not (is_seed and (self.may_read is None or self.may_read(page_url))):
                         logging.info(f"Dropping {current_url}: it redirects out of scope to {page_url}")
                         continue
                     if keep and is_seed and not keep_seed:
@@ -231,12 +248,13 @@ class CrawlerLoader(BaseRemote):
                     continue
                 if link_key in seen:
                     continue
-                if self._on_site(link):
+                if self._on_site(link, self.accept_link or self.accept):
                     seen.add(link_key)
                     queue.append(link)
 
         return dedupe_virtual_paths(loaded_content)
 
-    def _on_site(self, url: str) -> bool:
+    @staticmethod
+    def _on_site(url: str, accept: Callable[[str], bool]) -> bool:
         """Whether the crawl may take ``url``: ``accept`` says so and it is within ``within_url_limits``."""
-        return within_url_limits(url) and self.accept(url)
+        return within_url_limits(url) and accept(url)
