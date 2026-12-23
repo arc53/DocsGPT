@@ -59,6 +59,10 @@ jobs:
     runs-on: ubuntu-latest
     # A sweep sends several reviews and waits for each.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}
+    env:
+      # The reviews earlier sweeps sent, kept in the Actions cache: a review that ended without
+      # a comment leaves no marker, and would otherwise be sent again every sweep.
+      TRIAGE_SENT_FILE: ${{ github.event_name == 'schedule' && '.triage-state/sent.txt' || '' }}
     permissions:
       actions: read
       checks: read
@@ -72,6 +76,14 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/triage
+
+      - name: Restore what earlier sweeps sent
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .triage-state
+          key: triage-sweep-sent-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: triage-sweep-sent-
 
       - name: Collect the facts
         id: facts
@@ -97,10 +109,25 @@ jobs:
           (cd "$cli_dir" && curl -fsSLO "$base/docsgpt-cli_linux_amd64.tar.gz" && curl -fsSLO "$base/checksums.txt" \
             && grep ' docsgpt-cli_linux_amd64.tar.gz$' checksums.txt | sha256sum -c - \
             && tar -xzf docsgpt-cli_linux_amd64.tar.gz docsgpt-cli)
+          if [ -n "$TRIAGE_SENT_FILE" ]; then mkdir -p "$(dirname "$TRIAGE_SENT_FILE")"; fi
           failed=0
           while IFS=$'\t' read -r key file; do
             echo "Triggering $(basename "$file")"
-            "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m \
-              < /dev/null > /dev/null || failed=1
+            if "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m \
+              < /dev/null > /dev/null; then
+              if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key" >> "$TRIAGE_SENT_FILE"; fi
+            else
+              failed=1
+            fi
           done < "$RUNNER_TEMP/triage/jobs.tsv"
+          if [ -s "$TRIAGE_SENT_FILE" ]; then
+            tail -n 3000 "$TRIAGE_SENT_FILE" > "$TRIAGE_SENT_FILE.new" && mv "$TRIAGE_SENT_FILE.new" "$TRIAGE_SENT_FILE"
+          fi
           exit "$failed"
+
+      - name: Remember what this sweep sent
+        if: always() && github.event_name == 'schedule' && steps.facts.outputs.send == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .triage-state
+          key: triage-sweep-sent-${{ github.run_id }}-${{ github.run_attempt }}

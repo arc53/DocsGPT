@@ -1001,8 +1001,25 @@ def sweep_skip_reason(facts: dict[str, Any], maintainers: Maintainers, bot: str)
     return f"already reviewed at {facts['head_sha'][:7]}"
 
 
-def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers) -> list[int]:
-    """Open contributor PRs the sweep should review, oldest first, judged from checks and comments only."""
+def review_key(number: int, kind: str, sha: str, ci: str) -> str:
+    """A PR review's idempotency key: one agent run per commit and CI state."""
+    return f"pr-{number}-{kind}-{sha}-{ci}"
+
+
+def load_sent(path: Optional[str]) -> frozenset[str]:
+    """The keys earlier sweeps sent, one a line; empty before the first sweep."""
+    if not path or not os.path.exists(path):
+        return frozenset()
+    with open(path, encoding="utf-8") as handle:
+        return frozenset(line.strip() for line in handle if line.strip())
+
+
+def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()) -> list[int]:
+    """Open contributor PRs the sweep should review, oldest first, judged from checks and comments only.
+
+    A review is sent once per commit and CI state (``sent``): one that ended without a comment
+    leaves no marker, and would otherwise be sent again every sweep.
+    """
     numbers: list[int] = []
     for pr in gh.pages("/pulls", limit=300, state="open", sort="created", direction="asc"):
         author = pr.get("user") or {}
@@ -1015,6 +1032,10 @@ def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers) -> list[int
             continue
         sha = pr["head"]["sha"]
         check_runs, workflow_runs, statuses = check_facts(gh, sha)
+        ci = ci_state(check_runs, workflow_runs, statuses)
+        if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
+            print(f"PR #{pr['number']}: an earlier sweep sent {sha[:7]} with CI {ci['state']}")
+            continue
         facts = {
             "draft": False,
             "author": {
@@ -1023,7 +1044,7 @@ def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers) -> list[int
                 "type": author.get("type"),
             },
             "head_sha": sha,
-            "ci": ci_state(check_runs, workflow_runs, statuses),
+            "ci": ci,
             "coderabbit": {"status": coderabbit_status(check_runs, statuses)},
             "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=300), bot),
         }
@@ -1048,6 +1069,7 @@ def jobs_for(
     bot: str,
     maintainers: Maintainers,
     manual: bool = False,
+    sent: frozenset[str] = frozenset(),
 ) -> list[tuple[str, dict[str, Any], str, dict]]:
     """Expand a routing decision into ``(kind, facts, idempotency_key, trigger)`` jobs."""
     kind = decision["kind"]
@@ -1083,7 +1105,7 @@ def jobs_for(
         return [(kind, facts, key, trigger)]
     sweep = bool(decision.get("sweep"))
     if sweep:
-        numbers = sweep_candidates(gh, bot, maintainers)
+        numbers = sweep_candidates(gh, bot, maintainers, sent)
     elif "number" in decision:
         numbers = [decision["number"]]
     else:
@@ -1107,7 +1129,7 @@ def jobs_for(
         if reason:
             print(f"PR #{number}: {reason}")
             continue
-        key = f"pr-{number}-{kind}-{facts['head_sha']}-{facts['ci']['state']}"
+        key = review_key(number, kind, facts["head_sha"], facts["ci"]["state"])
         jobs.append((kind, facts, key, {}))
     return jobs
 
@@ -1150,7 +1172,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     manual = bool(args.issue or args.pr or event.get("inputs"))
-    jobs = jobs_for(gh, decision, event, bot, maintainers, manual)
+    jobs = jobs_for(gh, decision, event, bot, maintainers, manual, load_sent(os.environ.get("TRIAGE_SENT_FILE")))
     for index, (kind, facts, key, trigger) in enumerate(jobs):
         if manual:
             trigger = {**trigger, "manual": True}

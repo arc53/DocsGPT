@@ -29,8 +29,11 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   maintainer's approval and so never finishes, and a review skipped while
   checks were still running. A commit already reviewed is reviewed again only
   once its CI has finished, so the sweep never comments on an idle PR and
-  resets its stale clock. PRs labeled `blocked`, `duplicate`, `invalid`,
-  `wontfix` or `spam` are left alone.
+  resets its stale clock. It sends a review once per commit and CI state,
+  keeping the keys it sent in the Actions cache, since a review that ended
+  without a comment (`not_a_fit`, or nothing new to say) leaves no marker on
+  the PR. PRs labeled `blocked`, `duplicate`, `invalid`, `wontfix` or `spam`
+  are left alone.
 - **`docsgpt-cli agents trigger`** (pinned in both workflows as `CLI_VERSION`,
   checksum-verified) posts each payload with its `Idempotency-Key`, so a
   redelivered event returns the earlier run instead of running the agent again,

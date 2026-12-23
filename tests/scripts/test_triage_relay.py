@@ -990,6 +990,22 @@ class TestSweepCandidates:
         }
         assert relay.sweep_candidates(_SweepGitHub(prs, comments), BOT, SKIP) == [1, 7]
 
+    def test_a_review_an_earlier_sweep_sent_is_not_sent_again(self):
+        # A review that ended without a comment (not_a_fit, nothing new) leaves no marker to go by.
+        sent = frozenset({"pr-1-pr_review-sha1-none"})
+        assert relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent) == [2]
+
+
+class TestLoadSent:
+    def test_one_key_a_line(self, tmp_path):
+        path = tmp_path / "sent.txt"
+        path.write_text("pr-1-pr_review-a-none\n\npr-2-pr_review-b-success\n", encoding="utf-8")
+        assert relay.load_sent(str(path)) == {"pr-1-pr_review-a-none", "pr-2-pr_review-b-success"}
+
+    def test_nothing_sent_yet(self, tmp_path):
+        assert relay.load_sent(str(tmp_path / "sent.txt")) == frozenset()
+        assert relay.load_sent(None) == frozenset()
+
 
 class TestSweepJobs:
     def test_stops_at_the_limit(self, monkeypatch):
@@ -1005,11 +1021,22 @@ class TestSweepJobs:
             }
 
         monkeypatch.setattr(relay, "pr_facts", facts)
-        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers: list(range(1, 20)))
+        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: list(range(1, 20)))
         human = _FakeGitHub({"login": "dev", "type": "User"})
         jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
         assert [job[1]["number"] for job in jobs] == list(range(1, relay.SWEEP_LIMIT + 1))
         assert jobs[0][2] == "pr-1-pr_review-sha1-awaiting_approval"
+
+    def test_passes_on_what_earlier_sweeps_sent(self, monkeypatch):
+        seen = {}
+
+        def candidates(gh, bot, maintainers, sent):
+            seen["sent"] = sent
+            return []
+
+        monkeypatch.setattr(relay, "sweep_candidates", candidates)
+        relay.jobs_for(None, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP, sent=frozenset({"pr-1"}))
+        assert seen["sent"] == {"pr-1"}
 
 
 class TestPrAuthorReply:
