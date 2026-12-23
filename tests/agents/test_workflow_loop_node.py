@@ -2,6 +2,7 @@ import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,13 +19,20 @@ from docsgpt.api.user.workflows.routes import validate_workflow_structure
 
 
 class PromptAgent:
-    """A node agent whose answer is ``reply(prompt)``; raising fails the node."""
+    """A node agent whose answer is ``reply(prompt)``; raising fails the node.
+
+    Any other iterable plays its entries in turn: a text is one chunk, a dict is an event as is, an exception is raised.
+    """
 
     def __init__(self, reply):
         self.reply = reply
 
     def gen(self, prompt):
-        yield {"answer": self.reply(prompt)}
+        reply = self.reply(prompt)
+        for part in [reply] if isinstance(reply, str) else reply:
+            if isinstance(part, Exception):
+                raise part
+            yield part if isinstance(part, dict) else {"answer": part}
 
 
 @pytest.fixture
@@ -695,6 +703,223 @@ def test_progress_skips_steps_inside_a_loop():
     list(agent._with_progress(iter(events), "user-1"))
 
     assert recorded == ["each"]
+
+
+# --- streaming from a loop that runs one item at a time --------------------
+
+
+def _streaming_loop(items=None, body=None, body_edges=(), **loop_config) -> WorkflowEngine:
+    """An engine whose loop runs one item at a time around a step that streams, unless told otherwise."""
+    return _engine(
+        {"items": "items", "concurrency": 1, "output_variable": "results", **loop_config},
+        body or [_agent("summarize", parent="each", stream_to_user=True)],
+        body_edges=body_edges,
+        state={"items": ITEMS if items is None else items},
+    )
+
+
+def _answers(events) -> List[str]:
+    return [e["answer"] for e in events if "answer" in e]
+
+
+def _item_events(events) -> List[Any]:
+    return [(e["item_index"], e["status"]) for e in events if e.get("type") == "workflow_loop_item"]
+
+
+def test_sequential_loop_streams_items_in_order(node_agent):
+    node_agent["reply"] = lambda prompt: [f"{prompt} is", " low risk."]
+
+    events = _run(_streaming_loop(ITEMS[:2]))
+
+    assert _answers(events) == ["a is", " low risk.", "\n\n", "b is", " low risk."]
+
+
+def test_sequential_loop_text_arrives_before_the_item_ends(node_agent):
+    """Each chunk reaches the chat while the model is still writing, not when the item ends."""
+    read = threading.Event()
+    in_time = []
+
+    def reply(prompt):
+        yield "one"
+        in_time.append(read.wait(2))
+        yield "two"
+
+    node_agent["reply"] = reply
+    engine = _streaming_loop(ITEMS[:1])
+    events = []
+    for event in engine.execute(engine._initial, "q"):
+        events.append(event)
+        if event.get("answer") == "one":
+            read.set()
+
+    assert in_time == [True]
+    assert _answers(events) == ["one", "two"]
+    done = next(i for i, e in enumerate(events) if e.get("status") == "completed" and e.get("item_index") == 0)
+    assert max(i for i, e in enumerate(events) if "answer" in e) < done
+
+
+def test_one_item_list_at_concurrency_four_does_not_stream(node_agent):
+    assert _answers(_run(_streaming_loop(ITEMS[:1], concurrency=4))) == []
+
+
+@pytest.mark.parametrize("concurrency", [4, None])
+def test_an_instance_capped_at_one_does_not_make_a_loop_stream(node_agent, monkeypatch, concurrency):
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "WORKFLOW_LOOP_MAX_CONCURRENCY", 1)
+
+    assert _answers(_run(_streaming_loop(concurrency=concurrency))) == []
+
+
+def test_sequential_loop_step_with_switch_off_does_not_stream(node_agent):
+    body = [_agent("summarize", parent="each", stream_to_user=False)]
+
+    events = _run(_streaming_loop(body=body))
+
+    assert _answers(events) == []
+
+
+def test_one_break_between_the_steps_of_an_item_and_between_items(node_agent):
+    body = [
+        _agent("one", parent="each", stream_to_user=True),
+        _agent("quiet", parent="each", prompt_template="quiet"),
+        # A step with nothing to say leaves no gap behind.
+        _agent("empty", parent="each", stream_to_user=True, prompt_template="empty"),
+        _agent("two", parent="each", stream_to_user=True, prompt_template="more {{ item.name }}"),
+    ]
+    node_agent["reply"] = lambda prompt: "" if prompt == "empty" else prompt
+    edges = [_edge("one", "quiet"), _edge("quiet", "empty"), _edge("empty", "two")]
+
+    events = _run(_streaming_loop(ITEMS[:2], body=body, body_edges=edges))
+
+    assert "".join(_answers(events)) == "a\n\nmore a\n\nb\n\nmore b"
+
+
+def test_an_item_that_says_nothing_adds_no_break(node_agent):
+    node_agent["reply"] = lambda prompt: "" if prompt in ("a", "b") else prompt
+
+    events = _run(_streaming_loop([{"name": name} for name in "abcad"]))
+
+    assert "".join(_answers(events)) == "c\n\nd"
+
+
+def test_text_before_and_after_the_loop_is_set_apart_from_its_items(node_agent):
+    node_agent["reply"] = lambda prompt: [prompt, "."]
+    engine = _streaming_loop(ITEMS[:2])
+    for node_id in ("intro", "outro"):
+        node = _agent(node_id, stream_to_user=True, prompt_template=node_id)
+        engine.graph.nodes.append(node)
+    engine.graph = WorkflowGraph(
+        workflow=engine.graph.workflow,
+        nodes=engine.graph.nodes,
+        edges=[_edge("start", "intro"), _edge("intro", "each"), _edge("each", "outro"), _edge("outro", "end")],
+    )
+
+    events = _run(engine)
+
+    assert "".join(_answers(events)) == "intro.\n\na.\n\nb.\n\noutro."
+
+
+def test_end_template_is_appended_once_after_streamed_items(node_agent):
+    engine = _streaming_loop(ITEMS[:2])
+    engine.graph.get_node_by_id("end").config["output_template"] = "{{ results | join(', ') }}"
+
+    events = _run(engine)
+
+    assert _answers(events) == ["A", "\n\n", "B", "\n\n", "A, B"]
+
+
+def test_a_loop_in_a_sequential_loop_is_refused_and_streams_nothing(node_agent):
+    """Loops can't be nested, so a step only ever has one loop whose setting counts."""
+    body = [
+        _node("inner", NodeType.LOOP, parent="each", items="items", concurrency=1),
+        _agent("summarize", parent="inner", stream_to_user=True),
+    ]
+
+    events = _run(_streaming_loop(body=body))
+
+    assert _answers(events) == []
+    assert any("loops cannot be nested" in e.get("error", "") for e in events if e.get("type") == "error")
+
+
+def test_held_structured_reply_in_sequential_loop_arrives_whole(node_agent):
+    """A reply that may be retried as invalid output is held, and shown only once it validates."""
+    replies = {"a": [["oops"], ['{"ok"', ": true}"]], "b": [['{"ok"', ": false}"]]}
+    seen = []
+
+    def reply(prompt):
+        name = prompt[0]
+        seen.append(name)
+        return [{"answer": part, "structured": True} for part in replies[name].pop(0)]
+
+    node_agent["reply"] = reply
+    body = [
+        _agent(
+            "summarize",
+            parent="each",
+            stream_to_user=True,
+            json_schema={"type": "object"},
+            retry={"max_attempts": 2, "backoff_seconds": [0]},
+        )
+    ]
+    engine = _streaming_loop(ITEMS[:2], body=body)
+
+    events = _run(engine)
+
+    assert seen == ["a", "a", "b"]
+    assert "".join(_answers(events)) == '{"ok": true}\n\n{"ok": false}'
+    assert engine.state["results"] == [{"ok": True}, {"ok": False}]
+
+
+def test_failure_after_first_chunk_fail_keeps_text_and_does_not_retry(node_agent):
+    prompts = []
+
+    def reply(prompt):
+        prompts.append(prompt)
+        return ["b is", TimeoutError("timed out")] if prompt == "b" else prompt
+
+    node_agent["reply"] = reply
+    body = [_agent("summarize", parent="each", stream_to_user=True, retry={"max_attempts": 3})]
+
+    events = _run(_streaming_loop(body=body))
+
+    # One attempt, and the item after the failure never starts.
+    assert prompts == ["a", "b"]
+    assert _answers(events) == ["a", "\n\n", "b is"]
+    errors = [e for e in events if e.get("type") == "error"]
+    assert len(errors) == 1
+    assert "item 2 of 3 failed: The request timed out. Please try again." in errors[0]["error"]
+
+
+@pytest.mark.parametrize("on_item_error", ["skip", "fail"])
+def test_saved_answer_equals_what_streamed(node_agent, flask_app, on_item_error):
+    import json
+
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+    node_agent["reply"] = lambda prompt: ["b is", ValueError("bad item")] if prompt == "b" else [prompt, "."]
+    engine = _streaming_loop(on_item_error=on_item_error)
+    agent = MagicMock()
+    agent.gen.return_value = engine.execute(engine._initial, "q")
+    with flask_app.app_context():
+        resource = BaseAnswerResource()
+        with patch.object(resource, "_persist_turn_log") as saved:
+            stream = list(
+                resource.complete_stream(
+                    question="q",
+                    agent=agent,
+                    conversation_id=None,
+                    user_api_key=None,
+                    decoded_token={"sub": "user-1"},
+                    should_persist=False,
+                )
+            )
+    events = [json.loads(line[len("data: "):]) for chunk in stream for line in chunk.splitlines() if "data: {" in line]
+    streamed = "".join(e["answer"] for e in events if e["type"] == "answer")
+
+    assert streamed.startswith("a.\n\nb is")
+    assert saved.call_args.kwargs["response"] == streamed
+    assert any(e["type"] == "error" for e in events) is (on_item_error == "fail")
 
 
 # --- save-time validation ---------------------------------------------------
