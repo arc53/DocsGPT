@@ -43,6 +43,7 @@ from docsgpt.api.answer.services.stream_processor import (
 )
 from docsgpt.agents.context_overflow import ContextOverflowError
 from docsgpt.api.owner_pause import AgentPausedError, outside_access_refusal
+from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
 from docsgpt.api.v1 import idempotency as v1_idempotency
 from docsgpt.api.v1.attachments import NOT_STORED, InlineIngest, start_inline_files
 from docsgpt.api.v1.session_store import (
@@ -70,6 +71,10 @@ from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
 logger = logging.getLogger(__name__)
+
+# One text for a chat that doesn't exist and one the key may not continue, so
+# the answer never tells a key holder which it was.
+_CONVERSATION_NOT_FOUND_MESSAGE = "Conversation not found for the authenticated agent."
 
 v1_bp = Blueprint("v1", __name__, url_prefix="/v1")
 
@@ -311,9 +316,9 @@ def _validate_request_options(data: Dict[str, Any], agent: Dict[str, Any]) -> Op
 
 
 def _conversation_belongs_to_agent(
-    conversation_id: str, user_id: str, agent_id: str
+    conversation_id: str, user_id: str, agent_id: str, api_key: str
 ) -> bool:
-    """Return whether a conversation is accessible and bound to this agent."""
+    """Return whether a conversation is accessible, bound to this agent and one its key may continue."""
     if not conversation_id or not user_id or not agent_id:
         return False
     try:
@@ -321,14 +326,10 @@ def _conversation_belongs_to_agent(
             conversation = ConversationsRepository(conn).get_any(
                 str(conversation_id), str(user_id)
             )
+            return key_may_use_conversation(conn, conversation, api_key, agent_id)
     except Exception:
         logger.warning("Failed to authorize v1 conversation", exc_info=True)
         return False
-    return bool(
-        conversation
-        and conversation.get("agent_id")
-        and str(conversation["agent_id"]) == str(agent_id)
-    )
 
 
 def _response_usage(agent: Any) -> Dict[str, Any]:
@@ -525,7 +526,7 @@ def chat_completions():
 
     conversation_id = internal_data.get("conversation_id")
     if conversation_id and not _conversation_belongs_to_agent(
-        str(conversation_id), str(decoded_token["sub"]), agent_id_value
+        str(conversation_id), str(decoded_token["sub"]), agent_id_value, api_key
     ):
         if conversation_from_session:
             # A deleted or reassigned conversation must not poison this client
@@ -535,8 +536,7 @@ def chat_completions():
             internal_data.pop("conversation_id", None)
         else:
             return _invalid_request(
-                "Conversation not found for the authenticated agent.",
-                code="conversation_not_found",
+                _CONVERSATION_NOT_FOUND_MESSAGE, code="conversation_not_found"
             )
 
     if internal_data.get("tool_actions") and internal_data.get("conversation_id"):
@@ -819,7 +819,8 @@ def chat_completions():
             return _invalid_request(e.message, e.code)
         except ChatWorkspaceError as e:
             # A chat this key may not carry on. Nothing ran.
-            return _invalid_request(e.message, e.code)
+            unknown_chat = e.code == "conversation_not_found"
+            return _invalid_request(_CONVERSATION_NOT_FOUND_MESSAGE if unknown_chat else e.message, e.code)
         except ModelNotAvailableError as e:
             public = user_facing_error(e, surface="v1")
             return _invalid_request(public.message, public.code)

@@ -418,28 +418,47 @@ class TestTheChatAKeyCarriesOn:
         owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
         self._refused(db, api_key=agent["key"].upper(), conversation_id=owners)
 
-    def test_v1_answers_with_its_own_not_found(self, db):
-        from docsgpt.api.v1.routes import v1_bp
-
+    def test_v1_answers_a_listed_chat_like_an_unknown_one(self, db):
         agent = _agent(db)
         _link(db, _chat(db), agent["key"])
         owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
-        app = Flask(__name__)
-        app.register_blueprint(v1_bp)
 
-        @contextmanager
-        def _yield():
-            yield db
+        listed, _ = _ask_v1(db, agent["key"], conversation_id=owners)
+        unknown, _ = _ask_v1(db, agent["key"], conversation_id=str(uuid.uuid4()))
 
-        with patch("docsgpt.api.v1.routes.db_readonly", _yield):
-            response = app.test_client().post(
-                "/v1/chat/completions",
-                headers={"Authorization": f"Bearer {agent['key']}"},
-                json={"messages": [{"role": "user", "content": "hi"}], "conversation_id": owners},
-            )
+        assert (listed.status_code, listed.json["error"]["code"]) == (400, "conversation_not_found")
+        assert (unknown.status_code, unknown.json) == (listed.status_code, listed.json)
 
-        assert response.status_code == 400
-        assert response.json["error"]["code"] == "conversation_not_found"
+
+def _ask_v1(db, key: str, **body):
+    """Post to the real ``/v1`` route; returns the response and the processor that got as far as an agent."""
+    from docsgpt.api.v1.routes import v1_bp
+
+    app = Flask(__name__)
+    app.register_blueprint(v1_bp)
+    built: list[StreamProcessor] = []
+
+    @contextmanager
+    def _yield():
+        yield db
+
+    def _create_agent(processor, **_kwargs):
+        built.append(processor)
+        raise RuntimeError("far enough")
+
+    with patch("docsgpt.api.v1.routes.db_readonly", _yield), patch.object(
+        StreamProcessor, "create_agent", _create_agent
+    ), patch.object(StreamProcessor, "pre_fetch_docs", lambda *a, **kw: (None, None)), patch.object(
+        StreamProcessor, "pre_fetch_tools", lambda *a: None
+    ), patch.object(BaseAnswerResource, "setup_gate", lambda *a: None), patch.object(
+        BaseAnswerResource, "check_usage", lambda *a, **kw: None
+    ):
+        response = app.test_client().post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"messages": [{"role": "user", "content": "hi"}], **body},
+        )
+    return response, built[0] if built else None
 
 
 @pytest.mark.unit
