@@ -1920,7 +1920,7 @@ class UploadRemote(Resource):
                     description=(
                         "JSON loader config. For source=website: {entries: [{url, mode: page|site, max_pages, "
                         "path_prefix, include_subdomains, discovery: auto|sitemap|links, sitemap_url}], skip: "
-                        "[url or https://host/path/*], keep_links}"
+                        "[url or https://host/path/*], keep_links, respect_robots}"
                     ),
                 ),
                 "repo_url": fields.String(description="GitHub repository URL"),
