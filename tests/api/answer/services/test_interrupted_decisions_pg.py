@@ -418,14 +418,11 @@ def _cut_resume(
                 "reserved_message_id": mid, "request_id": "req-1", "resume_claim": (claim["id"], claim["resumed_at"]),
             },
         )
-        try:
-            for frame in stream:
-                sent.append(json.loads(next(ln[6:] for ln in frame.splitlines() if ln.startswith("data: "))))
-                if len(sent) == close_after:
-                    stream.close()
-                    break
-        except GeneratorExit:
-            pass
+        for frame in stream:
+            sent.append(json.loads(next(ln[6:] for ln in frame.splitlines() if ln.startswith("data: "))))
+            if len(sent) == close_after:
+                stream.close()
+                break
     return {
         "sent": sent, "seen": seen, "state": repo.load_state_any(conv, USER), "message": _message(pg_conn, mid),
         "journal": MessageEventsRepository(pg_conn).read_after(mid, before),
