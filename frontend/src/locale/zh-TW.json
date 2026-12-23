@@ -5288,6 +5288,7 @@
         "confirm": "移除「{{name}}」已建立索引的副本？",
         "consequence": "這會從 DocsGPT 移除副本。物件會保留在 S3 中，符合大小和類型限制後即可重新建立索引。",
         "excludedType": "檔案類型已遭排除或不受支援。",
+        "imageOcrOff": "圖片檔案。OCR 已關閉，因此未讀取。",
         "label": "已略過的檔案",
         "loadFailed": "無法載入已略過的檔案。",
         "noText": "檔案中沒有可讀取的文字。",

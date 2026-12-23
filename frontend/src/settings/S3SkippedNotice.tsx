@@ -16,6 +16,7 @@ const rows = 5;
 /** Why a file was skipped, for the reasons with no limit to name. */
 const reasons = {
   excluded_type: 'excludedType',
+  image_ocr_off: 'imageOcrOff',
   no_text: 'noText',
   undecodable: 'undecodable',
 } as const;

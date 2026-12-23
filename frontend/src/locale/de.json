@@ -5333,6 +5333,7 @@
         "confirm": "Indexierte Kopie von „{{name}}“ entfernen?",
         "consequence": "Die Kopie wird aus DocsGPT entfernt. Das Objekt bleibt in S3 und kann erneut indexiert werden, wenn Größe und Dateityp zulässig sind.",
         "excludedType": "Ausgeschlossener oder nicht unterstützter Dateityp.",
+        "imageOcrOff": "Bilddatei. OCR ist aus, daher wurde sie nicht gelesen.",
         "label": "Dateien übersprungen",
         "loadFailed": "Die übersprungenen Dateien konnten nicht geladen werden.",
         "noText": "Die Datei enthält keinen lesbaren Text.",

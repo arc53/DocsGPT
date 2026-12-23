@@ -5354,6 +5354,7 @@
         "confirm": "Remove the indexed copy of \"{{name}}\"?",
         "consequence": "This removes the copy from DocsGPT. The object stays in S3 and can be indexed again if it meets the size and type limits.",
         "excludedType": "Excluded or unsupported file type.",
+        "imageOcrOff": "Image file. OCR is off, so it was not read.",
         "label": "Files skipped",
         "loadFailed": "Couldn’t load the skipped files.",
         "noText": "No readable text in the file.",

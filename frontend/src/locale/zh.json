@@ -5284,6 +5284,7 @@
         "confirm": "移除“{{name}}”的已索引副本？",
         "consequence": "此操作将从 DocsGPT 中移除副本。对象会保留在 S3 中，满足大小和类型要求后可重新编入索引。",
         "excludedType": "文件类型已被排除或不受支持。",
+        "imageOcrOff": "图片文件。OCR 已关闭，因此未读取。",
         "label": "已跳过的文件",
         "loadFailed": "无法加载已跳过的文件。",
         "noText": "文件中没有可读取的文本。",

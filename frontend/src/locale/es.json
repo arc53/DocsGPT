@@ -5540,6 +5540,7 @@
         "confirm": "¿Quitar la copia indexada de «{{name}}»?",
         "consequence": "La copia se quitará de DocsGPT. El objeto permanecerá en S3 y podrá volver a indexarse si cumple los requisitos de tamaño y tipo.",
         "excludedType": "Tipo de archivo excluido o no compatible.",
+        "imageOcrOff": "Archivo de imagen. El OCR está desactivado, por lo que no se leyó.",
         "label": "Archivos omitidos",
         "loadFailed": "No se pudieron cargar los archivos omitidos.",
         "noText": "El archivo no contiene texto legible.",
