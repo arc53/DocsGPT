@@ -960,7 +960,9 @@ class TestLastBotReview:
 
 
 class TestSweepSkipReason:
-    def _facts(self, last=None, ci="success", coderabbit="success", head="abc123"):
+    def _facts(
+        self, last: dict | None = None, ci: str = "success", coderabbit: str = "success", head: str = "abc123"
+    ) -> dict:
         return {
             "draft": False,
             "author": {"association": "NONE", "login": "dev"},
@@ -1008,11 +1010,20 @@ class _SweepGitHub:
         return []
 
     def get(self, path: str, **params) -> dict:
+        if path.startswith("/compare/"):
+            return {"status": "diverged"}
         assert path.endswith("/status")
         return {"statuses": []}
 
 
-def _open_pr(number: int, login: str = "dev", association: str = "NONE", draft: bool = False, labels=(), kind="User"):
+def _open_pr(
+    number: int,
+    login: str = "dev",
+    association: str = "NONE",
+    draft: bool = False,
+    labels: tuple[str, ...] = (),
+    kind: str = "User",
+) -> dict:
     return {
         "number": number,
         "draft": draft,
@@ -1020,6 +1031,7 @@ def _open_pr(number: int, login: str = "dev", association: str = "NONE", draft: 
         "author_association": association,
         "labels": [{"name": name} for name in labels],
         "head": {"sha": f"sha{number}"},
+        "base": {"ref": "main"},
     }
 
 
@@ -1045,6 +1057,18 @@ class TestSweepCandidates:
         # A review that ended without a comment (not_a_fit, nothing new) leaves no marker to go by.
         sent = frozenset({"pr-1-pr_review-sha1-none"})
         assert relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent) == [2]
+
+    def test_only_the_base_branch_merged_in_since_the_review(self, monkeypatch):
+        calls = []
+
+        def merges_only(gh: object, since_sha: str, head_sha: str, base: str) -> bool:
+            calls.append((since_sha, head_sha, base))
+            return True
+
+        monkeypatch.setattr(relay, "base_merges_only", merges_only)
+        reviewed = _bot_comment("<!-- docsgpt-triage sha=older ci=none verdict=changes_needed -->", "2026-12-01")
+        assert relay.sweep_candidates(_SweepGitHub([_open_pr(7)], {7: [reviewed]}), BOT, SKIP) == []
+        assert calls == [("older", "sha7", "main")]
 
     def test_a_github_error_on_one_pr_leaves_the_others(self):
         class Flaky(_SweepGitHub):
@@ -1148,6 +1172,9 @@ class TestPrAuthorReply:
     )
     def test_other_pull_request_comments_are_skipped(self, overrides):
         assert relay.route("issue_comment", self._event(**overrides), BOT, SKIP)["kind"] is None
+
+    def test_a_command_to_coderabbit_is_skipped(self):
+        assert relay.route("issue_comment", self._event(body="@coderabbitai review"), BOT, SKIP)["kind"] is None
 
     def test_a_mention_from_the_author_stays_a_mention(self):
         event = self._event(body="@arc53-machine done, please check")

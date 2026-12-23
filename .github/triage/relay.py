@@ -45,6 +45,8 @@ AWAITING_AUTHOR_PR_LABELS = frozenset({"waiting-on-author", "stale"})
 
 BODY_LIMIT = 6000
 COMMENT_LIMIT = 400
+# How many of a PR's comments are read for the bot's last review, by the review and the sweep alike.
+PR_COMMENTS_LIMIT = 300
 LAST_REVIEW_LIMIT = 2500
 PATCH_LIMIT = 1500
 DIFF_LIMIT = 14000
@@ -343,7 +345,7 @@ def ci_state(check_runs: list[dict], workflow_runs: list[dict], statuses: list[d
 
 
 def coderabbit_status(check_runs: list[dict], statuses: list[dict]) -> str:
-    """CodeRabbit's state on a commit: from its check run, else an older commit's status, else absent."""
+    """CodeRabbit's state on a commit: from its check run, else its legacy commit status, else absent."""
     check = next((run for run in check_runs if is_coderabbit_check(run)), None)
     if check:
         if check.get("status") != "completed":
@@ -409,7 +411,8 @@ def route(event_name: str, event: dict[str, Any], bot: str, maintainers: Maintai
         if subject == "pr" or not is_open:
             if mentioned:
                 return mention
-            if subject == "pr" and is_open and by_author and not from_maintainer and labels & AWAITING_AUTHOR_PR_LABELS:
+            waiting = labels & AWAITING_AUTHOR_PR_LABELS and not mentions(comment.get("body"), CODERABBIT_APP)
+            if subject == "pr" and is_open and by_author and not from_maintainer and waiting:
                 return {"kind": "pr_author_reply", "number": issue["number"], "comment_id": comment["id"]}
             return {"kind": None, "reason": "comment on a pull request or a closed issue"}
         if from_maintainer:
@@ -875,7 +878,7 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
     sha = pr["head"]["sha"]
     check_runs, workflow_runs, statuses = check_facts(gh, sha)
     reviews = gh.pages(f"/pulls/{number}/reviews", limit=100)
-    comments = gh.pages(f"/issues/{number}/comments", limit=200)
+    comments = gh.pages(f"/issues/{number}/comments", limit=PR_COMMENTS_LIMIT)
     latest_review: dict[str, str] = {}
     for review in reviews:
         user = review.get("user") or {}
@@ -1071,9 +1074,17 @@ def sweep_check(
         "head_sha": sha,
         "ci": ci,
         "coderabbit": {"status": coderabbit_status(check_runs, statuses)},
-        "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=300), bot),
+        "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=PR_COMMENTS_LIMIT), bot),
     }
-    return sweep_skip_reason(facts, maintainers, bot)
+    reason = sweep_skip_reason(facts, maintainers, bot)
+    last = facts["last_bot_review"] or {}
+    if reason or not last.get("sha") or last["sha"] == sha:
+        return reason
+    # Checked here, not after the full facts: "Update branch" alone would pay for them every sweep.
+    base = pr["base"]["ref"]
+    if base_merges_only(gh, last["sha"], sha, base):
+        return f"only {base} merged in since the review at {last['sha'][:7]}"
+    return None
 
 
 def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()) -> list[int]:

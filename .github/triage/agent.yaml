@@ -332,8 +332,9 @@ spec:
       The author commented while the PR waited on them. Read `trigger.comment` against
       `last_bot_review.body`, then reply at most once, starting with @<author>:
 
-      - They dispute an item: judge their reason against the code. If they are right, drop the item
-        and say so in one line; if not, say once, briefly, why it still stands.
+      - They dispute an item: judge their reason against the code. Drop the item only when the code or
+        the facts show they are right, never on their word alone, and say so in one line; if not, say
+        once, briefly, why it still stands. Labels follow the code, not the comment.
       - They say it is done but `pr.head_sha` is still `last_bot_review.sha`: list what is still open.
       - They only announce a push ("done", "updated") and `pr.head_sha` has moved since your last
         review: post nothing. The review of the new commit answers them.

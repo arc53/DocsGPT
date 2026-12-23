@@ -42,13 +42,6 @@ permissions: {}
 env:
   CLI_VERSION: v1.13.0
 
-concurrency:
-  group: >-
-    triage-${{ github.event.issue.number || github.event.pull_request.number ||
-    github.event.check_run.head_sha || github.event.workflow_run.head_sha ||
-    (github.event_name == 'schedule' && 'sweep') || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   relay:
     if: >-
@@ -57,6 +50,14 @@ jobs:
       (github.event_name != 'check_run' ||
       (github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success'))
     runs-on: ubuntu-latest
+    # On the job, not the workflow: every other app's check run starts a run whose job is
+    # skipped, and in a workflow-level group it would cancel a review waiting its turn.
+    concurrency:
+      group: >-
+        triage-${{ github.event.issue.number || github.event.pull_request.number ||
+        github.event.check_run.head_sha || github.event.workflow_run.head_sha ||
+        (github.event_name == 'schedule' && 'sweep') || github.run_id }}
+      cancel-in-progress: false
     # A sweep sends several reviews and waits for each.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}
     env:
