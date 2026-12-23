@@ -1504,6 +1504,21 @@ class BaseAnswerResource:
             if not _owns_message():
                 raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
 
+        def _owned_at_exit() -> bool | None:
+            """:func:`_owns_message` for an exit handler: None when the claim could not be read.
+
+            The message may be another request's then, so what is still buffered
+            for the journal is dropped, and the claim and the row are left to the
+            cleanup of stale claims.
+            """
+            try:
+                return _owns_message()
+            except Exception:
+                logger.exception("Checking the resume claim of %s failed; saving nothing", reserved_message_id)
+                if journal_writer is not None:
+                    journal_writer.discard()
+                return None
+
         def _release_held() -> list[str]:
             """Take the held structured text out as an ordinary ``answer`` event.
 
@@ -1639,6 +1654,10 @@ class BaseAnswerResource:
                 elif "answer" in line:
                     _mark_streaming_once()
                     chunk = str(line["answer"])
+                    joins_held = bool(chunk and structured_chunks) and not line.get("structured")
+                    if joins_held:
+                        # Before the text counts as part of the answer: a check that fails ends the stream here.
+                        _require_message()
                     if not line.get("structured"):
                         # Text after a tool call starts a new paragraph, live and stored alike.
                         chunk = segments.join(response_full, chunk)
@@ -1650,10 +1669,7 @@ class BaseAnswerResource:
                         structured_chunks.append(chunk)
                     else:
                         # Other text joins what is held: the answer is no longer one structured document.
-                        held_events = []
-                        if chunk and structured_chunks:
-                            _require_message()
-                            held_events = _release_held()
+                        held_events = _release_held() if joins_held else []
                         text_sent = text_sent or bool(chunk)
                         yield from [*held_events, _emit({"type": "answer", "answer": chunk})]
                 elif "sources" in line:
@@ -1750,7 +1766,12 @@ class BaseAnswerResource:
                         else:
                             # A client stops reading at the error.
                             first_events = _release_held()
-                        yield from [*first_events, _emit({"type": "error", "error": error_text, **error_extra})]
+                        last_events = [*first_events, _emit({"type": "error", "error": error_text, **error_extra})]
+                        if guardrail_meta and journal_writer is not None:
+                            # Now, while the message is known to be this stream's: recovery
+                            # rebuilds it from the journal, which has the text taken back.
+                            journal_writer.flush()
+                        yield from last_events
                     elif line.get("type") == "tool_call":
                         # The turn waits at such a call, so the text comes before its card.
                         waits = (line.get("data") or {}).get("status") in _PAUSING_CALL_STATUSES
@@ -2246,12 +2267,8 @@ class BaseAnswerResource:
             # normal-exit and error branches so any future ``record()``
             # past this point would log instead of silently buffering.
             # Text still held is saved below, so the journal gets it too. Neither
-            # is written once another request has the message.
-            try:
-                owns_message = _owns_message()
-            except Exception:
-                logger.exception("Checking the resume claim of %s failed; saving nothing", reserved_message_id)
-                owns_message = False
+            # is written once another request has the message, or may have it.
+            owns_message = _owned_at_exit()
             held_events = _release_held() if owns_message else []
             if journal_writer is not None:
                 journal_writer.flush()
@@ -2270,9 +2287,7 @@ class BaseAnswerResource:
             # below: journal ``end`` only when the row actually matches,
             # else journal ``error`` so a reconnecting client sees a
             # failed terminal state instead of a blank "success".
-            recovered = _recover_decision()
-            if recovered is None and not owns_message:
-                recovered = False
+            recovered = _recover_decision() if owns_message else False
             finalized_complete = recovered is True
             if recovered is None and should_persist and response_full:
                 try:
@@ -2419,7 +2434,7 @@ class BaseAnswerResource:
                 # After the message is saved, so a job that already ended
                 # can show its outcome on the message's entry.
                 _stop_background_jobs(background_turn)
-            else:
+            elif owns_message:
                 _show_finished_jobs(background_turn, tool_calls)
             # A Stop is the user's own end of the turn: it keeps its Logs
             # entry, as a turn that runs out or fails does. A dropped
@@ -2448,6 +2463,9 @@ class BaseAnswerResource:
                 yield from held_events
                 if terminal is not None:
                     yield format_sse_event(terminal, sequence_no)
+                elif recovered is False:
+                    # Nothing was saved, and the journal must not say how the turn ended.
+                    yield _unrecorded_error({"type": "error", "error": "The answer was stopped.", "code": "stopped"})
             if isinstance(stream_exit, ClientDisconnected):
                 # Raised here, not by a close(): the generator ends normally.
                 return
@@ -2496,23 +2514,25 @@ class BaseAnswerResource:
                 surface="v1" if getattr(agent, "is_v1", False) is True else "chat",
                 image_names=_native_image_names(agent),
             )
-            # Before the row turns ``failed``, as on the normal exit. The held
-            # text is sent once the turn is saved: a client can leave at a yield.
-            # Another request that has the message by now must not find it there.
-            try:
-                owns_message = _owns_message()
-            except Exception:
-                logger.exception("Checking the resume claim of %s failed", reserved_message_id)
-                owns_message = False
-            held_events = _release_held() if owns_message else []
-            if journal_writer is not None:
-                journal_writer.flush()
             error_event = {
                 "type": "error",
                 "error": public_error.message,
                 "code": public_error.code,
                 **({"params": public_error.params} if public_error.params else {}),
             }
+            # Before the row turns ``failed``, as on the normal exit. The held
+            # text is sent once the turn is saved: a client can leave at a yield.
+            # Another request that has the message by now must not find it there.
+            owns_message = _owned_at_exit()
+            if owns_message is None:
+                # Neither the claim nor the message is this stream's to settle, as far as it can tell.
+                if trace is not None:
+                    trace.outcome = tracing.STATUS_ERROR
+                yield _unrecorded_error(error_event)
+                return
+            held_events = _release_held() if owns_message else []
+            if journal_writer is not None:
+                journal_writer.flush()
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.

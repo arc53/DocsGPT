@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from contextlib import nullcontext
 from functools import partial
+from itertools import count
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -343,12 +344,13 @@ CUTS = {
 
 def _cut_resume(
     pg_conn: Connection, flask_app: Flask, cut: str, *, owner: str, accepted: bool = False, held: bool = True,
-    close_after: int | None = None,
+    close_after: int | None = None, failing_checks: Container[int] = (),
 ) -> dict:
     """A resumed turn that holds structured text when ``cut`` ends it, ``owner`` having the message by then.
 
     ``owner`` is ``self`` (this attempt), ``successor`` (cleanup returned the pause and another request claimed
     it), ``waiting`` (returned, nobody claimed it) or ``retired`` (its message was finalized without it).
+    ``failing_checks`` numbers the claim checks (from 1) that the database gives no answer to.
     """
     from docsgpt.api.answer.routes.base import BaseAnswerResource, ClientDisconnected, StreamStopped
     from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
@@ -403,13 +405,21 @@ def _cut_resume(
 
     agent.gen_continuation.side_effect = _resume
     sent = []
+    checks = count(1)
+    owns_claim = ContinuationService.owns_claim
+
+    def _check(service: ContinuationService, claim: tuple[str, str]) -> bool:
+        if next(checks) in failing_checks:
+            raise RuntimeError("database unavailable")
+        return owns_claim(service, claim)
+
     with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), patch(
         "docsgpt.monitors.secret_refs.exposed_values", return_value={}
     ), patch("docsgpt.events.publisher.publish_user_event"), patch("docsgpt.background.wake.schedule_pending"), patch(
         "docsgpt.api.answer.routes.base.stop_requested", return_value=False
     ), patch("docsgpt.api.answer.routes.base._title_llm", return_value=None), patch(
         "docsgpt.api.answer.routes.base.notify_paused_turn"
-    ):
+    ), patch.object(ContinuationService, "owns_claim", _check):
         stream = BaseAnswerResource().complete_stream(
             question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
             model_id="gpt-4", should_persist=True,
@@ -467,16 +477,54 @@ def test_the_owners_journal_has_the_saved_answer_wherever_its_client_leaves(
             assert result["message"]["response"] == answer
 
 
-def test_a_check_that_fails_writes_nothing_and_says_what_went_wrong(pg_conn: Connection, flask_app: Flask) -> None:
-    """Without an answer from the database the attempt can't show that the message is its own."""
-    with patch.object(ContinuationService, "owns_claim", side_effect=RuntimeError("database unavailable")), patch.object(
-        ContinuationService, "release_claim", side_effect=RuntimeError("database unavailable")
-    ):
-        result = _cut_resume(pg_conn, flask_app, "raised", owner="self")
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("cut", list(CUTS))
+def test_a_check_that_fails_writes_nothing_and_says_what_went_wrong(
+    pg_conn: Connection, flask_app: Flask, cut: str, accepted: bool, held: bool,
+) -> None:
+    """Without an answer from the database the attempt can't show that the message is its own, even if it still is."""
+    if cut == "text" and not held:
+        pytest.skip("plain text with nothing held is streamed as it comes, and ends no attempt")
+    result = _cut_resume(
+        pg_conn, flask_app, cut, owner="self", accepted=accepted, held=held, failing_checks=range(1, 100)
+    )
 
-    assert [event["event_type"] for event in result["journal"]] == ["message_id"]
+    assert result["whole_journal"] == result["seen"]["journal"]
+    for kept in ("status", "response", "tool_calls"):
+        assert result["message"][kept] == result["seen"]["message"][kept]
+    # The claim is recovery's to give back, and an accepted decision its to finish.
+    assert result["state"] == result["seen"]["state"]
+    assert "stale" not in json.dumps(result["sent"])
+    if cut == "client_gone":
+        assert [event["type"] for event in result["sent"]] == ["message_id"]
+    else:
+        assert result["sent"][-1]["type"] == "error"
+        assert result["sent"][-1]["code"] == ("stopped" if cut == "stopped" else "server_error")
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3])
+@pytest.mark.parametrize("cut", list(CUTS))
+def test_one_failed_check_keeps_the_saved_answer_and_the_journal_alike(
+    pg_conn: Connection, flask_app: Flask, cut: str, failing: int,
+) -> None:
+    """The next check can succeed, and the attempt then saves exactly what it journaled."""
+    result = _cut_resume(pg_conn, flask_app, cut, owner="self", failing_checks=[failing])
+
+    if result["message"]["status"] == "streaming":
+        return
+    if cut == "retracted" and result["message"]["response"] == "Blocked.":
+        return
+    answer = "".join(event["payload"].get("answer", "") for event in result["journal"])
+    assert result["message"]["response"] == answer
+
+
+def test_a_retraction_is_journaled_before_the_next_check(pg_conn: Connection, flask_app: Flask) -> None:
+    """Recovery rebuilds the message from the journal, which must not show the text a guardrail took back."""
+    result = _cut_resume(pg_conn, flask_app, "retracted", owner="self", failing_checks=range(2, 100))
+
     assert result["message"]["status"] == "streaming"
-    assert result["sent"][-1]["code"] == "server_error"
+    assert "guardrail" in [event["event_type"] for event in result["journal"]]
 
 
 def test_old_tab_cannot_approve_a_reused_provider_call_id(pg_conn):
