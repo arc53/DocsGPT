@@ -149,6 +149,15 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Error of a loop item stopped because another item failed the loop.
 _ITEM_STOPPED_MESSAGE = "Stopped because another item failed."
 
+# The reason in the line that marks a cut item in the answer: its length, and
+# the characters that would format it, link it or end the line's italics.
+# ``]`` and ``>`` do nothing without the ``[`` or ``<`` before them, and stay as
+# they are: the web app reads ``\[ … \]`` as a formula. An address is broken at
+# its colon, or a parser that links bare addresses takes in the escapes and the
+# closing ``*`` too.
+_ITEM_REASON_MAX_CHARS = 300
+_MARKDOWN_SPECIAL_RE = re.compile(r"([\\`*_~$\[<]|:(?=//))")
+
 # How often a node waiting to retry checks whether the run was stopped.
 _RETRY_POLL_SECONDS = 0.5
 
@@ -380,6 +389,24 @@ def _stream_output_mode(node: WorkflowNode) -> str:
     config = node.config.get("config", node.config) if isinstance(node.config, dict) else {}
     mode = config.get("stream_output") if isinstance(config, dict) else None
     return mode if mode in _STREAM_OUTPUT_MODES else _DEFAULT_STREAM_OUTPUT
+
+
+def _failed_item_line(index: int, count: int, reason: str) -> str:
+    """The markdown line that marks a loop item whose text was cut by its failure.
+
+    Args:
+        index: The item's place in the list, from 0.
+        count: How many items the list has.
+        reason: The item's public error, shown as plain text on one line.
+
+    Returns:
+        The line, in italics.
+    """
+    text = " ".join(reason.split()) or "An error occurred."
+    if len(text) > _ITEM_REASON_MAX_CHARS:
+        text = text[: _ITEM_REASON_MAX_CHARS - 1].rstrip() + "…"
+    text = _MARKDOWN_SPECIAL_RE.sub(r"\\\1", text)
+    return f"*Item {index + 1} of {count} failed: {text}*"
 
 
 def _answer_chunks(text: str) -> List[str]:
@@ -2826,6 +2853,8 @@ class WorkflowEngine:
         pending = iter(enumerate(items))
         running = 0
         finished = False
+        # The last text the running item sent, in a loop that streams.
+        item_text: Optional[Dict[str, Any]] = None
 
         def submit_next() -> bool:
             nonlocal running
@@ -2850,6 +2879,8 @@ class WorkflowEngine:
                     if message.get("answer"):
                         # The next item, and whatever follows the loop, starts a new paragraph.
                         self._has_streamed = True
+                        if str(message["answer"]).strip():
+                            item_text = message
                     yield message
                     continue
                 _, index, status, error, result, log = message
@@ -2861,6 +2892,12 @@ class WorkflowEngine:
                         cancel.set()
                 else:
                     results[index] = result
+                if item_text is not None and status == ExecutionStatus.FAILED and config.on_item_error != "fail":
+                    # The run goes on, so the answer itself says that this item's text was cut.
+                    # Sent as that text was: a structured answer is delivered in one piece at the end.
+                    yield {**item_text, "answer": "\n\n"}
+                    yield {**item_text, "answer": _failed_item_line(index, count, error)}
+                item_text = None
                 # The loop's output and its own error keep the short reason; the
                 # Preview's item event shows a failed prompt's detail.
                 shown = log.get("error_detail") if self._preview_shows_detail(log.get("error_prompt_id")) else None

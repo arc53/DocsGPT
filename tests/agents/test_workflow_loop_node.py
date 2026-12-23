@@ -14,7 +14,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowGraph,
     WorkflowNode,
 )
-from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, _failed_item_line
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
 
 
@@ -722,10 +722,6 @@ def _answers(events) -> List[str]:
     return [e["answer"] for e in events if "answer" in e]
 
 
-def _item_events(events) -> List[Any]:
-    return [(e["item_index"], e["status"]) for e in events if e.get("type") == "workflow_loop_item"]
-
-
 def test_sequential_loop_streams_items_in_order(node_agent):
     node_agent["reply"] = lambda prompt: [f"{prompt} is", " low risk."]
 
@@ -891,6 +887,122 @@ def test_failure_after_first_chunk_fail_keeps_text_and_does_not_retry(node_agent
     assert "item 2 of 3 failed: The request timed out. Please try again." in errors[0]["error"]
 
 
+@pytest.mark.parametrize(
+    "on_item_error, results", [("skip", ["A", "C"]), ("collect", ["A", {"error": "bad item"}, "C"])]
+)
+def test_failure_after_first_chunk_writes_the_line_and_goes_on(node_agent, on_item_error, results):
+    prompts = []
+
+    def reply(prompt):
+        prompts.append(prompt)
+        return ["b is", " medium", ValueError("bad item")] if prompt == "b" else prompt.upper()
+
+    node_agent["reply"] = reply
+    body = [_agent("summarize", parent="each", stream_to_user=True, retry={"max_attempts": 3})]
+    engine = _streaming_loop(body=body, on_item_error=on_item_error)
+
+    events = _run(engine)
+
+    # One attempt: text on the screen can't be taken back.
+    assert prompts == ["a", "b", "c"]
+    line = "*Item 2 of 3 failed: bad item*"
+    assert _answers(events) == ["A", "\n\n", "b is", " medium", "\n\n", line, "\n\n", "C"]
+    # The line is there by the time the item is reported failed.
+    ends = [e for e in events if e.get("type") == "workflow_loop_item" and e["status"] == "failed"]
+    assert [e["item_index"] for e in ends] == [1]
+    assert _answers(events[: events.index(ends[0])])[-1] == line
+    assert engine.state["results"] == results
+    assert not [e for e in events if e.get("type") == "error"]
+
+
+@pytest.mark.parametrize("on_item_error", ["skip", "collect"])
+def test_an_item_that_fails_before_any_text_writes_no_line(node_agent, on_item_error):
+    node_agent["reply"] = lambda prompt: ["", ValueError("bad item")] if prompt in ("a", "c") else prompt
+
+    events = _run(_streaming_loop(on_item_error=on_item_error))
+
+    assert "".join(_answers(events)) == "b"
+
+
+def test_only_the_last_attempt_of_a_held_reply_is_shown_and_marked(node_agent):
+    """An attempt that can still be retried stays hidden; the last one is shown as it is written."""
+    node_agent["reply"] = lambda prompt: "{}" if prompt.startswith("b") else "oops"
+    body = [
+        _agent(
+            "summarize",
+            parent="each",
+            stream_to_user=True,
+            json_schema={"type": "object"},
+            retry={"max_attempts": 2, "backoff_seconds": [0]},
+        ),
+    ]
+
+    events = _run(_streaming_loop(ITEMS[:2], body=body, on_item_error="skip"))
+
+    assert "".join(_answers(events)) == (
+        "oops\n\n*Item 1 of 2 failed: Structured output was expected but response was not valid JSON*\n\n{}"
+    )
+
+
+def test_a_later_step_failing_marks_the_item_whose_text_is_shown(node_agent):
+    node_agent["reply"] = lambda prompt: [ValueError("bad item")] if prompt == "check a" else prompt
+    body = [
+        _agent("one", parent="each", stream_to_user=True),
+        _agent("check", parent="each", prompt_template="check {{ item.name }}"),
+    ]
+
+    events = _run(
+        _streaming_loop(ITEMS[:2], body=body, body_edges=[_edge("one", "check")], on_item_error="skip")
+    )
+
+    assert "".join(_answers(events)) == "a\n\n*Item 1 of 2 failed: bad item*\n\nb"
+
+
+def test_a_failed_item_of_a_parallel_loop_writes_no_line(node_agent):
+    node_agent["reply"] = lambda prompt: ["b is", ValueError("bad item")] if prompt == "b" else prompt
+
+    assert _answers(_run(_streaming_loop(concurrency=2, on_item_error="skip"))) == []
+
+
+def test_the_line_of_a_structured_reply_is_sent_like_the_reply(node_agent):
+    """A structured answer reaches the client in one piece at the end, the line included, so it isn't shown twice."""
+    schema = {"type": "object"}
+
+    def reply(prompt):
+        yield {"answer": '{"a":', "structured": True, "schema": schema}
+        raise ValueError("bad item")
+
+    node_agent["reply"] = reply
+
+    events = _run(_streaming_loop(ITEMS[:1], on_item_error="skip"))
+
+    sent = [e for e in events if "answer" in e]
+    assert [e["answer"] for e in sent] == ['{"a":', "\n\n", "*Item 1 of 1 failed: bad item*"]
+    assert all(e["structured"] is True and e["schema"] == schema for e in sent)
+
+
+@pytest.mark.parametrize(
+    "reason, shown",
+    [
+        ("The request timed out. Please try again.", "The request timed out. Please try again."),
+        ("line one\n\n# two\r\n  three", "line one # two three"),
+        ("a* **b** _c_ `d` ~~e~~", r"a\* \*\*b\*\* \_c\_ \`d\` \~\~e\~\~"),
+        ("![x](https://e.co/p.png) <img src=x>", r"!\[x](https\://e.co/p.png) \<img src=x>"),
+        (r"end\\", r"end\\\\"),
+        ("$$x$$", r"\$\$x\$\$"),
+        (" \n ", "An error occurred."),
+    ],
+)
+def test_the_reason_in_the_line_stays_plain_text(reason, shown):
+    assert _failed_item_line(1, 3, reason) == f"*Item 2 of 3 failed: {shown}*"
+
+
+def test_a_long_reason_is_cut_before_it_is_escaped():
+    line = _failed_item_line(0, 1, "*" * 1000)
+
+    assert line == "*Item 1 of 1 failed: " + r"\*" * 299 + "…*"
+
+
 @pytest.mark.parametrize("on_item_error", ["skip", "fail"])
 def test_saved_answer_equals_what_streamed(node_agent, flask_app, on_item_error):
     import json
@@ -918,6 +1030,7 @@ def test_saved_answer_equals_what_streamed(node_agent, flask_app, on_item_error)
     streamed = "".join(e["answer"] for e in events if e["type"] == "answer")
 
     assert streamed.startswith("a.\n\nb is")
+    assert ("*Item 2 of 3 failed: bad item*" in streamed) is (on_item_error == "skip")
     assert saved.call_args.kwargs["response"] == streamed
     assert any(e["type"] == "error" for e in events) is (on_item_error == "fail")
 
