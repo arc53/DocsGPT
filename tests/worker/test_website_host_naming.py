@@ -91,8 +91,12 @@ WHOLE_SITE = {"url": SITE, "mode": "site", "discovery": "sitemap"}
 
 
 @pytest.fixture
-def site_web(fake_web, monkeypatch):
-    """A site of two unchanged pages beside a blog page; ``target`` is where the setup page sends a whole read."""
+def site_web(fake_web):
+    """A site of two unchanged pages beside a blog page; ``target`` is where the setup page sends a whole read.
+
+    ``patched`` undoes what a test sets on it before ``fake_web`` takes its own fetcher away. The test's
+    ``monkeypatch`` can be older than ``fake_web`` and would then put the fake fetcher back for every later test.
+    """
     sites = {
         SITEMAP: urlset(SETUP_URL, KEPT),
         SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.") + (VALIDATORS,),
@@ -114,12 +118,17 @@ def site_web(fake_web, monkeypatch):
                 sites[SETUP_URL] = kept
         return fetch(url, headers=headers, **kwargs)
 
-    monkeypatch.setattr(page_content, "pinned_fetch_bytes", _fetch)
-    return web
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(page_content, "pinned_fetch_bytes", _fetch)
+        web.patched = patched
+        yield web
 
 
-def _late_after(monkeypatch, url):
-    """Pass every load deadline once ``url`` was fetched; returns whether that happened."""
+def _late_after(patched, url):
+    """Pass every load deadline once ``url`` was fetched; returns whether that happened.
+
+    ``patched`` is ``site_web.patched``, so the fetcher set here is undone in step with the site's own.
+    """
     import time
 
     fetch = page_content.pinned_fetch_bytes
@@ -131,10 +140,10 @@ def _late_after(monkeypatch, url):
             late.append(address)
         return answer
 
-    monkeypatch.setattr(page_content, "pinned_fetch_bytes", _fetch)
+    patched.setattr(page_content, "pinned_fetch_bytes", _fetch)
     for module in (page_content, website_loader):
         clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() + (1e9 if late else 0))
-        monkeypatch.setattr(module, "time", clock)
+        patched.setattr(module, "time", clock)
     return lambda: bool(late)
 
 
@@ -221,7 +230,7 @@ class TestMovingASitesPage:
 
     @pytest.mark.parametrize("respect", [True, False])
     def test_a_site_that_ran_out_of_time_does_not_turn_the_page_down(
-        self, remote_world, site_web, monkeypatch, respect,
+        self, remote_world, site_web, respect,
     ):
         """One site may not go where the page now leads; the deadline passes before the other site is asked."""
         sites = [{**WHOLE_SITE, "path_prefix": "/guide"}, WHOLE_SITE]
@@ -232,18 +241,18 @@ class TestMovingASitesPage:
         remote_world.ingest("website", {"entries": sites, "respect_robots": respect})
         site_web.target = MOVED
         site_web.sites[MOVED] = page("Moved", "The setup guide at its new address, written out in full.")
-        late = _late_after(monkeypatch, MOVED)
+        late = _late_after(site_web.patched, MOVED)
 
         remote_world.sync("website", {"entries": [*sites, self.BLOG], "respect_robots": respect})
 
         assert late() and _paths(remote_world)[SETUP_URL] == "guide/setup.md"
 
-    def test_a_page_whose_landing_could_not_be_checked_in_time_stays(self, remote_world, site_web, monkeypatch):
+    def test_a_page_whose_landing_could_not_be_checked_in_time_stays(self, remote_world, site_web):
         """Every address on the way was allowed, then the time ran out before the page it leads to was taken."""
         remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
         site_web.target = MOVED
         site_web.sites[MOVED] = page("Moved", "The setup guide at its new address, written out in full.")
-        late = _late_after(monkeypatch, MOVED)
+        late = _late_after(site_web.patched, MOVED)
 
         remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
 
