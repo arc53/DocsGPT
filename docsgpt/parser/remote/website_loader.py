@@ -162,6 +162,14 @@ def _in_section(key: str, section: str) -> bool:
     return host_only and (key == section or key.startswith(section + "?"))
 
 
+def _page_key_or_none(url: str) -> Optional[str]:
+    """``page_key``, or ``None`` for an address that can't be parsed."""
+    try:
+        return page_key(url)
+    except ValueError:
+        return None
+
+
 class SiteScope:
     """Which addresses a whole-site entry may reach."""
 
@@ -370,6 +378,22 @@ class RobotsFiles:
         if origin not in self._files:
             self._files[origin] = self._fetch(f"{origin}/robots.txt")
         return self._files[origin]
+
+    def disallows(self, url: str) -> bool:
+        """Whether the robots.txt that covers ``url`` was read and rules it out.
+
+        Args:
+            url: An address; the robots.txt of its host is fetched if the
+                load has not yet, as far as its budget and deadline allow.
+
+        Returns:
+            False too when the file could not be read, or the address can't be parsed.
+        """
+        try:
+            rules = self.of(url).rules
+            return rules is not None and not rules.allows(url)
+        except ValueError:
+            return False
 
     def _fetch(self, robots_url: str) -> RobotsFile:
         """Fetch one robots.txt. It rules out nothing when the site has none, or refuses it (401, 403).
@@ -855,6 +879,37 @@ class WebsiteLoader(BaseRemote):
         # True after a load of nothing that is no failure: robots.txt disallows
         # the pages, so a sync removes them. ``None`` when the load can't tell.
         self.listing_complete: Optional[bool] = None
+        # What ``disallows`` answers from: the load's robots.txt files (``None``
+        # when they are not respected, or no site is listed), the pages the
+        # load holds, and the page entries whose address it got no answer for.
+        self._robots: Optional[RobotsFiles] = None
+        self._loaded: Set[str] = set()
+        self._unanswered: Set[str] = set()
+
+    def disallows(self, url: str, aliases: Iterable[str] = ()) -> bool:
+        """Whether the last load left an indexed page out because the site's robots.txt disallows the page itself.
+
+        A sync removes such a page whatever else it would keep it for: a site
+        not listed whole, an old address of it that failed, a load of nothing.
+
+        Args:
+            url: The page's own address.
+            aliases: The other addresses that led to it.
+
+        Returns:
+            False when the source does not respect robots.txt, the file of the
+            page's host could not be read, the load holds the page, or a page
+            entry the load got no answer for leads to it (those are fetched
+            whatever robots.txt says).
+        """
+        if self._robots is None:
+            return False
+        own = _page_key_or_none(url)
+        if own is None or own in self._loaded:
+            return False
+        if self._unanswered and self._unanswered & {own, *map(_page_key_or_none, aliases)}:
+            return False
+        return self._robots.disallows(url)
 
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Fetch every entry, drop duplicates, and name pages for the file tree.
@@ -880,6 +935,7 @@ class WebsiteLoader(BaseRemote):
         """
         self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
         self.listing_complete = None
+        self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
         # fetches every page: it needs the links of each.
         self.not_modified = set()
@@ -889,6 +945,8 @@ class WebsiteLoader(BaseRemote):
         cap = int(settings.WEB_MAX_PAGES)
         fetches = FetchBudget(fetch_budget_for(cap), deadline=time.monotonic() + load_deadline_for(cap))
         robots = RobotsFiles(fetches) if config["respect_robots"] else None
+        if any(entry["mode"] == "site" for entry in config["entries"]):
+            self._robots = robots
         documents: List[Document] = []
         # The document of each page, by page_key.
         seen: Dict[str, Document] = {}
@@ -1010,6 +1068,16 @@ class WebsiteLoader(BaseRemote):
             site.get("robots_skipped") for site in site_reports
         ):
             self.listing_complete = True
+        if self._robots is not None:
+            unchanged = {_page_key_or_none(address) for address in self.not_modified}
+            self._loaded = set(seen) | unchanged
+            answered = {
+                _page_key_or_none(address)
+                for address in [*self.gone, *(a for doc in documents for a in doc.extra_info["requested_urls"])]
+            }
+            self._unanswered = {
+                _page_key_or_none(entry["url"]) for entry in entries if entry["mode"] == "page"
+            } - self._loaded - answered - {None}
         # A page kept unchanged keeps the path it is indexed at: a fetched page never takes it.
         fetched = {document_key(doc.extra_info["source"]) for doc in documents}
         reserved = {

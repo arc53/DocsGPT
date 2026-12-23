@@ -3243,8 +3243,12 @@ class TestRemoteIncrementalSync:
         assert "guide/p3.md" in after and "guide/p2.md" not in after
 
     @staticmethod
-    def _robots_site(monkeypatch, robots) -> None:
-        """Sync the source with the real Website loader, from a site whose robots.txt answers ``robots``."""
+    def _robots_site(monkeypatch, robots, answers=None, entries=None) -> List[str]:
+        """Sync the source with the real Website loader, from a site whose robots.txt answers ``robots``.
+
+        ``answers`` gives other addresses' bodies (or errors), over the site's sitemap and pages. Returns
+        the list of the addresses fetched, filled as they are.
+        """
         import requests
 
         from docsgpt.parser.remote import page_content
@@ -3252,13 +3256,19 @@ class TestRemoteIncrementalSync:
 
         listed = "".join(f"<url><loc>https://x/guide/p{i}.md</loc></url>" for i in range(4))
 
+        given = {"https://x/robots.txt": robots, **(answers or {})}
+        fetched: List[str] = []
+
         def fetch(url, **kwargs):
+            fetched.append(url)
             response = requests.Response()
             response.status_code = 200
-            if url == "https://x/robots.txt":
-                if isinstance(robots, Exception):
-                    raise robots
-                body = robots
+            if url in given:
+                body = given[url]
+                if isinstance(body, Exception):
+                    raise body
+                if body.startswith("<"):
+                    response.headers["Content-Type"] = "application/xml" if url.endswith(".xml") else "text/html"
             elif url == "https://x/sitemap.xml":
                 body, response.headers["Content-Type"] = f"<urlset>{listed}</urlset>", "application/xml"
             else:
@@ -3269,9 +3279,10 @@ class TestRemoteIncrementalSync:
         monkeypatch.setattr("docsgpt.core.url_validation.resolve_hostname", lambda host: "93.184.216.34")
         loader = WebsiteLoader()
         load = loader.load_data
-        config = {"entries": [{"url": "https://x/", "mode": "site"}], "respect_robots": True}
+        config = {"entries": entries or [{"url": "https://x/", "mode": "site"}], "respect_robots": True}
         monkeypatch.setattr(loader, "load_data", lambda inputs: load(config))
         monkeypatch.setattr(worker.RemoteCreator, "create_loader", staticmethod(lambda kind: loader))
+        return fetched
 
     def test_a_site_whose_robots_txt_could_not_be_read_keeps_its_pages_and_says_why(self, remote, monkeypatch):
         import requests
@@ -3305,6 +3316,129 @@ class TestRemoteIncrementalSync:
 
         assert remote.sync()["files_removed"] == 1
         assert set(remote.store.by_source()) == {f"guide/p{i}.md" for i in (0, 1, 3)}
+
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_a_disallowed_page_goes_though_the_load_could_not_read_the_sitemap(self, remote, monkeypatch, rebuild):
+        import requests
+
+        remote.sync()
+        remote.sync()
+        self._robots_site(
+            monkeypatch, "User-agent: *\nDisallow: /guide/p2\nDisallow: /guide/p3\nDisallow: /$\n",
+            {"https://x/sitemap.xml": requests.Timeout("read timed out")},
+        )
+
+        if rebuild:
+            loader = worker.RemoteCreator.create_loader("website")
+            loader.load_data(None)
+            kept = set(worker._kept_on_rebuild(loader, remote.row()["directory_structure"], []))
+        else:
+            remote.sync()
+            kept = set(remote.store.by_source())
+
+        assert kept == {"guide/p0.md", "guide/p1.md"}
+
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_a_site_that_disallows_everything_loses_its_pages_when_its_sitemap_times_out(
+        self, remote, monkeypatch, rebuild,
+    ):
+        import requests
+
+        remote.sync()
+        remote.sync()
+        self._robots_site(
+            monkeypatch, "User-agent: *\nDisallow: /\n",
+            {"https://x/sitemap.xml": requests.Timeout("read timed out")},
+        )
+
+        if rebuild:
+            loader = worker.RemoteCreator.create_loader("website")
+            loader.load_data(None)
+            assert worker._kept_on_rebuild(loader, remote.row()["directory_structure"], []) == {}
+        else:
+            result = remote.sync()
+            assert result["files_removed"] == 4 and "files_failed" not in result
+            assert remote.store.by_source() == {}
+
+    def _moved_page(self, remote) -> None:
+        """Index p2 as the page the old address ``https://x/old`` leads to."""
+        remote.loader.extra["guide/p2.md"] = {"requested_urls": ["https://x/old"]}
+        remote.sync()
+        remote.sync()
+        assert remote.row()["directory_structure"]["guide"]["p2.md"]["requested_urls"] == ["https://x/old"]
+
+    @pytest.mark.parametrize("old_address_fails", [False, True])
+    def test_an_old_address_does_not_keep_a_page_the_site_disallows(self, remote, monkeypatch, old_address_fails):
+        import requests
+
+        self._moved_page(remote)
+        down = "https://x/old" if old_address_fails else "https://x/down"
+        self._robots_site(
+            monkeypatch, "User-agent: *\nDisallow: /guide/p2\n",
+            {
+                "https://x/sitemap.xml": "<html><body>none</body></html>",
+                "https://x/": f'<html><body><p>Home</p><a href="{down}">next</a></body></html>',
+                down: requests.Timeout("read timed out"),
+            },
+        )
+
+        remote.sync()
+
+        kept = set(remote.store.by_source())
+        assert "guide/p2.md" not in kept and {"guide/p0.md", "guide/p1.md", "guide/p3.md"} <= kept
+
+    @pytest.mark.parametrize("page_url", ["https://x/old", "https://x/guide/p2.md"])
+    def test_a_page_added_by_its_address_is_kept_when_its_fetch_fails_though_disallowed(
+        self, remote, monkeypatch, page_url,
+    ):
+        import requests
+
+        self._moved_page(remote)
+        self._robots_site(
+            monkeypatch, "User-agent: *\nDisallow: /\n", {page_url: requests.Timeout("read timed out")},
+            [{"url": page_url, "mode": "page"}, {"url": "https://x/", "mode": "site"}],
+        )
+
+        remote.sync()
+
+        assert set(remote.store.by_source()) == {"guide/p2.md"}
+
+    def test_a_page_whose_added_address_now_leads_elsewhere_is_not_kept_for_it(self, remote, monkeypatch):
+        import requests
+
+        self._moved_page(remote)
+        self._robots_site(
+            monkeypatch, "User-agent: *\nDisallow: /\n",
+            {"https://x/sitemap.xml": requests.Timeout("read timed out")},
+            [{"url": "https://x/old", "mode": "page"}, {"url": "https://x/", "mode": "site"}],
+        )
+
+        remote.sync()
+
+        assert not {f"guide/p{i}.md" for i in range(4)} & set(remote.store.by_source())
+
+    @pytest.mark.parametrize("answer, kept", [("User-agent: *\nDisallow: /\n", False), (None, True)])
+    def test_the_rules_of_a_host_the_load_never_reached_are_read_before_its_pages_are_kept(
+        self, remote, monkeypatch, answer, kept,
+    ):
+        import requests
+
+        remote.loader.extra["guide/p2.md"] = {"source": "https://blog.x.io/p2"}
+        remote.sync()
+        remote.sync()
+        fetched = self._robots_site(
+            monkeypatch, "", {
+                "https://x.io/robots.txt": "User-agent: *\nDisallow: /$\n",
+                "https://x.io/sitemap.xml": requests.Timeout("read timed out"),
+                "https://blog.x.io/robots.txt": answer or requests.Timeout("read timed out"),
+            },
+            [{"url": "https://x.io/", "mode": "site", "include_subdomains": True}],
+        )
+
+        remote.sync()
+
+        assert ("guide/p2.md" in remote.store.by_source()) is kept
+        assert fetched.count("https://blog.x.io/robots.txt") == 1
 
     def test_a_load_that_returns_nothing_and_reports_no_failure_keeps_every_page(self, remote):
         remote.sync()

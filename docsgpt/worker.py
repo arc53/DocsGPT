@@ -3885,6 +3885,46 @@ _REMOTE_INGEST_VERSION = 1
 FETCH_FAILURES_KEY = "fetch_failures"
 
 
+def _robots_disallowed(remote_loader: Any, leaf: Any) -> bool:
+    """Whether a Website load left an indexed page out because robots.txt disallows the page itself.
+
+    Such a page is removed whatever else would keep it. The loader may have to
+    fetch the robots.txt of the page's host to tell, so it is asked only about
+    a page the sync is about to keep.
+
+    Args:
+        remote_loader: The loader, after its load.
+        leaf: The page's leaf in the source's tree.
+
+    Returns:
+        False for a loader with no such rules (``disallows``), or a file with no address.
+    """
+    disallows = getattr(remote_loader, "disallows", None)
+    url = leaf.get("url") if isinstance(leaf, dict) else None
+    return bool(url and callable(disallows) and disallows(url, _page_aliases(url, leaf)) is True)
+
+
+def _kept_from_nothing(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a load of nothing keeps: all but those left out for a known reason.
+
+    Args:
+        remote_loader: The loader, after its load.
+        indexed: The paths the source has indexed.
+        tree: The source's ``directory_structure`` before this sync.
+
+    Returns:
+        The files to keep: not those OCR was refused for (kept without a
+        failure), nor the pages robots.txt disallows.
+    """
+    refused = getattr(remote_loader, "ocr_refused", None)
+    refused = refused if isinstance(refused, dict) else {}
+    leaves = incremental.structure_files(tree)
+    return {
+        path: "The load returned nothing" for path in indexed
+        if path not in refused and not _robots_disallowed(remote_loader, leaves.get(path))
+    }
+
+
 def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
     """``{path: reason}`` of the indexed files a remote load could not fetch.
 
@@ -3893,7 +3933,8 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     whose pages it could not all list by the site's ``accepts``
     (``incomplete_scopes``; one with a ``reason`` says why); a page whose own
     address answered 404 or 410 (``gone``) is not kept for its site, nor for an
-    old address of its that failed. An address is matched to its path through the source's tree, whose
+    old address of its that failed; nor is a page robots.txt disallows
+    (``_robots_disallowed``). An address is matched to its path through the source's tree, whose
     page leaves keep the address they were fetched from and the ones that led there.
 
     Args:
@@ -3916,7 +3957,8 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     out = {str(key): str(reason) for key, reason in failed.items() if key in indexed}
     by_address: Dict[str, str] = {}
     gone_paths = set()
-    for path, leaf in incremental.structure_files(tree).items():
+    leaves = incremental.structure_files(tree)
+    for path, leaf in leaves.items():
         if path not in indexed or not leaf.get("url"):
             continue
         addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
@@ -3930,12 +3972,12 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
         if path in out or keys[0] in gone:
             continue
         scope = next((scope for scope in scopes if any(scope(address) for address in addresses)), None)
-        if scope is not None:
+        if scope is not None and not _robots_disallowed(remote_loader, leaf):
             out[path] = getattr(scope, "reason", None) or "The site's pages could not all be listed"
     for key, reason in failed.items():
         path = by_address.get(_web_page_key(str(key)))
-        # An old address failing doesn't bring back a page whose own address is gone.
-        if path and path not in gone_paths:
+        # An old address failing doesn't bring back a page whose own address is gone or disallowed.
+        if path and path not in gone_paths and not _robots_disallowed(remote_loader, leaves[path]):
             out[path] = str(reason)
     return out
 
@@ -4307,7 +4349,7 @@ def _kept_on_rebuild(
         nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
         and getattr(remote_loader, "listing_complete", False) is not True
     ):
-        unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+        unfetched = _kept_from_nothing(remote_loader, indexed, tree)
     if getattr(remote_loader, "listing_complete", None) is False:
         # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
         unfetched = {
@@ -4751,9 +4793,9 @@ def _sync_remote_changes(
         # A load of nothing that reports no failure, nor any page gone, nor a
         # file found unchanged, nor a listing read whole (GitHub, S3), is no
         # proof every file is gone:
-        # they are kept as failed.
+        # they are kept as failed, but for pages robots.txt disallows.
         logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
-        unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+        unfetched = _kept_from_nothing(remote_loader, manifest, row.get("directory_structure"))
     listing_cut = getattr(remote_loader, "listing_complete", None) is False
     if listing_cut:
         # An S3 listing whose last page says there is more: the files it did
