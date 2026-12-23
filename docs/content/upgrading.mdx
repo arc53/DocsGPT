@@ -306,6 +306,11 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### Loops that run one item at a time write to the chat
+
+Loops with **Items at once** set to 1 now show the text of AI Agent steps inside them in the chat. To keep a
+step silent, turn off its **Stream output to user**. See [Loop Node](/Agents/nodes#loop-node).
+
 #### Saved citations keep their original links
 
 With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new
