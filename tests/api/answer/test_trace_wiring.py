@@ -196,8 +196,11 @@ class TestTraceLifecycle:
         assert NOT_PENDING_CODE in frames[-1]
         assert flushed[0].status == "error"
 
-    def test_failed_approval_request_marks_trace_error(self, flask_app: Flask) -> None:
-        """A tool that could not ask for approval leaves no pending pause."""
+    @pytest.mark.parametrize("waiting, expected", [(None, "error"), ({"id": "approval"}, "paused")])
+    def test_key_approval_trace_follows_the_request(
+        self, flask_app: Flask, waiting: dict | None, expected: str
+    ) -> None:
+        """Only a tool that could ask for approval leaves a pending pause."""
         from docsgpt.api.answer.routes.base import BaseAnswerResource
 
         agent = _agent([{"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}}])
@@ -205,12 +208,21 @@ class TestTraceLifecycle:
         with (
             flask_app.app_context(),
             _captured_flushes() as flushed,
-            patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=None),
+            patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=waiting),
             patch("docsgpt.agents.unattended_approvals.tool_requests_full", return_value=False),
         ):
             frames = _run(BaseAnswerResource(), agent)
-        assert any("Nobody could be asked" in frame for frame in frames)
-        assert flushed[0].status == "error"
+        assert any(("person_request" if waiting else "Nobody could be asked") in frame for frame in frames)
+        assert flushed[0].status == expected
+
+    def test_workflow_waiting_for_a_person_is_paused(self, flask_app: Flask) -> None:
+        """The current response ends while the workflow waits for the next turn."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        agent = _agent([{"type": "person_request", "request": {"id": "req"}}])
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            _run(BaseAnswerResource(), agent)
+        assert flushed[0].status == "paused"
 
     def test_abandoned_stream_still_flushes(self, flask_app, mock_mongo_db):
         from docsgpt.api.answer.routes.base import BaseAnswerResource

@@ -78,7 +78,7 @@ from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
-from docsgpt.tracing.schedule import scheduled_run
+from docsgpt.tracing.schedule import saved_for_retry, scheduled_run
 
 logger = logging.getLogger(__name__)
 
@@ -370,10 +370,13 @@ def _keep_outcome(pause_id: str, state: dict, outcome: dict) -> bool:
     kept = {**state, "outcome": coerce_pg_native(outcome), "outcome_at": datetime.now(timezone.utc).isoformat()}
     try:
         with db_session() as conn:
-            return AgentRunPausesRepository(conn).keep_outcome(pause_id, kept)
+            saved = AgentRunPausesRepository(conn).keep_outcome(pause_id, kept)
     except Exception:
         logger.exception("saving the outcome of pause %s failed; it is delivered once, without a retry", pause_id)
         return True
+    if saved and state.get("schedule_run_id"):
+        saved_for_retry(state["schedule_run_id"])
+    return saved
 
 
 def _status(outcome: dict) -> str:

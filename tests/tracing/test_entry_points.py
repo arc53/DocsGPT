@@ -118,18 +118,30 @@ class TestHeadless:
 
         pending = tracing.start_trace(source="schedule", request_id="one")
         other = tracing.start_trace(source="schedule", request_id="two")
-        with pytest.raises(RuntimeError, match="write failed"), scheduled_run("one"):
+        with scheduled_run("one"):
             finish_headless(pending, tracing.STATUS_OK)
             finish_headless(other, tracing.STATUS_OK)
             recorded("two", "success")
             assert flushed == [other]
-            raise RuntimeError("write failed")
+            # This run lost its claim and has no recorded result.
         assert flushed == [other, pending]
         assert pending.status == "error"
         assert other.status == "ok"
         retry = tracing.start_trace(source="schedule", request_id="one")
         finish_headless(retry, tracing.STATUS_OK)
         assert retry.flushed and retry.status == "ok"
+
+    def test_schedule_exports_on_commit_before_delivery(self, flushed: list[tracing.Trace]) -> None:
+        """A slow notification or delivery cannot delay export of the committed result."""
+        from docsgpt.tracing.schedule import finish_headless, recorded, scheduled_run
+
+        trace = tracing.start_trace(source="schedule", request_id="one")
+        with scheduled_run("one"):
+            finish_headless(trace, tracing.STATUS_OK)
+            recorded("one", "failed")
+            assert flushed == [trace]
+            assert trace.status == "error"
+        assert flushed == [trace]
 
     def test_trace_can_belong_to_the_scheduling_user(self, monkeypatch, flushed):
         """A schedule on a shared agent is the scheduler's run, not the owner's."""

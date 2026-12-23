@@ -1716,6 +1716,8 @@ class BaseAnswerResource:
                         # arrives later as a new message.
                         if isinstance(line.get("request"), dict):
                             query_metadata["person_request"] = line["request"]
+                            if trace is not None and trace.outcome is None:
+                                trace.outcome = tracing.STATUS_PAUSED
                         yield _emit(line)
                     else:
                         yield _emit(line)
@@ -1752,6 +1754,8 @@ class BaseAnswerResource:
                 )
                 if waiting_request is not None:
                     query_metadata["person_request"] = waiting_request
+                    if trace is not None and trace.outcome is None:
+                        trace.outcome = tracing.STATUS_PAUSED
                     yield _emit({"type": "person_request", "request": waiting_request})
                 else:
                     from docsgpt.agents import unattended_approvals
@@ -2038,7 +2042,7 @@ class BaseAnswerResource:
                                 reserved_message_id,
                             )
                             superseded = False
-                        if trace is not None and trace.outcome is None:
+                        if trace is not None and trace.outcome in (None, tracing.STATUS_PAUSED):
                             trace.outcome = tracing.STATUS_CANCELLED if superseded else tracing.STATUS_ERROR
                         if superseded:
                             logger.info(

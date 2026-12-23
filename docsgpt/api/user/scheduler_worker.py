@@ -953,7 +953,7 @@ def finish_scheduled_run(
                 {"status": "completed", "next_run_at": None},
             )
 
-    schedule_trace.recorded(run_id, new_status)
+    schedule_trace.recorded(run_id, new_status if updated_run is not None else "failed")
     # A report with no answer around it still tells the chat why.
     turn = _turn_of(outcome, error_type, error_text)
     chat_pending = chat_due and not _deliver_turn(schedule, updated_run or run, turn)
@@ -1091,7 +1091,9 @@ def _record_waiting(
             and schedule.get("status") == "active"
         ):
             SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
-    schedule_trace.recorded(run_id, "waiting")
+    # The schedule may have been deleted or the run timed out while the agent worked.
+    can_wait = updated is not None and updated.get("status") in ("running", "success")
+    schedule_trace.recorded(run_id, "waiting" if can_wait else "failed")
     if updated is not None and (first or (resumed and updated.get("status") == "success")):
         _publish_run_event("schedule.run.completed", updated, schedule, waiting=True)
     waiting = outcome.get("waiting") or {}
@@ -1132,6 +1134,7 @@ def finish_resumed_scheduled_run(
         run = ScheduleRunsRepository(conn).get_internal(str(schedule_run_id))
         schedule = SchedulesRepository(conn).get_internal(str(run["schedule_id"])) if run else None
     if run is None or schedule is None:
+        schedule_trace.recorded(schedule_run_id, "failed")
         return None
     started = run.get("started_at")
     if isinstance(started, str):

@@ -1747,6 +1747,49 @@ class TestWaitingForAPerson:
         completed = [payload for event, payload, _ in stub_events if event == "schedule.run.completed"]
         assert len(completed) == 1 and completed[0]["waiting"] is True
 
+    def test_deleted_run_is_terminal_even_when_the_tool_outcome_was_saved(
+        self, patched_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A saved tool outcome cannot be delivered after the schedule is gone."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+        from docsgpt.tracing.schedule import finish_headless, saved_for_retry, scheduled_run
+
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        run_id = str(uuid.uuid4())
+        trace = tracing.start_trace(source="schedule", request_id=run_id)
+        with patch("docsgpt.tracing.sink._write") as write, scheduled_run(run_id):
+            finish_headless(trace, tracing.STATUS_OK)
+            saved_for_retry(run_id)
+            assert finish_resumed_scheduled_run(run_id, {"answer": "done"}) is None
+        write.assert_called_once_with(trace)
+        assert trace.status == "error"
+
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_a_missing_or_timed_out_run_cannot_be_traced_as_waiting(
+        self, patched_engine: Engine, stub_events: list, monkeypatch: pytest.MonkeyPatch, missing: bool
+    ) -> None:
+        """A deletion or timeout can win the race with a pending approval."""
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        with patched_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn)
+
+        def wait(*args: object, **kwargs: object) -> dict:
+            """Simulate the row changing while the agent runs."""
+            with patched_engine.begin() as conn:
+                if missing:
+                    conn.execute(text("DELETE FROM schedule_runs WHERE id = :id"), {"id": run["id"]})
+                else:
+                    ScheduleRunsRepository(conn).update(str(run["id"]), {"status": "timeout"})
+            return dict(self._WAITING)
+
+        with (
+            patch("docsgpt.agents.headless_runner._run_agent_headless", side_effect=wait),
+            patch("docsgpt.tracing.sink._write") as write,
+        ):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        write.assert_called_once()
+        assert write.call_args.args[0].status == "error"
+
     def test_the_rest_lands_on_the_same_run_row(self, pg_engine, patched_engine, stub_events):
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 

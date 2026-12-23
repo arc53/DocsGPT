@@ -14,7 +14,7 @@ class _ScheduledRun:
 
     run_id: str
     trace: tracing.Trace | None = None
-    result: str | None = None
+    saved_for_retry: bool = False
 
 
 _current: ContextVar[_ScheduledRun | None] = ContextVar("scheduled_run_trace", default=None)
@@ -24,8 +24,9 @@ _current: ContextVar[_ScheduledRun | None] = ContextVar("scheduled_run_trace", d
 def scheduled_run(run_id: str | None) -> Iterator[None]:
     """Keep a segment's trace local until the scheduler records its result.
 
-    A failed write, lost claim or exception can leave the segment without a
-    result. Never report success in that case or keep a trace across tasks.
+    If delivery can retry a durably saved tool outcome, report the agent's
+    execution status. Losing an unsaved result is a failure. Neither case
+    carries trace data into a later task.
     """
     if not run_id:
         yield
@@ -36,13 +37,10 @@ def scheduled_run(run_id: str | None) -> Iterator[None]:
         yield
     finally:
         _current.reset(token)
-        trace = run.trace
-        if trace is not None:
-            if run.result == "waiting":
-                trace.status = tracing.STATUS_PAUSED
-            elif run.result != "success":
-                trace.status = tracing.STATUS_ERROR
-            tracing.flush(trace)
+        if run.trace is not None:
+            if not run.saved_for_retry:
+                run.trace.status = tracing.STATUS_ERROR
+            tracing.flush(run.trace)
 
 
 def finish_headless(trace: tracing.Trace | None, status: str | None) -> None:
@@ -55,8 +53,21 @@ def finish_headless(trace: tracing.Trace | None, status: str | None) -> None:
     run.trace = trace
 
 
-def recorded(run_id: str, status: str) -> None:
-    """Use the scheduler's decision, including tokens added under the run's row lock."""
+def saved_for_retry(run_id: str) -> None:
+    """The pause holds the outcome, so a delivery failure need not fail this segment."""
     run = _current.get()
     if run is not None and run.run_id == str(run_id):
-        run.result = status
+        run.saved_for_retry = True
+
+
+def recorded(run_id: str, status: str) -> None:
+    """Export after the scheduler commits, before chat delivery or notifications."""
+    run = _current.get()
+    if run is None or run.run_id != str(run_id) or run.trace is None:
+        return
+    trace, run.trace = run.trace, None
+    if status == "waiting":
+        trace.status = tracing.STATUS_PAUSED
+    elif status != "success":
+        trace.status = tracing.STATUS_ERROR
+    tracing.flush(trace)
