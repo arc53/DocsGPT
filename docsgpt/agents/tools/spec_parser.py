@@ -638,7 +638,8 @@ def _schema_to_properties(schema: Any, spec: Dict[str, Any], budget: List[int]) 
 def _collect_fields(schema: Any, spec: Dict[str, Any], budget: List[int]) -> Tuple[Dict[Any, Any], Set[Any]]:
     """The property schemas and required names of an object schema and its ``allOf`` parts.
 
-    Parts are read before the schema that lists them, so its own properties win over the ones it extends.
+    Parts are read before the schema that lists them, so its own properties win over the ones it extends. A
+    property declared again keeps the type and description the later declaration leaves out.
     Each schema is read once, which also ends one that includes itself. The walk keeps its own stack because
     a spec can chain more ``allOf`` refs than Python can recurse into.
 
@@ -683,9 +684,16 @@ def _collect_fields(schema: Any, spec: Dict[str, Any], budget: List[int]) -> Tup
             if budget[0] <= 0:
                 continue
             budget[0] -= len(properties) + len(names)
-        fields.update(properties)
+        for name, prop_schema in properties.items():
+            fields[name] = _merge_property(fields[name], prop_schema, spec) if name in fields else prop_schema
         required.update(name for name in names if isinstance(name, (str, int)))
     return fields, required
+
+
+def _merge_property(inherited: Any, own: Any, spec: Dict[str, Any]) -> Dict[str, Any]:
+    """The type and description of a property declared twice, ``own`` winning where both set one."""
+    layers = [_resolve_ref(inherited, spec) or {}, _resolve_ref(own, spec) or {}]
+    return {key: layer[key] for layer in layers for key in ("type", "description") if key in layer}
 
 
 def _resolve_ref(obj: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:

@@ -1532,6 +1532,23 @@ class TestAllOfBody:
         action = _only_action(_openapi_body({"allOf": [base, {"required": ["id"]}]}))
         assert action["body"]["properties"]["id"]["required"] is True
 
+    @pytest.mark.parametrize(
+        "inherited, own, expected",
+        [
+            ({"type": "integer"}, {"description": "count"}, ("integer", "count")),
+            ({"$ref": "#/components/schemas/Int"}, {"description": "count"}, ("integer", "count")),
+            ({"type": "integer", "description": "base"}, {"$ref": "#/components/schemas/Str"}, ("string", "base")),
+            ({"$ref": "#/components/schemas/Int"}, {"type": "string"}, ("string", "")),
+        ],
+    )
+    def test_redeclared_property_keeps_what_it_does_not_override(self, inherited, own, expected):
+        action = _only_action(_openapi_body(
+            {"allOf": [{"properties": {"n": inherited}}], "properties": {"n": own}},
+            {"Int": {"type": "integer"}, "Str": {"type": "string"}},
+        ))
+        field = action["body"]["properties"]["n"]
+        assert (field["type"], field["description"]) == expected
+
     def test_schema_that_includes_itself_ends(self):
         node = {"allOf": [{"$ref": "#/components/schemas/Node"}], "properties": {"id": {"type": "integer"}}}
         action = _only_action(_openapi_body({"$ref": "#/components/schemas/Node"}, {"Node": node}))
