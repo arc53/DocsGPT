@@ -108,6 +108,18 @@ If an admin lowers `WEB_MAX_PAGES` below what a source already holds, its syncs 
 
 A source also lists at most 20 whole sites, and up to 1,000 skipped addresses. A change that would go past either, such as removing one more page from a source whose skipped list is full, is refused with a message that says which limit it hit.
 
+### Respect robots.txt
+
+A site's `robots.txt` can ask crawlers to stay away from some of its pages. By default DocsGPT reads the file only to find the site's sitemap. Turn on **Respect robots.txt** in the website form, or later in the source's **Settings**, to leave out the pages it disallows. The form offers it for **Whole site** only; the setting applies to every whole site in the source.
+
+- It covers every address the site's sitemap lists or a crawl finds, the start page included. A disallowed page isn't fetched, and doesn't count toward the page limit. A page that redirects to a disallowed address is left out too.
+- A page you add by its address, with **This page** or **Add pages**, is always fetched, and so is a page you refresh with **Refresh page**. Sitemap files are always read.
+- DocsGPT follows the group for the user agent `DocsGPT`, or the `*` group if the file has none for it. The longest rule that matches an address decides, `Allow` wins over a `Disallow` of the same length, and `*` and `$` work in paths. Requests are still sent with a browser's user agent (`Mozilla/5.0`).
+- Each host has its own `robots.txt`, subdomains included. A site without one, or one that answers `401` or `403` for it, disallows nothing.
+- If a site's `robots.txt` can't be read for now (a timeout, a `429` or a server error), the sync fetches nothing from that site and keeps the pages it has, and the next sync tries again. If only a subdomain's file can't be read, only that subdomain's pages wait.
+
+When you turn it on for a source that already has pages, the next sync removes the ones the site disallows, which can be all of them. **Settings** then shows how many addresses were skipped on the site's line, such as **14 skipped by robots.txt**.
+
 ### What DocsGPT keeps from a page
 
 DocsGPT keeps a page's main content as Markdown: headings, lists, tables and code. It leaves out the navigation, headers, footers, forms and sidebars of links. Images are kept as their alt text.
@@ -138,9 +150,9 @@ On a [GraphRAG](/Sources/GraphRAG#when-pages-change) source, the knowledge graph
 
 **Refresh page** and **Remove from source** change only that page's chunks, on every vector store (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
 
-**Settings**, in the source's menu, shows what a website source fetches and what it skips, above its retrieval and chunking settings. There you can remove an address or a site from the list, **Restore** a skipped address, switch **Keep links in page text**, change **Keep up to date**, or click **Sync now**. Changes to the list apply at the next sync.
+**Settings**, in the source's menu, shows what a website source fetches and what it skips, above its retrieval and chunking settings. There you can remove an address or a site from the list, **Restore** a skipped address, switch **Keep links in page text** and **Respect robots.txt**, change **Keep up to date**, or click **Sync now**. Changes to the list apply at the next sync.
 
-Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses and link setting when `skip` or `keep_links` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
+Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses, link setting and robots.txt setting when `skip`, `keep_links` or `respect_robots` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
 
 <Callout type="warning">
 A sync replaces the chunks a website source fetched. On a source that is kept up to date, chunks you edit by hand are replaced at the next sync. Chunks you add by hand stay, also when the page they were added under is refreshed or removed.
