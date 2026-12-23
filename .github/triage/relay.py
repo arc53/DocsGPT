@@ -811,14 +811,17 @@ def check_facts(gh: GitHub, sha: str) -> tuple[list[dict], list[dict], list[dict
 
 
 def last_bot_review(comments: list[dict[str, Any]], bot: str) -> Optional[dict[str, Any]]:
-    """The bot's last marked comment on a PR: its marker, its text, and how many it posted."""
+    """The bot's last review of a PR: its marker, its text, and how many reviews it posted.
+
+    The quick pass on a new PR (``verdict=opened``) is not a review.
+    """
     last: Optional[dict[str, Any]] = None
     posted = 0
     for comment in comments:
         if (comment.get("user") or {}).get("login") != bot:
             continue
         marker = parse_marker(comment.get("body"))
-        if not marker:
+        if not marker or marker.get("verdict") == "opened":
             continue
         posted += 1
         last = {
@@ -872,7 +875,6 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
     reviewed_sha = (last_marker or {}).get("sha")
     merges_only = bool(
         reviewed_sha
-        and (last_marker or {}).get("verdict") != "opened"
         and reviewed_sha != sha
         and base_merges_only(gh, reviewed_sha, sha, pr["base"]["ref"])
     )
@@ -968,7 +970,7 @@ def review_is_due(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> 
     if facts["ci"]["state"] == "pending" or facts["coderabbit"]["status"] == "pending":
         return "checks still running, a later event will review it"
     last = facts["last_bot_review"] or {}
-    if last.get("verdict") != "opened" and last.get("sha") == facts["head_sha"] and last.get("ci") == facts["ci"]["state"]:
+    if last.get("sha") == facts["head_sha"] and last.get("ci") == facts["ci"]["state"]:
         return f"already reviewed at {facts['head_sha'][:7]} with CI {facts['ci']['state']}"
     if facts.get("base_merges_only_since_review"):
         return f"only {facts.get('base', 'base')} merged in since the review at {last.get('sha', '')[:7]}"
@@ -986,7 +988,7 @@ def sweep_skip_reason(facts: dict[str, Any], maintainers: Maintainers, bot: str)
     if reason:
         return reason
     last = facts.get("last_bot_review") or {}
-    if last.get("verdict") in (None, "opened") or last.get("sha") != facts["head_sha"]:
+    if not last or last.get("sha") != facts["head_sha"]:
         return None
     if last.get("ci") not in SETTLED_CI and facts["ci"]["state"] in SETTLED_CI:
         return None

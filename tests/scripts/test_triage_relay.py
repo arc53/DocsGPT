@@ -386,10 +386,6 @@ class TestReviewIsDue:
         last = {"sha": "abc123", "ci": "awaiting_approval", "verdict": "changes_needed"}
         assert relay.review_is_due(self._facts(last_bot_review=last, ci={"state": "success"}), SKIP, BOT) is None
 
-    def test_quick_pass_comment_does_not_count_as_review(self):
-        last = {"sha": "abc123", "ci": "awaiting_approval", "verdict": "opened"}
-        assert relay.review_is_due(self._facts(last_bot_review=last), SKIP, BOT) is None
-
     def test_maintainer_pr_is_skipped(self):
         facts = self._facts(author={"association": "MEMBER", "login": "dartpain"})
         assert relay.review_is_due(facts, SKIP, BOT) is not None
@@ -865,6 +861,17 @@ class TestLastBotReview:
         assert last["body"].startswith("Reviewed again at bbb1234:\n- Restore `docs/data/swagger.json`")
         assert "docsgpt-triage" not in last["body"]
 
+    def test_the_quick_pass_is_not_a_review(self):
+        quick = "Please add a screenshot.\n<!-- docsgpt-triage sha=aaa ci=pending verdict=opened -->"
+        assert relay.last_bot_review([_bot_comment(quick, "2026-12-01T00:00:00Z")], BOT) is None
+
+    def test_reviews_after_the_quick_pass_count_alone(self):
+        quick = "Add a screenshot.\n<!-- docsgpt-triage sha=aaa ci=pending verdict=opened -->"
+        review = "- Add tests\n<!-- docsgpt-triage sha=bbb ci=success verdict=changes_needed -->"
+        comments = [_bot_comment(quick, "2026-12-01", 1), _bot_comment(review, "2026-12-02", 2)]
+        last = relay.last_bot_review(comments, BOT)
+        assert (last["sha"], last["reviews_posted"]) == ("bbb", 1)
+
     def test_a_marker_someone_else_pasted_is_not_a_review(self):
         pasted = "<!-- docsgpt-triage sha=zzz ci=success verdict=ready -->"
         comments = [_bot_comment(pasted, "2026-12-01T00:00:00Z", login="dev")]
@@ -892,10 +899,6 @@ class TestSweepSkipReason:
 
     def test_never_reviewed_while_ci_waits_for_approval(self):
         assert relay.sweep_skip_reason(self._facts(ci="awaiting_approval"), SKIP, BOT) is None
-
-    def test_only_the_quick_pass(self):
-        last = {"sha": "abc123", "ci": "awaiting_approval", "verdict": "opened"}
-        assert relay.sweep_skip_reason(self._facts(last), SKIP, BOT) is None
 
     def test_pushed_since_the_review(self):
         last = {"sha": "old", "ci": "failure", "verdict": "changes_needed"}
