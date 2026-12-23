@@ -368,6 +368,17 @@ preserve the indexed text or fit it within the source's token limit, it stops be
 Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
 they keep no indexed copy. Empty files are left out without a warning.
 
+#### S3 sources read PNG and JPEG files when OCR is on
+
+With `OCR_ENABLED` on and **Read scanned pages and images** on for the source, an S3 source now reads `.png`,
+`.jpg` and `.jpeg` files, as Google Drive and SharePoint sources already did. Existing sources start at their
+next sync, even if nothing changed in the bucket. On a paid OCR engine those images are billed.
+
+Images now count toward `INGEST_MAX_FILES`, and their text toward the source's token limit, so a sync can stop
+at a limit it stayed under before. To leave images out, add `.png`, `.jpg` and `.jpeg` to `INGEST_EXCLUDE_TYPES`,
+which applies to every connector, or turn the source's switch off, which leaves its scanned PDFs unread too. With
+OCR off, images are listed as [skipped files](/Sources/Connectors/s3#skipped-files-and-older-copies).
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
