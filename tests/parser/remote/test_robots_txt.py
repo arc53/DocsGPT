@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from docsgpt.parser.remote.robots_txt import MAX_WILDCARD_CHARS, RobotsRules, parse_robots
+from docsgpt.parser.remote.robots_txt import parse_robots
 
 pytestmark = pytest.mark.unit
 
@@ -156,9 +156,11 @@ class TestHostileFiles:
         text = any_agent(*(f"Disallow: /{i:x}" for i in range(self.SIZE // 16)))
         assert self._seconds_per_address(text, "/" + "z" * 2000) < 0.1
 
-    def test_wildcard_rules_past_the_cap_are_left_out_in_file_order(self):
-        long = "/*" + "x" * (MAX_WILDCARD_CHARS - 10)
-        rules = RobotsRules([(long, False), ("/*first", False), ("/*second", False), ("/plain", False)])
-        assert not rules.allows("https://x.io/first")
-        assert rules.allows("https://x.io/second")
-        assert not rules.allows("https://x.io/plain")
+    @pytest.mark.parametrize("kind, other", [("Disallow", "Allow"), ("Allow", "Disallow")])
+    def test_a_rule_counts_whatever_comes_before_it_in_the_file(self, kind, other):
+        # Leaving a Disallow out would fetch a page the site rules out, leaving an Allow out would lose one for good.
+        filler = [f"{other}: /*" + "x" * 99_998, *(f"{other}: /*{i:x}q" for i in range(20_000))]
+        text = any_agent(*filler, f"{other}: /", f"{kind}: /private*")
+        assert len(text) < self.SIZE
+        assert allowed(text, "/private/page") is (kind == "Allow")
+        assert allowed(text, "/other") is (kind == "Disallow")

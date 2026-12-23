@@ -6,26 +6,20 @@ common files wrong. Here the longest matching rule decides, an ``Allow`` wins
 a tie, ``*`` stands for any characters and a final ``$`` for the end.
 
 The file is untrusted: rules are matched without regular expressions, a rule
-without ``*`` costs a set of dictionary lookups however many there are, and the
-rules with one are capped (``MAX_WILDCARD_CHARS``).
+without ``*`` costs a set of dictionary lookups however many there are, and one
+with it is a single pass over the address. No rule is ever left out, as that
+could allow a page the file disallows, or the reverse: what bounds the work per
+address is the size of the file, which the caller caps (``website_loader``).
 """
 
-import logging
 import re
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from docsgpt.parser.remote.page_content import normalize_percent_encoding
 
-logger = logging.getLogger(__name__)
-
 # The product token a robots.txt names DocsGPT by.
 ROBOTS_AGENT = "DocsGPT"
-
-# Characters of rules with a ``*`` kept in all, in file order. Each is checked
-# against every address, so this bounds the work per address; real files hold a
-# few hundred such rules of a few dozen characters.
-MAX_WILDCARD_CHARS = 100_000
 
 # Only these end a line: ``str.splitlines`` also splits at form feeds and more.
 _LINE_END = re.compile(r"\r\n|\r|\n")
@@ -99,8 +93,6 @@ class RobotsRules:
         self._prefixes: Dict[str, bool] = {}
         self._exact: Dict[str, bool] = {}
         self._wildcards: List[_WildcardRule] = []
-        room = MAX_WILDCARD_CHARS
-        dropped = 0
         for path, allow in rules:
             if not path.startswith(("/", "*")):
                 continue
@@ -111,14 +103,7 @@ class RobotsRules:
                 # An Allow wins over a Disallow of the same path.
                 known[pattern] = allow or known.get(pattern, False)
                 continue
-            length = len(pattern) + anchored
-            if length > room:
-                dropped += 1
-                continue
-            room -= length
-            self._wildcards.append(_WildcardRule(pattern, anchored, length, allow))
-        if dropped:
-            logger.warning(f"Ignoring {dropped} robots.txt rules with wildcards past {MAX_WILDCARD_CHARS} characters")
+            self._wildcards.append(_WildcardRule(pattern, anchored, len(pattern) + anchored, allow))
         # The first that matches decides: longest first, an Allow before a Disallow.
         self._wildcards.sort(key=lambda rule: (-rule.length, not rule.allow))
         self._prefix_lengths = sorted({len(prefix) for prefix in self._prefixes}, reverse=True)

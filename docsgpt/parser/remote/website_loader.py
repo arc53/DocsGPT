@@ -83,6 +83,7 @@ MAX_SKIP_RULES = 1000
 _WELL_KNOWN_SITEMAPS = ("/sitemap.xml", "/sitemap_index.xml")
 _SITEMAP_LINE = re.compile(r"^\s*sitemap\s*:\s*(\S+)", re.IGNORECASE)
 # Google reads the first 500 KiB of a robots.txt; past that is not a real one.
+# It bounds the work of matching an address too: ``robots_txt`` keeps every rule.
 _ROBOTS_MAX_BYTES = 512 * 1024
 # robots.txt ``Sitemap:`` lines taken; each is a sitemap walk.
 MAX_ROBOTS_SITEMAPS = 10
