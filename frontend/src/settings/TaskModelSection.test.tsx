@@ -258,6 +258,14 @@ describe('Task model row', () => {
     };
     await show('old', 'gpt-b');
     expect(select()?.dataset.value).toBe('old');
+    // A refused save goes back to it; a stored one retires it.
+    updatePreferences.mockResolvedValueOnce({ ok: false });
+    await act(async () => item('mine').click());
+    expect(select()?.dataset.value).toBe('old');
+    updatePreferences.mockResolvedValueOnce({ ok: true });
+    await act(async () => item('mine').click());
+    expect(select()?.dataset.value).toBe('mine');
+    expect(item('old')).toBeNull();
     await show(null, 'old');
     expect(select()?.dataset.value).toBe('old');
     await show('mine', 'gpt-b');

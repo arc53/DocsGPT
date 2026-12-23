@@ -8,7 +8,6 @@ from textwrap import dedent
 import pytest
 import yaml
 
-import docsgpt.core.settings as settings_module
 from docsgpt.core.model_registry import (
     ModelRegistry,
     diagnose_model_setup,
@@ -44,9 +43,15 @@ def _operator_yaml(directory: Path, *models: dict, name: str = "acme", **fields:
 def _registry(monkeypatch, **values: str) -> ModelRegistry:
     """The process registry for the settings ``values`` describe."""
     values = {"LLM_PROVIDER": "openai_compatible", **values}
-    monkeypatch.setattr(settings_module, "settings", _settings(monkeypatch, **values))
+    monkeypatch.setattr("docsgpt.core.settings.settings", _settings(monkeypatch, **values))
     ModelRegistry.reset()
     return ModelRegistry.get_instance()
+
+
+def _fallback_id(registry: ModelRegistry) -> str | None:
+    """The id of the global fallback under the settings now in the environment."""
+    model = registry.get_global_fallback_model(Settings(_env_file=None))
+    return model.id if model else None
 
 
 def _settings(monkeypatch, **values: str) -> Settings:
@@ -125,7 +130,7 @@ class TestRunning:
             FALLBACK_LLM_PROVIDER="openai_compatible",
             FALLBACK_LLM_NAME="acme-1",
         )
-        assert registry.get_global_fallback_model(settings_module.settings).id == "acme-1"
+        assert _fallback_id(registry) == "acme-1"
 
     def test_a_dedicated_fallback_key_enables_a_hidden_model(self, tmp_path, monkeypatch):
         (tmp_path / "openai.yaml").write_text("provider: openai\nmodels:\n  - {id: gpt-5.4-mini, hidden: true}\n")
@@ -137,7 +142,7 @@ class TestRunning:
             FALLBACK_LLM_NAME="gpt-5.4-mini",
             FALLBACK_LLM_API_KEY="sk-backup",
         )
-        assert registry.get_global_fallback_model(settings_module.settings).id == "gpt-5.4-mini"
+        assert _fallback_id(registry) == "gpt-5.4-mini"
         assert registry.get_hidden_models() == []
 
 
@@ -147,10 +152,12 @@ class TestDefaultModel:
         registry = _registry(monkeypatch, MODELS_CONFIG_DIR=_operator_yaml(tmp_path, OLD, NEW))
         assert registry.default_model_id == "acme-2"
 
-    def test_a_hidden_model_does_not_make_the_endpoint_ambiguous(self, tmp_path, monkeypatch):
+    def test_hiding_one_endpoints_models_does_not_choose_the_other(self, tmp_path, monkeypatch):
+        # Both still run, so where prompts go stays the operator's explicit choice.
         _operator_yaml(tmp_path, OLD, name="old", base_url="https://old.acme.test/v1")
-        registry = _registry(monkeypatch, MODELS_CONFIG_DIR=_operator_yaml(tmp_path, NEW))
-        assert registry.default_model_id == "acme-2"
+        directory = _operator_yaml(tmp_path, NEW)
+        assert _registry(monkeypatch, MODELS_CONFIG_DIR=directory).default_model_id is None
+        assert _registry(monkeypatch, MODELS_CONFIG_DIR=directory, LLM_NAME="acme-2").default_model_id == "acme-2"
 
     def test_a_named_hidden_model_is_the_default_and_is_offered(self, tmp_path, monkeypatch):
         directory = _operator_yaml(tmp_path, OLD, NEW)

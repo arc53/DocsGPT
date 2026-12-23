@@ -730,7 +730,8 @@ def resolve_default_model_id(
 ) -> Optional[str]:
     """Choose only an explicitly named model or one unambiguous provider destination.
 
-    A hidden model can be named, but is never picked for its provider.
+    A hidden model can be named, but is never picked for its provider. It still runs, so
+    its endpoint counts as a possible destination.
 
     Args:
         settings: The deployment's model settings.
@@ -761,10 +762,10 @@ def resolve_default_model_id(
     if names:
         return next((name for name in names if name in models and models[name].enabled), None)
 
-    candidates = [m for m in models.values() if m.enabled and not m.hidden and m.provider.value == provider]
+    candidates = [m for m in models.values() if m.enabled and m.provider.value == provider]
     if provider == "openai_compatible" and len({m.base_url for m in candidates}) != 1:
         return None
-    return candidates[0].id if candidates else None
+    return next((m.id for m in candidates if not m.hidden), None)
 
 
 @dataclass(frozen=True)

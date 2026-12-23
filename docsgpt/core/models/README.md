@@ -153,7 +153,10 @@ and requests that already name it keep running:
 - `enabled: false` wins when both are set.
 - An automatic default is never a hidden model. `LLM_NAME`,
   `FALLBACK_LLM_NAME` and `TASK_MODEL_ID` can still name one. A hidden
-  model named as the default is offered as usual, because chats start on it.
+  model named as the default is offered as usual, because chats start on it:
+  name another default to retire it.
+- Hiding every model of `LLM_PROVIDER` leaves no default. Set `LLM_NAME`
+  too, or agents and workflow runs without a model of their own stop.
 - A person who had picked the model in chat is asked to choose another.
 - The agent and workflow editors show a saved hidden model by its name, and
   an imported file can name one.

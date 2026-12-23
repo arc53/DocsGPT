@@ -531,11 +531,6 @@ function WorkflowBuilderInner() {
         : listedModels,
     [listedModels, ownerModels],
   );
-  // What a new choice may take; `availableModels` also names saved hidden ones.
-  const modelsOnOffer = useMemo(
-    () => offeredModels(availableModels),
-    [availableModels],
-  );
   const modelNames = useMemo(
     () =>
       Object.fromEntries(
@@ -3120,7 +3115,7 @@ function WorkflowBuilderInner() {
                         setCopyFromAgentFor(requested ? selectedNode.id : null)
                       }
                       availableTools={availableTools}
-                      availableModels={modelsOnOffer}
+                      availableModels={availableModels}
                       holderWorkspace={
                         (currentAgent as { workspace?: ItemWorkspace })
                           .workspace

@@ -33,6 +33,8 @@ const INSTANCE_DEFAULT = '__instance__';
 type Loaded = {
   /** The caller's pick, `UNAVAILABLE`, else `INSTANCE_DEFAULT`. */
   value: string;
+  /** What the server holds, as `value`: a hidden model stays listed while it is saved. */
+  saved: string;
   models: Model[];
   /** What runs without a pick: the admin's, TASK_MODEL_ID or the default model; null when none can. */
   instanceModelId: string | null;
@@ -100,10 +102,9 @@ export default function TaskModelSection() {
         }
         // A team's model is never the person's own setting (Personal's list
         // carries none; this holds should it ever).
-        const models = offeredModels(
-          modelService.transformModels(withHiddenModels(data ?? {})),
-          [prefs.task_model_id, prefs.instance_task_model_id],
-        ).filter((m) => !isTeamModel(m));
+        const models = modelService
+          .transformModels(withHiddenModels(data ?? {}))
+          .filter((m) => !isTeamModel(m));
         const picked =
           typeof prefs.task_model_id === 'string' &&
           models.some((m) => m.id === prefs.task_model_id)
@@ -119,6 +120,7 @@ export default function TaskModelSection() {
         savedValue.current = picked;
         setLoaded({
           value: picked,
+          saved: picked,
           models,
           instanceModelId,
           refusedModelId: refusedModel(prefs.task_model_error),
@@ -164,6 +166,11 @@ export default function TaskModelSection() {
     );
   }
 
+  const offered = offeredModels(loaded.models, [
+    loaded.value,
+    loaded.saved,
+    loaded.instanceModelId,
+  ]);
   // The instance's model as an option; null when the list doesn't carry it.
   const instanceOption =
     loaded.instanceModelId !== null &&
@@ -202,6 +209,9 @@ export default function TaskModelSection() {
         failed = !(await save(value));
         if (!failed) {
           savedValue.current = value;
+          setLoaded((current) =>
+            current ? { ...current, saved: value } : null,
+          );
           resetDrafterConfigCache();
         }
       }
@@ -248,11 +258,11 @@ export default function TaskModelSection() {
           groups={[
             {
               label: t('settings.customModels.modelsGroup.builtin'),
-              models: loaded.models.filter(isCatalogModel),
+              models: offered.filter(isCatalogModel),
             },
             {
               label: t('settings.customModels.modelsGroup.user'),
-              models: loaded.models.filter((m) => m.source === 'user'),
+              models: offered.filter((m) => m.source === 'user'),
             },
           ]}
           runningModelId={running}
