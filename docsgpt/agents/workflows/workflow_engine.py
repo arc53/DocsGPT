@@ -2867,8 +2867,8 @@ class WorkflowEngine:
         pending = iter(enumerate(items))
         running = 0
         finished = False
-        # The last text the running item sent, in a loop that streams.
-        item_text: Optional[Dict[str, Any]] = None
+        # Whether the running item sent text, in a loop that streams.
+        item_has_text = False
 
         def submit_next() -> bool:
             nonlocal running
@@ -2894,7 +2894,7 @@ class WorkflowEngine:
                         # The next item, and whatever follows the loop, starts a new paragraph.
                         self._has_streamed = True
                         if str(message["answer"]).strip():
-                            item_text = message
+                            item_has_text = True
                     yield message
                     continue
                 _, index, status, error, result, log = message
@@ -2906,12 +2906,12 @@ class WorkflowEngine:
                         cancel.set()
                 else:
                     results[index] = result
-                if item_text is not None and status == ExecutionStatus.FAILED and config.on_item_error != "fail":
+                if item_has_text and status == ExecutionStatus.FAILED and config.on_item_error != "fail":
                     # The run goes on, so the answer itself says that this item's text was cut.
-                    # Sent as that text was: a structured answer is delivered in one piece at the end.
-                    yield {**item_text, "answer": "\n\n"}
-                    yield {**item_text, "answer": _failed_item_line(index, count, error)}
-                item_text = None
+                    # Plain text whatever the step wrote: beside it, JSON is no longer the whole answer.
+                    yield {"answer": "\n\n"}
+                    yield {"answer": _failed_item_line(index, count, error)}
+                item_has_text = False
                 # The loop's output and its own error keep the short reason; the
                 # Preview's item event shows a failed prompt's detail.
                 shown = log.get("error_detail") if self._preview_shows_detail(log.get("error_prompt_id")) else None

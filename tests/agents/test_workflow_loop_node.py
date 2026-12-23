@@ -984,21 +984,95 @@ def test_a_failed_item_of_a_parallel_loop_writes_no_line(node_agent):
     assert _answers(_run(_streaming_loop(concurrency=2, on_item_error="skip"))) == []
 
 
-def test_the_line_of_a_structured_reply_is_sent_like_the_reply(node_agent):
-    """A structured answer reaches the client in one piece at the end, the line included, so it isn't shown twice."""
-    schema = {"type": "object"}
+def test_the_line_and_the_breaks_are_plain_text_beside_a_structured_reply(node_agent):
+    """The engine writes them, not the model, so neither carries the schema."""
+    marks = {"structured": True, "schema": {"type": "object"}}
+    node_agent["reply"] = lambda prompt: (
+        [{"answer": '{"a":', **marks}, ValueError("bad item")] if prompt == "a" else [{"answer": "{}", **marks}]
+    )
 
-    def reply(prompt):
-        yield {"answer": '{"a":', "structured": True, "schema": schema}
-        raise ValueError("bad item")
+    events = _run(_streaming_loop(ITEMS[:2], on_item_error="skip"))
 
-    node_agent["reply"] = reply
+    assert [e for e in events if "answer" in e] == [
+        {"answer": '{"a":', **marks},
+        {"answer": "\n\n"},
+        {"answer": "*Item 1 of 2 failed: bad item*"},
+        {"answer": "\n\n"},
+        {"answer": "{}", **marks},
+    ]
 
-    events = _run(_streaming_loop(ITEMS[:1], on_item_error="skip"))
 
-    sent = [e for e in events if "answer" in e]
-    assert [e["answer"] for e in sent] == ['{"a":', "\n\n", "*Item 1 of 1 failed: bad item*"]
-    assert all(e["structured"] is True and e["schema"] == schema for e in sent)
+SCHEMA = {"type": "object"}
+_LINE = "*Item {} of {} failed: bad item*"
+
+
+@pytest.mark.parametrize(
+    "replies, setup, shown, is_document",
+    [
+        pytest.param([["{", "}"]], {}, "{}", True, id="one item"),
+        pytest.param([["{}"]], {"in_loop": False}, "{}", True, id="outside a loop"),
+        pytest.param([["{}"], [None]], {}, "{}", True, id="a failure without text"),
+        pytest.param([["{}"], ["{}"]], {}, "{}\n\n{}", False, id="two items"),
+        pytest.param([['{"a":', None]], {}, '{"a":\n\n' + _LINE.format(1, 1), False, id="cut"),
+        pytest.param([["{}"], ["{", None]], {}, "{}\n\n{\n\n" + _LINE.format(2, 2), False, id="last item cut"),
+        pytest.param([["{", None], ["{}"]], {}, "{\n\n" + _LINE.format(1, 2) + "\n\n{}", False, id="first item cut"),
+        pytest.param([["{}"]], {"template": "Done"}, "{}\n\nDone", False, id="End template"),
+        pytest.param(
+            [["{}"]], {"in_loop": False, "template": "Done"}, "{}\n\nDone", False, id="End template outside a loop"
+        ),
+        pytest.param([["{", None]], {"prior": "Before. "}, "{\n\n" + _LINE.format(1, 1), False, id="cut after a pause"),
+    ],
+)
+@pytest.mark.parametrize("on_item_error", ["skip", "collect"])
+def test_only_one_whole_json_reply_is_sent_as_structured(
+    node_agent, flask_app, replies, setup, shown, is_document, on_item_error
+):
+    """What the stream, the non-streaming response, /v1 and the saved turn say, for one step in and out of a loop."""
+    import json
+
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+    from docsgpt.api.v1.translator import translate_stream_event
+
+    left = [list(reply) for reply in replies]
+    node_agent["reply"] = lambda prompt: [
+        ValueError("bad item") if part is None else {"answer": part, "structured": True, "schema": SCHEMA}
+        for part in left.pop(0)
+    ]
+    in_loop, prior = setup.get("in_loop", True), setup.get("prior")
+    step = _agent("summarize", parent="each" if in_loop else None, stream_to_user=True, prompt_template="go")
+    engine = _streaming_loop(ITEMS[:len(replies)], body=[step], on_item_error=on_item_error)
+    if not in_loop:
+        engine.graph.edges = [_edge("start", "summarize"), _edge("summarize", "end")]
+    engine.graph.get_node_by_id("end").config["output_template"] = setup.get("template", "")
+    agent = MagicMock()
+    agent.gen.return_value = agent.gen_continuation.return_value = engine.execute(engine._initial, "q")
+    continuation = {
+        "messages": [], "tools_dict": {}, "pending_tool_calls": [], "tool_actions": [],
+        "reserved_message_id": "msg1", "prior_turn": {"response": prior},
+    } if prior else None
+    with flask_app.app_context():
+        resource = BaseAnswerResource()
+        with patch.object(resource, "_persist_turn_log") as saved:
+            stream = list(
+                resource.complete_stream(
+                    question="q", agent=agent, conversation_id=None, user_api_key=None,
+                    decoded_token={"sub": "user-1"}, should_persist=False, _continuation=continuation,
+                )
+            )
+        whole = resource.process_response_stream(iter(stream))
+    events = [json.loads(line[len("data: "):]) for chunk in stream for line in chunk.splitlines() if "data: {" in line]
+    v1 = [json.loads(chunk[len("data: "):]) for e in events for chunk in translate_stream_event(e, "id", "m")
+          if chunk.startswith("data: {")]
+
+    # A client appends the text of every event, whichever type it has.
+    assert "".join(e["answer"] for e in events if "answer" in e) == whole["answer"] == shown
+    assert "".join(c["choices"][0]["delta"].get("content", "") for c in v1 if c.get("choices")) == shown
+    assert saved.call_args.kwargs["response"] == (prior or "") + shown
+    assert [e for e in events if e["type"] == "structured_answer"] == (
+        [{"type": "structured_answer", "answer": shown, "structured": True, "schema": SCHEMA}] if is_document else []
+    )
+    assert whole.get("extra") == ({"structured": True, "schema": SCHEMA} if is_document else None)
+    assert bool(saved.call_args.kwargs["extra"]) is is_document
 
 
 @pytest.mark.parametrize(
