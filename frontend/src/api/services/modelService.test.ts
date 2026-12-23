@@ -43,6 +43,15 @@ it('never offers a disabled model, even from an older catalogue response', () =>
   expect(modelService.transformModels([model({ enabled: false })])).toEqual([]);
 });
 
+it('keeps the mark on a hidden model', () => {
+  const [hidden, visible] = modelService.transformModels([
+    model({ id: 'acme-1', hidden: true }),
+    model({ id: 'acme-2' }),
+  ]);
+  expect(hidden.hidden).toBe(true);
+  expect(visible.hidden).toBeUndefined();
+});
+
 it('passes the abort signal on to the request', () => {
   const { signal } = new AbortController();
   void modelService.getModels('token', {}, signal);

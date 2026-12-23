@@ -286,6 +286,10 @@ class ModelsListResource(Resource):
         (``source: "team"``, without ``base_url``) and never the person's:
         saving one on a team item is refused, so a team's pickers never
         offer one.
+
+        ``hidden_models`` holds the catalog's hidden models, each with
+        ``hidden: true``. They still run where they are already saved, so an
+        editor can name one there; do not offer them for a new choice.
         """
         try:
             user_id = None
@@ -317,6 +321,7 @@ class ModelsListResource(Resource):
 
             response = {
                 "models": entries,
+                "hidden_models": [{**model.to_dict(), "hidden": True} for model in registry.get_hidden_models()],
                 "default_model_id": registry.default_model_id,
                 "count": len(models),
             }

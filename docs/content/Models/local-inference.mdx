@@ -98,8 +98,9 @@ become unavailable needs an explicit replacement.
 2. Otherwise, if you set `LLM_NAME`, the first enabled ID you listed is the default. If none is
    available, the default stays unset. For example, naming `glm-5.3` without its key leaves no
    default even when a DeepSeek key is present.
-3. With no name, DocsGPT uses the first enabled model for `LLM_PROVIDER`. If that provider has
-   no enabled models, the default stays unset. For `openai_compatible` with several endpoints,
+3. With no name, DocsGPT uses the first enabled model for `LLM_PROVIDER` that isn't
+   [hidden](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). If that provider has
+   no such model, the default stays unset. For `openai_compatible` with several endpoints,
    set `LLM_NAME` to identify the destination.
 
 A standard installation uses [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt). On other

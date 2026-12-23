@@ -464,6 +464,7 @@ describe('RetrievalOptions relevance controls', () => {
   it.each([
     [null, 'settings.sources.retrievalOptions.graph.defaultModel'],
     ['chosen', 'Chosen model'],
+    ['old', 'Old model'],
     ['docsgpt-local', 'agents.form.modelsPopup.unavailableLabel'],
   ])(
     'shows the prescreen choice %s without using the first listed model',
@@ -487,6 +488,7 @@ describe('RetrievalOptions relevance controls', () => {
               [
                 { id: 'first', display_name: 'First model' },
                 { id: 'chosen', display_name: 'Chosen model' },
+                { id: 'old', display_name: 'Old model', hidden: true },
               ] as Model[]
             }
           />,
