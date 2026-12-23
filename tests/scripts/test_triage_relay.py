@@ -995,6 +995,15 @@ class TestSweepCandidates:
         sent = frozenset({"pr-1-pr_review-sha1-none"})
         assert relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent) == [2]
 
+    def test_a_github_error_on_one_pr_leaves_the_others(self):
+        class Flaky(_SweepGitHub):
+            def pages(self, path: str, limit: int = 300, **params) -> list:
+                if path == "/commits/sha1/check-runs":
+                    raise relay.urllib.error.HTTPError("u", 502, "bad gateway", {}, None)
+                return super().pages(path, limit, **params)
+
+        assert relay.sweep_candidates(Flaky([_open_pr(1), _open_pr(2)], {}), BOT, SKIP) == [2]
+
 
 class TestLoadSent:
     def test_one_key_a_line(self, tmp_path):
@@ -1007,25 +1016,47 @@ class TestLoadSent:
         assert relay.load_sent(None) == frozenset()
 
 
+def _sweep_facts(gh: object, number: int, bot: str) -> dict:
+    return {
+        "number": number,
+        "head_sha": f"sha{number}",
+        "draft": False,
+        "author": {"association": "NONE", "login": "dev"},
+        "ci": {"state": "awaiting_approval"},
+        "coderabbit": {"status": "success"},
+        "last_bot_review": None,
+    }
+
+
 class TestSweepJobs:
     def test_stops_at_the_limit(self, monkeypatch):
-        def facts(gh, number, bot):
-            return {
-                "number": number,
-                "head_sha": f"sha{number}",
-                "draft": False,
-                "author": {"association": "NONE", "login": "dev"},
-                "ci": {"state": "awaiting_approval"},
-                "coderabbit": {"status": "success"},
-                "last_bot_review": None,
-            }
-
-        monkeypatch.setattr(relay, "pr_facts", facts)
+        monkeypatch.setattr(relay, "pr_facts", _sweep_facts)
         monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: list(range(1, 20)))
         human = _FakeGitHub({"login": "dev", "type": "User"})
         jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
         assert [job[1]["number"] for job in jobs] == list(range(1, relay.SWEEP_LIMIT + 1))
         assert jobs[0][2] == "pr-1-pr_review-sha1-awaiting_approval"
+
+    def test_a_github_error_on_one_pr_leaves_the_others(self, monkeypatch):
+        def facts(gh: object, number: int, bot: str) -> dict:
+            if number == 2:
+                raise relay.urllib.error.HTTPError("u", 404, "not found", {}, None)
+            return _sweep_facts(gh, number, bot)
+
+        monkeypatch.setattr(relay, "pr_facts", facts)
+        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: [1, 2, 3])
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
+        assert [job[1]["number"] for job in jobs] == [1, 3]
+
+    def test_an_event_review_still_fails_on_a_github_error(self, monkeypatch):
+        def facts(gh: object, number: int, bot: str) -> dict:
+            raise relay.urllib.error.HTTPError("u", 502, "bad gateway", {}, None)
+
+        monkeypatch.setattr(relay, "pr_facts", facts)
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        with pytest.raises(relay.urllib.error.HTTPError):
+            relay.jobs_for(human, {"kind": "pr_review", "number": 5}, {}, BOT, SKIP)
 
     def test_passes_on_what_earlier_sweeps_sent(self, monkeypatch):
         seen = {}

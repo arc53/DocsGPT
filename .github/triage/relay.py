@@ -54,6 +54,8 @@ FILES_LIMIT = 60
 SWEEP_LIMIT = 6
 SWEEP_SKIP_LABELS = frozenset({"blocked", "duplicate", "invalid", "wontfix", "spam"})
 SETTLED_CI = frozenset({"success", "failure"})
+# What a GitHub call raises when it fails; the sweep logs it and moves on to the next PR.
+GITHUB_ERRORS = (urllib.error.URLError, TimeoutError)
 
 CLAIM_RE = re.compile(
     r"\b("
@@ -1014,12 +1016,37 @@ def load_sent(path: Optional[str]) -> frozenset[str]:
         return frozenset(line.strip() for line in handle if line.strip())
 
 
-def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()) -> list[int]:
-    """Open contributor PRs the sweep should review, oldest first, judged from checks and comments only.
+def sweep_check(
+    gh: GitHub, pr: dict[str, Any], bot: str, maintainers: Maintainers, sent: frozenset[str]
+) -> Optional[str]:
+    """Why the sweep leaves an open contributor PR alone, judged from its checks and comments only.
 
     A review is sent once per commit and CI state (``sent``): one that ended without a comment
     leaves no marker, and would otherwise be sent again every sweep.
     """
+    author = pr.get("user") or {}
+    sha = pr["head"]["sha"]
+    check_runs, workflow_runs, statuses = check_facts(gh, sha)
+    ci = ci_state(check_runs, workflow_runs, statuses)
+    if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
+        return f"an earlier sweep sent {sha[:7]} with CI {ci['state']}"
+    facts = {
+        "draft": False,
+        "author": {
+            "login": author.get("login"),
+            "association": pr.get("author_association"),
+            "type": author.get("type"),
+        },
+        "head_sha": sha,
+        "ci": ci,
+        "coderabbit": {"status": coderabbit_status(check_runs, statuses)},
+        "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=300), bot),
+    }
+    return sweep_skip_reason(facts, maintainers, bot)
+
+
+def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()) -> list[int]:
+    """Open contributor PRs the sweep should review, oldest first."""
     numbers: list[int] = []
     for pr in gh.pages("/pulls", limit=300, state="open", sort="created", direction="asc"):
         author = pr.get("user") or {}
@@ -1030,25 +1057,10 @@ def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: froze
             continue
         if maintainers.includes(author.get("login"), pr.get("author_association")):
             continue
-        sha = pr["head"]["sha"]
-        check_runs, workflow_runs, statuses = check_facts(gh, sha)
-        ci = ci_state(check_runs, workflow_runs, statuses)
-        if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
-            print(f"PR #{pr['number']}: an earlier sweep sent {sha[:7]} with CI {ci['state']}")
-            continue
-        facts = {
-            "draft": False,
-            "author": {
-                "login": author.get("login"),
-                "association": pr.get("author_association"),
-                "type": author.get("type"),
-            },
-            "head_sha": sha,
-            "ci": ci,
-            "coderabbit": {"status": coderabbit_status(check_runs, statuses)},
-            "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=300), bot),
-        }
-        reason = sweep_skip_reason(facts, maintainers, bot)
+        try:
+            reason = sweep_check(gh, pr, bot, maintainers, sent)
+        except GITHUB_ERRORS as error:
+            reason = f"GitHub failed ({error}), left for the next sweep"
         if reason:
             print(f"PR #{pr['number']}: {reason}")
             continue
@@ -1115,12 +1127,18 @@ def jobs_for(
         if sweep and len(jobs) >= SWEEP_LIMIT:
             print(f"Sweep limit of {SWEEP_LIMIT} reached; {len(numbers) - index} PRs left for the next sweep")
             break
-        if not manual:
-            author = gh.get(f"/pulls/{number}").get("user") or {}
-            if author.get("type") == "Bot" or author.get("login") == bot:
-                print(f"PR #{number}: authored by a bot")
-                continue
-        facts = pr_facts(gh, number, bot)
+        try:
+            if not manual:
+                author = gh.get(f"/pulls/{number}").get("user") or {}
+                if author.get("type") == "Bot" or author.get("login") == bot:
+                    print(f"PR #{number}: authored by a bot")
+                    continue
+            facts = pr_facts(gh, number, bot)
+        except GITHUB_ERRORS as error:
+            if not sweep:
+                raise
+            print(f"PR #{number}: GitHub failed ({error}), left for the next sweep", file=sys.stderr)
+            continue
         mark_maintainer(facts["author"], maintainers)
         if "sha" in decision and facts["head_sha"] != decision["sha"]:
             print(f"PR #{number}: head is {facts['head_sha'][:7]}, not the event's {decision['sha'][:7]}")
