@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -18,6 +18,7 @@ import pytest
 from flask import Flask, request
 from sqlalchemy import text
 
+from docsgpt.agents.base import BaseAgent
 from docsgpt.api.answer.routes.answer import AnswerResource
 from docsgpt.api.answer.routes.base import BaseAnswerResource
 from docsgpt.api.answer.routes.stream import StreamResource
@@ -117,6 +118,31 @@ class _Visitor:
         ids = [event["id"] for event in events if event.get("type") == "id"]
         errors = [event.get("code") or event.get("error") for event in events if event.get("type") == "error"]
         return response.status_code, ids[-1] if ids else None, errors[-1] if errors else None
+
+
+def _stored_response(processor: StreamProcessor) -> list[dict]:
+    """What the turn's agent reports when the provider stored its reply, as the real agent words it."""
+    agent = SimpleNamespace(
+        llm=SimpleNamespace(
+            _uses_responses_api=lambda: True, model_id="m", responses_chain_key=lambda: "key",
+            _last_response_id=f"resp_{uuid.uuid4().hex}",
+        ),
+        last_compression_at=getattr(processor, "last_compression_at", None),
+        excluded_failed=processor.excluded_failed,
+    )
+    with patch.object(settings, "OPENAI_RESPONSES_STORE", True):
+        return list(BaseAgent._emit_responses_metadata(agent))
+
+
+def _chains(processor: StreamProcessor) -> bool:
+    """Whether the turn goes on from the provider's stored transcript instead of sending its history."""
+    agent = SimpleNamespace(
+        llm=SimpleNamespace(responses_chain_key=lambda: "key"), chat_history=processor.history,
+        last_compression_at=getattr(processor, "last_compression_at", None),
+        _replayed_native_parts=lambda: 0,
+    )
+    with patch.object(settings, "OPENAI_RESPONSES_CHAIN_ACROSS_TURNS", True):
+        return bool(BaseAgent._previous_response_choice(agent)[0])
 
 
 def _count(conn, table: str) -> int:
@@ -622,6 +648,91 @@ class TestAFailedTurnsRetry:
         assert visitor.processor.compressed_summary == "first turn"
         assert [prompt for prompt, _ in _turns(visitor.history)] == ["broken", "retried"]
         assert visitor.processor.history_bound == 0
+
+    def _chained_visit(self, db, monkeypatch, *, compressed: bool = False):
+        """A visit with a failed second turn and a third the provider stored a transcript of, without the failed one."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        with self._summaries("ok", over_the_limit=compressed):
+            visitor.ask("retried", conversation_id=conversation_id, work=_stored_response, **body)
+        return visitor, conversation_id, body, turns
+
+    @pytest.mark.parametrize("history", ["summary", "raw", "compression_off", "compression_failed", "check_raised"])
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    @pytest.mark.parametrize("answered_since", [False, True])
+    def test_a_replayed_failed_turn_is_not_lost_to_the_stored_transcript(
+        self, db, monkeypatch, history, resource, answered_since
+    ):
+        """The transcript behind the visit's last answer lacks the failed turn a question by key alone replays."""
+        visitor, conversation_id, body, turns = self._chained_visit(db, monkeypatch, compressed=history == "summary")
+        if answered_since:
+            self._set_status(db, turns[1]["id"], "complete")
+        check = {
+            "compression_failed": {"return_value": CompressionResult.failure("no")},
+            "check_raised": {"side_effect": RuntimeError("no")},
+        }.get(history)
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", history != "compression_off")
+        visitor.resource = resource
+
+        with patch(f"{PROCESSOR}.CompressionOrchestrator.compress_if_needed", **check) if check else nullcontext():
+            visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"], work=_stored_response)
+
+        assert [prompt for prompt, _ in _turns(visitor.history)] == ["first", "broken", "retried"]
+        assert not _chains(visitor.processor)
+
+        # Its own answer was made with every turn, so the next one like it goes on from there.
+        visitor.ask("keyed again", conversation_id=conversation_id, api_key=body["api_key"])
+        assert _chains(visitor.processor)
+
+    def test_v1_replays_the_failed_turn_too(self, db, monkeypatch):
+        """``/v1`` reads the visit without the link, as any question by key alone does."""
+        _, conversation_id, body, _ = self._chained_visit(db, monkeypatch)
+        _, processor = _ask_v1(db, body["api_key"], conversation_id=conversation_id)
+        assert [prompt for prompt, _ in _turns(processor.history)] == ["first", "broken", "retried"]
+        assert not _chains(processor)
+
+    @pytest.mark.parametrize("compression", [True, False])
+    def test_a_visit_goes_on_from_its_own_transcript(self, db, monkeypatch, compression):
+        visitor, conversation_id, body, _ = self._chained_visit(db, monkeypatch)
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", compression)
+        visitor.ask("next", conversation_id=conversation_id, **body)
+        assert _chains(visitor.processor)
+
+    def test_a_visit_goes_on_from_the_turn_that_compressed_it(self, db, monkeypatch):
+        visitor, conversation_id, body, _ = self._chained_visit(db, monkeypatch, compressed=True)
+        visitor.ask("next", conversation_id=conversation_id, **body)
+        assert visitor.processor.compressed_summary == "ok"
+        assert _chains(visitor.processor)
+
+    @pytest.mark.parametrize("compression", [True, False])
+    def test_a_visit_does_not_go_on_from_a_transcript_with_the_failed_turn(self, db, monkeypatch, compression):
+        """The turn asked by key alone sent the failed one, which the visit leaves out."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", compression)
+        visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"], work=_stored_response)
+        visitor.ask("next", conversation_id=conversation_id, **body)
+        assert "broken" not in [prompt for prompt, _ in _turns(visitor.history)]
+        assert not _chains(visitor.processor)
+
+    @pytest.mark.parametrize("change", ["fails_later", "answered_after_all"])
+    def test_a_visit_does_not_go_on_when_an_earlier_turns_outcome_changed(self, db, monkeypatch, change):
+        """What the stored transcript left out is what had failed when its turn read the visit, not what has now."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        before, after = ("pending", "failed") if change == "fails_later" else ("failed", "complete")
+        self._set_status(db, turns[1]["id"], before)
+        visitor.ask("retried", conversation_id=conversation_id, work=_stored_response, **body)
+        self._set_status(db, turns[1]["id"], after)
+        visitor.ask("next", conversation_id=conversation_id, **body)
+        assert not _chains(visitor.processor)
+
+    def test_a_failure_after_the_stored_transcript_changes_nothing(self, db, monkeypatch):
+        """The failed turn is no part of what came before it, so its retry goes on from the turn before."""
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", work=_stored_response, **body)
+        visitor.ask("broken", conversation_id=conversation_id, fail=True, answer="", **body)
+        visitor.ask("broken", conversation_id=conversation_id, **body)
+        assert _chains(visitor.processor)
 
     def test_the_failed_turns_size_does_not_start_a_compression(self, db, monkeypatch):
         """Counted, a long failed question would summarize a chat that is nowhere near the limit."""

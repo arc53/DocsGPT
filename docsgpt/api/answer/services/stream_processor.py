@@ -21,6 +21,7 @@ from docsgpt.api.answer.services.compression.types import (
     latest_usable_compression_point,
     without_failed_turns,
     without_partial_summaries,
+    without_response_id,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -683,22 +684,6 @@ def flush_trace_after_request(processor: "StreamProcessor") -> None:
         return response
 
 
-def _without_response_id(turn: Dict[str, Any]) -> Dict[str, Any]:
-    """A copy of a history ``turn`` that a new turn cannot chain onto (``metadata.response_id`` removed).
-
-    Args:
-        turn: A history entry, as the caller sent it.
-
-    Returns:
-        The entry, its metadata copied without ``response_id``; the entry
-        itself when it has no metadata.
-    """
-    metadata = turn.get("metadata") if isinstance(turn, dict) else None
-    if not isinstance(metadata, dict) or "response_id" not in metadata:
-        return turn
-    return {**turn, "metadata": {k: v for k, v in metadata.items() if k != "response_id"}}
-
-
 class UnfinishedWorkflowError(Exception):
     """A chat named a draft workflow agent whose stored graph isn't finished.
 
@@ -1250,7 +1235,7 @@ class StreamProcessor:
         if history and len(history) < len(turns):
             # The provider's transcript behind the last response id still
             # holds the dropped turns: chaining onto it would undo the trim.
-            history[-1] = _without_response_id(history[-1])
+            history[-1] = without_response_id(history[-1])
         return history
 
     def _open_with_link_snapshot(self) -> None:

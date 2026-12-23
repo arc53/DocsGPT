@@ -270,7 +270,7 @@ def _history(
 
     history: List[Dict[str, Any]] = []
     for message in messages:
-        if message.get("status") not in (None, "complete") or is_compression_summary_row(message):
+        if not _replayed(message) or is_compression_summary_row(message):
             continue
         if not message.get("prompt") and not message.get("response"):
             continue
@@ -283,6 +283,43 @@ def _history(
             entry["metadata"] = message["metadata"]
         history.append(entry)
     return limit_chat_history(history, max_token_limit=context_window_limit, model_id=model_id, user_id=user_id)
+
+
+def _replayed(message: Dict[str, Any]) -> bool:
+    """Whether a continuation's history replays the message: a finished one, not a failed or unanswered one."""
+    return message.get("status") in (None, "complete")
+
+
+def _left_out_turns(conversation: Dict[str, Any], messages: List[Dict[str, Any]]) -> List[str]:
+    """Row ids of the turns the history of :func:`_replay` lacks.
+
+    Args:
+        conversation: The conversation row (its ``compression_metadata``).
+        messages: Its messages, in order.
+
+    Returns:
+        The turns left out of the summary it replays, if any, and those after the summary that aren't replayed.
+    """
+    from docsgpt.api.answer.services.compression.types import (
+        is_compression_summary_row,
+        latest_usable_compression_point,
+        without_partial_summaries,
+    )
+
+    replayed = [message if _replayed(message) else {} for message in messages]
+    metadata = without_partial_summaries({**conversation, "queries": replayed}).get("compression_metadata") or {}
+    points = metadata.get("compression_points") if metadata.get("is_compressed") else None
+    point = latest_usable_compression_point(points) or {}
+    covered = point.get("query_index")
+    covered = covered if isinstance(covered, int) else -1
+    lacks = {str(turn) for turn in point.get("excluded_failed") or []}
+    return [
+        str(message["id"])
+        for index, message in enumerate(messages)
+        if message.get("id")
+        and not is_compression_summary_row(message)
+        and (str(message["id"]) in lacks if index <= covered else not _replayed(message))
+    ]
 
 
 def _replay(
@@ -314,10 +351,14 @@ def _replay(
     from docsgpt.api.answer.services.compression.types import (
         latest_usable_compression_point,
         without_partial_summaries,
+        without_unlike_chain,
     )
 
+    # The last answer's stored transcript may hold a turn this history lacks, or lack one it replays.
+    left_out = _left_out_turns(conversation, messages)
+    messages = without_unlike_chain(messages, left_out)
     # A summary may lack a failed turn, unless this history would replay the turn.
-    replayed = [message if message.get("status") in (None, "complete") else {} for message in messages]
+    replayed = [message if _replayed(message) else {} for message in messages]
     conversation = without_partial_summaries({**conversation, "queries": replayed})
     metadata = conversation.get("compression_metadata") or {}
     if not (metadata.get("is_compressed") and latest_usable_compression_point(metadata.get("compression_points"))):
@@ -618,6 +659,7 @@ def _run_turn(
             endpoint="continuation",
             chat_history=history,
             compressed_summary=summary,
+            excluded_failed=_left_out_turns(conversation, messages),
             conversation_id=str(conversation["id"]),
             request_id=str(uuid.uuid4()),
             trace_user_id=user_id,
@@ -741,7 +783,9 @@ def _job_artifacts(wakes: List[Dict[str, Any]], jobs_by_id: Dict[str, Dict[str, 
 
 
 #: Keys of a turn's agent metadata a continuation message keeps (as a chat turn stores them).
-_RESPONSES_METADATA_KEYS = ("response_id", "response_chain_key", "responses_state", "usage", "compression_epoch")
+_RESPONSES_METADATA_KEYS = (
+    "response_id", "response_chain_key", "excluded_failed", "responses_state", "usage", "compression_epoch",
+)
 
 
 def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:

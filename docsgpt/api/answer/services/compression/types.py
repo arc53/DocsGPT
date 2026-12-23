@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 # Earlier versions appended a summary row to the conversation after each
 # mid-turn compression. None are written now, but stored ones remain: history
@@ -141,13 +141,67 @@ def _lacks_a_turn(point: Any, queries: List[Any]) -> bool:
     return any(isinstance(query, dict) and str(query.get("id") or "") in excluded for query in queries[: covered + 1])
 
 
+def without_response_id(turn: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of a history ``turn`` that a new turn cannot chain onto (``metadata.response_id`` removed).
+
+    Args:
+        turn: A history entry, as the caller sent it.
+
+    Returns:
+        The entry, its metadata copied without ``response_id``; the entry
+        itself when it has no metadata.
+    """
+    metadata = turn.get("metadata") if isinstance(turn, dict) else None
+    if not isinstance(metadata, dict) or "response_id" not in metadata:
+        return turn
+    return {**turn, "metadata": {k: v for k, v in metadata.items() if k != "response_id"}}
+
+
+def without_unlike_chain(queries: List[Any], left_out: Iterable[str]) -> List[Any]:
+    """The turns, with no ``response_id`` to chain onto when its transcript differs from the new turn's history.
+
+    A new turn can go on from the transcript the provider stored behind the
+    last replayed turn's answer, and then sends no history of its own. That
+    transcript holds the turns before it except those its ``excluded_failed``
+    metadata lists: the turns the history it was answered with left out.
+
+    Args:
+        queries: The conversation's turns, in order.
+        left_out: Row ids of the turns the new turn's history leaves out.
+
+    Returns:
+        A copy when the chain has to go; ``queries`` itself otherwise.
+    """
+    left_out = set(left_out)
+    last = next(
+        (
+            index
+            for index in reversed(range(len(queries)))
+            if isinstance(queries[index], dict)
+            and not is_compression_summary_row(queries[index])
+            and str(queries[index].get("id") or "") not in left_out
+        ),
+        None,
+    )
+    turn = queries[last] if last is not None else {}
+    metadata = turn.get("metadata")
+    if not isinstance(metadata, dict) or not metadata.get("response_id"):
+        return queries
+    earlier = {str(query["id"]) for query in queries[:last] if isinstance(query, dict) and query.get("id")}
+    unsent = {str(turn_id) for turn_id in metadata.get("excluded_failed") or []}
+    if earlier & unsent == earlier & left_out:
+        return queries
+    return [*queries[:last], without_response_id(turn), *queries[last + 1:]]
+
+
 def without_partial_summaries(conversation: Dict[str, Any]) -> Dict[str, Any]:
     """The conversation without the compression points that lack one of its turns.
 
     For a history that replays failed turns. A point made for one that leaves
     them out (``without_failed_turns``) stands in for turns it does not hold,
     which would then be missing from the history, so an earlier point, or the
-    turns themselves, stand in for it.
+    turns themselves, stand in for it. The same goes for a stored response the
+    last turn could be chained onto (``without_unlike_chain``).
 
     Args:
         conversation: The conversation, with its ``queries``.
@@ -157,7 +211,9 @@ def without_partial_summaries(conversation: Dict[str, Any]) -> Dict[str, Any]:
     """
     queries = conversation.get("queries") or []
     points = (conversation.get("compression_metadata") or {}).get("compression_points") or []
-    return _with_points(conversation, [point for point in points if not _lacks_a_turn(point, queries)])
+    conversation = _with_points(conversation, [point for point in points if not _lacks_a_turn(point, queries)])
+    chained = without_unlike_chain(queries, ())
+    return conversation if chained is queries else {**conversation, "queries": chained}
 
 
 def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
@@ -168,7 +224,8 @@ def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
     are indexed by; only this copy is marked, the way summary rows are. Saved
     compression points that may hold a failed turn, or that lack one answered
     since, are left out of it, so an earlier point, or the turns themselves,
-    stand in for the history.
+    stand in for the history. A stored response made from other turns can't be
+    chained onto either (``without_unlike_chain``).
 
     Args:
         conversation: The conversation, with its ``queries``.
@@ -179,17 +236,18 @@ def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
     queries = conversation.get("queries") or []
     points = (conversation.get("compression_metadata") or {}).get("compression_points") or []
     kept = [point for point in points if _left_out_failed_turns(point, queries)]
-    if len(kept) == len(points) and not any(_turn_failed(query) for query in queries):
-        return conversation
-    return {
-        **_with_points(conversation, kept),
-        "queries": [
+    replayed = queries
+    if any(_turn_failed(query) for query in queries):
+        replayed = [
             {**query, "metadata": {**(query.get("metadata") or {}), COMPRESSION_SUMMARY_MARKER: True}}
             if _turn_failed(query)
             else query
             for query in queries
-        ],
-    }
+        ]
+    replayed = without_unlike_chain(replayed, failed_turn_ids(conversation))
+    if len(kept) == len(points) and replayed is queries:
+        return conversation
+    return {**_with_points(conversation, kept), "queries": replayed}
 
 
 @dataclass

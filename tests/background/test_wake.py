@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask, request
@@ -834,6 +834,85 @@ class TestHeadlessTurnInputs:
 
         assert summary == ("q0 and q2." if used else None)
         assert [h["prompt"] for h in history] == (["q3"] if used else ["q0", "q1", "q2", "q3"])
+
+    @pytest.mark.parametrize(
+        "status, metadata, left_out, chains",
+        [
+            # Left out here, but the transcript has it (a chat replays failed turns).
+            ("failed", {}, [], False),
+            # Left out of both.
+            ("failed", {}, ["m1"], True),
+            # Replayed here, missing from the transcript.
+            ("complete", {"error": "node broke"}, ["m1"], False),
+            ("complete", {}, ["m1"], False),
+            ("complete", {}, [], True),
+        ],
+    )
+    def test_goes_on_from_a_stored_transcript_only_with_the_same_turns(self, status, metadata, left_out, chains):
+        messages = [
+            {"id": f"m{i}", "prompt": f"q{i}", "response": f"a{i}", "status": "complete", "metadata": {}}
+            for i in range(3)
+        ]
+        messages[1].update(status=status, metadata=metadata)
+        messages[2]["metadata"] = {"response_id": "resp_2", "usage": {}, "excluded_failed": left_out}
+
+        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+
+        assert ("response_id" in history[-1]["metadata"]) is chains
+        assert messages[2]["metadata"]["response_id"] == "resp_2"
+
+    def test_a_failed_last_turn_does_not_hide_the_transcript_before_it(self):
+        """The history ends at the turn before the failed one, so that turn's transcript is the one to check."""
+        messages = [
+            {"id": f"m{i}", "prompt": f"q{i}", "response": f"a{i}", "status": status, "metadata": {}}
+            for i, status in enumerate(["failed", "complete", "failed"])
+        ]
+        messages[1]["metadata"] = {"response_id": "resp_1", "usage": {}}
+
+        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        assert [turn["prompt"] for turn in history] == ["q1"]
+        assert "response_id" not in history[-1]["metadata"]
+
+        messages[1]["metadata"]["excluded_failed"] = ["m0"]
+        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        assert "response_id" in history[-1]["metadata"]
+
+    def test_a_continuation_reports_and_stores_the_turns_it_left_out(self):
+        """The next chat turn replays the failed turn, so it must know this one's transcript lacks it."""
+        messages = [
+            {"id": "m0", "prompt": "q0", "response": "", "status": "failed", "metadata": {}},
+            {"id": "m1", "prompt": "q1", "response": "a1", "status": "complete", "metadata": {}},
+        ]
+        config = {"id": None, "user_id": "u1", "agent_type": "classic", "config": {}}
+        with patch.object(continuation, "db_readonly"), patch.object(
+            continuation, "_agent_config", return_value=config
+        ), patch("docsgpt.agents.headless_runner.run_agent_headless") as run:
+            wakes = [{"title": "Done", "body": "ok"}]
+            continuation._run_turn({"id": "c1", "user_id": "u1"}, messages, wakes, message_id="m2")
+
+        assert run.call_args.kwargs["excluded_failed"] == ["m0"]
+        kept = continuation._responses_metadata({"metadata": {"response_id": "r", "excluded_failed": ["m0"]}})
+        assert kept == {"response_id": "r", "excluded_failed": ["m0"]}
+
+    @pytest.mark.parametrize("summary_left_out", [[], ["m0"]])
+    def test_a_summary_in_the_history_says_what_it_holds(self, summary_left_out):
+        """A failed turn the summary covers counts as the summary has it, not as unreplayed."""
+        messages = [
+            {"id": f"m{i}", "prompt": f"q{i}", "response": f"a{i}", "status": "complete", "metadata": {}}
+            for i in range(3)
+        ]
+        messages[0]["status"] = "failed"
+        messages[2]["metadata"] = {"response_id": "resp_2", "excluded_failed": summary_left_out}
+        conversation = {"id": "c1", "compression_metadata": {"is_compressed": True, "compression_points": [
+            {"query_index": 1, "compressed_summary": "So far.", "compressed_token_count": 5,
+             **({"excluded_failed": summary_left_out} if summary_left_out else {})},
+        ]}}
+
+        summary, history = continuation._replay(conversation, messages, "m-c", "u1")
+
+        assert summary == "So far."
+        assert "response_id" in history[-1]["metadata"]
+        assert continuation._left_out_turns(conversation, messages) == summary_left_out
 
     def test_agentless_config(self):
         config = continuation._agent_config(MagicMock(), {"user_id": "u1", "agent_id": None}, "m-1")

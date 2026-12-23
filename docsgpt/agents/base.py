@@ -644,10 +644,14 @@ class BaseAgent(ABC):
         chain_key = chain_key_factory() if callable(chain_key_factory) else None
         exporter = getattr(self.llm, "export_responses_state", None)
         state = exporter() if callable(exporter) else None
+        # The transcript behind the id lacks the failed turns this turn's history
+        # left out: a later turn that replays one can't chain onto it.
+        excluded_failed = [str(turn) for turn in getattr(self, "excluded_failed", None) or []]
         stored_metadata = (
             {
                 "response_id": response_id,
                 "response_chain_key": chain_key,
+                "excluded_failed": excluded_failed if response_id and excluded_failed else None,
             }
             if _responses_store_on(self.llm)
             else {}
