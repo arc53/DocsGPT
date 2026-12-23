@@ -25,6 +25,7 @@ from docsgpt.api.answer.services.stream_processor import ChatWorkspaceError, Str
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
 from tests.api.answer.test_base_routes import _patch_db_session
@@ -459,6 +460,168 @@ def _ask_v1(db, key: str, **body):
             json={"messages": [{"role": "user", "content": "hi"}], **body},
         )
     return response, built[0] if built else None
+
+
+def _file(conn, name: str = "plan.txt", owner: str = "olga", **fields) -> dict:
+    handle = str(uuid.uuid4())
+    return AttachmentsRepository(conn).create(
+        owner, name, f"inputs/{handle}/{name}", content=f"text of {name}", legacy_mongo_id=handle, **fields
+    )
+
+
+def _send(conn, conversation_id: str, *files: dict) -> None:
+    ConversationsRepository(conn).append_message(
+        conversation_id, {"prompt": "see file", "response": "ok", "attachments": [str(f["id"]) for f in files]}
+    )
+
+
+def _names(rows: list[dict]) -> list[str]:
+    return [row["filename"] for row in rows]
+
+
+@pytest.mark.unit
+class TestTheFilesAKeyMayName:
+    """The key reads files as the agent's owner, so an id seen on the shared page must not open the file."""
+
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    @pytest.mark.parametrize("with_link", [True, False])
+    @pytest.mark.parametrize("handle", ["id", "legacy_mongo_id"])
+    def test_a_file_of_the_shared_chat_is_refused(self, db, resource, with_link, handle):
+        key = _agent(db)["key"]
+        shared, secret, own = _chat(db), _file(db), _file(db, "mine.txt")
+        _send(db, shared, secret)
+        body = {"api_key": key, **({"share_link_id": _link(db, shared, key)} if with_link else {})}
+        if not with_link:
+            _link(db, shared, key)
+        visitor = _Visitor(resource)
+
+        status, conversation_id, _ = visitor.ask("q", attachments=[secret[handle], own[handle]], **body)
+
+        assert status == 200
+        assert _names(visitor.processor.attachments) == ["mine.txt"]
+        # Named like a file that isn't there.
+        assert visitor.processor.missing_attachment_ids == [str(secret[handle])]
+        # Nor is it stored with the visit, where a later turn would find it.
+        stored = ConversationsRepository(db).get_messages(conversation_id)
+        assert str(secret["id"]) not in [str(a) for m in stored for a in m.get("attachments") or []]
+
+    def test_a_file_of_another_agents_chat_is_refused(self, db):
+        key, other = _agent(db)["key"], _agent(db)
+        secret = _file(db)
+        _send(db, _chat(db, agent_id=str(other["id"]), api_key=other["key"], visibility="hidden"), secret)
+        visitor = _Visitor()
+        visitor.ask("q", api_key=key, share_link_id=_link(db, _chat(db), key), attachments=[str(secret["id"])])
+        assert visitor.processor.attachments == []
+
+    def test_a_file_on_both_the_visit_and_the_shared_chat_is_refused(self, db):
+        """A visit that attached the id before this check existed doesn't keep the file."""
+        agent = _agent(db)
+        shared, secret = _chat(db), _file(db)
+        visit = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="hidden")
+        _send(db, shared, secret)
+        _send(db, visit, secret)
+        visitor = _Visitor()
+
+        visitor.ask(
+            "q", api_key=agent["key"], share_link_id=_link(db, shared, agent["key"]), conversation_id=visit,
+            attachments=[str(secret["id"])],
+        )
+
+        assert visitor.processor.attachments == []
+        assert visitor.processor.earlier_attachments == []
+
+    def test_a_visitors_own_files_work_on_every_turn(self, db):
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        first, second = _file(db, "one.txt"), _file(db, "two.txt")
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("q", attachments=[first["legacy_mongo_id"]], **body)
+        assert [row["content"] for row in visitor.processor.attachments] == ["text of one.txt"]
+
+        visitor.ask("q", conversation_id=conversation_id, attachments=[first["id"], second["id"]], **body)
+
+        assert _names(visitor.processor.attachments) == ["one.txt", "two.txt"]
+        assert _names(visitor.processor.earlier_attachments) == ["one.txt"]
+
+    def test_a_zip_and_its_members_are_refused_together(self, db):
+        key = _agent(db)["key"]
+        shared = _chat(db)
+        bundle = _file(db, "all.zip", metadata={"archive": {"status": "complete"}})
+        member = _file(db, "a.txt", metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": 0})
+        sent_alone = _file(db, "b.txt", metadata={"archive": {"status": "complete"}})
+        inner = _file(db, "c.txt", metadata={"parent_attachment_id": str(sent_alone["id"]), "archive_index": 0})
+        _send(db, shared, bundle, inner)
+        visitor = _Visitor()
+
+        visitor.ask(
+            "q", api_key=key, share_link_id=_link(db, shared, key),
+            attachments=[str(bundle["id"]), str(member["id"]), str(sent_alone["id"])],
+        )
+
+        assert _names(visitor.processor.attachments) == ["b.txt"]
+
+    def test_a_failed_check_opens_no_file(self, db):
+        key = _agent(db)["key"]
+        visitor = _Visitor()
+        with patch.object(AttachmentsRepository, "sent_outside_agents_hidden_chats", side_effect=RuntimeError("db")):
+            visitor.ask(
+                "q", api_key=key, share_link_id=_link(db, _chat(db), key), attachments=[str(_file(db)["id"])]
+            )
+        assert visitor.processor.attachments == []
+
+    def test_a_key_without_a_promptable_link_is_unchanged(self, db):
+        file = _file(db)
+        _send(db, _chat(db), file)
+        visitor = _Visitor()
+        visitor.ask("q", api_key=_agent(db)["key"], attachments=[str(file["id"])])
+        assert _names(visitor.processor.attachments) == ["plan.txt"]
+
+    def test_a_resumes_added_file_is_checked_too(self, db):
+        agent = _agent(db)
+        shared, secret = _chat(db), _file(db)
+        _send(db, shared, secret)
+        _link(db, shared, agent["key"])
+        visit = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="hidden")
+        processor = StreamProcessor({"api_key": agent["key"], "conversation_id": visit}, None)
+        processor.initial_user_id = "olga"
+        processor._refuse_other_key_conversation("olga", str(agent["id"]))
+
+        assert processor._resume_added_attachments(None, None, [str(secret["id"])]) == []
+
+    def test_v1_refuses_it_too(self, db):
+        key = _agent(db)["key"]
+        shared, secret, own = _chat(db), _file(db), _file(db, "mine.txt")
+        _send(db, shared, secret)
+        _link(db, shared, key)
+
+        _, processor = _ask_v1(db, key, docsgpt={"attachments": [str(secret["id"]), str(own["id"])]})
+
+        assert _names(processor.attachments) == ["mine.txt"]
+
+    def test_v1_stores_a_resent_file_again_when_the_owners_copy_is_off_limits(self, db):
+        """Whoever sends the bytes has the file, but must not be handed the owner's row for it."""
+        from docsgpt.api.v1 import attachments as ingest
+        from docsgpt.api.v1.translator import InlineFile
+
+        agent = _agent(db)
+        shared, secret = _chat(db), _file(db, content_hash="h1")
+        _send(db, shared, secret)
+        inline = MagicMock(spec=InlineFile, content_hash="h1", data=b"x", filename="plan.txt")
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        with patch("docsgpt.storage.db.session.db_readonly", _yield), patch.object(
+            ingest, "_store_original", return_value={"attachment_id": "fresh"}
+        ), patch.object(ingest, "_dispatch_parse"), patch.object(ingest, "_parse_timeout", return_value=1.0):
+            before = ingest.start_inline_files([inline], "olga", str(agent["id"]))
+            _link(db, shared, agent["key"])
+            after = ingest.start_inline_files([inline], "olga", str(agent["id"]))
+
+        assert before.converted == {"h1": str(secret["id"])}
+        assert after.converted == {}
+        assert [entry[1] for entry in after.pending] == ["fresh"]
 
 
 @pytest.mark.unit

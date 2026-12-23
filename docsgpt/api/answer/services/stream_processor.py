@@ -728,6 +728,8 @@ class StreamProcessor:
     share_link_id: Optional[str] = None
     #: That link's snapshot, read once the link is checked; it opens the turn's history.
     _link_snapshot: Optional[List[Dict[str, Any]]] = None
+    #: The agent of the request's API key, set where the key's chat is checked.
+    _key_agent_id: Optional[str] = None
 
     def __init__(
         self,
@@ -1453,7 +1455,9 @@ class StreamProcessor:
             repo = AttachmentsRepository(conn)
             resolved = repo.resolve_ids(ids)
             pg_ids = list(dict.fromkeys(resolved.get(str(i), str(i)) for i in ids))
-            return repo.list_for_planning(pg_ids, self.initial_user_id)
+            rows = repo.list_for_planning(pg_ids, self.initial_user_id)
+            refused = self._files_refused_to_key(conn, rows)
+            return [row for row in rows if str(row["id"]) not in refused] if refused else rows
 
     def _window(self) -> int:
         """The turn's model window: what decides whether the turn can fit at all."""
@@ -1640,22 +1644,38 @@ class StreamProcessor:
         self.attachments = self._get_attachments_content(
             attachment_ids, self.initial_user_id
         )
+        refused = getattr(self, "_refused_attachment_ids", None)
+        if refused:
+            # The turn is saved with the ids left here: a refused file must not become the chat's own.
+            self.data["attachments"] = [i for i in attachment_ids if str(i) not in refused]
+
+    def _files_refused_to_key(self, conn: Any, rows: List[Dict[str, Any]]) -> Set[str]:
+        """Ids of the rows this request's API key must not open (:func:`files_key_may_not_read`)."""
+        key = (getattr(self, "data", None) or {}).get("api_key")
+        if not key or not rows:
+            return set()
+        from docsgpt.api.user.sharing.snapshot import files_key_may_not_read
+
+        return files_key_may_not_read(conn, rows, key, self._key_agent_id)
 
     def _get_attachments_content(self, attachment_ids, user_id):
         if not attachment_ids:
             return []
         attachments = []
         # An id with no row yet is a file the worker has not finished (an API
-        # client that did not wait for its parse): the manifest names it.
+        # client that did not wait for its parse): the manifest names it. A
+        # file the request's key must not open is answered the same way.
         self.missing_attachment_ids = []
+        self._refused_attachment_ids: Set[str] = set()
         try:
             with db_readonly() as conn:
                 repo = AttachmentsRepository(conn)
+                found: List[Tuple[str, Dict[str, Any]]] = []
                 for attachment_id in attachment_ids:
                     try:
                         attachment_doc = repo.get_any(str(attachment_id), user_id)
                         if attachment_doc:
-                            attachments.append(attachment_doc)
+                            found.append((str(attachment_id), attachment_doc))
                         else:
                             self.missing_attachment_ids.append(str(attachment_id))
                     except Exception as e:
@@ -1664,7 +1684,14 @@ class StreamProcessor:
                             exc_info=True,
                         )
                 # A zip is followed by the files the worker unpacked from it.
-                attachments = repo.expand_archives(attachments, user_id)
+                rows = repo.expand_archives([row for _, row in found], user_id)
+                refused = self._files_refused_to_key(conn, rows)
+                if refused:
+                    self._refused_attachment_ids = {name for name, row in found if str(row["id"]) in refused}
+                    self.missing_attachment_ids.extend(sorted(self._refused_attachment_ids))
+                    rows = [row for row in rows if str(row["id"]) not in refused]
+                # Set last, so a failed check opens nothing.
+                attachments = rows
         except Exception as e:
             logger.error(f"Error opening attachments connection: {e}", exc_info=True)
         return attachments
@@ -2208,7 +2235,10 @@ class StreamProcessor:
             ChatWorkspaceError: 404 ``conversation_not_found``, as for a chat that doesn't exist.
         """
         key = self.data.get("api_key")
-        if not key or not self.conversation_id:
+        if not key:
+            return
+        self._key_agent_id = str(agent_id) if agent_id else None
+        if not self.conversation_id:
             return
         from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
 

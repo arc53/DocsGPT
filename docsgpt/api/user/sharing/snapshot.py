@@ -7,12 +7,13 @@ chat than the page shows.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy import Connection, text
 
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.person_requests.chat import is_request_event, outside_card
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 
 
@@ -227,3 +228,36 @@ def key_may_use_conversation(
     return same_agent and (
         conversation.get("visibility") == "hidden" or not key_backs_promptable_link(conn, api_key)
     )
+
+
+def files_key_may_not_read(
+    conn: Connection, rows: List[Dict[str, Any]], api_key: str, agent_id: Optional[Any]
+) -> Set[str]:
+    """Which of the owner's attachments a request made with an agent's key must not open.
+
+    Attachments don't record who uploaded them, only the messages they were
+    sent with do. While a promptable link hands the key out, a file is refused
+    once any message outside this agent's hidden chats carries it; a file no
+    message carries is taken for this turn's upload.
+
+    Args:
+        conn: Open connection.
+        rows: Attachment rows (``id``, ``metadata``), a zip's members included.
+        api_key: The key the request came with.
+        agent_id: The key's agent.
+
+    Returns:
+        The ids (``attachments.id``) of the refused rows.
+    """
+    if not rows or not key_backs_promptable_link(conn, api_key):
+        return set()
+    # A zip's member is sent under the zip's id.
+    sent_as = {}
+    for row in rows:
+        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        parent = metadata.get("parent_attachment_id")
+        sent_as[str(row["id"])] = {str(row["id"]), *([str(parent)] if parent else [])}
+    elsewhere = AttachmentsRepository(conn).sent_outside_agents_hidden_chats(
+        sorted(set().union(*sent_as.values())), api_key, agent_id
+    )
+    return {row_id for row_id, ids in sent_as.items() if ids & elsewhere}

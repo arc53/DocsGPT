@@ -331,6 +331,36 @@ class AttachmentsRepository:
                 found[attachment] = min(sends, key=lambda send: (send[0], send[1]))[2]
         return found
 
+    def sent_outside_agents_hidden_chats(self, ids: list[str], api_key: str, agent_id: Optional[Any]) -> set[str]:
+        """Which attachments a message outside one agent's hidden chats carries, whoever sent it.
+
+        Args:
+            ids: PG ``attachments.id`` values.
+            api_key: The agent's key; a chat started with it may have no ``agent_id``.
+            agent_id: The agent.
+
+        Returns:
+            The ids sent anywhere else: a listed chat, another agent's, or one with no agent.
+        """
+        wanted = [str(i) for i in ids if looks_like_uuid(str(i))]
+        if not wanted:
+            return set()
+        # Found through conversation_messages_attachments_idx, as in ``first_conversations``.
+        result = self._conn.execute(
+            text(
+                "SELECT DISTINCT a.id::text FROM conversation_messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "CROSS JOIN LATERAL unnest(m.attachments) AS a(id) "
+                "WHERE m.attachments && CAST(:ids AS uuid[]) AND m.attachments <> '{}' "
+                "AND a.id = ANY(CAST(:ids AS uuid[])) "
+                "AND NOT (c.visibility = 'hidden' AND ("
+                "COALESCE(c.agent_id = CAST(:agent_id AS uuid), false) "
+                "OR COALESCE(lower(c.api_key) = lower(:api_key), false)))"
+            ),
+            {"ids": wanted, "agent_id": str(agent_id) if agent_id else None, "api_key": api_key},
+        )
+        return {str(row[0]) for row in result.fetchall()}
+
     def _with_archive_members(self, rows: list[dict], user_id: str, columns: str) -> list[dict]:
         """Insert each archive's member rows after it (owner-scoped, archive order, no repeats)."""
         parent_ids = [str(r["id"]) for r in rows if is_archive_row(r)]

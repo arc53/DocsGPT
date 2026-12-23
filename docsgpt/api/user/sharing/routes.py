@@ -641,9 +641,9 @@ class GetPubliclySharedConversations(Resource):
                                     str(attachment_id), owner_user,
                                 ) if owner_user else None
                                 if attachment:
+                                    # The name only: the id would let a promptable link's key open the file.
                                     attachment_details.append(
                                         {
-                                            "id": str(attachment["id"]),
                                             "fileName": attachment.get(
                                                 "filename", "Unknown file"
                                             ),

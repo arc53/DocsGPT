@@ -363,6 +363,32 @@ class TestPromptableShareFollowUp:
 
 @pytest.mark.unit
 class TestGetPubliclySharedConversations:
+    def test_attached_files_are_named_without_their_ids(self, app, pg_conn):
+        """The page hands out an API key too, so an id here would open the file."""
+        from docsgpt.api.user.sharing.routes import GetPubliclySharedConversations
+        from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        user = "user-shared-files"
+        conv_id = _seed_conversation(pg_conn, user, name="Chat", message_count=0)
+        file = AttachmentsRepository(pg_conn).create(
+            user, "plan.pdf", "inputs/plan.pdf", content="secret", legacy_mongo_id="handle-1"
+        )
+        ConversationsRepository(pg_conn).append_message(
+            conv_id, {"prompt": "p", "response": "r", "attachments": [str(file["id"])]}
+        )
+        share = SharedConversationsRepository(pg_conn).get_or_create(
+            conv_id, user, is_promptable=True, first_n_queries=1, api_key="link-key"
+        )
+
+        with _patch_sharing_db(pg_conn), app.test_request_context("/api/shared_conversation/x"):
+            response = GetPubliclySharedConversations().get(str(share["uuid"]))
+
+        assert response.json["queries"][0]["attachments"] == [{"fileName": "plan.pdf"}]
+        body = response.get_data(as_text=True)
+        assert str(file["id"]) not in body and "handle-1" not in body
+
     def test_returns_404_for_missing_identifier(self, app, pg_conn):
         from docsgpt.api.user.sharing.routes import (
             GetPubliclySharedConversations,
