@@ -3268,8 +3268,8 @@ def _verify_linear_deletion(source_id: str, manual: Iterable[Any]) -> None:
             close()
 
 
-def _empty_linear_index(source_id: str, staged: Optional[str], directory: str) -> None:
-    """Prepare a confirmed final deletion for the usual rebuild publication, without a blank embedding.
+def _empty_index(source_id: str, staged: Optional[str], directory: str) -> None:
+    """Prepare an index of nothing for the usual rebuild publication, without a blank embedding.
 
     Build fresh files in the worker's scratch directory or clear only the
     staging index where supported. The usual upload or swap publishes the
@@ -3286,7 +3286,7 @@ def _empty_linear_index(source_id: str, staged: Optional[str], directory: str) -
         if not store.builds_index_files():
             store.delete_index()
         if store._scan_chunks():
-            raise RuntimeError("Could not clear the empty Linear source's old chunks")
+            raise RuntimeError("Could not clear the empty source's old chunks")
         if store.builds_index_files():
             store.save_local(directory, publish=False)
     finally:
@@ -3463,6 +3463,8 @@ def remote_worker(
         if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
             raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
         empty_linear = loader == "linear" and not raw_docs
+        # Before chunking: pages that loaded but gave no chunk are no load of nothing.
+        loaded_nothing = not raw_docs
         language_warning = summarize_warnings(_reader_language_warnings(remote_loader))
         if language_warning and not raw_docs and operation_mode == "upload":
             raise OcrLanguageError(language_warning, ", ".join(language_warning["files"]))
@@ -3649,6 +3651,10 @@ def remote_worker(
                 },
                 not_modified, documents=len(docs), skipped=s3_sync.keeps_copy(skipped), previous=previous,
             )
+            # S3 removes its last files without a rebuild (``s3_sync.deletions_only``), or stops.
+            explained_empty = loaded_nothing and loader != "s3" and _explained_empty(
+                remote_loader, before or {}, keep,
+            )
             if store_rebuild:
                 # The previous store is not available to carry retained
                 # versions. Never substitute chunks from a stale destination.
@@ -3683,8 +3689,8 @@ def remote_worker(
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
-            if empty_linear and not carried.docs:
-                _empty_linear_index(source_id_for_events, staged, full_path)
+            if (empty_linear or explained_empty) and not carried.docs:
+                _empty_index(source_id_for_events, staged, full_path)
                 embedded = 0
             else:
                 embedded = embed_and_store_documents(
@@ -4365,6 +4371,37 @@ def _kept_on_rebuild(
         for path in getattr(remote_loader, "gone", None) or ():
             keep.pop(path, None)
     return {path: reason for path, reason in keep.items() if path not in loaded}
+
+
+def _explained_empty(remote_loader: Any, row: Mapping[str, Any], keep: Mapping[str, Any]) -> bool:
+    """Whether a rebuild whose load gave nothing may publish an empty index: the load says why, page by page.
+
+    ``_kept_on_rebuild`` has already kept what the load does not explain, so
+    with nothing kept every indexed page answered 404 or 410, is disallowed by
+    the site's robots.txt, or is missing from a listing read whole.
+
+    Args:
+        remote_loader: The loader, after its load.
+        row: The source's row before the rebuild.
+        keep: What ``_kept_on_rebuild`` keeps.
+
+    Returns:
+        True too for a source an earlier sync emptied: it has nothing to lose.
+        False when a file is kept, when nothing explains the load, or when
+        something failed and the tree can't tell which page that was (it is
+        empty, or a leaf names no address): the rebuild then fails, and the
+        index stays as it is.
+    """
+    if keep or getattr(remote_loader, "not_modified", None):
+        return False
+    leaves = incremental.structure_files(row.get("directory_structure"))
+    if not leaves and row.get("chunk_count") == 0:
+        return True
+    if _failed_any(remote_loader) or getattr(remote_loader, "incomplete_scopes", None):
+        return bool(leaves) and all(leaf.get("url") for leaf in leaves.values())
+    return bool(
+        leaves or getattr(remote_loader, "gone", None) or getattr(remote_loader, "listing_complete", None) is True
+    )
 
 
 def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
