@@ -389,6 +389,29 @@ def test_a_mid_call_request_marks_only_the_call_it_arrived_on(server: Server) ->
     assert isinstance(refused, mcp_tool._ToolHeaderMismatch)
 
 
+@pytest.mark.parametrize("status, code", [(401, -32000), (400, HEADER_MISMATCH)])
+def test_an_unfinished_call_is_continued_but_never_restarted(server: Server, status: int, code: int) -> None:
+    """A 2026 server took the call and asked for a second round. Refusing that round doesn't refuse the call."""
+    from mcp_types.version import LATEST_MODERN_VERSION
+
+    fields = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0}
+    server.discover.side_effect = lambda payload: _reply(
+        payload, result={"supportedVersions": [LATEST_MODERN_VERSION], "capabilities": {"tools": {}}, **fields}
+    )
+    server.list_tools.side_effect = lambda payload: _reply(
+        payload, result={"tools": [{"name": ACTION, "inputSchema": {"type": "object"}}], **fields}
+    )
+    server.call.side_effect = lambda payload: (
+        _error(payload, "Rejected", status, code)
+        if "requestState" in payload["params"]
+        else _reply(payload, result={"resultType": "input_required", "requestState": "round-2"})
+    )
+    tool = MCPTool({"server_url": URL, "auth_type": "bearer", "auth_credentials": {"bearer_token": "test"}})
+    with pytest.raises(Exception, match="401 Unauthorized" if status == 401 else "Rejected"):
+        tool.execute_action(ACTION)
+    assert [call.get("requestState") for call in server.calls] == [None, "round-2"]
+
+
 def test_do_not_reuse_challenge_status_after_a_disconnect(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
     """A second attempt abandoned after dispatch is ambiguous, even after a real challenge."""
 

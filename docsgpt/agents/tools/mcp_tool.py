@@ -251,8 +251,10 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
             # to retry. Neither exception text nor an earlier cause proves it.
             # A server that made a request of its own meanwhile may have run the
             # tool. One on the GET stream could belong to any call in flight.
+            # A call with ``requestState`` is the SDK's next round of one the
+            # server already took.
             server_asked = status.server_asked or self._unplaced_requests != unplaced_requests
-            can_retry = method == "tools/call" and not server_asked
+            can_retry = method == "tools/call" and not server_asked and "requestState" not in (params or {})
             if status.status_code == HTTPStatus.UNAUTHORIZED:
                 if can_retry:
                     raise _ToolCallUnauthorized("HTTP 401 Unauthorized") from exc
