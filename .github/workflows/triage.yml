@@ -11,7 +11,7 @@ on:
   # zizmor: ignore[dangerous-triggers] needs secrets for fork PRs; never checks out or runs PR code
   pull_request_target:
     types: [opened, reopened, ready_for_review]
-  # Only CodeRabbit's finished check starts a review (see the job's if).
+  # Only CodeRabbit's passed check starts a review (see the job's if).
   check_run:
     types: [completed]
   # zizmor: ignore[dangerous-triggers] reads the finished run's facts only; never checks out PR code
@@ -54,7 +54,8 @@ jobs:
     if: >-
       github.repository == 'arc53/DocsGPT' && vars.TRIAGE_MODE != '' &&
       (github.event_name == 'check_run' || github.event_name == 'workflow_run' || github.event.sender.type != 'Bot') &&
-      (github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai')
+      (github.event_name != 'check_run' ||
+      (github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     # A sweep sends several reviews and waits for each.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}

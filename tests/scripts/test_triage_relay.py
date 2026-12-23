@@ -134,12 +134,12 @@ class TestRoute:
         assert relay.route("pull_request_target", event, BOT, SKIP)["kind"] is None
 
     def test_coderabbit_check_run(self):
-        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "pull_requests": []}
+        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "conclusion": "success"}
         event = {"action": "completed", "check_run": run, "sender": _sender("coderabbitai[bot]", "Bot")}
         assert relay.route("check_run", event, BOT, SKIP) == {"kind": "pr_review", "sha": "abc"}
 
     def test_coderabbit_check_run_lists_same_repository_prs(self):
-        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}}
+        run = {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "conclusion": "success"}
         run["pull_requests"] = [{"number": 5}]
         event = {"action": "completed", "check_run": run, "sender": _sender("coderabbitai[bot]", "Bot")}
         assert relay.route("check_run", event, BOT, SKIP) == {"kind": "pr_review", "sha": "abc", "numbers": [5]}
@@ -149,6 +149,11 @@ class TestRoute:
         [
             ("completed", {"head_sha": "abc", "name": "ruff", "app": {"slug": "github-actions"}}),
             ("created", {"head_sha": "abc", "name": "CodeRabbit", "app": {"slug": "coderabbitai"}}),
+            # A failed or cancelled CodeRabbit run has no findings; its rerun on the same commit reviews it.
+            *[
+                ("completed", {"name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "conclusion": conclusion})
+                for conclusion in ("failure", "cancelled", "skipped")
+            ],
         ],
     )
     def test_other_check_runs_are_skipped(self, action, run):

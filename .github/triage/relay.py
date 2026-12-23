@@ -430,8 +430,8 @@ def route(event_name: str, event: dict[str, Any], bot: str, maintainers: Maintai
         return {"kind": "pr_opened", "number": pr["number"]}
     if event_name == "check_run":
         run = event.get("check_run") or {}
-        if action != "completed" or not is_coderabbit_check(run):
-            return {"kind": None, "reason": "check run is not a finished CodeRabbit review"}
+        if action != "completed" or not is_coderabbit_check(run) or run.get("conclusion") != "success":
+            return {"kind": None, "reason": "check run is not a passed CodeRabbit review"}
         return sha_decision(run["head_sha"], run.get("pull_requests"))
     if event_name == "workflow_run" and action == "completed":
         run = event["workflow_run"]
