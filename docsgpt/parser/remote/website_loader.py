@@ -45,6 +45,7 @@ from docsgpt.parser.remote.page_content import (
     MAX_PATH_SEGMENTS,
     MAX_URL_LENGTH,
     CredentialsInUrlError,
+    DisallowedRedirectError,
     FetchBudget,
     RedirectError,
     ascii_host,
@@ -89,6 +90,8 @@ _ROBOTS_MAX_BYTES = 512 * 1024
 MAX_ROBOTS_SITEMAPS = 10
 # Why a sync keeps the pages of a site whose robots.txt was out of reach.
 ROBOTS_UNREAD = "robots.txt could not be read"
+# Why a sync keeps a page the load had no time left for.
+_OUT_OF_TIME = "The load ran out of time"
 # Most disallowed addresses one site's report tells apart: a sitemap can list
 # millions, and each is held (as a hash) to count it once.
 _MAX_ROBOTS_SKIPPED = 100_000
@@ -457,7 +460,9 @@ class RobotsFilter:
 
         Args:
             url: The address.
-            count: Count it in ``skipped`` when it is disallowed.
+            count: Count it in ``skipped`` when it is disallowed, and note in
+                ``unread`` a robots.txt that could not be read. Off for an
+                address outside the site: neither says anything of its pages.
 
         Returns:
             False when the address must not be fetched.
@@ -471,7 +476,7 @@ class RobotsFilter:
         try:
             rules = self._files.of(url).rules
             if rules is None:
-                self.unread = True
+                self.unread = self.unread or count
                 return False
             if rules.allows(url):
                 return True
@@ -497,12 +502,24 @@ class RobotsFilter:
             return False
         return self._files.known(url) is None or self.permits(url)
 
-    def may_read(self, url: str) -> bool:
-        """Whether a page the start address redirected to, out of scope, may be read for its links.
+    def check_hop(self, url: str) -> None:
+        """Refuse a redirect of one of the site's pages to ``url`` unless robots.txt lets it be fetched.
 
-        Not counted: what another site's robots.txt disallows says nothing of this site's pages.
+        Asked before anything is requested (``fetch_page``), of every address
+        on the way, on whatever host. The scope is checked where the page
+        lands: a redirect may pass through another host and come back.
+
+        Raises:
+            DisallowedRedirectError: Its robots.txt disallows it.
+            RedirectError: That can't be told now, as its robots.txt could not
+                be read or the load ran out of time: the page failed this
+                time, and a sync keeps what it has indexed.
         """
-        return self.permits(url, count=False)
+        if self.permits(url, count=self._scope.accepts(url)):
+            return
+        if self._files.disallows(url):
+            raise DisallowedRedirectError(f"it redirects to {url}, which robots.txt disallows")
+        raise RedirectError(f"It redirects to {url}: {_OUT_OF_TIME if self.cut_short else ROBOTS_UNREAD}")
 
     def may_hold(self, url: str) -> bool:
         """Whether an indexed page may still belong to the site: in scope, and not disallowed as far as is known."""
@@ -989,7 +1006,7 @@ class WebsiteLoader(BaseRemote):
                 if fetches.deadline is not None and time.monotonic() >= fetches.deadline:
                     pages_late += 1
                     # Out of time is not gone: a sync keeps what the page has indexed.
-                    self.fetch_failed[entry["url"]] = "The load ran out of time"
+                    self.fetch_failed[entry["url"]] = _OUT_OF_TIME
                     continue
                 page_loader = WebLoader(keep_links=keep_links, budget=fetches)
                 page_loader.previous = self.previous
@@ -1233,7 +1250,10 @@ class WebsiteLoader(BaseRemote):
         # Whether robots.txt is why nothing loads: the listing is whole, and holds no page it allows.
         ruled_out = False
         if sitemaps:
-            loader = SitemapLoader(limit=limit, accept=accepts, keep_links=keep_links, budget=fetches)
+            loader = SitemapLoader(
+                limit=limit, accept=accepts, keep_links=keep_links, budget=fetches,
+                check_hop=guard.check_hop if guard is not None else None,
+            )
             loader.previous = previous or {}
             urls = loader.collect_urls(sitemaps)
             if urls:
@@ -1261,7 +1281,7 @@ class WebsiteLoader(BaseRemote):
             loader = CrawlerLoader(
                 accepts, limit=limit, keep_links=keep_links, budget=fetches,
                 accept_link=guard.accepts_link if guard is not None else None,
-                may_read=guard.may_read if guard is not None else None,
+                check_hop=guard.check_hop if guard is not None else None,
             )
             docs = loader.load_data(url)
             found_with = "links" if docs else None

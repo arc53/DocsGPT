@@ -2147,7 +2147,7 @@ class TestRespectRobots:
 
     @pytest.mark.parametrize("discovery", ["sitemap", "links"])
     def test_a_page_that_redirects_into_a_disallowed_path_is_dropped_and_counted(self, web, discovery):
-        web({
+        fake = web({
             self.ROBOTS: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
             "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
             "https://x.io/": page("Home", links=["/a"]),
@@ -2159,6 +2159,62 @@ class TestRespectRobots:
 
         assert sources(docs) == ["https://x.io/"]
         assert loader.report["sites"][0]["robots_skipped"] == 1
+        # Nothing is asked of the disallowed address, and the page did not fail: it is left out.
+        assert "https://x.io/private/a" not in fake.fetched
+        assert (loader.fetch_failed, loader.gone, loader.incomplete_scopes) == ({}, set(), [])
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    @pytest.mark.parametrize("hop, rules_of", [
+        ("https://x.io/private/a", "https://x.io/robots.txt"), ("https://go.y.io/private/a", "https://go.y.io/robots.txt"),
+    ])
+    @pytest.mark.parametrize("refresh", [False, True])
+    def test_a_disallowed_address_between_two_allowed_ones_is_not_requested(
+        self, web, discovery, hop, rules_of, refresh,
+    ):
+        stub = (HTML, f"<html><head><meta http-equiv='refresh' content='0; url={hop}'></head></html>")
+        fake = web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            rules_of: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": stub if refresh else (302, hop),
+            hop: (302, "https://x.io/b"),
+            "https://x.io/b": page("B"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/"]
+        assert not {hop, "https://x.io/b"} & set(fake.fetched)
+        # What another site disallows is none of this one's pages.
+        assert loader.report["sites"][0]["robots_skipped"] == (1 if hop.startswith("https://x.io/") else 0)
+        assert (loader.fetch_failed, loader.incomplete_scopes) == ({}, [])
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    def test_a_page_that_redirects_where_robots_txt_is_out_of_reach_failed_for_now(self, web, discovery):
+        fake = web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://go.y.io/robots.txt": requests.Timeout("read timed out"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": (302, "https://go.y.io/a"),
+            "https://go.y.io/a": page("Elsewhere"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/"] and "https://go.y.io/a" not in fake.fetched
+        assert "robots.txt could not be read" in loader.fetch_failed["https://x.io/a"]
+
+    def test_a_page_entry_follows_its_redirects_whatever_robots_txt_says(self, web):
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /\n"),
+            "https://x.io/a": (302, "/private/a"), "https://x.io/private/a": page("Private"),
+        })
+
+        _, docs = self._load({"url": "https://x.io/a", "mode": "page"})
+
+        assert sources(docs) == ["https://x.io/private/a"] and self.ROBOTS not in fake.fetched
 
     def test_a_start_page_that_redirects_into_a_disallowed_path_leads_nowhere(self, web):
         fake = web({
@@ -2170,7 +2226,7 @@ class TestRespectRobots:
 
         loader, docs = self._load({**self.SITE, "discovery": "links"})
 
-        assert docs == [] and "https://x.io/b" not in fake.fetched
+        assert docs == [] and not {"https://x.io/private", "https://x.io/b"} & set(fake.fetched)
         assert loader.report["sites"][0]["robots_skipped"] == 1
         assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
 
@@ -2185,7 +2241,7 @@ class TestRespectRobots:
 
         loader, docs = self._load({**self.SITE, "discovery": "links"})
 
-        assert docs == [] and "https://x.io/a" not in fake.fetched
+        assert docs == [] and not {"https://login.y.io/", "https://x.io/a"} & set(fake.fetched)
         assert loader.report["sites"][0]["robots_skipped"] == 0
         assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
 

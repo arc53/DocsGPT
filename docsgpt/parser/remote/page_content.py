@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import SplitResult, quote, urldefrag, urljoin, urlparse, urlsplit, urlunsplit
 
 import idna
@@ -73,6 +73,10 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 class RedirectError(requests.RequestException):
     """A redirect a fetch won't follow: no ``Location``, a loop, too many hops, or no budget left."""
+
+
+class DisallowedRedirectError(RedirectError):
+    """A redirect to an address the site's robots.txt disallows: nothing was asked of it, and no retry will."""
 
 
 class CredentialsInUrlError(requests.exceptions.InvalidURL):
@@ -218,6 +222,7 @@ def fetch_page(
     timeout: float = 30.0,
     truncate: bool = True,
     budget: Optional["FetchBudget"] = None,
+    check_hop: Optional[Callable[[str], None]] = None,
 ) -> requests.Response:
     """GET ``url`` through the SSRF-pinned fetcher, reading at most ``max_bytes``.
 
@@ -242,6 +247,9 @@ def fetch_page(
             raises ``ResponseTooLargeError`` instead.
         budget: The load's fetch budget, charged one fetch per redirect hop
             (the caller has paid for the first request).
+        check_hop: Called with each redirect target before anything is asked
+            of it; what it raises ends the fetch (``RobotsFilter.check_hop``).
+            The first address is the caller's to check.
 
     Returns:
         The final response, its ``content`` the capped body and its ``url``
@@ -252,7 +260,7 @@ def fetch_page(
         UnsafeUserUrlError: If the URL, or a redirect target, fails the SSRF guard.
         RedirectError: A 3xx without a ``Location``, a redirect loop, more
             than ``MAX_REDIRECTS`` hops, a target past ``within_url_limits``,
-            or a spent budget mid-chain.
+            or a spent budget mid-chain. Also what ``check_hop`` raises.
         CredentialsInUrlError: The URL, or a redirect target, has ``user:password@``.
         ResponseTooLargeError: If the body is too large and ``truncate`` is off.
         requests.RequestException: For network failures.
@@ -304,6 +312,8 @@ def fetch_page(
             raise RedirectError(f"{url} redirects in a loop at {target}")
         if not within_url_limits(target):
             raise RedirectError(f"{url} redirects to an address too long or too deep to fetch")
+        if check_hop is not None:
+            check_hop(target)
         if budget is not None and not budget.take():
             raise RedirectError(f"Fetch budget spent following {url} to {target}")
         seen.add(target)

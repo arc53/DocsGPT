@@ -13,6 +13,7 @@ import requests
 from docsgpt.parser.remote.base import dedupe_virtual_paths, fetch_failure, spans_multiple_hosts
 from docsgpt.parser.remote.page_content import (
     NOT_MODIFIED,
+    DisallowedRedirectError,
     FetchBudget,
     conditional_headers,
     document_key,
@@ -221,6 +222,7 @@ class SitemapLoader:
         accept: Optional[Callable[[str], bool]] = None,
         keep_links: bool = False,
         budget: Optional[FetchBudget] = None,
+        check_hop: Optional[Callable[[str], None]] = None,
     ):
         """
         Args:
@@ -231,11 +233,15 @@ class SitemapLoader:
             keep_links: Keep the URL of links inside sentences in page text.
             budget: Fetches the whole load may still make, sitemaps and pages
                 alike; ``None`` for no cap.
+            check_hop: Asked about each address a page redirects to before it
+                is requested (``fetch_page``); ``None`` follows them all. A
+                sitemap file's own redirects are followed whatever it says.
         """
         self.limit = limit
         self.accept = accept
         self.keep_links = keep_links
         self.budget = budget
+        self.check_hop = check_hop
         # Whether the last walk found more pages than the limit took.
         self.limit_reached = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
@@ -330,7 +336,10 @@ class SitemapLoader:
                 held = document_key(url)
                 validators = self.previous.get(held) if held else None
                 headers = conditional_headers(validators)
-                response = fetch_page(url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}))
+                response = fetch_page(
+                    url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}),
+                    **({"check_hop": self.check_hop} if self.check_hop is not None else {}),
+                )
                 if response.status_code == NOT_MODIFIED and headers is not None and held:
                     # Unchanged since its last fetch: kept as indexed, one of the site's pages all the same.
                     self.not_modified.add(held)
@@ -368,6 +377,9 @@ class SitemapLoader:
                     by_key[page_key(page_url) if page_url != url else key] = document
                     documents.append(document)
                 processed_urls += 1  # Increment the counter after processing each URL
+            except DisallowedRedirectError as e:
+                logger.info(f"Dropping {url}: {e}")
+                continue
             except Exception as e:
                 logger.error(f"Error processing URL {url}: {e}", exc_info=True)
                 reason = fetch_failure(e)

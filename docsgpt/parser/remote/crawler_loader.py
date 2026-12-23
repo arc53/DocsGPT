@@ -7,6 +7,7 @@ from urllib.parse import urldefrag, urljoin
 
 from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, fetch_failure, unreachable_for_now
 from docsgpt.parser.remote.page_content import (
+    DisallowedRedirectError,
     FetchBudget,
     fetch_page,
     final_url,
@@ -39,7 +40,7 @@ class CrawlerLoader(BaseRemote):
         keep_links: bool = False,
         budget: Optional[FetchBudget] = None,
         accept_link: Optional[Callable[[str], bool]] = None,
-        may_read: Optional[Callable[[str], bool]] = None,
+        check_hop: Optional[Callable[[str], None]] = None,
     ):
         """
         Args:
@@ -51,14 +52,13 @@ class CrawlerLoader(BaseRemote):
                 fetch (the robots.txt of a link's host): ``accept`` is then
                 asked only when a queued link's turn comes. ``None`` queues
                 what ``accept`` takes.
-            may_read: Whether a start page that redirected may be read for its
-                links where it landed, when ``accept`` leaves that page out;
-                ``None`` when it always may.
+            check_hop: Asked about each address a page redirects to before it
+                is requested (``fetch_page``); ``None`` follows them all.
         """
         self.limit = limit
         self.accept = accept
         self.accept_link = accept_link
-        self.may_read = may_read
+        self.check_hop = check_hop
         self.keep_links = keep_links
         self.budget = budget
         # Whether the last crawl stopped at the limit with pages left to visit.
@@ -72,7 +72,7 @@ class CrawlerLoader(BaseRemote):
         # followed, so a page it leads to may still be on the site. A refused
         # page (401, 403, an unsafe address) says what is there and doesn't count.
         self.transient_failure = False
-        # Whether the start page redirected where it may not be read, so the
+        # Whether the start page redirected where it may not be fetched, so the
         # last crawl had no link to follow.
         self.start_dropped = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
@@ -164,7 +164,10 @@ class CrawlerLoader(BaseRemote):
             try:
                 # Capped at the page size gate: the links come from the same
                 # bytes the document does.
-                response = fetch_page(current_url, timeout=30, budget=self.budget)
+                response = fetch_page(
+                    current_url, timeout=30, budget=self.budget,
+                    **({"check_hop": self.check_hop} if self.check_hop is not None else {}),
+                )
                 response.raise_for_status()
                 page_url = final_url(response, current_url)
                 keep = keep_seed if is_seed else True
@@ -183,9 +186,8 @@ class CrawlerLoader(BaseRemote):
                         done.add(final_key)
                         seen.add(final_key)
                     keep = self._on_site(page_url, self.accept)
-                    if not keep and not (is_seed and (self.may_read is None or self.may_read(page_url))):
+                    if not keep and not is_seed:
                         logging.info(f"Dropping {current_url}: it redirects out of scope to {page_url}")
-                        self.start_dropped = self.start_dropped or is_seed
                         continue
                     if keep and is_seed and not keep_seed:
                         # A start page outside the scope that lands inside it
@@ -222,6 +224,10 @@ class CrawlerLoader(BaseRemote):
                 # The header's charset, as for the page text: a link's path
                 # read in the wrong one is a different address.
                 soup = html_soup(body, header_charset(content_type))
+            except DisallowedRedirectError as e:
+                logging.info(f"Dropping {current_url}: {e}")
+                self.start_dropped = self.start_dropped or is_seed
+                continue
             except Exception as e:
                 logging.error(f"Error processing URL {current_url}: {e}", exc_info=True)
                 reason = fetch_failure(e)
