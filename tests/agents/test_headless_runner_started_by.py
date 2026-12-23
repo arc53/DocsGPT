@@ -51,3 +51,9 @@ class TestHeadlessStartedBy:
 def test_the_agent_knows_which_turns_its_history_left_out(monkeypatch):
     """It reports them with the turn's stored response, whose transcript lacks them."""
     assert _run(monkeypatch, excluded_failed=["m0"]).excluded_failed == ["m0"]
+
+
+@pytest.mark.unit
+def test_the_agent_knows_what_its_history_starts_with(monkeypatch):
+    """It reports that with the turn's stored response too."""
+    assert _run(monkeypatch, history_start="trimmed").history_start == "trimmed"

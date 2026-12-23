@@ -1,5 +1,7 @@
 """Type definitions for compression module."""
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
@@ -192,6 +194,47 @@ def without_unlike_chain(queries: List[Any], left_out: Iterable[str]) -> List[An
     if earlier & unsent == earlier & left_out:
         return queries
     return [*queries[:last], without_response_id(turn), *queries[last + 1:]]
+
+
+def history_start(link_id: Any, snapshot: List[Dict[str, Any]], dropped: int = 0) -> Optional[str]:
+    """What a turn's history starts with instead of the conversation's own first turn, as a value to compare.
+
+    Kept beside the turn's stored response (``history_start`` metadata), whose
+    transcript starts the same way.
+
+    Args:
+        link_id: The share link the question came through, if any.
+        snapshot: The turns of that link's snapshot the history opens with.
+        dropped: How many of the conversation's own oldest turns were cut to fit.
+
+    Returns:
+        A fingerprint; None when the history is the conversation's own turns, from the first one.
+    """
+    if not snapshot and not dropped:
+        return None
+    # The turns too: the owner can edit or retry a shared turn, and the link then shows other text.
+    opening = [str(link_id).lower() if snapshot else None, snapshot, dropped]
+    return hashlib.sha256(json.dumps(opening, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def without_unlike_start(history: List[Dict[str, Any]], start: Optional[str]) -> List[Dict[str, Any]]:
+    """The history, with no ``response_id`` to chain onto when that response's transcript starts differently.
+
+    A chained request sends only what follows the last answer, so whatever
+    the history starts with has to be in the stored transcript already, and
+    nothing else may be.
+
+    Args:
+        history: The new turn's history, oldest first, as it will be sent.
+        start: Its :func:`history_start`.
+
+    Returns:
+        A copy when the chain has to go; ``history`` itself otherwise.
+    """
+    metadata = history[-1].get("metadata") if history else None
+    if not isinstance(metadata, dict) or not metadata.get("response_id") or metadata.get("history_start") == start:
+        return history
+    return [*history[:-1], without_response_id(history[-1])]
 
 
 def without_partial_summaries(conversation: Dict[str, Any]) -> Dict[str, Any]:

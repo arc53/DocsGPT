@@ -768,7 +768,7 @@ class TestHeadlessTurnInputs:
             {"prompt": "run", "response": "running", "status": "complete", "model_id": "m-c",
              "tool_calls": [{"call_id": "c1", "job_id": "j"}], "metadata": {"x": 1}},
         ]
-        history = continuation._history(messages, "m-c", "u1")
+        history, _ = continuation._history(messages, "m-c", "u1")
         assert [h["prompt"] for h in history] == ["hi", "run"]
         assert history[1]["tool_calls"][0]["job_id"] == "j"
         assert continuation._last_model(messages) == "m-c"
@@ -787,7 +787,7 @@ class TestHeadlessTurnInputs:
                 ],
             },
         }
-        summary, history = continuation._replay(conversation, messages, "m-c", "u1")
+        summary, history, _ = continuation._replay(conversation, messages, "m-c", "u1")
         assert summary == "Earlier: q0-q2."
         assert [h["prompt"] for h in history] == ["q3", "q4"]
 
@@ -804,7 +804,7 @@ class TestHeadlessTurnInputs:
         messages = [
             {"prompt": f"q{i}", "response": f"a{i}", "status": "complete", "metadata": {}} for i in range(3)
         ]
-        summary, history = continuation._replay({"id": "c1", "compression_metadata": metadata}, messages, "m", "u1")
+        summary, history, _ = continuation._replay({"id": "c1", "compression_metadata": metadata}, messages, "m", "u1")
         assert summary is None
         assert [h["prompt"] for h in history] == ["q0", "q1", "q2"]
 
@@ -830,7 +830,7 @@ class TestHeadlessTurnInputs:
              "excluded_failed": ["m1"]},
         ]}}
 
-        summary, history = continuation._replay(conversation, messages, "m-c", "u1")
+        summary, history, _ = continuation._replay(conversation, messages, "m-c", "u1")
 
         assert summary == ("q0 and q2." if used else None)
         assert [h["prompt"] for h in history] == (["q3"] if used else ["q0", "q1", "q2", "q3"])
@@ -856,7 +856,7 @@ class TestHeadlessTurnInputs:
         messages[1].update(status=status, metadata=metadata)
         messages[2]["metadata"] = {"response_id": "resp_2", "usage": {}, "excluded_failed": left_out}
 
-        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        _, history, _ = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
 
         assert ("response_id" in history[-1]["metadata"]) is chains
         assert messages[2]["metadata"]["response_id"] == "resp_2"
@@ -869,12 +869,12 @@ class TestHeadlessTurnInputs:
         ]
         messages[1]["metadata"] = {"response_id": "resp_1", "usage": {}}
 
-        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        _, history, _ = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
         assert [turn["prompt"] for turn in history] == ["q1"]
         assert "response_id" not in history[-1]["metadata"]
 
         messages[1]["metadata"]["excluded_failed"] = ["m0"]
-        _, history = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        _, history, _ = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
         assert "response_id" in history[-1]["metadata"]
 
     def test_a_continuation_reports_and_stores_the_turns_it_left_out(self):
@@ -894,6 +894,45 @@ class TestHeadlessTurnInputs:
         kept = continuation._responses_metadata({"metadata": {"response_id": "r", "excluded_failed": ["m0"]}})
         assert kept == {"response_id": "r", "excluded_failed": ["m0"]}
 
+    @pytest.mark.parametrize("trimmed", [True, False])
+    def test_a_trimmed_history_is_not_undone_or_lost_by_the_stored_transcript(self, trimmed):
+        """The last transcript still holds the turns cut to fit, and the turn's own one will lack them."""
+        words = "word " * 7000
+        messages = [
+            {"id": f"m{i}", "prompt": words, "response": f"a{i}", "status": "complete", "metadata": {}} for i in range(3)
+        ]
+        messages[2]["metadata"] = {"response_id": "resp_2"}
+        limits = {"context_window_limit": 16_000 if trimmed else 100_000}
+        config = {"id": None, "user_id": "u1", "agent_type": "classic", "config": limits}
+
+        with patch.object(continuation, "db_readonly"), patch.object(
+            continuation, "_agent_config", return_value=config
+        ), patch("docsgpt.agents.headless_runner.run_agent_headless") as run:
+            continuation._run_turn({"id": "c1", "user_id": "u1"}, messages, [{"title": "Done", "body": "ok"}],
+                                   message_id="m3")
+
+        sent = run.call_args.kwargs
+        assert len(sent["chat_history"]) == (2 if trimmed else 3)
+        assert ("response_id" in sent["chat_history"][-1]["metadata"]) is not trimmed
+        assert bool(sent["history_start"]) is trimmed
+        stored = continuation._responses_metadata({"metadata": {"response_id": "r", "history_start": "x"}})
+        assert stored == {"response_id": "r", "history_start": "x"}
+
+        # The next turn of either kind replays every turn again when it has the room.
+        messages.append({"id": "m3", "prompt": "done", "response": "a3", "status": "complete",
+                         "metadata": {"response_id": "resp_3", "history_start": sent["history_start"]}})
+        _, history, _ = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        assert len(history) == 4
+        assert ("response_id" in history[-1]["metadata"]) is not trimmed
+
+    def test_does_not_go_on_from_a_transcript_that_starts_with_a_links_snapshot(self):
+        messages = [{"id": "m0", "prompt": "q", "response": "a", "status": "complete",
+                     "metadata": {"response_id": "resp_0", "history_start": "a link's"}}]
+        _, history, start = continuation._replay({"id": "c1"}, messages, "m-c", "u1")
+        assert start is None
+        assert "response_id" not in history[-1]["metadata"]
+        assert messages[0]["metadata"]["response_id"] == "resp_0"
+
     @pytest.mark.parametrize("summary_left_out", [[], ["m0"]])
     def test_a_summary_in_the_history_says_what_it_holds(self, summary_left_out):
         """A failed turn the summary covers counts as the summary has it, not as unreplayed."""
@@ -908,7 +947,7 @@ class TestHeadlessTurnInputs:
              **({"excluded_failed": summary_left_out} if summary_left_out else {})},
         ]}}
 
-        summary, history = continuation._replay(conversation, messages, "m-c", "u1")
+        summary, history, _ = continuation._replay(conversation, messages, "m-c", "u1")
 
         assert summary == "So far."
         assert "response_id" in history[-1]["metadata"]

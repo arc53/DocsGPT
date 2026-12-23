@@ -186,6 +186,7 @@ def run_agent_headless(
     chat_history: Optional[List[Dict[str, Any]]] = None,
     compressed_summary: Optional[str] = None,
     excluded_failed: Optional[List[str]] = None,
+    history_start: Optional[str] = None,
     conversation_id: Optional[str] = None,
     external_caller: bool = False,
     public_link_caller: bool = False,
@@ -247,6 +248,8 @@ def run_agent_headless(
     tail ``chat_history`` holds; it goes into the system prompt as in a chat turn.
     ``excluded_failed`` lists the turns of the conversation neither of them has;
     it is reported with the turn's stored response, which lacks them too.
+    ``history_start`` says what ``chat_history`` starts with when that isn't the
+    conversation's first turn (``compression.types.history_start``), reported likewise.
 
     A continuation turn passes ``message_id``, the id its message will be
     stored with (tool calls are journaled and files attached under it), and
@@ -338,6 +341,7 @@ def run_agent_headless(
                 chat_history=chat_history,
                 compressed_summary=compressed_summary,
                 excluded_failed=excluded_failed,
+                history_start=history_start,
                 conversation_id=conversation_id,
                 external_caller=external_caller,
                 public_link_caller=public_link_caller,
@@ -387,6 +391,7 @@ def _run_agent_headless(
     chat_history: Optional[List[Dict[str, Any]]] = None,
     compressed_summary: Optional[str] = None,
     excluded_failed: Optional[List[str]] = None,
+    history_start: Optional[str] = None,
     conversation_id: Optional[str] = None,
     external_caller: bool = False,
     public_link_caller: bool = False,
@@ -662,6 +667,8 @@ def _run_agent_headless(
         agent.conversation_id = str(conversation_id)
     if excluded_failed:
         agent.excluded_failed = list(excluded_failed)
+    if history_start:
+        agent.history_start = history_start
     # Not ``agent.request_id``: that one reaches the token-usage rows.
     if message_id or request_id:
         agent.started_by = str(message_id or request_id)

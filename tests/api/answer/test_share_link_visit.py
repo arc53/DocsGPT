@@ -129,7 +129,7 @@ def _stored_response(processor: StreamProcessor) -> list[dict]:
             _last_response_id=f"resp_{uuid.uuid4().hex}",
         ),
         last_compression_at=getattr(processor, "last_compression_at", None),
-        excluded_failed=processor.excluded_failed,
+        excluded_failed=processor.excluded_failed, history_start=getattr(processor, "history_start", None),
     )
     with patch.object(settings, "OPENAI_RESPONSES_STORE", True):
         return list(BaseAgent._emit_responses_metadata(agent))
@@ -241,6 +241,80 @@ class TestAVisitsHistory:
             "response": "The export is ready.",
             "tool_calls": [{"call_id": "c1", "tool_name": "mcp", "result": "ok"}],
         }]
+
+
+@pytest.mark.unit
+class TestGoingOnFromAStoredResponse:
+    """A chained request sends only the new question, so the stored transcript must start with this turn's snapshot."""
+
+    TURNS = {"here": [("q0", "a0"), ("q1", "a1")], "there": [("other", "chat")], None: []}
+
+    @pytest.fixture(autouse=True, params=[True, False])
+    def _compression(self, request, monkeypatch):
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", request.param)
+
+    def _bodies(self, db) -> dict:
+        key = _agent(db)["key"]
+        links = {name: _link(db, _chat(db, turns=turns), key) for name, turns in self.TURNS.items() if name}
+        return {None: {"api_key": key}, **{n: {"api_key": key, "share_link_id": link} for n, link in links.items()}}
+
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    @pytest.mark.parametrize("before", [None, "here", "there"])
+    @pytest.mark.parametrize("now", [None, "here", "there"])
+    def test_only_with_the_same_snapshot(self, db, before, now, resource):
+        bodies = self._bodies(db)
+        visitor = _Visitor(resource)
+        _, conversation_id, _ = visitor.ask("first", work=_stored_response, **bodies[before])
+
+        for question in ("second", "third"):
+            earlier = _turns(visitor.history)[len(self.TURNS[before if question == "second" else now]):]
+            asked = "first" if question == "second" else "second"
+            visitor.ask(question, conversation_id=conversation_id, work=_stored_response, **bodies[now])
+            assert _turns(visitor.history) == [*self.TURNS[now], *earlier, (asked, f"re: {asked}")]
+            # The third goes on from the second, whichever way that one was asked.
+            assert _chains(visitor.processor) is (question == "third" or before == now)
+
+    @pytest.mark.parametrize("before", [None, "here"])
+    def test_v1_has_no_snapshot(self, db, before):
+        bodies = self._bodies(db)
+        _, conversation_id, _ = _Visitor().ask("first", work=_stored_response, **bodies[before])
+        _, processor = _ask_v1(db, bodies[None]["api_key"], conversation_id=conversation_id)
+        assert _turns(processor.history) == [("first", "re: first")]
+        assert _chains(processor) is (before is None)
+
+    def test_not_when_the_owner_changed_a_shared_turn(self, db):
+        """The link then shows, and this turn sends, other text than the transcript has."""
+        key = _agent(db)["key"]
+        shared = _chat(db)
+        body = {"api_key": key, "share_link_id": _link(db, shared, key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", work=_stored_response, **body)
+        turn = ConversationsRepository(db).get_messages(shared)[1]
+        db.execute(text("UPDATE conversation_messages SET response = 'fixed' WHERE id = :id"), {"id": str(turn["id"])})
+
+        visitor.ask("second", conversation_id=conversation_id, **body)
+
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "fixed"), ("first", "re: first")]
+        assert not _chains(visitor.processor)
+
+    @pytest.mark.parametrize("now", [None, "here"])
+    @pytest.mark.parametrize("room", [3, 2, 1])
+    def test_what_was_cut_from_a_history_is_missing_from_its_transcript(self, db, room, now):
+        """Of two snapshot turns and two of the visit's own, the newest ``room`` were sent."""
+        bodies = self._bodies(db)
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("one", work=_stored_response, **bodies["here"])
+        visitor.ask("two", conversation_id=conversation_id, work=_stored_response, **bodies["here"])
+        with patch.object(StreamProcessor, "_within_history_limit", lambda _self, history: history[-room:]):
+            visitor.ask("three", conversation_id=conversation_id, work=_stored_response, **bodies["here"])
+        assert len(visitor.history) == room
+        assert not _chains(visitor.processor)
+
+        visitor.ask("four", conversation_id=conversation_id, **bodies[now])
+
+        assert len(visitor.history) == (5 if now else 3)
+        # Only the visit's own turns, all of them: what a question without the link sends.
+        assert _chains(visitor.processor) is (room == 2 and now is None)
 
 
 @pytest.mark.unit

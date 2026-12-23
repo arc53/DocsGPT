@@ -263,9 +263,20 @@ def _history(
     model_id: Optional[str],
     user_id: str,
     context_window_limit: Optional[int] = None,
-) -> List[Dict[str, Any]]:
-    """The conversation as a chat turn would replay it, trimmed to the model's window or the agent's limit."""
-    from docsgpt.api.answer.services.compression.types import is_compression_summary_row
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """The conversation as a chat turn would replay it, trimmed to the model's window or the agent's limit.
+
+    Returns:
+        ``(history, start)``: ``start`` is its ``history_start``. The last
+        answer's stored response is left to chain onto only when its own
+        history started the same way, and never once turns were trimmed.
+    """
+    from docsgpt.api.answer.services.compression.types import (
+        history_start,
+        is_compression_summary_row,
+        without_response_id,
+        without_unlike_start,
+    )
     from docsgpt.utils import limit_chat_history
 
     history: List[Dict[str, Any]] = []
@@ -282,7 +293,13 @@ def _history(
         if message.get("metadata"):
             entry["metadata"] = message["metadata"]
         history.append(entry)
-    return limit_chat_history(history, max_token_limit=context_window_limit, model_id=model_id, user_id=user_id)
+    kept = limit_chat_history(history, max_token_limit=context_window_limit, model_id=model_id, user_id=user_id)
+    dropped = len(history) - len(kept)
+    start = history_start(None, [], dropped)
+    if kept and dropped:
+        # The provider's transcript still holds the dropped turns: chaining onto it would undo the trim.
+        kept[-1] = without_response_id(kept[-1])
+    return without_unlike_start(kept, start), start
 
 
 def _replayed(message: Dict[str, Any]) -> bool:
@@ -328,7 +345,7 @@ def _replay(
     model_id: Optional[str],
     user_id: str,
     context_window_limit: Optional[int] = None,
-) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+) -> Tuple[Optional[str], List[Dict[str, Any]], Optional[str]]:
     """The compressed summary and the history a chat turn would replay.
 
     A conversation with a saved compression point replays its summary (in the
@@ -345,7 +362,8 @@ def _replay(
             is trimmed to when set.
 
     Returns:
-        ``(summary, history)``: ``summary`` is None when no usable point exists.
+        ``(summary, history, start)``: ``summary`` is None when no usable
+        point exists; ``start`` is the history's ``history_start``.
     """
     from docsgpt.api.answer.services.compression.service import CompressionService
     from docsgpt.api.answer.services.compression.types import (
@@ -362,11 +380,11 @@ def _replay(
     conversation = without_partial_summaries({**conversation, "queries": replayed})
     metadata = conversation.get("compression_metadata") or {}
     if not (metadata.get("is_compressed") and latest_usable_compression_point(metadata.get("compression_points"))):
-        return None, _history(messages, model_id, user_id, context_window_limit)
+        return None, *_history(messages, model_id, user_id, context_window_limit)
     summary, recent = CompressionService(llm=None, model_id=model_id or "").get_compressed_context(
         {**conversation, "queries": messages}
     )
-    return summary or None, _history(recent, model_id, user_id, context_window_limit)
+    return summary or None, *_history(recent, model_id, user_id, context_window_limit)
 
 
 def _last_model(messages: List[Dict[str, Any]]) -> Optional[str]:
@@ -630,7 +648,7 @@ def _run_turn(
     if agent_config is None:
         raise LookupError("the conversation's agent no longer exists")
     query = wake.render_events(wakes)
-    summary, history = _replay(
+    summary, history, start = _replay(
         conversation, messages, model_id, user_id, context_window_limit_of(agent_config.get("config"))
     )
     agent_id = agent_config.get("id")
@@ -660,6 +678,7 @@ def _run_turn(
             chat_history=history,
             compressed_summary=summary,
             excluded_failed=_left_out_turns(conversation, messages),
+            history_start=start,
             conversation_id=str(conversation["id"]),
             request_id=str(uuid.uuid4()),
             trace_user_id=user_id,
@@ -784,7 +803,8 @@ def _job_artifacts(wakes: List[Dict[str, Any]], jobs_by_id: Dict[str, Dict[str, 
 
 #: Keys of a turn's agent metadata a continuation message keeps (as a chat turn stores them).
 _RESPONSES_METADATA_KEYS = (
-    "response_id", "response_chain_key", "excluded_failed", "responses_state", "usage", "compression_epoch",
+    "response_id", "response_chain_key", "excluded_failed", "history_start", "responses_state", "usage",
+    "compression_epoch",
 )
 
 

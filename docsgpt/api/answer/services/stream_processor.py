@@ -17,11 +17,13 @@ from docsgpt.api.answer.services.compression.threshold_checker import uses_respo
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
     failed_turn_ids,
+    history_start,
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
     without_partial_summaries,
     without_response_id,
+    without_unlike_start,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -787,6 +789,9 @@ class StreamProcessor:
         # Row ids of the failed turns this turn's history leaves out (a visit
         # to a share link); a compression during the turn records them.
         self.excluded_failed: List[str] = []
+        # What the history starts with when that isn't the conversation's own
+        # first turn (a share link's snapshot, or a later turn after a trim).
+        self.history_start: Optional[str] = None
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -1239,20 +1244,25 @@ class StreamProcessor:
         return history
 
     def _open_with_link_snapshot(self) -> None:
-        """Put the share link's snapshot in front of the visit's stored turns, within the history limits.
+        """Put the share link's snapshot, if any, in front of the visit's stored turns, within the history limits.
 
         The stored turns are compressed on their own first; the oldest turns,
-        the snapshot's, go first when both don't fit.
+        the snapshot's, go first when both don't fit. The last answer's stored
+        response is chained onto only when its history started the same way:
+        the visit may have been continued without the link, or with another.
         """
         snapshot = self._link_snapshot
-        if snapshot is None:
-            return
-        stored = len(self.history)
-        self.history = self._trimmed_history([*snapshot, *self.history])
-        if len(self.history) < stored:
-            # A saved turn is missing too, so a summary made during this turn
-            # doesn't cover it and must not be stored as if it did.
-            self.history_bound = None
+        if snapshot is not None:
+            stored = len(self.history)
+            self.history = self._trimmed_history([*snapshot, *self.history])
+            kept = max(len(self.history) - stored, 0)
+            dropped = max(stored - len(self.history), 0)
+            self.history_start = history_start(self.share_link_id, self.history[:kept], dropped)
+            if dropped:
+                # A saved turn is missing too, so a summary made during this turn
+                # doesn't cover it and must not be stored as if it did.
+                self.history_bound = None
+        self.history = without_unlike_start(self.history, self.history_start)
 
     def _history_bound(self, conversation: Dict[str, Any]) -> int:
         """The last saved row this turn's history holds whole: the summary's, or any settled one after it.
@@ -3682,6 +3692,7 @@ class StreamProcessor:
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
         agent.excluded_failed = agent_config.get("excluded_failed")
+        agent.history_start = agent_config.get("history_start")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -4079,6 +4090,7 @@ class StreamProcessor:
         agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
         agent.excluded_failed = getattr(self, "excluded_failed", None)
+        agent.history_start = getattr(self, "history_start", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

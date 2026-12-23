@@ -652,6 +652,8 @@ class BaseAgent(ABC):
                 "response_id": response_id,
                 "response_chain_key": chain_key,
                 "excluded_failed": excluded_failed if response_id and excluded_failed else None,
+                # Nor can one whose history starts with another link's snapshot, or with none.
+                "history_start": getattr(self, "history_start", None) if response_id else None,
             }
             if _responses_store_on(self.llm)
             else {}
@@ -3105,7 +3107,7 @@ class BaseAgent(ABC):
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
             recorded), ``context_window_limit``, ``history_bound``,
-            ``excluded_failed``, ``questions`` (whether the
+            ``excluded_failed``, ``history_start``, ``questions`` (whether the
             turn offers questions), ``questions_asked``, ``script_calls``,
             ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
             own ``max_tool_rounds``, ``turn_deadline_seconds`` and
@@ -3148,6 +3150,8 @@ class BaseAgent(ABC):
             "history_bound": _int_or_none(getattr(self, "history_bound", None)),
             # The failed turns that history left out, recorded with such a compression.
             "excluded_failed": [str(turn) for turn in getattr(self, "excluded_failed", None) or []],
+            # What it started with, recorded with the response the resume ends on.
+            "history_start": getattr(self, "history_start", None),
             # Whether the turn offers questions, and whether it asked already:
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,

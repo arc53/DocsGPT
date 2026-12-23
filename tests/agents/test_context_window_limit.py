@@ -492,6 +492,9 @@ class TestPauseAndResume:
         assert agent.paused_turn_state()["excluded_failed"] == []
         agent.excluded_failed = ["m1"]
         assert agent.paused_turn_state()["excluded_failed"] == ["m1"]
+        assert agent.paused_turn_state()["history_start"] is None
+        agent.history_start = "a link's"
+        assert agent.paused_turn_state()["history_start"] == "a link's"
 
     def test_the_resumed_agent_gets_it_back(self, monkeypatch, pg_conn):
         from contextlib import nullcontext
@@ -514,6 +517,7 @@ class TestPauseAndResume:
                 "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
                 "context_window_limit": LIMIT, "history_bound": 3,
                 "excluded_failed": ["m1"],
+                "history_start": "a link's",
             },
         }
         monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
@@ -533,6 +537,7 @@ class TestPauseAndResume:
         # The bound the turn began with, not one from the conversation now.
         assert resumed.history_bound == 3
         assert resumed.excluded_failed == ["m1"]
+        assert resumed.history_start == "a link's"
 
 
 @pytest.mark.unit
