@@ -1064,6 +1064,8 @@ class BaseAnswerResource:
         # Whether the client already has text of this answer (before a pause included). A client appends
         # what it is sent, so structured text beside other text goes out in order, as text.
         text_sent = bool(response_full)
+        # Set once this stream gave up its claim on a resumed pause itself: it finished the turn, or paused it again.
+        claim_settled = False
         query_metadata: Dict[str, Any] = {}
         # The order text, thought and tool calls arrived in, saved under
         # ``query_metadata["segments"]`` so a reload renders the turn as it streamed.
@@ -1475,6 +1477,33 @@ class BaseAnswerResource:
             journal_writer.record(seq, event_type, normalised)
             return format_sse_event(normalised, seq)
 
+        def _owns_message() -> bool:
+            """Whether this stream may still write to its message (always, for one that resumes no pause).
+
+            Cleanup returns a pause whose stream looks dead, and another request can
+            then resume it on the same message. The journal is keyed by the message
+            alone, so a stream that lost its claim must stop writing.
+
+            Raises:
+                Exception: The claim could not be read.
+            """
+            claim = (_continuation or {}).get("resume_claim")
+            if not claim or reserved_message_id is None or claim_settled:
+                return True
+            # Fresh first: cleanup leaves a claim with a live stream alone, so
+            # what is written after the check is still this stream's to write.
+            self.conversation_service.heartbeat_message(reserved_message_id)
+            if ContinuationService().owns_claim(claim):
+                return True
+            if journal_writer is not None:
+                journal_writer.discard()
+            return False
+
+        def _require_message() -> None:
+            """End the stream, writing nothing more, when another request has its message by now."""
+            if not _owns_message():
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
         def _release_held() -> list[str]:
             """Take the held structured text out as an ordinary ``answer`` event.
 
@@ -1482,7 +1511,8 @@ class BaseAnswerResource:
             sent as text too, and the answer is not labelled structured.
 
             A client can leave at any yield, so journal the event that follows before
-            sending this one: ``yield from [*_release_held(), _emit(event)]``.
+            sending this one: ``yield from [*_release_held(), _emit(event)]``. Check
+            first that the message is still this stream's (``_require_message``).
 
             Returns:
                 The event to send, journaled already; empty when nothing was held.
@@ -1620,7 +1650,10 @@ class BaseAnswerResource:
                         structured_chunks.append(chunk)
                     else:
                         # Other text joins what is held: the answer is no longer one structured document.
-                        held_events = _release_held() if chunk and structured_chunks else []
+                        held_events = []
+                        if chunk and structured_chunks:
+                            _require_message()
+                            held_events = _release_held()
                         text_sent = text_sent or bool(chunk)
                         yield from [*held_events, _emit({"type": "answer", "answer": chunk})]
                 elif "sources" in line:
@@ -1688,6 +1721,7 @@ class BaseAnswerResource:
                             query_metadata["error_code"] = line["code"]
                             if line.get("params"):
                                 query_metadata["error_params"] = line["params"]
+                        _require_message()
                         stream_error = error_text
                         # A non-streaming consumer can close at the first error
                         # event, before the loop resumes to save the turn.
@@ -1718,10 +1752,12 @@ class BaseAnswerResource:
                             first_events = _release_held()
                         yield from [*first_events, _emit({"type": "error", "error": error_text, **error_extra})]
                     elif line.get("type") == "tool_call":
-                        segments.tool_call(line.get("data"))
-                        call_event = {**line, "data": artifact_describer.tool_call(line.get("data"))}
                         # The turn waits at such a call, so the text comes before its card.
                         waits = (line.get("data") or {}).get("status") in _PAUSING_CALL_STATUSES
+                        if waits:
+                            _require_message()
+                        segments.tool_call(line.get("data"))
+                        call_event = {**line, "data": artifact_describer.tool_call(line.get("data"))}
                         yield from [*(_release_held() if waits else []), _emit(call_event)]
                     elif line.get("type") == "notice":
                         # Non-fatal, non-terminal notice (e.g. some workflow input
@@ -1750,6 +1786,9 @@ class BaseAnswerResource:
                     else:
                         yield _emit(line)
             _record_answered_by(agent, query_metadata)
+            if stream_error or paused:
+                # The message, or the pause, is saved below.
+                _require_message()
             if is_structured and (stream_error or paused):
                 # Cut by an error, or going on after the pause: not a whole document yet.
                 yield from _release_held()
@@ -1838,6 +1877,7 @@ class BaseAnswerResource:
                     # claims it. The row is finalized as complete below, so
                     # the state names no message to finalize.
                     if should_persist and continuation and conversation_id:
+                        claim_settled = True
                         self._save_pause_state(
                             agent=agent,
                             continuation=continuation,
@@ -1918,6 +1958,7 @@ class BaseAnswerResource:
                     # pause. Recovery replays events written since that claim.
                     if journal_writer is not None:
                         journal_writer.flush()
+                    claim_settled = True
                     expires_at = conversation_id and self._save_pause_state(
                         agent=agent,
                         continuation=continuation,
@@ -2138,6 +2179,7 @@ class BaseAnswerResource:
             # Only this turn's: a later turn that paused meanwhile owns the
             # conversation's row now.
             if _continuation and conversation_id:
+                claim_settled = True
                 try:
                     cont_service = ContinuationService()
                     cont_service.delete_state(
@@ -2203,8 +2245,14 @@ class BaseAnswerResource:
             # is idempotent; pairing it with ``flush`` matches the
             # normal-exit and error branches so any future ``record()``
             # past this point would log instead of silently buffering.
-            # Text still held is saved below, so the journal gets it too.
-            held_events = _release_held()
+            # Text still held is saved below, so the journal gets it too. Neither
+            # is written once another request has the message.
+            try:
+                owns_message = _owns_message()
+            except Exception:
+                logger.exception("Checking the resume claim of %s failed; saving nothing", reserved_message_id)
+                owns_message = False
+            held_events = _release_held() if owns_message else []
             if journal_writer is not None:
                 journal_writer.flush()
                 journal_writer.close()
@@ -2223,6 +2271,8 @@ class BaseAnswerResource:
             # else journal ``error`` so a reconnecting client sees a
             # failed terminal state instead of a blank "success".
             recovered = _recover_decision()
+            if recovered is None and not owns_message:
+                recovered = False
             finalized_complete = recovered is True
             if recovered is None and should_persist and response_full:
                 try:
@@ -2448,7 +2498,13 @@ class BaseAnswerResource:
             )
             # Before the row turns ``failed``, as on the normal exit. The held
             # text is sent once the turn is saved: a client can leave at a yield.
-            held_events = _release_held()
+            # Another request that has the message by now must not find it there.
+            try:
+                owns_message = _owns_message()
+            except Exception:
+                logger.exception("Checking the resume claim of %s failed", reserved_message_id)
+                owns_message = False
+            held_events = _release_held() if owns_message else []
             if journal_writer is not None:
                 journal_writer.flush()
             error_event = {

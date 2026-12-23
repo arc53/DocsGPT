@@ -661,6 +661,11 @@ class ContinuationService:
         publish_pause_retired(accepted["user_id"], str(accepted["conversation_id"]), accepted["message_id"], "decided")
         return state_id, resumed_at
 
+    def owns_claim(self, claim: tuple[str, str]) -> bool:
+        """Whether the attempt that made ``claim`` still has the paused turn, and so may write to its message."""
+        with db_session() as conn:
+            return PendingToolStateRepository(conn).holds_claim(*claim)
+
     def finish_interrupted(
         self, claim: tuple[str, str], progress: Dict[str, Any], tool_calls: List[Dict[str, Any]],
     ) -> bool:

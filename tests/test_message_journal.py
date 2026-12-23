@@ -552,6 +552,18 @@ class TestBatchedJournalWriter:
             writer.close()
             assert mock_repo.bulk_record.call_count == 1
 
+    def test_discard_writes_nothing_buffered_or_later(self):
+        """Another stream has the message by then, and the journal is keyed by the message alone."""
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        with session_cm, readonly_cm, repo_cls_p as mock_repo_cls, topic_cls_p:
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.record(0, "answer", {"text": "stale"})
+            writer.discard()
+            assert writer.record(1, "error", {"type": "error"}) is False
+            writer.flush()
+            writer.close()
+            mock_repo_cls.return_value.bulk_record.assert_not_called()
+
     def test_record_after_close_returns_false(self):
         """Writing past ``close()`` must not silently land in a stale
         buffer — return False so the caller's flow surfaces the bug.

@@ -382,6 +382,28 @@ class PendingToolStateRepository:
         )
         return result.rowcount > 0
 
+    def holds_claim(self, state_id: str, resumed_at: str) -> bool:
+        """Whether the pause is still resumed by the attempt with this claim, its decision accepted or not.
+
+        Waits for a cleanup or a release that is taking the row right now.
+
+        Args:
+            state_id: The claimed row's id.
+            resumed_at: The ``resumed_at`` the claim returned.
+
+        Returns:
+            False once the pause was returned, claimed again, or finished without that attempt.
+        """
+        row = self._conn.execute(
+            text("""
+                SELECT 1 FROM pending_tool_state
+                WHERE id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed AS timestamptz) AND status = 'resuming'
+                FOR UPDATE
+            """),
+            {"id": state_id, "resumed": resumed_at},
+        ).fetchone()
+        return row is not None
+
     def revert_stale_resuming(
         self,
         grace_seconds: int = 600,

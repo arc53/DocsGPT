@@ -570,6 +570,14 @@ class BatchedJournalWriter:
                 event_type,
             )
 
+    def discard(self) -> None:
+        """Drop what is still buffered and stop: the message is another stream's now."""
+        with self._lock:
+            self._buffer = []
+        self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
+
     def close(self) -> None:
         """Final flush. Idempotent — safe to call from multiple
         finally clauses.
