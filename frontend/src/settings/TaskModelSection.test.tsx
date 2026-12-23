@@ -230,6 +230,41 @@ describe('Task model row', () => {
     expect(container.querySelector('[data-item="ops"]')).toBeNull();
   });
 
+  it('lists a hidden model only while it is in use', async () => {
+    const answer = {
+      models: MODELS,
+      hidden_models: [
+        {
+          id: 'old',
+          display_name: 'Old',
+          provider: 'openai',
+          source: 'builtin',
+          hidden: true,
+        },
+      ],
+    };
+    const show = async (picked: string | null, instance: string) => {
+      getPreferences.mockResolvedValue(
+        json({
+          success: true,
+          task_model_id: picked,
+          instance_task_model_id: instance,
+        }),
+      );
+      getModels.mockResolvedValue(json(answer));
+      await act(async () =>
+        root.render(<TaskModelSection key={`${picked}-${instance}`} />),
+      );
+    };
+    await show('old', 'gpt-b');
+    expect(select()?.dataset.value).toBe('old');
+    await show(null, 'old');
+    expect(select()?.dataset.value).toBe('old');
+    await show('mine', 'gpt-b');
+    expect(select()?.dataset.value).toBe('mine');
+    expect(item('old')).toBeNull();
+  });
+
   it('shows the stored pick', async () => {
     await render({ task_model_id: 'mine', instance_task_model_id: 'gpt-b' });
     expect(select()?.dataset.value).toBe('mine');

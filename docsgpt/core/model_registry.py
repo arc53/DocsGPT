@@ -449,12 +449,24 @@ class ModelRegistry:
     def get_enabled_models(
         self, user_id: Optional[str] = None
     ) -> List[AvailableModel]:
-        out = [m for m in self.models.values() if m.enabled]
+        """The models to offer: enabled, and not ``hidden`` unless one is the default.
+
+        The default can only be hidden when ``LLM_NAME`` names it, and a chat
+        starts on it only if it is offered.
+
+        Args:
+            user_id: The account whose custom models to add; those are never hidden.
+        """
+        out = [m for m in self.models.values() if m.enabled and (not m.hidden or m.id == self.default_model_id)]
         if user_id:
             out.extend(
                 m for m in self._user_models_for(user_id).values() if m.enabled
             )
         return out
+
+    def get_hidden_models(self) -> List[AvailableModel]:
+        """The catalog models that run but are not offered, so an editor can still name a saved one."""
+        return [m for m in self.models.values() if m.enabled and m.hidden and m.id != self.default_model_id]
 
     def model_exists(
         self, model_id: str, user_id: Optional[str] = None
@@ -718,6 +730,8 @@ def resolve_default_model_id(
 ) -> Optional[str]:
     """Choose only an explicitly named model or one unambiguous provider destination.
 
+    A hidden model can be named, but is never picked for its provider.
+
     Args:
         settings: The deployment's model settings.
         models: Registered chat models, each bound to its provider and endpoint.
@@ -747,7 +761,7 @@ def resolve_default_model_id(
     if names:
         return next((name for name in names if name in models and models[name].enabled), None)
 
-    candidates = [m for m in models.values() if m.enabled and m.provider.value == provider]
+    candidates = [m for m in models.values() if m.enabled and not m.hidden and m.provider.value == provider]
     if provider == "openai_compatible" and len({m.base_url for m in candidates}) != 1:
         return None
     return candidates[0].id if candidates else None
@@ -762,18 +776,18 @@ class ModelSetupProblem:
 
 
 def _endpoint_choices(models: List[AvailableModel]) -> str:
-    """List enabled model ids by the endpoint each is sent to, so an operator can tell the vendors apart.
+    """List offered model ids by the endpoint each is sent to, so an operator can tell the vendors apart.
 
     Args:
         models: One provider's models, each with its own endpoint.
 
     Returns:
-        Up to eight ids for each endpoint, or an empty string without an enabled model. The addresses
+        Up to eight ids for each endpoint, or an empty string without an offered model. The addresses
         leave out what can carry a key: the user info, the query and the fragment.
     """
     by_endpoint: Dict[str, List[str]] = defaultdict(list)
     for model in models:
-        if model.enabled and model.base_url:
+        if model.enabled and not model.hidden and model.base_url:
             parts = urlsplit(model.base_url)
             endpoint = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
             by_endpoint[endpoint].append(model.id)
@@ -807,7 +821,9 @@ def _missing_default_cause(settings: "Settings", models: Dict[str, AvailableMode
         return PLAINTEXT_ENDPOINT_ERROR
     if settings.OPENAI_BASE_URL and provider_name in ("openai", "openai_compatible", "docsgpt"):
         return "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint and LLM_NAME to a model it serves."
-    available = [m.id for m in provider_models if m.enabled]
+    available = [m.id for m in provider_models if m.enabled and not m.hidden]
+    if not available and any(m.enabled for m in provider_models):
+        return f"Every enabled model for {provider_name} is hidden. Set LLM_NAME to the one to use as the default."
     if provider_name == "openai_compatible":
         choices = _endpoint_choices(provider_models)
         return (

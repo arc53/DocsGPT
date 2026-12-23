@@ -8,7 +8,11 @@ import { EmptyState } from '../components/ui/empty-state';
 import { SettingRows } from '../components/ui/setting-row';
 import { Skeleton } from '../components/ui/skeleton';
 import { resetDrafterConfigCache } from '../drafter/useDrafterConfig';
-import { isCatalogModel } from '../models/modelGroups';
+import {
+  isCatalogModel,
+  offeredModels,
+  withHiddenModels,
+} from '../models/modelGroups';
 import { isTeamModel } from '../models/teamModels';
 import type { Model } from '../models/types';
 import { showActionToast } from '../notifications/actionToastSlice';
@@ -96,9 +100,10 @@ export default function TaskModelSection() {
         }
         // A team's model is never the person's own setting (Personal's list
         // carries none; this holds should it ever).
-        const models = modelService
-          .transformModels(data?.models || [])
-          .filter((m) => !isTeamModel(m));
+        const models = offeredModels(
+          modelService.transformModels(withHiddenModels(data ?? {})),
+          [prefs.task_model_id, prefs.instance_task_model_id],
+        ).filter((m) => !isTeamModel(m));
         const picked =
           typeof prefs.task_model_id === 'string' &&
           models.some((m) => m.id === prefs.task_model_id)

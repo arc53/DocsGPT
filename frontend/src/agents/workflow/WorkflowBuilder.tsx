@@ -33,7 +33,11 @@ import AgentDetailsModal from '../../modals/AgentDetailsModal';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { isCustomModelSaveRefusal } from '../../models/customModelErrors';
 import { ActiveState } from '../../models/misc';
-import { isCatalogModel } from '../../models/modelGroups';
+import {
+  isCatalogModel,
+  offeredModels,
+  withHiddenModels,
+} from '../../models/modelGroups';
 import ShareToTeamModal from '../../teams/ShareToTeamModal';
 import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
 import { asRecord } from '../../utils/wireGuards';
@@ -526,6 +530,11 @@ function WorkflowBuilderInner() {
           ]
         : listedModels,
     [listedModels, ownerModels],
+  );
+  // What a new choice may take; `availableModels` also names saved hidden ones.
+  const modelsOnOffer = useMemo(
+    () => offeredModels(availableModels),
+    [availableModels],
   );
   const modelNames = useMemo(
     () =>
@@ -1457,7 +1466,7 @@ function WorkflowBuilderInner() {
         if (modelsResponse.ok) {
           const modelsData = await modelsResponse.json();
           const transformedModels = modelService.transformModels(
-            modelsData.models || [],
+            withHiddenModels(modelsData),
           );
           setListedModels(transformedModels);
           const preferredDefaultModel =
@@ -3111,7 +3120,7 @@ function WorkflowBuilderInner() {
                         setCopyFromAgentFor(requested ? selectedNode.id : null)
                       }
                       availableTools={availableTools}
-                      availableModels={availableModels}
+                      availableModels={modelsOnOffer}
                       holderWorkspace={
                         (currentAgent as { workspace?: ItemWorkspace })
                           .workspace
@@ -3274,7 +3283,7 @@ function WorkflowBuilderInner() {
         >
           <WorkflowPreview
             chooseModel={!defaultAgentModelId}
-            runModels={listedModels}
+            runModels={offeredModels(listedModels)}
             modelNames={modelNames}
             workflowId={workflowId}
             starters={workflowStarters}

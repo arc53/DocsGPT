@@ -99,6 +99,9 @@ class AvailableModel:
     description: str = ""
     capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
     enabled: bool = True
+    # Left out of listings and automatic picks, but runs for whatever names
+    # it: a saved agent or workflow, a request, an operator setting.
+    hidden: bool = False
     base_url: Optional[str] = None
     # User-facing label distinct from dispatch provider (e.g. mistral
     # routed through openai_compatible).

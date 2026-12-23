@@ -1,5 +1,5 @@
 import { isTeamModel } from './teamModels';
-import type { ModelSource } from './types';
+import type { AvailableModel, ModelSource } from './types';
 
 /** A model picker's three groups, in the order they show. */
 export type ModelGroups<M> = {
@@ -37,3 +37,18 @@ export function groupModels<M extends { source?: ModelSource }>(
 /** Whether a model is the instance's (neither a person's nor a team's custom model). */
 export const isCatalogModel = (model: { source?: ModelSource }): boolean =>
   model.source !== 'user' && !isTeamModel(model);
+
+/**
+ * An `/api/models` answer's models with its hidden ones, for an editor that
+ * shows a saved choice. Offer only `offeredModels` of them.
+ */
+export const withHiddenModels = (data: {
+  models?: AvailableModel[];
+  hidden_models?: AvailableModel[];
+}): AvailableModel[] => [...(data.models || []), ...(data.hidden_models || [])];
+
+/** The models a picker lists: every visible one, and a hidden one only where it is `saved`. */
+export const offeredModels = <M extends { id: string; hidden?: boolean }>(
+  models: readonly M[],
+  saved: readonly (string | null | undefined)[] = [],
+): M[] => models.filter((model) => !model.hidden || saved.includes(model.id));

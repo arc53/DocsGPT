@@ -106,7 +106,7 @@ import { NO_ESCAPE, schemaErrorText, type UserTool } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
 import { useStepPromptView } from './useStepPromptView';
 
-import { groupModels } from '../../../models/modelGroups';
+import { groupModels, offeredModels } from '../../../models/modelGroups';
 import type { Model } from '../../../models/types';
 
 interface AgentPanelProps extends NodePanelBodyProps {
@@ -374,7 +374,9 @@ export default function AgentPanel({
     if (next) dispatch(loadConnectors({ token }));
   };
 
-  const modelGroups = groupModels(availableModels);
+  const modelGroups = groupModels(
+    offeredModels(availableModels, [config.model_id]),
+  );
   const modelMissing =
     !!config.model_id &&
     !availableModels.some((model) => model.id === config.model_id);

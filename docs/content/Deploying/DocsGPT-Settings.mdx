@@ -174,6 +174,9 @@ request that sends a stored thought back as `reasoning_content`. A working templ
   DocsGPT reads operator files in filename order and logs a warning for each override.
   The last definition wins. If it is disabled, lacks a required key or has an
   invalid endpoint, that ID stays unavailable.
+- Retire a model. `hidden: true` on a model stops offering it for new choices, while
+  agents, workflows and requests that already name it keep running. `enabled: false`
+  refuses it everywhere and wins over `hidden`.
 
 Names you register with `OPENAI_BASE_URL` and `LLM_NAME` take precedence over built-in
 chat models. An operator YAML for the same ID takes precedence over both.

@@ -159,6 +159,7 @@ class OpenAICompatibleProvider(Provider):
             description=model.description,
             capabilities=model.capabilities,
             enabled=model.enabled,
+            hidden=model.hidden,
             base_url=model.base_url if (model.base_url or "").strip() else base_url,
             display_provider=model.display_provider,
             upstream_model_id=model.upstream_model_id,
