@@ -662,6 +662,10 @@ line such as *Item 2 of 3 failed: The request timed out. Please try again.*
 follows it in the answer. An item that failed before writing anything adds no
 line. With **Stop and fail the loop**, the run's error follows the text instead.
 
+For a node with a JSON schema, the paragraph breaks and this line are plain text
+beside the JSON. An answer with more than one JSON reply, or with this line, is
+sent as text and is not marked as [structured output](/API/agent-api#sse-event-types).
+
 An End node's `output_template` is still added after the streamed text, so a
 template that prints the loop's results shows them twice. Turn off **Stream output
 to user** inside the loop, or leave the template out.

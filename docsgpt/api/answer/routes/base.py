@@ -1731,7 +1731,13 @@ class BaseAnswerResource:
                     else:
                         yield _emit(line)
             _record_answered_by(agent, query_metadata)
-            if is_structured and structured_chunks:
+            if is_structured and (stream_error or paused):
+                # Cut by an error, or going on after the pause: not a whole document yet.
+                is_structured, schema_info = False, None
+                held = "".join(structured_chunks)
+                if held:
+                    yield _emit({"type": "answer", "answer": held})
+            elif is_structured and structured_chunks:
                 yield _emit(
                     {
                         "type": "structured_answer",

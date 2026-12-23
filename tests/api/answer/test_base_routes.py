@@ -204,8 +204,7 @@ class TestCompleteStreamStructuredOutput:
                 json.loads(line[len("data: "):]) for chunk in stream for line in chunk.splitlines()
                 if line.startswith("data: ")
             ]
-            assert not [e for e in sent if e["type"] == "error"]
-            return sent, resource.process_response_stream(iter(stream)), saved.call_args.kwargs
+            return sent, resource.process_response_stream(iter(stream)), saved.call_args.kwargs if saved.call_args else {}
 
     @pytest.mark.parametrize(
         "parts",
@@ -226,6 +225,7 @@ class TestCompleteStreamStructuredOutput:
 
         sent, result, saved = self._stream(flask_app, events)
 
+        assert not [e for e in sent if e["type"] == "error"]
         assert "".join(e["answer"] for e in sent if e["type"] in ("answer", "structured_answer")) == whole
         assert result["answer"] == saved["response"] == whole
         # Mixed with other text, the answer is no JSON that follows the schema.
@@ -242,6 +242,28 @@ class TestCompleteStreamStructuredOutput:
             {"type": "structured_answer", "answer": "{}", "structured": True, "schema": schema}
         ]
         assert result["answer"] == "{}" and result["extra"] == {"structured": True, "schema": schema}
+
+    @pytest.mark.parametrize(
+        "ending",
+        [
+            {"type": "error", "error": "node broke", "user_facing": True},
+            {"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}},
+        ],
+    )
+    def test_structured_text_cut_by_an_error_or_a_pause_is_sent_as_text(self, mock_mongo_db, flask_app, ending):
+        """Only a complete answer is a document that follows the schema."""
+        sent, result, saved = self._stream(
+            flask_app, [{"answer": '{"a":', "structured": True, "schema": {"type": "object"}}, ending]
+        )
+
+        assert [e for e in sent if "answer" in e] == [{"type": "answer", "answer": '{"a":'}]
+        assert "structured" not in (result.get("extra") or {})
+        if ending["type"] == "error":
+            assert result["error"] == "node broke"
+            assert saved["response"] == '{"a":' and not saved["extra"]
+        else:
+            assert result["answer"] == '{"a":'
+            assert result["extra"]["pending_tool_calls"] == [{"call_id": "c1"}]
 
     def test_a_structured_answer_after_a_pause_does_not_repeat_the_text_before_it(self, mock_mongo_db, flask_app):
         sent, _result, saved = self._stream(
