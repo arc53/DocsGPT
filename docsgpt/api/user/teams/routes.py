@@ -69,6 +69,7 @@ from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
+from docsgpt.storage.db.repositories.quota_policies import BUCKETS as QUOTA_BUCKETS
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.team_members import (
     ROLE_TEAM_ADMIN,
@@ -1552,8 +1553,10 @@ class AllTeams(Resource):
         With no query args every team is returned. Any of these switches to a
         bounded search (same row shape):
             q: Case-insensitive substring of the team name or slug.
-            without_quota: ``1`` keeps only teams with no team ``all``-bucket
-                quota policy.
+            without_quota: ``1`` keeps only teams with no team quota policy in
+                ``bucket``.
+            bucket: The quota bucket ``without_quota`` looks at: ``all`` (the
+                default), ``direct`` or ``agent``; anything else is a 400.
             limit: The most rows to return, clamped to 1-100 (default 20).
         """
         token = getattr(request, "decoded_token", None)
@@ -1562,6 +1565,9 @@ class AllTeams(Resource):
         if not has_role(token, ROLE_ADMIN):
             return {"success": False, "message": "Forbidden"}, 403
         args = request.args
+        bucket = args.get("bucket", "all")
+        if bucket not in QUOTA_BUCKETS:
+            return {"success": False, "message": f"bucket must be one of: {', '.join(QUOTA_BUCKETS)}"}, 400
         searching = any(key in args for key in ("q", "without_quota", "limit"))
         try:
             limit = int(args.get("limit", _TEAM_SEARCH_LIMIT))
@@ -1576,6 +1582,7 @@ class AllTeams(Resource):
                         q=args.get("q"),
                         without_quota=args.get("without_quota", "").lower() in ("1", "true"),
                         limit=limit,
+                        bucket=bucket,
                     )
                 else:
                     teams = repo.list_all()

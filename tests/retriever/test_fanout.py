@@ -397,6 +397,104 @@ class TestRetrievalDegraded:
 
         assert not _degraded_records(caplog)
 
+    def test_on_degraded_gets_the_embed_error_when_every_source_failed(self):
+        error = _http_error(401)
+        seen = []
+        fetch_per_source(
+            ["a", "b"], lambda item: _failing_store(error), lambda *job: None, lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == [error]
+
+    def test_on_degraded_gets_the_embed_error_when_no_source_was_searched(self):
+        import requests
+
+        error = requests.ConnectionError("refused")
+        seen = []
+        fetch_per_source(
+            ["a", "b"], lambda item: _failing_store(error), Mock(return_value=["hit"]), lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == [error]
+
+    def test_on_degraded_is_not_called_while_a_source_answers_or_the_embed_worked(self):
+        seen = []
+        fetch_per_source(
+            ["a", "b"],
+            lambda item: _failing_store(_http_error(401)),
+            lambda item, docsearch, vector: ["hit"] if item == "b" else None,
+            lambda item: "q",
+            on_degraded=seen.append,
+        )
+        fetch_per_source(
+            ["a"], lambda item: _fanout_store(), lambda *job: None, lambda item: "q", on_degraded=seen.append
+        )
+        fetch_per_source(
+            ["a"], Mock(side_effect=FileNotFoundError("no index")), lambda *job: None, lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert seen == []
+
+    def test_on_degraded_fires_when_the_first_store_cannot_be_built(self):
+        import requests
+
+        error = requests.ConnectionError("refused")
+        failing = _failing_store(error)
+        built = []
+
+        def _build(item):
+            built.append(item)
+            if item == "a":
+                raise FileNotFoundError("no index")
+            return failing
+
+        seen = []
+        search = Mock(return_value=["hit"])
+        results = fetch_per_source(["a", "b", "c"], _build, search, lambda item: "q", on_degraded=seen.append)
+
+        assert results == [None, None, None]
+        assert seen == [error]
+        # The next store that builds embeds the query, once, for the rest.
+        assert built == ["a", "b"]
+        assert failing._embedding.embed_query.call_count == 1
+        search.assert_not_called()
+
+    def test_with_on_degraded_a_failed_first_store_hands_the_embed_to_the_next(self):
+        store = _fanout_store(vector=(5.0,))
+
+        def _build(item):
+            if item == "a":
+                raise FileNotFoundError("no index")
+            return store
+
+        seen = []
+        results = fetch_per_source(
+            ["a", "b", "c"],
+            _build,
+            lambda item, docsearch, vector: (item, docsearch, vector),
+            lambda item: "q",
+            on_degraded=seen.append,
+        )
+
+        assert results == [None, ("b", store, [5.0]), ("c", None, [5.0])]
+        assert store._embedding.embed_query.call_count == 1
+        assert seen == []
+
+    def test_with_on_degraded_no_store_that_builds_is_not_degraded(self):
+        build = Mock(side_effect=FileNotFoundError("no index"))
+        search = Mock()
+        seen = []
+
+        results = fetch_per_source(["a", "b"], build, search, lambda item: "q", on_degraded=seen.append)
+
+        assert results == [None, None]
+        assert seen == []
+        assert build.call_count == 2
+        search.assert_not_called()
+
     def test_marks_the_open_retrieval_span(self, monkeypatch):
         from docsgpt import tracing
         from docsgpt.core.settings import settings

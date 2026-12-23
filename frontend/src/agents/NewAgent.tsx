@@ -88,6 +88,7 @@ import {
   selectSourceDocs,
   selectToken,
   selectPrompts,
+  selectTurnLimitDefaults,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import { PRESET_PROMPT_IDS } from '../prompts/promptAccess';
@@ -124,7 +125,8 @@ import {
 import { WandButton } from '../drafter/WandButton';
 import { UserToolType } from '../settings/types';
 import { joinList } from '../settings/insights/format';
-import { can, canPublish } from '../utils/accessUtils';
+import { can, canPublish, isOwner } from '../utils/accessUtils';
+import { isUuid } from '../utils/wireGuards';
 import { formatCount } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import {
@@ -144,6 +146,7 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import TurnLimitRows from './components/TurnLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
   offersUnattendedApprovals,
@@ -157,6 +160,12 @@ import {
   isHistoryLimitInvalid,
   largestModelWindow,
 } from './contextLimit';
+import {
+  hiddenInvalidTurnLimits,
+  isTurnLimitInvalid,
+  offersTurnLimits,
+  turnLimitsConfigToSave,
+} from './turnLimits';
 import { useAnalyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import AgentPreview from './AgentPreview';
 import AllowedOriginsSetting, {
@@ -242,8 +251,12 @@ type PublishBlocker =
   | 'description'
   | 'prompt'
   | 'agentType'
+  | 'defaultModel'
   | 'jsonSchema'
   | 'contextLimit'
+  | 'toolRounds'
+  | 'turnDeadline'
+  | 'searchCalls'
   | 'origins'
   | 'unattendedApprovals'
   | 'guardrails';
@@ -253,8 +266,12 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   description: 'agents.form.labels.description',
   prompt: 'agents.form.sections.prompt',
   agentType: 'agents.form.sections.agentType',
+  defaultModel: 'agents.form.labels.defaultModel',
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
+  toolRounds: 'agents.form.advanced.toolRounds',
+  turnDeadline: 'agents.form.advanced.turnDeadline',
+  searchCalls: 'agents.form.advanced.searchCalls',
   origins: 'agents.form.advanced.origins.label',
   unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
@@ -267,6 +284,9 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
 const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
   'guardrails',
@@ -275,6 +295,9 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
 const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
+  'toolRounds',
+  'turnDeadline',
+  'searchCalls',
   'origins',
   'unattendedApprovals',
 ];
@@ -315,6 +338,9 @@ function agentSavePayload(agent: Agent, jsonSchemaText: string) {
       analytics: analyticsOf(agent.config?.analytics),
       context_window_limit: agent.config?.context_window_limit ?? null,
       history_token_limit: agent.config?.history_token_limit ?? null,
+      max_tool_rounds: agent.config?.max_tool_rounds ?? null,
+      turn_deadline_seconds: agent.config?.turn_deadline_seconds ?? null,
+      max_search_calls: agent.config?.max_search_calls ?? null,
     },
   };
 }
@@ -338,6 +364,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const token = useSelector(selectToken);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const analyticsAvailability = useAnalyticsAvailability();
+  // What the Tool rounds, Tool time limit and Knowledge searches rows switch on at.
+  const turnLimitDefaults = useSelector(selectTurnLimitDefaults);
   const sourceDocs = useSelector(selectSourceDocs);
 
   const prompts = useSelector(selectPrompts);
@@ -447,9 +475,56 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     refresh: () => void refreshSponsors(agent.id),
   });
   const { takeovers } = sponsoredSave;
-  const [selectedModelIds, setSelectedModelIds] = useState<Set<string>>(
-    new Set(),
-  );
+  const [modelsLoaded, setModelsLoaded] = useState(false);
+  const selectedModelIds = useMemo(() => {
+    const ids = new Set(agent.models ?? []);
+    if (agent.default_model_id) ids.add(agent.default_model_id);
+    return ids;
+  }, [agent.models, agent.default_model_id]);
+  // The editor's personal list says nothing about a different owner's
+  // custom models. Keep those selections until the server reports a problem.
+  const canListOwnerModels =
+    !pickerScope.holderElsewhere &&
+    (agent.workspace?.kind === 'team' || isOwner(agent));
+  const ownerModelUnlisted = (id: string) => !canListOwnerModels && isUuid(id);
+  const modelLabel = (id: string) => {
+    if (ownerModelUnlisted(id)) {
+      return t('agents.form.refusedModels.unlisted', { count: 1 });
+    }
+    const model = availableModels.find((m) => m.id === id);
+    if (model) return model.display_name;
+    return id === 'docsgpt-local'
+      ? t('conversation.models.hostedDocsGPT')
+      : t('agents.form.modelsPopup.unavailableLabel');
+  };
+  const missingModelIds = modelsLoaded
+    ? [...selectedModelIds].filter(
+        (id) =>
+          !ownerModelUnlisted(id) && !availableModels.some((m) => m.id === id),
+      )
+    : [];
+  const defaultPlaceholder =
+    agent.default_model_id &&
+    (ownerModelUnlisted(agent.default_model_id) ||
+      missingModelIds.includes(agent.default_model_id))
+      ? modelLabel(agent.default_model_id)
+      : null;
+  // With no models the agent inherits the instance default. Once it has
+  // models, publishing without a primary would silently inherit it too.
+  const needsDefaultModel =
+    selectedModelIds.size > 0 && !agent.default_model_id?.trim();
+  const updateSelectedModels = (ids: Set<string>, chosen?: string) => {
+    // A deliberate addition can fill an empty choice. Removing the primary
+    // never promotes a backup, even if it is the instance default.
+    setAgent((prev) => ({
+      ...prev,
+      models: [...ids],
+      default_model_id:
+        prev.default_model_id && ids.has(prev.default_model_id)
+          ? prev.default_model_id
+          : (chosen ?? ''),
+    }));
+  };
   const [agentDetails, setAgentDetails] = useState<ActiveState>('INACTIVE');
   // Access details opened from Share to allow changes: its allowlist unfolds.
   const [detailsOnApiWrites, setDetailsOnApiWrites] = useState(false);
@@ -546,10 +621,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       interpolation: { escapeValue: false },
     });
   })();
-  const removeRefusedModels = () => {
-    const refused = new Set(refusedModelIds);
-    setSelectedModelIds(
-      (prev) => new Set(Array.from(prev).filter((id) => !refused.has(id))),
+  const modelsToRemove = refusedModelIds.length
+    ? refusedModelIds
+    : missingModelIds;
+  const removeUnavailableModels = () => {
+    updateSelectedModels(
+      new Set(
+        [...selectedModelIds].filter((id) => !modelsToRemove.includes(id)),
+      ),
     );
     setRefusedModelIds([]);
   };
@@ -569,6 +648,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       agent.config?.history_token_limit,
       agent.config?.context_window_limit,
     );
+  // Tool rounds, tool time limit and knowledge searches stop a turn's tool
+  // rounds; a research agent has none, so they show (and block) only where
+  // they apply.
+  const turnLimitsShown = offersTurnLimits(agent.agent_type);
 
   /**
    * What keeps Publish off, in form order: the drafter's done line names
@@ -581,8 +664,30 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['description', !agent.description],
       ['prompt', !agent.prompt_id],
       ['agentType', !agent.agent_type],
+      ['defaultModel', needsDefaultModel],
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
+      [
+        'toolRounds',
+        turnLimitsShown &&
+          isTurnLimitInvalid('max_tool_rounds', agent.config?.max_tool_rounds),
+      ],
+      [
+        'turnDeadline',
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'turn_deadline_seconds',
+            agent.config?.turn_deadline_seconds,
+          ),
+      ],
+      [
+        'searchCalls',
+        turnLimitsShown &&
+          isTurnLimitInvalid(
+            'max_search_calls',
+            agent.config?.max_search_calls,
+          ),
+      ],
       ['origins', originsIncomplete(agent.config)],
       [
         'unattendedApprovals',
@@ -1760,8 +1865,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
    * the drafting session and starts the preview's chat over.
    */
   const saveAgent = async (status: 'draft' | 'published') => {
-    if (savingRef.current) return;
     const publish = status === 'published';
+    if (savingRef.current || (publish ? !isPublishable : isDraftBlocked))
+      return;
     const saving = savePayload;
     // Drafted values that go with the save lose their marks; a draft that
     // lands while it is out keeps its.
@@ -1787,11 +1893,16 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     // What the server stores, kept as the saved config below: an allowlist
     // change saves onto it and must not send the pre-save approvals back.
     const savedConfig = unattendedApprovalsConfigToSave(
-      configToSave(agent.config),
+      turnLimitsConfigToSave(configToSave(agent.config), agent.agent_type),
       agent.agent_type,
       approvalsWorkspace,
     );
     formData.append('config', JSON.stringify(savedConfig));
+    // The hidden limits that went as null stay null on the form after it.
+    const clearedLimits = hiddenInvalidTurnLimits(
+      configToSave(agent.config),
+      agent.agent_type,
+    );
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1825,11 +1936,11 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       formData.append('json_schema', JSON.stringify(agent.json_schema));
     }
 
-    if (agent.models && agent.models.length > 0) {
-      formData.append('models', JSON.stringify(agent.models));
+    if (agent.models?.length || initialAgentRef.current?.models?.length) {
+      formData.append('models', JSON.stringify(agent.models ?? []));
     }
-    if (agent.default_model_id) {
-      formData.append('default_model_id', agent.default_model_id);
+    if (agent.default_model_id || initialAgentRef.current?.default_model_id) {
+      formData.append('default_model_id', agent.default_model_id ?? '');
     }
 
     if (effectiveMode === 'new' && validatedFolderId) {
@@ -1858,11 +1969,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         updated_at: data.updated_at ?? agent.updated_at,
         ...(publish ? { key: data.key || agent.key, status } : {}),
       };
-      // Edits made while the save was out stay.
-      setAgent((prev) => ({ ...prev, ...saved }));
+      // Edits made while the save was out stay, a cleared limit's too.
+      setAgent((prev) => {
+        const cleared = clearedLimits.filter((key) =>
+          Object.is(prev.config?.[key], agent.config?.[key]),
+        );
+        if (cleared.length === 0) return { ...prev, ...saved };
+        const nulls = Object.fromEntries(cleared.map((key) => [key, null]));
+        return { ...prev, ...saved, config: { ...prev.config, ...nulls } };
+      });
       initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
-      markSaved(saving);
+      markSaved({
+        ...saving,
+        config: {
+          ...saving.config,
+          ...Object.fromEntries(clearedLimits.map((key) => [key, null])),
+        },
+      });
       if (avatar.file) clearAvatar();
       drafted.clear(savedValues);
       // What is on the agent now is what the tool picker keeps rows for.
@@ -1975,39 +2099,40 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     );
 
   useEffect(() => {
+    let cancelled = false;
     const getModels = async () => {
       const response = await modelService.getModels(token);
       if (!response.ok) throw new Error('Failed to fetch models');
       const data = await response.json();
+      if (cancelled) return;
       const transformed = modelService.transformModels(data.models || []);
+      const id = transformed.find(
+        (model) => model.id === data.default_model_id,
+      )?.id;
       setAvailableModels(transformed);
-      setSystemDefaultModelId(data.default_model_id || '');
+      setModelsLoaded(true);
+      setSystemDefaultModelId(id ?? '');
 
-      if (mode === 'new' && transformed.length > 0) {
-        const preferredDefaultModelId =
-          transformed.find((model) => model.id === data.default_model_id)?.id ||
-          transformed[0].id;
-
-        if (preferredDefaultModelId) {
-          setSelectedModelIds((prevSelectedModelIds) =>
-            prevSelectedModelIds.size > 0
-              ? prevSelectedModelIds
-              : new Set([preferredDefaultModelId]),
-          );
-          // The instance's model is where a new agent starts, not an edit.
-          markSaved((base) =>
-            base.models.length > 0
-              ? base
-              : {
-                  ...base,
-                  models: [preferredDefaultModelId],
-                  default_model_id: preferredDefaultModelId,
-                },
-          );
-        }
+      if (mode === 'new' && id) {
+        const defaults = { models: [id], default_model_id: id };
+        setAgent((prev) =>
+          prev.models?.length || prev.default_model_id
+            ? prev
+            : { ...prev, ...defaults },
+        );
+        markSaved((base) =>
+          base.models.length || base.default_model_id
+            ? base
+            : { ...base, ...defaults },
+        );
       }
     };
-    getModels();
+    void getModels().catch(() => {
+      if (!cancelled) setModelsLoaded(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [token, mode, markSaved]);
 
   // The folder_id from the URL files a new agent there. It is dropped only
@@ -2120,9 +2245,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           ...serializeAgentSources(agentSourceIds, sourceDocs),
           folders: agentFolderIds,
           models: agentModels,
-          default_model_id: agentModels.includes(data.default_model_id || '')
-            ? data.default_model_id
-            : agentModels[0] || '',
+          default_model_id: data.default_model_id ?? '',
           config: data.config || {},
           // The switches stay controlled when an older agent lacks these.
           limited_token_mode: Boolean(data.limited_token_mode),
@@ -2143,34 +2266,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       getAgent();
     }
   }, [agentId, mode, token]);
-
-  useEffect(() => {
-    if (agent.models && agent.models.length > 0 && availableModels.length > 0) {
-      const agentModelIds = new Set(agent.models);
-      if (agentModelIds.size > 0 && selectedModelIds.size === 0) {
-        setSelectedModelIds(agentModelIds);
-      }
-    }
-  }, [agent.models, availableModels.length]);
-
-  useEffect(() => {
-    const modelsArray = Array.from(selectedModelIds);
-    if (modelsArray.length > 0) {
-      setAgent((prev) => ({
-        ...prev,
-        models: modelsArray,
-        default_model_id: modelsArray.includes(prev.default_model_id || '')
-          ? prev.default_model_id
-          : modelsArray[0],
-      }));
-    } else {
-      setAgent((prev) => ({
-        ...prev,
-        models: [],
-        default_model_id: '',
-      }));
-    }
-  }, [selectedModelIds]);
 
   useEffect(() => {
     const { source, sources } = serializeAgentSources(
@@ -2225,7 +2320,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     // The Knowledge picker owns the selections the next request will send.
     setSelectedSourceIds(new Set(selectedSourceIdsFromAgent(fields)));
     setSelectedFolderIds(fields.folders);
-    setSelectedModelIds(new Set(fields.models));
     setSelectedTools(attachedTools);
     clearAvatar();
     if (promptDraft) promptView.dropDraft();
@@ -2879,14 +2973,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                     labelSurface="background"
                     label={t('agents.form.sections.models')}
                     error={
-                      refusedModelIds.length > 0 ? (
+                      modelsToRemove.length > 0 ? (
                         <>
-                          {refusedModelsLine}{' '}
+                          {refusedModelsLine ||
+                            t('agents.form.modelsPopup.unavailable')}{' '}
                           <Button
                             type="button"
                             variant="link"
                             size="text"
-                            onClick={removeRefusedModels}
+                            onClick={removeUnavailableModels}
                           >
                             {t('agents.form.refusedModels.remove')}
                           </Button>
@@ -2909,19 +3004,18 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         // Custom models are the workspace's (a person's own
                         // or the team's): none for an agent that lives in
                         // another workspace than the list.
-                        const custom = !pickerScope.holderElsewhere;
                         return [
                           ...items(
                             groups.builtin,
                             t('settings.customModels.modelsGroup.builtin'),
                           ),
-                          ...(custom
+                          ...(canListOwnerModels
                             ? items(
                                 groups.team,
                                 t('settings.customModels.team.pickerGroup'),
                               )
                             : []),
-                          ...(custom
+                          ...(canListOwnerModels
                             ? items(
                                 groups.user,
                                 t('settings.customModels.modelsGroup.user'),
@@ -2934,7 +3028,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         const next = new Set(selectedModelIds);
                         if (next.has(id)) next.delete(id);
                         else next.add(id);
-                        setSelectedModelIds(next);
+                        updateSelectedModels(
+                          next,
+                          next.has(id) ? id : undefined,
+                        );
                       }}
                       searchPlaceholder={t(
                         'agents.form.modelsPopup.searchPlaceholder',
@@ -2956,10 +3053,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         >
                           <span className="truncate">
                             {selectedModelIds.size > 0
-                              ? availableModels
-                                  .filter((m) => selectedModelIds.has(m.id))
-                                  .map((m) => m.display_name)
-                                  .join(', ')
+                              ? [...selectedModelIds].map(modelLabel).join(', ')
                               : t('agents.form.placeholders.selectModels')}
                           </span>
                         </PickerButton>
@@ -2967,36 +3061,50 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                     />
                   </FormField>
                   {selectedModelIds.size > 0 && (
-                    <FormField
-                      labelSurface="background"
-                      label={t('agents.form.labels.defaultModel')}
+                    <div
+                      className="contents"
+                      data-publish-blocker="defaultModel"
                     >
-                      <Select
-                        // Controlled from the first render: '' shows the placeholder
-                        // until the instance's default model arrives.
-                        value={agent.default_model_id || ''}
-                        onValueChange={(value) =>
-                          setAgent({ ...agent, default_model_id: value })
+                      <FormField
+                        labelSurface="background"
+                        label={t('agents.form.labels.defaultModel')}
+                        required
+                        error={
+                          needsDefaultModel
+                            ? t('agents.form.modelsPopup.defaultRequired')
+                            : undefined
                         }
                       >
-                        <SelectTrigger className="w-full" size="field">
-                          <SelectValue
-                            placeholder={t(
-                              'agents.form.placeholders.selectDefaultModel',
-                            )}
-                          />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {availableModels
-                            .filter((m) => selectedModelIds.has(m.id))
-                            .map((m) => (
-                              <SelectItem key={m.id} value={m.id}>
-                                {m.display_name}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                    </FormField>
+                        <Select
+                          value={
+                            defaultPlaceholder
+                              ? ''
+                              : agent.default_model_id || ''
+                          }
+                          onValueChange={(value) =>
+                            setAgent({ ...agent, default_model_id: value })
+                          }
+                        >
+                          <SelectTrigger className="w-full" size="field">
+                            <SelectValue
+                              placeholder={
+                                defaultPlaceholder ??
+                                t('agents.form.placeholders.selectDefaultModel')
+                              }
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableModels
+                              .filter((m) => selectedModelIds.has(m.id))
+                              .map((m) => (
+                                <SelectItem key={m.id} value={m.id}>
+                                  {m.display_name}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      </FormField>
+                    </div>
                   )}
                 </div>
               </Card>
@@ -3092,6 +3200,27 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }))
                           }
                         />
+                        {turnLimitsShown && (
+                          <TurnLimitRows
+                            values={{
+                              max_tool_rounds: agent.config?.max_tool_rounds,
+                              turn_deadline_seconds:
+                                agent.config?.turn_deadline_seconds,
+                              max_search_calls: agent.config?.max_search_calls,
+                            }}
+                            defaults={turnLimitDefaults}
+                            disabled={!canEditPolicy}
+                            onChange={(key, limit) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  [key]: limit,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                         <DraftedSettingRow
                           label={t('agents.form.advanced.tokenLimiting')}
                           description={t(

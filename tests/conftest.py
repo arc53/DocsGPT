@@ -448,6 +448,66 @@ def _no_real_redis(monkeypatch):
     monkeypatch.setattr("docsgpt.cache._redis_creation_failed", True)
 
 
+class _InlineExecutor:
+    """A ``ThreadPoolExecutor`` that runs each call where it is submitted."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def submit(self, fn, /, *args, **kwargs):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
+
+    def shutdown(self, wait=True, **kwargs) -> None:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _no_background_writes(monkeypatch):
+    """Run a stream's background writes (its journal, its log rows) on the test's own thread.
+
+    A test hands the code one database connection, which two threads can't
+    share, and undoes its patches when it ends, which a write still queued would
+    miss. The tests of the threads themselves bring the real executor back.
+    """
+    monkeypatch.setattr("docsgpt.streaming.message_journal.ThreadPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr("docsgpt.storage.db.deferred._inline", True)
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_vector_side_tables():
+    """Start every test without pgvector's per-process answers ("which side tables exist", what was compacted).
+
+    The answer is cached per DSN and table, and unit tests share a fake DSN, so
+    one test's mocked connection would otherwise decide what the next one sees.
+    """
+    module = sys.modules.get("docsgpt.vectorstore.pgvector")
+    if module is not None:
+        for cache in (module._SIDE_TABLES, module._COMPACTED):
+            cache.clear()
+    yield
+    # A live test's helper pool is keyed by its DSN, which the next live test on the worker can share
+    # (same host, port and database name): close it, so no test inherits another's pool and its size.
+    pgconn = sys.modules.get("docsgpt.vectorstore.pgconn")
+    if pgconn is not None and (pgconn._HELPER_POOLS or pgconn._HELPER_EXECUTORS):
+        for pool in list(pgconn._HELPER_POOLS.values()):
+            try:
+                pool.close()
+            except Exception:
+                # Its database may already be dropped with the test; the pool is discarded either way.
+                pass
+        for executor in list(pgconn._HELPER_EXECUTORS.values()):
+            executor.shutdown(wait=False)
+        pgconn._HELPER_POOLS.clear()
+        pgconn._HELPER_EXECUTORS.clear()
+
+
 @pytest.fixture(autouse=True)
 def _no_cached_app_engine(monkeypatch):
     """Start every test without the app's process-wide engine, and dispose the one it made.
@@ -459,7 +519,14 @@ def _no_cached_app_engine(monkeypatch):
     every time, and the shared one's guard names the test.
     """
     from docsgpt.storage.db import engine as engine_module
+    from docsgpt.storage.db import source_store
 
+    # Importing the app in a pg_conn test must not commit an installation
+    # baseline to the shared database or bind later tests to that store.
+    # Boot tests call the real record_baseline on their own transaction.
+    monkeypatch.setattr(source_store, "record_baseline", lambda: None)
+    monkeypatch.setattr(source_store, "_baseline", None)
+    monkeypatch.setattr(source_store, "_next_retry", 0.0)
     monkeypatch.setattr(engine_module, "_engine", None)
     yield
     if engine_module._engine is not None:

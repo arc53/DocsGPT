@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from docsgpt.api.user import scheduler_worker
 from docsgpt.person_requests import resume
 from docsgpt.storage.db.repositories.agents import AgentsRepository
-from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from tests.person_requests.flow import OWNER, graph, make_agent, of_type, routed, run, saved_workflow
@@ -170,6 +171,22 @@ class TestWaysOut:
         assert call["agent_config"]["user_id"] == OWNER
         assert call["endpoint"] == "workflow_resume"
         assert call["trace_user_id"] == OWNER
+        # Started with no zone: the rest reads local time in UTC too.
+        assert call["local_timezone"] is None
+
+    def test_the_rest_reads_local_time_in_the_zone_the_run_started_in(self, pg_conn, headless):
+        workflow_id = saved_workflow(pg_conn)
+        agent = make_agent(graph(), workflow_id)
+        agent.local_timezone = "Europe/Lisbon"
+        with routed(pg_conn):
+            run(agent)
+        run_id = agent._engine.workflow_run_id
+        assert _run(pg_conn, run_id)["checkpoint"]["timezone"] == "Europe/Lisbon"
+        request = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        _approve(pg_conn, request)
+        _resume(pg_conn, run_id, request)
+        (call,) = headless.calls
+        assert call["local_timezone"] == "Europe/Lisbon"
 
     def test_expiry_follows_no_answer_when_it_is_connected(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
@@ -221,7 +238,7 @@ class TestWaysOut:
             repo.expire_overdue(now=datetime.now(timezone.utc) + timedelta(days=2))
         else:
             repo.cancel(str(request["id"]), OWNER)
-        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             assert _resume(pg_conn, run_id, request)["ended"] == reason
         assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
         assert finish.call_args.kwargs["error_type"] == reason
@@ -257,6 +274,30 @@ class TestOnce:
 
 
 class TestReentry:
+    @pytest.mark.parametrize(("padding", "expected"), [(45, "completed"), (46, "failed")])
+    def test_revisiting_the_same_ask_step_keeps_the_run_budget(
+        self, pg_conn: Connection, headless: FakeHeadless, padding: int, expected: str
+    ) -> None:
+        """With two pauses End is visit 50 or 51. Resuming never resets the count."""
+        built = graph()
+        next(edge for edge in built["edges"] if edge["id"] == "e3")["target"] = "ask"
+        first = built["edges"].pop(0)
+        path = ["start", *(f"n{i}" for i in range(padding)), first["target"]]
+        built["nodes"].extend({"id": key, "type": "state"} for key in path[1:-1])
+        built["edges"].extend(
+            {"id": f"{a}-{b}", "source": a, "target": b} for a, b in zip(path, path[1:])
+        )
+        run_id, question = _pause(pg_conn, built)
+        _approve(pg_conn, question)
+        assert _resume(pg_conn, run_id, question)["status"] == "waiting"
+        assert _run(pg_conn, run_id)["checkpoint"]["step_count"] == padding + 4
+        second = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        _approve(pg_conn, second, answer="reject")
+        _resume(pg_conn, run_id, second)
+        row = _run(pg_conn, run_id)
+        assert row["status"] == expected and len(row["steps"]) == 50
+        assert row["steps"][-1]["node_id"] == ("no" if expected == "completed" else "ask")
+
     def test_a_second_step_stops_the_run_again_and_steps_append(self, pg_conn, headless):
         run_id, first = _pause(pg_conn, graph(second_ask=True))
         _approve(pg_conn, first)
@@ -455,9 +496,9 @@ class TestPayer:
             schedule_run_id="11111111-1111-1111-1111-111111111111",
         )
         _approve(pg_conn, request)
-        with patch(
-            "docsgpt.api.user.scheduler_worker.budget_spent", return_value="used 15 tokens exceeds budget 10"
-        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(
+            scheduler_worker, "budget_spent", return_value="used 15 tokens exceeds budget 10"
+        ), patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             result = _resume(pg_conn, run_id, request)
         assert result["ended"] == "budget_exceeded"
         assert headless.calls == []
@@ -718,6 +759,90 @@ class TestChat:
         assert card["status"] == "answered"
         assert card["run_ended"]["failed_reason"] == "payer_out_of_allowance"
 
+    @pytest.mark.parametrize("streaming", [True, False])
+    def test_unavailable_run_model_reaches_the_open_and_reloaded_chat(
+        self, pg_conn: Connection, streaming: bool
+    ) -> None:
+        """A model disabled during the wait ends the run on the original card, before any new step."""
+        from docsgpt.background import live_turn
+        from docsgpt.person_requests.chat import outside_card, request_view
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        chats = ConversationsRepository(pg_conn)
+        with routed(pg_conn):
+            original = request_view(request, trigger="app", starter_id=OWNER)
+        chats.update_message_at(
+            chat["conversation_id"], 0, {"response": "First item", "metadata": {"person_request": original}}
+        )
+        _approve(pg_conn, request)
+        sent: dict = {}
+        with (
+            patch("docsgpt.quotas.service.QuotaService.check", return_value=None),
+            patch("docsgpt.core.model_registry.ModelRegistry.get_model") as resolve,
+            patch("docsgpt.agents.headless_runner.AgentCreator.create_agent") as create_agent,
+            nullcontext() if streaming else patch.object(live_turn.LiveTurn, "open", return_value=None),
+            patch.object(live_turn.LiveTurn, "_tick"),
+            patch.object(live_turn.LiveTurn, "_publish"),
+            patch.object(live_turn, "BatchedJournalWriter"),
+            patch.object(live_turn, "clear_stop"),
+        ):
+            resolve.return_value.enabled = False
+            result = _resume(pg_conn, run_id, request, sent)
+
+        resolve.assert_called_once_with("gpt-4o-mini", user_id=OWNER)
+        create_agent.assert_not_called()
+        assert result == {"resumed": False, "ended": resume.RESUME_FAILED, "run_id": run_id}
+        saved = _run(pg_conn, run_id)["result"]
+        assert saved["review"]["answer_id"] == "approve"
+        assert saved["error_code"] == "model_unavailable"
+        assert "gpt-4o-mini" not in saved["error"]
+        (message,) = chats.get_messages(chat["conversation_id"])
+        assert message["response"] == "First item"
+        card = message["metadata"]["person_request"]
+        assert card["you_are_asked"] == original["you_are_asked"]
+        assert card["answer"]["id"] == "approve"
+        assert "continued_in" not in card
+        assert "run_ended" not in outside_card(card)
+        assert card["run_ended"] == {
+            "failed_reason": resume.RESUME_FAILED,
+            "error": saved["error"],
+            "error_code": "model_unavailable",
+        }
+        (event,) = [event for event in sent["events"] if event[1] == resume.REQUEST_ENDED_EVENT]
+        assert event == (OWNER, resume.REQUEST_ENDED_EVENT, {**chat, "person_request": card})
+        assert [note["kind"] for note in sent["notes"]] == [resume.STOPPED_KIND]
+
+    @pytest.mark.parametrize("change", ["deleted", "edited", "different_request"])
+    def test_unavailable_run_model_leaves_a_superseded_chat_alone(self, pg_conn: Connection, change: str) -> None:
+        """The run can still tell its starter via Activity, without updating or marking a replacement chat unread."""
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        chats = ConversationsRepository(pg_conn)
+        conversation_id = chat["conversation_id"]
+        if change == "deleted":
+            pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": conversation_id})
+        else:
+            metadata = {} if change == "edited" else {"person_request": {"id": str(uuid.uuid4())}}
+            chats.update_message_at(conversation_id, 0, {"metadata": metadata})
+        before = chats.get_messages(conversation_id)
+        sent: dict = {}
+        with (
+            patch("docsgpt.background.live_turn.LiveTurn.open", return_value=None),
+            patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=ModelNotAvailableError("private")),
+        ):
+            result = _resume(pg_conn, run_id, request, sent)
+        assert result["ended"] == resume.RESUME_FAILED
+        assert chats.get_messages(conversation_id) == before
+        assert not any(kind == resume.REQUEST_ENDED_EVENT for _, kind, _ in sent["events"])
+        (note,) = sent["notes"]
+        assert note["conversation_id"] is None
+        assert note["url"] == f"/activity?request={request['id']}"
+
     def test_the_answerers_comment_reaches_the_chat_as_their_labelled_data_not_a_user_turn(self, pg_conn, headless):
         from docsgpt.background.wake import EVENT_HEADER
 
@@ -796,13 +921,58 @@ class TestChat:
         _approve(pg_conn, request)
         hit = AgentLimitExceeded(agent_id=None, dimension="tokens", usage=12000, limit=10000)
         with patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=AgentLimitExceededError(hit)), \
-                patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+                patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             assert _resume(pg_conn, run_id, request)["ended"] == resume.RESUME_FAILED
         assert finish.call_args.kwargs["error_type"] == "agent_error"
         assert finish.call_args.kwargs["error_text"] == (
             "This agent's token limit is reached (12,000 of 10,000 tokens in the last 24 hours), "
             "so the run stopped after the answer."
         )
+
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize("model_error", [True, False])
+    def test_a_failure_after_partial_text_stays_visible(self, pg_conn, streaming, model_error):
+        """The live stream, reconnect journal and saved turn agree after a failed resume."""
+        from docsgpt.background import live_turn
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        message = "The workflow stopped after 50 node visits."
+        fields = {}
+        if model_error:
+            message = "Choose another model for Review."
+            fields = {
+                "code": "workflow_model_unavailable",
+                "params": {"step": "Review", "loop": "Orders", "item": 3, "total": 4},
+            }
+
+        def failed(*args, on_event=None, **kwargs):
+            if on_event:
+                on_event({"answer": "First item"})
+                on_event({"type": "error", "error": message, "user_facing": True, **fields})
+            return {"answer": "First item", "error": message, "error_type": "stream_error"}
+
+        with (
+            patch("docsgpt.agents.headless_runner.run_agent_headless", failed),
+            nullcontext() if streaming else patch.object(live_turn.LiveTurn, "open", return_value=None),
+            patch.object(live_turn.LiveTurn, "_tick"),
+            patch.object(live_turn.LiveTurn, "_publish"),
+            patch.object(live_turn, "BatchedJournalWriter"),
+            patch.object(live_turn, "clear_stop"),
+            patch.object(live_turn, "record_event") as journal,
+        ):
+            result = _resume(pg_conn, run_id, request)
+        row = pg_conn.execute(
+            text("SELECT response, status, message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": result["message_id"]},
+        ).one()
+        assert (row.response, row.status) == ("First item", "failed")
+        assert row.message_metadata["error"] == message
+        assert row.message_metadata.get("error_code") == fields.get("code")
+        assert row.message_metadata.get("error_params") == fields.get("params")
+        if streaming:
+            assert journal.call_args.args[2:] == ("error", {"type": "error", "error": message, **fields})
 
     def test_without_a_live_row_the_rest_is_appended(self, pg_conn, headless):
         chat = self._chat(pg_conn)
@@ -1036,7 +1206,7 @@ class TestRunWithoutItsRequest:
 
     def test_a_scheduled_run_is_recorded_as_its_trigger_records_any_ending(self, pg_conn, headless):
         run_id = self._orphan(pg_conn, schedule_run_id="11111111-1111-1111-1111-111111111111")
-        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+        with patch.object(scheduler_worker, "finish_resumed_scheduled_run") as finish:
             self._sweep(pg_conn, datetime.now(timezone.utc) + timedelta(hours=2))
         assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
         assert finish.call_args.kwargs["error_type"] == "agent_error"
@@ -1093,8 +1263,8 @@ class TestTimeLimits:
             next(events)
             events.throw(SoftTimeLimitExceeded())
 
-        with patch("docsgpt.agents.headless_runner.run_agent_headless", out_of_time), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", out_of_time), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             result = _resume(pg_conn, run_id, request)
 
@@ -1118,8 +1288,8 @@ class TestTimeLimits:
                 raise SoftTimeLimitExceeded()
             return real(self, node)
 
-        with patch.object(WorkflowEngine, "_execute_node", slow), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch.object(WorkflowEngine, "_execute_node", slow), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             result = _resume(pg_conn, run_id, request)
 
@@ -1142,8 +1312,8 @@ class TestTimeLimits:
             WorkflowRunsRepository(pg_conn).mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
             return real(agent_config, query, **kw)
 
-        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             _resume(pg_conn, run_id, request)
 
@@ -1167,8 +1337,8 @@ class TestTimeLimits:
             repo.mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
             return row
 
-        with routed(pg_conn), patch.object(WorkflowRunsRepository, "get", read_then_swept), patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        with routed(pg_conn), patch.object(WorkflowRunsRepository, "get", read_then_swept), patch.object(
+            scheduler_worker, "finish_resumed_scheduled_run"
         ) as finish:
             resume._end_run(
                 claimed, claimed["checkpoint"], settled, resume.RESUME_FAILED, output=None, overwrite_finished=False

@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
+from flask.testing import FlaskClient
 
 # Static IDs — valid 24-hex-char strings
 _CONV_ID = "507f1f77bcf86cd799439011"
@@ -131,18 +132,34 @@ class TestStreamResourcePost:
             data = resp.get_data(as_text=True)
             assert "Malformed request body" in data
 
-    def test_mixed_up_tool_actions_return_400_with_the_problem(
-        self, stream_client, mock_stream_processor, caplog
-    ):
-        """A resume whose actions don't fit its calls is told why, not "Malformed request body"."""
+    def test_missing_chat_model_offers_a_remedy(self, stream_client, mock_stream_processor):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        mock_stream_processor.build_agent.side_effect = ModelNotAvailableError("private-model-id")
+        with patch("docsgpt.api.answer.routes.stream.StreamResource.validate_request", return_value=None):
+            response = stream_client.post("/stream", json={"question": "Hello"})
+        assert response.status_code == 400
+        payload = json.loads(response.get_data(as_text=True).split("data: ", 1)[1])
+        assert payload["code"] == "model_unavailable"
+        assert "Choose" in payload["error"] and "administrator" in payload["error"]
+        assert "private-model-id" not in payload["error"]
+
+    @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
+    def test_resume_refusal_returns_the_problem(
+        self, stream_client: FlaskClient, mock_stream_processor: MagicMock, caplog: pytest.LogCaptureFixture, code: str,
+    ) -> None:
+        """The client gets a safe reason to retry a pause that still waits."""
         from docsgpt.api.answer.services.continuation_service import (
             InvalidToolActionsError,
+            ResumeModelUnavailableError,
         )
 
-        problem = "A question call takes either a non-empty answer or skipped: true."
-        mock_stream_processor.resume_from_tool_actions.side_effect = (
-            InvalidToolActionsError(problem)
+        refusal = (
+            ResumeModelUnavailableError()
+            if code == "resume_model_unavailable"
+            else InvalidToolActionsError("A question call takes an answer or skipped.")
         )
+        mock_stream_processor.resume_from_tool_actions.side_effect = refusal
         with patch(
             "docsgpt.api.answer.routes.stream.StreamResource.validate_request",
             return_value=None,
@@ -160,8 +177,7 @@ class TestStreamResourcePost:
         assert resp.status_code == 400
         assert "text/event-stream" in resp.content_type
         payload = json.loads(resp.get_data(as_text=True).split("data: ", 1)[1])
-        assert payload == {"type": "error", "error": problem, "code": "invalid_tool_actions"}
-        # The client's mistake, not a server fault: nothing on the ERROR channel.
+        assert payload == {"type": "error", "error": refusal.message, "code": code}
         assert not caplog.records
 
     def test_general_exception_returns_400_stream(

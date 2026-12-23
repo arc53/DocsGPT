@@ -1087,6 +1087,10 @@ class _PieceReader:
     def read(self, amt: int = -1) -> bytes:
         return self.read1(amt)
 
+    @property
+    def closed(self) -> bool:
+        return not self._pieces
+
     def close(self) -> None:
         pass
 
@@ -1764,3 +1768,238 @@ def test_guarded_async_client_honours_the_allowlist(allow_hosts, monkeypatch):
 
     assert captured[0]["url"].host == "10.16.0.9"
     assert captured[0]["host_header"] == "mcp.intranet.example"
+
+
+# pinned_request: an opt-in byte cap and total deadline
+
+
+def _real_stream_response(pieces: list[bytes], status_code: int = 200, headers=None) -> requests.Response:
+    """A real streamed ``requests.Response`` whose body arrives one piece per read."""
+    import urllib3
+    from requests.structures import CaseInsensitiveDict
+
+    headers = dict(headers or {})
+    raw = urllib3.response.HTTPResponse(
+        body=_PieceReader(pieces),
+        headers=headers,
+        status=status_code,
+        preload_content=False,
+        decode_content=True,
+    )
+    response = requests.Response()
+    response.raw = raw
+    response.status_code = status_code
+    response.headers = CaseInsensitiveDict(headers)
+    response.encoding = "utf-8"
+    return response
+
+
+def _send_returning(monkeypatch, response: requests.Response) -> dict:
+    """Replace ``Session.send`` with one handing back ``response``; returns what it was sent."""
+    captured: dict = {}
+
+    def _send(self, prepared, **kwargs):
+        captured["prepared"] = prepared
+        captured["send_kwargs"] = kwargs
+        response.request = prepared
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", _send)
+    return captured
+
+
+@pytest.mark.unit
+def test_pinned_request_without_a_cap_is_not_streamed(monkeypatch):
+    captured = _send_returning(monkeypatch, _real_stream_response([b"ok"]))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        pinned_request("GET", "http://example.com/", timeout=5)
+    assert not captured["send_kwargs"].get("stream")
+
+
+@pytest.mark.unit
+def test_pinned_request_reads_a_body_within_the_cap(monkeypatch):
+    body = [b'{"items": ', b"[1, 2, 3]}"]
+    response = _real_stream_response(body, headers={"Content-Type": "application/json"})
+    captured = _send_returning(monkeypatch, response)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/items", timeout=5, max_bytes=1000, total_timeout=60)
+    assert captured["send_kwargs"].get("stream") is True
+    assert result.status_code == 200
+    assert result.content == b'{"items": [1, 2, 3]}'
+    assert result.json() == {"items": [1, 2, 3]}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("headers", [{}, {"Content-Length": "4000"}], ids=["no length", "declared length"])
+def test_pinned_request_refuses_a_body_over_the_cap_naming_it(monkeypatch, headers):
+    response = _real_stream_response([b"x" * 1000] * 4, headers=headers)
+    _send_returning(monkeypatch, response)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(ResponseTooLargeError, match="2500-byte limit"):
+            pinned_request("GET", "http://example.com/big", timeout=5, max_bytes=2500)
+
+
+@pytest.mark.unit
+def test_pinned_request_keeps_an_error_body_cut_at_the_cap(monkeypatch):
+    response = _real_stream_response([b'{"error": "bad"}', b"x" * 5000], status_code=422)
+    _send_returning(monkeypatch, response)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        small = pinned_request("POST", "http://example.com/items", json={"a": 1}, timeout=5, max_bytes=16)
+    assert small.status_code == 422
+    assert small.content == b'{"error": "bad"}'
+    assert small.json() == {"error": "bad"}
+
+
+@pytest.mark.unit
+def test_pinned_request_still_sends_url_credentials_when_capped(monkeypatch):
+    captured = _send_returning(monkeypatch, _real_stream_response([b"ok"]))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        pinned_request("GET", "http://user:secret@example.com/", timeout=5, max_bytes=100, total_timeout=60)
+    assert captured["prepared"].headers["Authorization"].startswith("Basic ")
+
+
+@pytest.mark.unit
+def test_pinned_request_total_timeout_stops_a_dripping_body(monkeypatch):
+    import itertools
+    import types
+
+    from docsgpt.security import safe_url
+
+    # Each look at the clock is ten seconds later; the body never ends in time.
+    clock = itertools.count(0, 10)
+    monkeypatch.setattr(safe_url, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+    _send_returning(monkeypatch, _real_stream_response([b"x"] * 50))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(requests.Timeout, match="longer than 30s"):
+            pinned_request("GET", "http://example.com/slow", timeout=5, max_bytes=1000, total_timeout=30)
+
+
+@pytest.mark.unit
+def test_pinned_request_head_is_not_refused_for_the_length_it_declares(monkeypatch):
+    # A HEAD answer declares the length of the body a GET would get, and sends none.
+    _send_returning(monkeypatch, _real_stream_response([], headers={"Content-Length": "9000"}))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("HEAD", "http://example.com/big", timeout=5, max_bytes=100, total_timeout=60)
+    assert result.status_code == 200
+    assert result.content == b""
+
+
+def _adapter_returning(monkeypatch, response: requests.Response) -> None:
+    """Replace ``HTTPAdapter.send`` with one handing back ``response``; ``Session.send`` still runs."""
+    from requests.adapters import HTTPAdapter
+
+    def _send(self, prepared, **kwargs):
+        response.request = prepared
+        response.url = prepared.url
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", _send)
+
+
+def _redirect_with_body(pieces: list[bytes]) -> requests.Response:
+    """A streamed 302 with a ``Location`` and ``pieces`` as its body."""
+    return _real_stream_response(pieces, status_code=302, headers={"Location": "/elsewhere"})
+
+
+def _unread_pieces(response: requests.Response) -> int:
+    """How many body pieces were never read off ``response``'s stream."""
+    return len(response.raw._fp._pieces)
+
+
+@pytest.mark.unit
+def test_pinned_request_reads_a_redirect_body_only_to_the_cap(monkeypatch):
+    redirect = _redirect_with_body([b"x" * 1000] * 50)
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.headers["Location"] == "/elsewhere"
+    assert result.content == b"x" * 1000
+    assert _unread_pieces(redirect) > 0
+
+
+@pytest.mark.unit
+def test_pinned_request_stops_reading_a_redirect_body_at_exactly_the_cap(monkeypatch):
+    # A body that has reached the cap is not read further, so a server that stalls there can't hold the fetch.
+    redirect = _redirect_with_body([b"x" * 1000, b"y", b"z"])
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.content == b"x" * 1000
+    assert _unread_pieces(redirect) == 2
+
+
+@pytest.mark.unit
+def test_pinned_request_keeps_a_redirect_body_within_the_cap(monkeypatch):
+    _adapter_returning(monkeypatch, _redirect_with_body([b"moved ", b"here"]))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/moved", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.status_code == 302
+    assert result.content == b"moved here"
+
+
+def _gzip_of_random_bytes(size: int) -> tuple[bytes, bytes]:
+    """``size`` incompressible bytes and their gzip, which is longer on the wire."""
+    import gzip
+    import random
+
+    body = random.Random(0).randbytes(size)
+    return body, gzip.compress(body, mtime=0)
+
+
+def _gzip_response(packed: bytes) -> requests.Response:
+    """A streamed gzip response declaring its wire length."""
+    headers = {"Content-Encoding": "gzip", "Content-Length": str(len(packed))}
+    return _real_stream_response([packed], headers=headers)
+
+
+@pytest.mark.unit
+def test_pinned_request_takes_a_gzip_body_within_the_cap_longer_on_the_wire(monkeypatch):
+    body, packed = _gzip_of_random_bytes(990)
+    assert len(packed) > 1000
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        result = pinned_request("GET", "http://example.com/gz", timeout=5, max_bytes=1000, total_timeout=60)
+    assert result.content == body
+
+
+@pytest.mark.unit
+def test_pinned_fetch_bytes_takes_a_gzip_body_within_the_cap_longer_on_the_wire(monkeypatch):
+    body, packed = _gzip_of_random_bytes(990)
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        content, _ = pinned_fetch_bytes("http://example.com/gz", max_bytes=1000)
+    assert content == body
+
+
+@pytest.mark.unit
+def test_pinned_request_still_refuses_a_gzip_body_over_the_cap_declaring_its_length(monkeypatch):
+    _, packed = _gzip_of_random_bytes(1200)
+    _send_returning(monkeypatch, _gzip_response(packed))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(ResponseTooLargeError, match="exceeds the 1000-byte limit"):
+            pinned_request("GET", "http://example.com/gz", timeout=5, max_bytes=1000, total_timeout=60)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("encoding", ["identity", " Identity "])
+def test_pinned_request_refuses_an_identity_body_by_its_declared_length(monkeypatch, encoding):
+    headers = {"Content-Encoding": encoding, "Content-Length": "4000"}
+    _send_returning(monkeypatch, _real_stream_response([b"x" * 1000] * 4, headers=headers))
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        with pytest.raises(ResponseTooLargeError, match="declares 4000 bytes"):
+            pinned_request("GET", "http://example.com/big", timeout=5, max_bytes=2500, total_timeout=60)
+
+
+@pytest.mark.unit
+def test_pinned_fetch_bytes_follows_a_redirect_with_an_over_cap_chunked_body(monkeypatch):
+    # No Content-Length: the body runs past the cap, and it is never read.
+    redirect = _redirect_with_body([b"x" * 1000] * 50)
+    _adapter_returning(monkeypatch, redirect)
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+        content, response = pinned_fetch_bytes("http://example.com/moved", max_bytes=1000)
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/elsewhere"
+    assert content == b""
+    assert _unread_pieces(redirect) == 50

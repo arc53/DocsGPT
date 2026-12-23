@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import uuid
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -720,3 +721,33 @@ class TestZipMemberDispatchFailure:
         archive = _parent(info)["metadata"]["archive"]
         assert archive["status"] == "complete"
         assert [f["archive_path"] for f in archive["failed_members"]] == ["docs/readme.md"]
+
+
+@pytest.mark.usefixtures("wired_engine")
+def test_archive_names_unreadable_ocr_members_on_the_parent(
+    storage_dir: Path, events: list, dispatched: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Members have no chips of their own, so the archive must carry the warning."""
+    from PIL import Image
+
+    from docsgpt.core.settings import settings
+    from docsgpt.parser.file.tesseract import LanguageSelection
+
+    monkeypatch.setattr(settings, "OCR_ATTACHMENTS_ENABLED", True)
+    monkeypatch.setattr(settings, "OCR_ENGINE", "tesseract")
+    monkeypatch.setattr(settings, "OCR_BACKEND", "native")
+    monkeypatch.setattr(
+        "docsgpt.parser.file.ocr_parser.check_languages",
+        lambda languages: LanguageSelection((), {"unverified": ["eng"]}),
+    )
+    png = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(png, format="PNG")
+    info = _upload(storage_dir, _zip([("docs/scan.png", png.getvalue()), ("readme.txt", b"readable")]))
+    _run_all(info, dispatched)
+    parent = _parent(info)
+    expected = {"unverified": ["eng"], "files": ["docs/scan.png"]}
+    assert parent["metadata"]["ocr_language_warning"] == expected
+    assert parent["metadata"]["extraction"]["partial"] is True
+    assert parent["metadata"]["archive"]["failed"] == 0
+    [completion] = [data for event, data in events if event == "attachment.completed"]
+    assert completion["ocr_language_warning"] == expected

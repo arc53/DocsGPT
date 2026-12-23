@@ -57,6 +57,20 @@ def _write_mistral_yaml(directory: Path) -> Path:
     return path
 
 
+def _write_keyless_yaml(directory: Path) -> Path:
+    """A local server (Ollama) that takes no key, so the YAML names none."""
+    path = directory / "ollama.yaml"
+    path.write_text(dedent("""
+        provider: openai_compatible
+        display_provider: ollama
+        base_url: http://localhost:11434/v1
+        models:
+          - id: llama3.2
+            display_name: Llama 3.2
+    """))
+    return path
+
+
 def _write_together_yaml(directory: Path) -> Path:
     path = directory / "together.yaml"
     path.write_text(dedent("""
@@ -164,7 +178,7 @@ class TestYAMLCompatibleProvider:
         assert reg.get_model("mistral-large-latest") is not None
         assert reg.get_model("meta-llama/Llama-3.3-70B-Instruct-Turbo") is None
 
-    def test_missing_base_url_raises(self, tmp_path, monkeypatch):
+    def test_missing_base_url_is_ignored_without_blocking_other_providers(self, tmp_path, monkeypatch, caplog):
         bad = tmp_path / "broken.yaml"
         bad.write_text(dedent("""
             provider: openai_compatible
@@ -175,16 +189,18 @@ class TestYAMLCompatibleProvider:
         """))
         monkeypatch.setenv("SOME_KEY", "k")
 
-        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="openai_compatible", ANTHROPIC_API_KEY="k")
         with patch("docsgpt.core.settings.settings", s):
-            with pytest.raises(ValueError, match="must set 'base_url'"):
-                ModelRegistry()
+            reg = ModelRegistry()
+        assert "base_url" in caplog.text
+        assert "x" not in reg.models and "claude-opus-4-7" in reg.models
+        assert reg.default_model_id is None
 
-    def test_missing_api_key_env_raises(self, tmp_path, monkeypatch):
-        bad = tmp_path / "broken.yaml"
-        bad.write_text(dedent("""
+    def test_blank_base_url_is_not_registered(self, tmp_path):
+        # A blank endpoint would otherwise send the model to the SDK's default endpoint.
+        (tmp_path / "blank.yaml").write_text(dedent("""
             provider: openai_compatible
-            base_url: https://x/v1
+            base_url: "   "
             models:
               - id: x
                 display_name: X
@@ -192,8 +208,41 @@ class TestYAMLCompatibleProvider:
 
         s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
         with patch("docsgpt.core.settings.settings", s):
-            with pytest.raises(ValueError, match="must set 'api_key_env'"):
-                ModelRegistry()
+            assert "x" not in ModelRegistry().models
+
+    def test_blank_model_base_url_keeps_the_catalog_endpoint(self, tmp_path):
+        (tmp_path / "ollama.yaml").write_text(dedent("""
+            provider: openai_compatible
+            base_url: http://localhost:11434/v1
+            models:
+              - id: llama3.2
+                display_name: Llama 3.2
+                base_url: "  "
+              - id: qwen3
+                display_name: Qwen 3
+                base_url: http://gpu-box:8000/v1
+        """))
+
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        with patch("docsgpt.core.settings.settings", s):
+            reg = ModelRegistry()
+
+        assert reg.get_model("llama3.2").base_url == "http://localhost:11434/v1"
+        assert reg.get_model("qwen3").base_url == "http://gpu-box:8000/v1"
+
+    def test_omitted_api_key_env_means_keyless(self, tmp_path):
+        # Was test_missing_api_key_env_raises: omitting api_key_env used to
+        # fail boot; now it describes a server that takes no key.
+        _write_keyless_yaml(tmp_path)
+
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        with patch("docsgpt.core.settings.settings", s):
+            reg = ModelRegistry()
+
+        model = reg.get_model("llama3.2")
+        assert model is not None
+        assert model.api_key is None
+        assert model.base_url == "http://localhost:11434/v1"
 
     def test_to_dict_uses_display_provider(
         self, tmp_path, monkeypatch
@@ -332,3 +381,30 @@ class TestLLMCreatorDispatch:
         assert captured["api_key"] == "sk-mistral-real"
         assert captured["base_url"] == "https://api.mistral.ai/v1"
         assert captured["model_id"] == "mistral-large-latest"
+
+    def test_keyless_catalog_model_is_sent_no_key(self, tmp_path, monkeypatch):
+        """A model from a YAML without ``api_key_env`` reaches its server
+        with no key: neither the caller's nor the instance's OpenAI key."""
+        _write_keyless_yaml(tmp_path)
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path), OPENAI_API_KEY="sk-instance-openai")
+        monkeypatch.setattr("docsgpt.llm.openai.settings", s, raising=False)
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", MagicMock())
+        monkeypatch.setattr("docsgpt.llm.openai.StorageCreator.get_storage", MagicMock())
+
+        with patch("docsgpt.core.settings.settings", s):
+            ModelRegistry.reset()
+            ModelRegistry()
+            from docsgpt.llm.llm_creator import LLMCreator
+
+            llm = LLMCreator.create_llm(
+                type="openai_compatible",
+                api_key="caller-passed-WRONG-key",
+                user_api_key=None,
+                decoded_token={"sub": "u"},
+                model_id="llama3.2",
+            )
+
+        from docsgpt.llm.openai import NO_API_KEY
+
+        assert llm.api_key == NO_API_KEY
+        assert llm._effective_base_url == "http://localhost:11434/v1"

@@ -112,6 +112,36 @@ def _authorized_source(conn, row, user):
     return resolved
 
 
+#: A promptable link's chunk count when none, or none readable, is sent.
+SHARE_DEFAULT_CHUNKS = 6
+#: The most chunks a link's agent retrieves, as a source's own setting allows.
+SHARE_MAX_CHUNKS = 500
+
+
+def _share_chunks(raw: Any) -> int:
+    """The chunk count a promptable link's agent runs on, held to 1 to 500.
+
+    The count was stored as sent, negative or huge. It is clamped rather than
+    refused, as the runtime clamps an agent's ``chunks`` and a source's
+    ``RetrievalConfig`` does, so a count that would run the same way is stored
+    the same way and doesn't make another hidden agent. 0 (no retrieval) is
+    raised to 1: a link that names a source should search it.
+
+    Args:
+        raw: The request's ``chunks``: a number, a numeric string, or anything else.
+
+    Returns:
+        The count, or ``SHARE_DEFAULT_CHUNKS`` when ``raw`` isn't a number.
+    """
+    if isinstance(raw, bool):
+        return SHARE_DEFAULT_CHUNKS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return SHARE_DEFAULT_CHUNKS
+    return max(1, min(value, SHARE_MAX_CHUNKS))
+
+
 def _find_reusable_share_agent(
     conn, user_id, *, prompt_pg_id, chunks, source_pg_id, retriever, prompt_preset=None,
 ):
@@ -296,7 +326,9 @@ class ShareConversation(Resource):
             ),
             "user": fields.String(description="User ID (optional)"),
             "prompt_id": fields.String(description="Prompt ID (optional)"),
-            "chunks": fields.Integer(description="Chunks count (optional)"),
+            "chunks": fields.Integer(
+                description="Chunks a promptable link retrieves, 1 to 500 (optional, default 6; clamped)"
+            ),
         },
     )
 
@@ -346,11 +378,7 @@ class ShareConversation(Resource):
 
                 if is_promptable:
                     prompt_id_raw = data.get("prompt_id", "default")
-                    chunks_raw = data.get("chunks", "6")
-                    try:
-                        chunks_int = int(chunks_raw) if chunks_raw not in (None, "") else None
-                    except (TypeError, ValueError):
-                        chunks_int = None
+                    chunks_int = _share_chunks(data.get("chunks"))
 
                     prompt_pg_id = _resolve_prompt_pg_id(conn, prompt_id_raw, user)
                     prompt_preset = (

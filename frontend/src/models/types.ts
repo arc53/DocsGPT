@@ -11,6 +11,7 @@ export type ReasoningEffort =
 export interface AvailableModel {
   id: string;
   provider: string;
+  hosted_docsgpt?: boolean;
   display_name: string;
   description?: string;
   context_window: number;
@@ -62,6 +63,7 @@ export type CustomModelAddedBy = { user_id: string; label: string };
 
 export interface CustomModel {
   id: string;
+  hosted_docsgpt?: boolean;
   upstream_model_id: string;
   display_name: string;
   description?: string;
@@ -112,9 +114,8 @@ export interface CustomModelTestResult {
   code?: string;
 }
 
-/**
- * Why an agent import leaves a custom model off in a team: only Admins add
- * one with its key, and never through an access token.
- */
+/** A workspace permission or deployment policy that prevents model import. */
 export type ImportModelRefusal =
-  'custom_model_admin_required' | 'not_available_to_tokens';
+  | 'custom_model_admin_required'
+  | 'not_available_to_tokens'
+  | 'hosted_docsgpt_disabled';

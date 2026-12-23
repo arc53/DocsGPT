@@ -35,6 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
+from docsgpt.parser.file.tesseract import LanguageWarning, public_warning
 from docsgpt.storage.db.document_identity import is_manual_chunk
 
 #: Format of the manifests below; a manifest of another format is ignored, so the sync is a full one.
@@ -63,6 +64,13 @@ OCR_BUDGET = "ocr_budget"
 NO_PAYER = "no_payer"
 OCR_OFF = "ocr_off"
 OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
+#: ... or an S3 object was read whole and holds no text, or is not UTF-8 although its extension says it
+#: is text. Unlike an object skipped by size or type, nothing older of it is kept.
+NO_TEXT = "no_text"
+UNDECODABLE = "undecodable"
+#: ... or it is zero bytes or only whitespace. Kept as a record of the revision, never reported (``s3_sync.reported``).
+EMPTY = "empty"
+UNREADABLE_REASONS = (NO_TEXT, UNDECODABLE, EMPTY)
 
 
 def ocr_skip_reason(refusal: str) -> str:
@@ -193,6 +201,7 @@ class FailedFile:
         parse_key: The parse settings it failed under (``parse_cache.settings_key``):
             a file that failed for good is tried again once they change (an OCR
             engine configured, a parser installed).
+        language_warning: Packs that left the file incomplete, retained across unrelated syncs.
     """
 
     id: str
@@ -202,6 +211,7 @@ class FailedFile:
     attempts: int = 1
     error: str = ""
     parse_key: Optional[str] = None
+    language_warning: Optional[LanguageWarning] = None
 
     def retryable(self, parse_key: Optional[str] = None) -> bool:
         """Whether a sync that finds the file unchanged tries it again.
@@ -223,6 +233,7 @@ class FailedFile:
             "attempts": self.attempts,
             "error": self.error[:300],
             "parse_key": self.parse_key,
+            **({"language_warning": self.language_warning} if self.language_warning else {}),
         }
 
     @classmethod
@@ -243,6 +254,7 @@ class FailedFile:
             attempts=attempts,
             error=str(raw.get("error") or ""),
             parse_key=str(raw["parse_key"]) if raw.get("parse_key") else None,
+            language_warning=public_warning(raw.get("language_warning")) or None,
         )
 
 
@@ -272,6 +284,7 @@ def record_failures(
     failures: Dict[str, Tuple[str, str]],
     listing: Optional[SelectionListing] = None,
     parse_key: Optional[str] = None,
+    language_warnings: Optional[Dict[str, LanguageWarning]] = None,
 ) -> Dict[str, FailedFile]:
     """The failed files after a sync: this run's outcomes over what was recorded before.
 
@@ -286,6 +299,7 @@ def record_failures(
         failures: ``{id: (kind, error)}`` for the attempted files that failed.
         listing: The selection as listed now; ``None`` keeps every untried record.
         parse_key: The parse settings this run used, recorded on each new failure.
+        language_warnings: The file reader's pack issues by path, including omitted scans.
 
     Returns:
         ``{id: FailedFile}``.
@@ -300,10 +314,7 @@ def record_failures(
         if listed is None or not listing.complete or file_id in listed:
             current = listed.get(file_id) if listed else None
             if current is not None:
-                failed = FailedFile(
-                    id=failed.id, path=current.path, version=failed.version, kind=failed.kind,
-                    attempts=failed.attempts, error=failed.error, parse_key=failed.parse_key,
-                )
+                failed = replace(failed, path=current.path)
             out[file_id] = failed
     for entry in attempted:
         if entry.id not in failures:
@@ -318,7 +329,7 @@ def record_failures(
             attempts = before.attempts + 1
         out[entry.id] = FailedFile(
             id=entry.id, path=entry.path, version=entry.version, kind=kind, attempts=attempts, error=error,
-            parse_key=parse_key,
+            parse_key=parse_key, language_warning=(language_warnings or {}).get(entry.path),
         )
     return out
 

@@ -3,16 +3,18 @@ import { useSelector } from 'react-redux';
 
 import adminService from '../api/services/adminService';
 import teamsService from '../api/services/teamsService';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import { Modal } from '../components/ui/modal';
 import { selectToken } from '../preferences/preferenceSlice';
 import { LoadingState } from '@/components/ui/loading-state';
 import { SectionHeader } from '@/components/ui/section-header';
 import { LoadError, fmtDate, userName } from './AdminUI';
-import useQuotaEditor, { UsageBar } from './QuotaEditor';
+import useQuotaEditor, { BucketPicker, UsageBar } from './QuotaEditor';
 import {
   sourceLabel,
   type BucketStatus,
   type Budget,
+  type QuotaBucket,
   type QuotaPolicy,
 } from './quotaUtils';
 
@@ -30,6 +32,9 @@ export default function UserQuotaModal({
   const token = useSelector(selectToken);
   const [data, setData] = useState<any | null>(null);
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
+  // Usage and the override follow the picked bucket; each user opens on All.
+  const [bucket, setBucket] = useState<QuotaBucket>('all');
+  const [pendingBucket, setPendingBucket] = useState<QuotaBucket | null>(null);
 
   // Bumped per request so a slow response for a previous user is discarded
   // instead of showing (and letting the editor save) that user's policy.
@@ -38,6 +43,8 @@ export default function UserQuotaModal({
   const load = useCallback(async () => {
     const request = ++requestRef.current;
     setData(null);
+    setBucket('all');
+    setPendingBucket(null);
     if (!userId) return;
     try {
       const [res, teamsJson] = await Promise.all([
@@ -65,10 +72,11 @@ export default function UserQuotaModal({
   }, [load]);
 
   const overall: BucketStatus | undefined = (data?.effective ?? []).find(
-    (status: BucketStatus) => status.bucket === 'all',
+    (status: BucketStatus) => status.bucket === bucket,
   );
   const override: QuotaPolicy | null =
-    (data?.policies ?? []).find((p: QuotaPolicy) => p.bucket === 'all') ?? null;
+    (data?.policies ?? []).find((p: QuotaPolicy) => p.bucket === bucket) ??
+    null;
   const caption = (budget: Budget) =>
     sourceLabel(
       budget,
@@ -79,6 +87,7 @@ export default function UserQuotaModal({
     open: !!userId && !!data?.success,
     scope: 'user',
     subjectId: userId,
+    bucket,
     policy: override,
     inheritHint:
       'Overrides team allowances and the instance default for this user. Leave a budget as “Not set here” to keep what the user inherits.',
@@ -101,6 +110,23 @@ export default function UserQuotaModal({
         <LoadError message="Failed to load this user's quota." onRetry={load} />
       ) : (
         <div className="flex flex-col gap-5">
+          {/* A pending save or remove answers in the bucket it was made in. */}
+          <BucketPicker
+            value={bucket}
+            onChange={(next) => {
+              if (next === bucket) return;
+              if (editor.dirty) setPendingBucket(next);
+              else setBucket(next);
+            }}
+            fill
+            disabled={editor.busy}
+          />
+          {pendingBucket && (
+            <UnsavedChangesDialog
+              onClose={() => setPendingBucket(null)}
+              onLeave={() => setBucket(pendingBucket)}
+            />
+          )}
           {overall ? (
             <div className="flex flex-col gap-3">
               <UsageBar

@@ -295,3 +295,30 @@ class TestListingTimeInMilliseconds:
         remote_world.sync("s3", S3_DATA)
 
         assert bucket.reads == ["docs/plain.md"]
+
+
+@pytest.mark.unit
+def test_the_first_sync_after_the_download_rules_were_added_reads_everything_once(remote_world, bucket):
+    """Records from before 1.4.0 name no download rules: every object is read again, and nothing is embedded."""
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+    from tests.worker.test_document_tracer import OWNER, SOURCE_ID
+
+    bucket.objects.update({"notes.md": NOTES, "other.md": NOTES_EDITED})
+    remote_world.ingest("s3", S3_DATA)
+    repo = SourcesRepository(remote_world.pg)
+    manifest = repo.get_remote_files(SOURCE_ID)
+    manifest.pop("fingerprint")
+    for record in manifest["files"].values():
+        record["fetch"]["inputs"].pop("policy")
+    repo.update(SOURCE_ID, OWNER, {"remote_files": manifest})
+    remote_world.embedded.clear()
+    bucket.reads.clear()
+
+    remote_world.sync("s3", S3_DATA)
+
+    assert sorted(bucket.reads) == ["notes.md", "other.md"]
+    assert not remote_world.embedded
+    bucket.reads.clear()
+    bucket.objects["notes.md"] = NOTES + b" More."
+    remote_world.sync("s3", S3_DATA)
+    assert bucket.reads == ["notes.md"]

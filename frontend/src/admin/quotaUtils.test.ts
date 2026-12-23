@@ -98,6 +98,17 @@ describe('formToPolicy', () => {
     expect(result.ok && result.policy.enabled).toBe(false);
   });
 
+  it('writes the bucket it is given, all when none', () => {
+    const form = { ...base, tokenMode: 'limit' as const, tokenLimit: '10' };
+    const direct = formToPolicy(form, null, 'direct');
+    const agent = formToPolicy(form, null, 'agent');
+    expect(direct.ok && direct.policy.bucket).toBe('direct');
+    expect(agent.ok && agent.policy.bucket).toBe('agent');
+    expect(formToPolicy(form).ok && formToPolicy(form)).toMatchObject({
+      policy: { bucket: 'all' },
+    });
+  });
+
   it('sends unlimited without a limit', () => {
     const result = formToPolicy({
       ...base,

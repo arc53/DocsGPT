@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "Alle Monitore",
       "answer": "Antworten",
+      "answerBy": "Antwort bis {{time}}",
       "apiRequests_one": "{{formatted}} Anfrage",
       "apiRequests_other": "{{formatted}} Anfragen",
       "approval": "Freigabe",
@@ -243,7 +244,6 @@
         "timeout": "Zeitüberschreitung",
         "tool_not_allowed": "ein Werkzeug war nicht erlaubt"
       },
-      "expires": "läuft ab {{time}}",
       "feedsSources_one": "speist {{formatted}} Quelle",
       "feedsSources_other": "speist {{formatted}} Quellen",
       "filter": "Anzeigen",
@@ -356,8 +356,21 @@
     "deleteFailed": "Der Agent konnte nicht gelöscht werden. Bitte versuche es erneut.",
     "description": "Entdecke und erstelle benutzerdefinierte Versionen von DocsGPT, die Anweisungen, zusätzliches Wissen und beliebige Kombinationen von Fähigkeiten kombinieren",
     "edit": "Bearbeiten",
+    "exportAccessRequired": "Du brauchst für den Agenten und alle verwendeten Elemente mindestens die Rolle „Bearbeiter“. Fordere die fehlenden Bearbeitungsrechte an oder bitte jemanden mit den nötigen Rechten, den Agenten zu exportieren.",
     "exportAgent": "Als YAML exportieren",
     "exportAgentFailed": "Agent konnte nicht exportiert werden",
+    "exportBlocked": {
+      "access": "Du brauchst die Rolle „Bearbeiter“ für: {{items}}. Bitte um Zugriff oder bitte jemanden, der ihn hat, den Agenten zu exportieren.",
+      "named": {
+        "folder": "Ordner „{{name}}“",
+        "model": "Modell „{{name}}“",
+        "prompt": "Prompt „{{name}}“",
+        "source": "Quelle „{{name}}“",
+        "tool": "Tool „{{name}}“"
+      },
+      "private": "Nur vom Eigentümer exportierbar: {{items}}. Der Zugriff darauf lässt sich nicht teilen. Bitte den Eigentümer, den Agenten zu exportieren, oder entferne sie zuerst vom Agenten.",
+      "teamLocked": "Elemente eines gesperrten Teams können nicht exportiert werden: {{items}}. Das Team muss zuerst entsperrt werden, oder du entfernst sie vom Agenten."
+    },
     "filters": {
       "all": "Alle",
       "byMe": "Von mir",
@@ -401,11 +414,23 @@
         "requestLimit": "Anfragelimit",
         "requestLimiting": "Anfrage-Limitierung",
         "requestLimitingDescription": "Begrenze die täglich an diesen Agenten gestellten Anfragen",
+        "searchCalls": "Wissenssuchen",
+        "searchCallsCount": "Wissenssuchen pro Antwort",
+        "searchCallsDescription": "Höchstzahl an Suchen im Wissen des Agenten pro Antwort. Darüber antwortet der Agent mit dem, was er gefunden hat. 0 setzt kein Limit. Aus: die Einstellung dieser Instanz.",
+        "searchCallsRange": "Gib {{min, number}} bis {{max, number}} Suchen ein.",
         "systemPromptOverride": "Prompt-Überschreibung erlauben",
         "systemPromptOverrideDescription": "Erlaubt v1-API-Aufrufern, den System-Prompt dieses Agenten zu ersetzen",
         "tokenLimit": "Token-Limit",
         "tokenLimiting": "Token-Limitierung",
         "tokenLimitingDescription": "Begrenze die täglich von diesem Agenten verwendbaren Tokens",
+        "toolRounds": "Tool-Runden",
+        "toolRoundsCount": "Tool-Runden pro Antwort",
+        "toolRoundsDescription": "Höchstzahl an Runden mit Tool-Aufrufen pro Antwort. Darüber antwortet der Agent ohne Tools. Aus: die Einstellung dieser Instanz.",
+        "toolRoundsRange": "Gib {{min, number}} bis {{max, number}} Runden ein.",
+        "turnDeadline": "Zeitlimit für Tools",
+        "turnDeadlineDescription": "Legt fest, wie lange der Agent Tools aufrufen kann. Die Wartezeit auf das Modell zählt mit. Der Agent schließt die laufende Runde ab und antwortet dann ohne Tools. 0 bedeutet kein Zeitlimit. Ist der Schalter aus, gilt die Einstellung der Instanz.",
+        "turnDeadlineRange": "Gib {{min, number}} bis {{max, number}} Sekunden ein.",
+        "turnDeadlineSeconds": "Zeitlimit für Tools in Sekunden",
         "unattended": {
           "ask": "In der Aktivität fragen und warten",
           "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
@@ -607,9 +632,12 @@
         "sources": "Wissen"
       },
       "modelsPopup": {
+        "defaultRequired": "Wähle ein Standardmodell für diesen Agenten.",
         "noOptionsMessage": "Keine Modelle verfügbar",
         "searchPlaceholder": "Modelle suchen...",
-        "title": "Modelle auswählen"
+        "title": "Modelle auswählen",
+        "unavailable": "Ein gespeichertes Modell ist nicht verfügbar. Wähle ein anderes Modell oder entferne das nicht verfügbare Modell.",
+        "unavailableLabel": "Nicht verfügbares Modell"
       },
       "placeholders": {
         "agentName": "Agentenname",
@@ -619,6 +647,7 @@
         "enterRequestLimit": "Anfrage-Limit eingeben",
         "enterTokenLimit": "Token-Limit eingeben",
         "historyLimitDefault": "Zusammenfassung nahe am Kontextlimit",
+        "instanceDefault": "Instanz-Standard",
         "selectDefaultModel": "Standardmodell auswählen",
         "selectModels": "Modelle für diesen Agenten auswählen",
         "selectSources": "Wissen auswählen",
@@ -676,9 +705,12 @@
         "removeLabel": "{{name}} entfernen",
         "title": "Einige Tools, Quellen oder Prompts laufen nicht",
         "unnamed": {
+          "folder": "Ordner {{id}}",
+          "model": "Modell {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Quelle {{id}}",
-          "tool": "Tool {{id}}"
+          "tool": "Tool {{id}}",
+          "workflow": "Workflow {{id}}"
         }
       },
       "sections": {
@@ -893,12 +925,18 @@
         "errors": {
           "instructionRequired": "Anweisungen sind erforderlich.",
           "runAtInPast": "Wähle ein Datum/eine Uhrzeit in der Zukunft.",
-          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden."
+          "saveFailed": "Der Zeitplan konnte nicht gespeichert werden.",
+          "tooFrequentHours_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Stunde aus. Wähle einen selteneren Takt.",
+          "tooFrequentHours_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Stunden aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_one": "Diese Instanz führt einen Zeitplan höchstens einmal pro Minute aus. Wähle einen selteneren Takt.",
+          "tooFrequentMinutes_other": "Diese Instanz führt einen Zeitplan höchstens einmal alle {{formatted}} Minuten aus. Wähle einen selteneren Takt."
         },
         "frequency": {
           "daily": "Täglich",
+          "hourly": "Stündlich",
           "monthly": "Monatlich",
           "once": "Einmalig",
+          "weekdays": "Werktags",
           "weekly": "Wöchentlich",
           "yearly": "Jährlich"
         },
@@ -1234,6 +1272,7 @@
         "modeSimple": "Einfach",
         "modelNoStructuredOutput": "Das ausgewählte Modell unterstützt keine strukturierte Ausgabe.",
         "modelPlaceholder": "Modell auswählen",
+        "modelUnavailable": "Das gespeicherte Modell ist nicht verfügbar. Wähle für diesen Schritt ein anderes Modell.",
         "newWorkflow": "Neuer Workflow",
         "nodeActions": "Knotenaktionen",
         "nodeId": "Knoten-ID",
@@ -1305,6 +1344,15 @@
         "native": "Nativ"
       },
       "fitView": "Ansicht anpassen",
+      "limits": {
+        "file": "Knoten in der Datei über alle Zweige · {{nodes}} / {{limit}}",
+        "fileMax": "Workflow-Dateien dürfen über alle Zweige hinweg höchstens {{limit}} Knoten enthalten.",
+        "fileOver": "Dieser Workflow hat über alle Zweige hinweg {{nodes}} Knoten. Agentendateien dürfen höchstens {{limit}} enthalten. Entferne Knoten oder bitte einen Admin, das Dateilimit zu erhöhen.",
+        "loopOver": "Ein Element in „{{loop}}“ kann {{visits}} Knotenbesuche erfordern. Kürze den Pfad auf höchstens {{limit}}.",
+        "pathOver": "Ein Pfad kann {{visits}} Knotenbesuche erfordern. Kürze ihn auf höchstens {{limit}}. Start, Ende und wiederholte Besuche zählen mit.",
+        "savedOver": "Gespeichert, aber ein Pfad überschreitet das Besuchslimit",
+        "visits": "Bis zu {{limit}} Knotenbesuche pro Pfad und pro Element einer Schleife. Start, Ende und wiederholte Besuche zählen mit."
+      },
       "mobileBlocker": {
         "body": "Der Workflow-Builder braucht einen breiteren Bildschirm. Nutze einen Computer oder dreh dein Tablet ins Querformat.",
         "title": "Auf einem größeren Bildschirm öffnen"
@@ -1450,6 +1498,7 @@
         "conditionNeedsElse": "Bedingung „{{name}}“ braucht einen Sonst-Zweig",
         "conditionTwoOutgoing": "Bedingung „{{name}}“ braucht mindestens 2 ausgehende Verbindungen",
         "conditionUnknownBranch": "Bedingung „{{name}}“ hat eine Verbindung von der unbekannten Verzweigung „{{handle}}“",
+        "duplicateIds": "Knoten-IDs müssen eindeutig sein. Das gilt auch für Verbindungs-IDs.",
         "edgeSource": "Eine Verbindung verweist auf einen nicht vorhandenen Quellknoten",
         "edgeTarget": "Eine Verbindung verweist auf einen nicht vorhandenen Zielknoten",
         "endIncoming": "Endknoten „{{name}}“ braucht eine eingehende Verbindung",
@@ -1502,11 +1551,13 @@
   "auth": {
     "account": "Konto",
     "accountDisabled": "Dein Konto wurde deaktiviert. Kontaktiere deinen Administrator.",
+    "configLoadError": "Die Anmeldeeinstellungen konnten nicht geladen werden.",
     "notAuthorized": "Dein Konto ist für diesen Workspace nicht autorisiert. Melde dich mit einem anderen Konto an oder kontaktiere deinen Administrator.",
     "signInToContinue": "Melde dich an, um mit DocsGPT fortzufahren",
     "signInWith": "Mit {{provider}} anmelden",
     "signInWithSSO": "Mit SSO anmelden",
-    "signOut": "Abmelden"
+    "signOut": "Abmelden",
+    "unavailable": "Die Anmeldung ist vorübergehend nicht verfügbar. Versuche es in Kürze erneut."
   },
   "backgroundJobs": {
     "card": {
@@ -1572,6 +1623,13 @@
       "notNow": "Nicht jetzt",
       "promptBody": "Erhalte eine Browser-Benachrichtigung, wenn Arbeit im Hintergrund fertig wird, während du weg bist.",
       "promptTitle": "Benachrichtigen, wenn es fertig ist?"
+    },
+    "result": {
+      "back": "Zurück zum Auftragsergebnis",
+      "empty": "Dieser Auftrag hat keine Ausgabe erzeugt.",
+      "loadError": "Auftragsergebnis konnte nicht geladen werden",
+      "notFound": "Dieser Auftrag ist nicht mehr verfügbar.",
+      "title": "Auftragsergebnis"
     },
     "wake": {
       "approval": "Freigabe erhalten",
@@ -1742,12 +1800,16 @@
       "contextLengthKnowledge": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
+      "modelUnavailable": "Es ist kein nutzbares Modell ausgewählt. Wähle ein verfügbares Modell oder bitte einen Administrator, die Einstellungen für den Agenten und das Standardmodell zu prüfen.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
       "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",
       "requestOpen": "Dieser Chat wartet auf die Antwort einer Person. Frühere Nachrichten kannst du bearbeiten, sobald die Anfrage beantwortet oder abgebrochen ist.",
+      "resumeModelUnavailable": "Das ursprüngliche Modell ist nicht verfügbar. Versuche es später erneut oder starte einen neuen Chat mit einem anderen Modell.",
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
-      "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert."
+      "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert.",
+      "workflowLoopModelUnavailable": "In der Schleife „{{loop}}“ ist Element {{item}} von {{total}} fehlgeschlagen. Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow.",
+      "workflowModelUnavailable": "Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow."
     },
     "exportMarkdown": "Als Markdown exportieren",
     "failedTitle": "Antwort konnte nicht erstellt werden",
@@ -1785,6 +1847,15 @@
         "loading": "App wird geladen…",
         "ready": "Interaktiv"
       }
+    },
+    "models": {
+      "choose": "Wähle ein Modell, um eine Nachricht zu senden.",
+      "hostedAlias": "{{name}} (gehostetes DocsGPT)",
+      "hostedDocsGPT": "DocsGPT (gehostet)",
+      "loadFailed": "Die Modelle konnten nicht geladen werden.",
+      "loadFailedDefault": "Die Modelle konnten nicht geladen werden. Nachrichten gehen an das Standardmodell.",
+      "loadFailedSaved": "Die Modelle konnten nicht geladen werden. Nachrichten gehen an {{model}}.",
+      "none": "Keine Modelle verfügbar. Bitte einen Administrator, ein Modell einzurichten."
     },
     "openFile": "Datei öffnen",
     "opensInNewTab": "Öffnet sich in einem neuen Tab",
@@ -1953,7 +2024,11 @@
       "reconnectGeneric": "Beim Konto dieses Werkzeugs musst du dich erneut anmelden.",
       "secretRefLabel": "„{{label}}“ ({{ref}})",
       "secretRefs": "Mit der Freigabe wird beim Ausführen das Signaturgeheimnis von {{refs}} eingesetzt. Der Assistent sieht es nie.",
+      "sendAnyway": "Trotzdem senden",
       "skip": "Überspringen",
+      "skipChanged": "Die offenen Anfragen haben sich geändert. Deine Nachricht „{{question}}“ wurde nicht gesendet.",
+      "skipTitle": "Offene Anfragen überspringen?",
+      "skipWarning": "Wenn du diese Nachricht sendest, werden alle offenen Tool-Aufrufe und Fragen in diesem Chat übersprungen. Du kannst später nicht mehr darauf antworten.",
       "state": {
         "approval": "Freigabe nötig",
         "approved": "Genehmigt",
@@ -2089,12 +2164,16 @@
         "missing": {
           "agentType": "einen Agententyp",
           "contextLimit": "ein gültiges Kontextlimit",
+          "defaultModel": "ein Standardmodell",
           "description": "eine Beschreibung",
           "guardrails": "eingerichtete Guardrail-Prüfungen",
           "jsonSchema": "ein gültiges JSON-Antwortschema",
           "name": "einen Namen",
           "origins": "seine erlaubten Ursprünge",
           "prompt": "einen Prompt",
+          "searchCalls": "ein gültiges Limit für Wissenssuchen",
+          "toolRounds": "ein gültiges Limit für Tool-Runden",
+          "turnDeadline": "ein gültiges Zeitlimit für Tools",
           "unattendedApprovals": "eine benannte Person für Tool-Freigaben"
         },
         "next": "Weiter: {{step}}",
@@ -2676,10 +2755,18 @@
       "resetKey": "Schlüssel zurücksetzen",
       "resetKeyConfirm": "API-Schlüssel für \"{{name}}\" zurücksetzen?",
       "resetKeyConsequence": "Der aktuelle Schlüssel funktioniert sofort nicht mehr, alles, was ihn verwendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
+      "resetUrl": "URL zurücksetzen",
+      "resetWebhookConfirm": "Webhook-URL für \"{{name}}\" zurücksetzen?",
+      "resetWebhookConsequence": "Die aktuelle URL funktioniert sofort nicht mehr, jeder Dienst, der an sie sendet, muss aktualisiert werden. Dies kann nicht rückgängig gemacht werden.",
       "teamLocked": "{{team}} ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "teamLockedNoTeam": "Dieses Team ist gesperrt, daher kann dieser Agent keinen öffentlichen Link, API-Schlüssel oder Webhook haben. Nur der Eigentümer des Teams kann es entsperren.",
       "test": "Testen",
       "title": "Zugriffsdetails",
+      "turnOff": "Ausschalten",
+      "turnOffWebhook": "Webhook ausschalten",
+      "turnOffWebhookConfirm": "Webhook für \"{{name}}\" ausschalten?",
+      "turnOffWebhookConsequence": "Die URL funktioniert sofort nicht mehr. Wenn du den Webhook wieder einschaltest, wird eine neue URL erstellt.",
+      "webhookActions": "Webhook-Aktionen",
       "webhookUrl": "Webhook-URL"
     },
     "chunk": {
@@ -2714,7 +2801,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API-Schlüssel (leer lassen, um dieses Modell zu überspringen)",
+      "approversOmitted": "Die Datei enthält keine namentlich festgelegten Genehmiger. Anfragen gehen an die Team-Admins oder im persönlichen Arbeitsbereich an dich. Nach dem Import kannst du wieder bestimmte Personen auswählen.",
       "cancel": "Abbrechen",
+      "chooseModel": "Modell auswählen",
+      "confirmChanges": "Ich bestätige diese Änderungen an {{name}}.",
       "continueToAgent": "Weiter zum Agenten",
       "description": "Lade eine YAML-Datei eines Agenten hoch. Quellen und Werkzeuge werden deinem Konto zugeordnet; Fehlendes kannst du im nächsten Schritt zuordnen oder neu anlegen. Ein neuer Agent wird als Entwurf importiert; ein erneuter Import aktualisiert den passenden Agenten und behält seinen aktuellen Status bei.",
       "dropzoneText": "Zum Hochladen klicken oder eine .yaml-Datei per Drag & Drop ablegen",
@@ -2723,38 +2813,65 @@
       "folderMissing": "{{name}}: du hast keinen Ordner mit diesem Namen",
       "import": "Importieren",
       "importError": "Import fehlgeschlagen",
+      "inheritModel": "Modell des Laufs verwenden",
       "invalidFileType": "Nur .yaml- oder .yml-Dateien werden unterstützt",
       "leaveUnattached": "Nicht verknüpfen",
+      "liveUpdate": "Dieser Agent ist veröffentlicht. Änderungen werden sofort wirksam.",
       "matched": "Zugeordnet",
       "missing": "Fehlt",
       "modelCustom": "{{name}}: eigenes Modell",
+      "modelKeyAlternative": "Du kannst oben auch einen API-Schlüssel eingeben, um „{{name}}“ aus der Datei hinzuzufügen.",
       "modelLeftOff": "{{name}}: noch kein Modell des Teams, wird weggelassen",
+      "modelReviewRequired": "Für den Workflow fehlt noch eine Modellauswahl. Prüfe die Datei erneut und wähle ein Ersatzmodell oder den Standard aus.",
       "models": "Modelle",
       "planWarningsTitle": "Vor dem Import prüfen:",
       "readError": "Diese Agentendatei konnte nicht gelesen werden",
+      "removalKinds": {
+        "approver": "Namentlich festgelegte Genehmiger",
+        "default_model": "Standardmodell",
+        "folder": "Wissensordner",
+        "model": "Modelle",
+        "prompt": "Prompts",
+        "source": "Quellen",
+        "tool": "Tools",
+        "workflow": "Workflow"
+      },
+      "removals": "Beim Import werden die folgenden Elemente vom Agenten entfernt. Prüfe vor der Bestätigung die Zuordnungen unten.",
+      "resolveModels": "Wähle für jedes fehlende Modell ein Ersatzmodell oder den Standard aus.",
       "review": "Prüfen",
+      "reviewChanged": "Das Ziel oder die geplanten Änderungen stimmen nicht mehr mit deiner Prüfung überein. Prüfe die Datei vor dem Import erneut.",
+      "reviewChanges": "Änderungen an {{name}} prüfen",
+      "reviewMappings": "Prüfe die neuen Zuordnungen vor dem Import.",
       "secretPlaceholder": "{{field}} (leer lassen, um dieses Werkzeug zu überspringen)",
+      "slugCollision": "Die Agenten-ID in der Datei unterscheidet sich von der ID von {{name}}. Nur der Slug stimmt überein.",
+      "sourceAmbiguous": "Wähle eine Quelle für „{{name}}“ aus. Mehrere Quellen haben denselben Namen.",
       "sourceFor": "Quelle für {{name}}",
       "sourceMatched": "{{name}}: deine vorhandene Quelle wird verwendet",
       "sourceMissing": "{{name}}: nicht gefunden",
       "sources": "Quellen",
+      "stepModel": "Modell für {{name}}",
       "title": "Agent aus YAML importieren",
       "toolBuiltin": "{{type}}: integriert",
       "toolCreate": "{{name}}: wird erstellt",
       "toolReuse": "{{name}}: dein vorhandenes Werkzeug wird wiederverwendet",
       "toolUnavailable": "{{type}}: auf dieser Instanz nicht verfügbar, wird übersprungen",
       "tools": "Werkzeuge",
+      "useFileModel": "„{{name}}“ aus der Datei verwenden",
+      "useInstanceDefault": "Instanz-Standard verwenden",
       "warningsTitle": "Agent als Entwurf importiert. Einige Punkte brauchen deine Aufmerksamkeit:",
       "warningsTitlePublished": "Dein veröffentlichter Agent wurde aktualisiert. Einige Punkte brauchen deine Aufmerksamkeit:",
       "willCreate": "Erstellt einen neuen Agenten.",
       "willUpdate": "Aktualisiert einen vorhandenen Agenten (zugeordnet über {{matchedBy}}).",
       "workflowCreate": "Enthält einen Workflow mit {{nodes}} Knoten – er wird für dich erstellt.",
+      "workflowDefaultModel": "Standardmodell für Workflow-Läufe",
       "workflowDelete": "Enthält keinen Workflow – der vorhandene Workflow des Agenten ({{nodes}} Knoten), sein Ausführungsverlauf und seine Artefakte werden endgültig gelöscht.",
       "workflowUpdate": "Enthält einen Workflow mit {{nodes}} Knoten – dein vorhandener Workflow wird aktualisiert."
     },
     "importSpec": {
       "actionsFound_one": "{{count}} Aktion gefunden",
       "actionsFound_other": "{{count}} Aktionen gefunden",
+      "authConflict": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil zwei Anmeldeverfahren dasselbe Feld „{{parameter}}“ verwenden.",
+      "authNotImported": "Die Authentifizierung für {{action}} konnte nicht importiert werden, weil der API-Schlüssel und ein Pfadparameter oder URL-Platzhalter denselben Namen „{{parameter}}“ haben.",
       "baseUrl": "Basis-URL",
       "cancel": "Abbrechen",
       "description": "Lade eine OpenAPI 3.x- oder Swagger 2.0-Spezifikationsdatei hoch, um automatisch Aktionen zu generieren.",
@@ -2791,10 +2908,13 @@
         "sourceCount": "Anzahl der abgerufenen Dokumente",
         "sourceDocuments": "Dokumentenobjekte-Liste",
         "sourceSummaries": "Alias für Inhalte (abwärtskompatibel)",
-        "systemDate": "Aktuelles Datum (JJJJ-MM-TT)",
+        "systemDate": "Aktuelles Datum, UTC (JJJJ-MM-TT)",
+        "systemLocalDate": "Lokales Datum (JJJJ-MM-TT)",
+        "systemLocalTime": "Lokale Uhrzeit (HH:MM:SS)",
         "systemRequestId": "Eindeutige Anfrage-ID",
-        "systemTime": "Aktuelle Uhrzeit (HH:MM:SS)",
+        "systemTime": "Aktuelle Uhrzeit, UTC (HH:MM:SS)",
         "systemTimestamp": "ISO 8601 Zeitstempel",
+        "systemTimezone": "Lokale Zeitzone (z. B. Europe/Berlin)",
         "systemUserId": "Aktuelle Benutzer-ID"
       },
       "systemVariablesDropdownLabel": "System-Variablen",
@@ -2813,6 +2933,8 @@
       "searchPlaceholder": "Konversationen durchsuchen"
     },
     "shareConv": {
+      "chunks": "Abzurufende Chunks (Top-k)",
+      "chunksHint": "Gilt, sofern die Quelle keinen eigenen Wert festlegt.",
       "create": "Erstellen",
       "label": "Öffentliche Seite zum Teilen erstellen",
       "note": "Quelldokument, persönliche Informationen und weitere Konversationen bleiben privat",
@@ -2851,7 +2973,8 @@
         "description": "Loslassen, um deine Anhänge hochzuladen",
         "title": "Anhänge hier ablegen"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu 25 MB",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, Bilder, Audio, EPUB, JSON oder ZIP, jeweils bis zu {{size}} MB (Audio bis zu {{audioSize}} MB)",
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",
@@ -2859,9 +2982,10 @@
         "initialContentTooLarge": "Zu lang für die erste Seite: Eine Wiki-Seite fasst bis zu 1 MB Text. Kürze ihn und füge den Rest als Seiten hinzu, sobald das Wiki erstellt ist."
       },
       "file": "Vom Gerät hochladen",
-      "filesRejected": "Nicht hinzugefügt (größer als 25 MB oder kein unterstützter Dateityp): {{files}}",
+      "filesRejected": "Nicht hinzugefügt (größer als {{size}} MB oder kein unterstützter Dateityp): {{files}}",
       "fromService": "Aus einem Dienst",
       "github": {
+        "branchOrFolder": "Du kannst nur ganze Repositorys hinzufügen. DocsGPT liest den Standard-Branch. Füge stattdessen https://github.com/{{repo}} ein.",
         "connect": "GitHub verbinden",
         "privateHint": "Privates Repository? Verbinde dein GitHub-Konto, um es zu synchronisieren."
       },
@@ -3090,6 +3214,18 @@
     "waitingMore_one": "+{{formatted}} weitere in Aktivität",
     "waitingMore_other": "+{{formatted}} weitere in Aktivität"
   },
+  "ocrLanguageWarning": {
+    "failed": "Aus {{files}} konnte kein Text extrahiert werden.",
+    "incomplete": "Die Texterkennung für {{files}} ist unvollständig.",
+    "label": "Texterkennung unvollständig",
+    "originalKept": "Aus {{files}} konnte kein Text extrahiert werden. Das Original bleibt angehängt.",
+    "repair": "Bitten Sie einen Administrator, Tesseract und diese Sprachpakete auf dem Worker zu installieren oder zu reparieren. Erstellen Sie Docker-Images mit INSTALL_TESSERACT=true und den benötigten Sprachen in TESSERACT_LANGS neu.",
+    "retryAttachment": "Hängen Sie die Datei danach erneut an.",
+    "retrySource": "Lesen Sie die Quelle danach erneut ein oder synchronisieren Sie sie.",
+    "retryUpload": "Versuchen Sie danach erneut, die Datei hochzuladen.",
+    "unavailable": "Tesseract konnte {{languages}} nicht laden.",
+    "unverified": "Tesseract konnte für {{languages}} nicht überprüft werden."
+  },
   "pageNotFound": {
     "goHome": "Zur Startseite",
     "message": "Die gesuchte Seite existiert nicht.",
@@ -3284,6 +3420,7 @@
       },
       "showAll": "Alle {{formatted}} anzeigen",
       "showFewer": "Weniger anzeigen",
+      "showMore": "Mehr anzeigen",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Bezahlt von den Personen, die chatten",
@@ -3649,7 +3786,8 @@
           "last15Days": "Keine Gespräche in den letzten 15 Tagen",
           "last24Hours": "Keine Gespräche in den letzten 24 Stunden",
           "last30Days": "Keine Gespräche in den letzten 30 Tagen",
-          "last7Days": "Keine Gespräche in den letzten 7 Tagen"
+          "last7Days": "Keine Gespräche in den letzten 7 Tagen",
+          "last90Days": "Keine Gespräche in den letzten 90 Tagen"
         },
         "noConversationsDescription": "Einblicke erscheinen einige Minuten nach jedem Gespräch.",
         "notEnough": "Noch nicht genug Daten (bisher {{formatted}})",
@@ -3908,6 +4046,7 @@
         "noTools": "Noch keine Werkzeuge aus dieser Verbindung.",
         "paused": "Sync pausiert",
         "refreshFailed": "Die Werkzeuge konnten nicht aktualisiert werden.",
+        "refreshFailedSseHint": "Falls es sich um einen älteren SSE-Server handelt, wähle „{{reconnect}}“ und stelle „{{field}}“ auf „{{option}}“.",
         "refreshTools": "Werkzeuge aktualisieren",
         "refreshed": "Werkzeuge aktualisiert: {{added}} hinzugefügt, {{removed}} entfernt.",
         "remove": "Entfernen",
@@ -3922,6 +4061,8 @@
         "syncRefusedInvalid": "Diese Quelle wurde nicht gefunden.",
         "syncRefusedNotSyncable": "Diese Quelle lässt sich nicht synchronisieren.",
         "syncRefusedReconnect": "Der Eigentümer muss das Konto dieser Quelle erneut verbinden, bevor sie synchronisiert werden kann.",
+        "syncRefusedVectorStore": "Der Vektorspeicher hat sich geändert. Öffne die Einstellungen der Quelle für die Anleitung zum Neuaufbau.",
+        "syncRefusedVectorStoreUnchecked": "Es konnte nicht geprüft werden, welchen Vektorspeicher diese Quelle verwendet. Versuche es gleich noch einmal.",
         "syncRefusedWiki": "Diese Quelle ist jetzt ein Wiki: Sie wird direkt bearbeitet und nicht mehr synchronisiert.",
         "syncStarting": "Synchronisierung wird gestartet…",
         "toolOff": "Aus",
@@ -4015,13 +4156,18 @@
         "includeCommentsDescription": "Jedem Issue seine Kommentare hinzufügen.",
         "includeDocuments": "Projektdokumente einbeziehen",
         "includeDocumentsDescription": "Die Linear-Dokumente der ausgewählten Projekte synchronisieren.",
+        "incomplete": "DocsGPT konnte nicht feststellen, welche Linear-Inhalte indexiert werden sollen. Der Index bleibt unverändert. Versuche es erneut oder wähle kleinere Teams oder Projekte aus.",
+        "limited": "Bei der Linear-Synchronisierung wurde ein Limit erreicht. Ältere Issues oder Projektdokumente sowie weitere Kommentare können fehlen.",
         "loadFailed": "Deine Linear-Teams und -Projekte konnten nicht geladen werden.",
         "noMatches": "Keine Teams oder Projekte passen zu deiner Suche.",
+        "pageLimit": "Linear hat das Seitenlimit erreicht. Wähle kleinere Teams oder Projekte aus oder bitte einen Administrator, LINEAR_MAX_PAGES zu erhöhen.",
+        "partial": "Einige Issues, Kommentare oder Projektdokumente in Linear konnten nicht vollständig gelesen werden. Starte die Synchronisierung erneut.",
         "projects": "Projekte",
         "projectsHint": "Die Issues dieser Projekte synchronisieren.",
         "search": "Teams und Projekte durchsuchen",
         "teams": "Teams",
-        "teamsHint": "Die Issues dieser Teams synchronisieren."
+        "teamsHint": "Die Issues dieser Teams synchronisieren.",
+        "unconfirmed": "Linear hat für {{picks}} keine Inhalte zurückgegeben, und DocsGPT konnte den Zugriff des verbundenen Kontos nicht bestätigen. Der Index bleibt unverändert. Prüfe den Zugriff in Linear und starte die Synchronisierung erneut. Wenn ein Team oder Projekt in Linear gelöscht wurde, entferne diese Quelle und füge sie ohne das gelöschte Element neu hinzu."
       },
       "loadFailed": "Konnektoren konnten nicht geladen werden.",
       "noMatches": "Keine Konnektoren passen zu deiner Suche.",
@@ -4268,6 +4414,7 @@
         "baseUrlScheme": "Basis-URL muss mit http:// oder https:// beginnen",
         "contextWindowRange": "Kontextfenster muss zwischen 1.000 und 10.000.000 liegen",
         "displayNameRequired": "Anzeigename ist erforderlich",
+        "hostedDisabled": "Gehostetes DocsGPT ist deaktiviert. Wähle einen anderen Endpunkt oder wende dich an deinen Administrator.",
         "modelIdRequired": "Modell-ID ist erforderlich",
         "saveFailed": "Eigenes Modell konnte nicht gespeichert werden",
         "testFailed": "Verbindungstest fehlgeschlagen"
@@ -4322,8 +4469,8 @@
         },
         "delete": {
           "fellBack": "Prüfe das Modell in: {{names}}",
-          "mayBeUsed": "Agenten des Teams, die es verwenden, laufen stattdessen mit dem Standardmodell, und Workflow-Schritte, die darauf eingestellt sind, halten an, bis jemand ein anderes Modell auswählt. Dies kann nicht rückgängig gemacht werden.",
-          "usedBy": "Verwendet von {{names}}. Agenten laufen stattdessen mit dem Standardmodell; Workflow-Schritte, die darauf eingestellt sind, halten an, bis jemand ein anderes Modell auswählt. Dies kann nicht rückgängig gemacht werden."
+          "mayBeUsed": "Agenten mit diesem Standardmodell und Workflow-Schritte mit diesem Modell können erst wieder laufen, wenn du ein anderes Modell auswählst. Das Löschen lässt sich nicht rückgängig machen.",
+          "usedBy": "Verwendet von {{names}}. Agenten mit diesem Standardmodell und Workflow-Schritte mit diesem Modell können erst wieder laufen, wenn du ein anderes Modell auswählst. Das Löschen lässt sich nicht rückgängig machen."
         },
         "emptyAdmin": "Für das Team ist noch kein Modell hinzugefügt. Füge eins hinzu, dann kann es jeder im Team nutzen.",
         "emptyMember": "Für das Team ist noch kein Modell hinzugefügt. Ein Team-Admin kann eins hinzufügen.",
@@ -4776,6 +4923,7 @@
       "deleteDirectoryConsequence": "Alles darin wird ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteFileConsequence": "Ihre Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteItemFailed": "„{{name}}“ konnte nicht gelöscht werden.",
+      "deleteLastFiles": "Behalte mindestens eine Datei, um diese Quelle neu aufzubauen.",
       "deleteSource": "Quelle löschen",
       "deleteUsedBy_one": "Verwendet in: {{usage}}. Er hat diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
@@ -5169,7 +5317,7 @@
             "hybrid": "Hybrid"
           },
           "showLinks": "Auf die Originaldateien verlinken",
-          "showLinksHint": "Quellenangaben und der Agent erhalten den Originallink jedes Dokuments: die Webseite, die Datei im Repository, das Issue oder die Datei in dem Dienst, aus dem sie synchronisiert wurde. Zum Öffnen braucht man dort womöglich weiterhin Zugriff.",
+          "showLinksHint": "Links zu den Originaldokumenten in Quellenangaben anzeigen und an den Agenten weitergeben. Änderungen gelten nur für neue Antworten und Suchanfragen. Zum Öffnen eines Links ist eventuell eine Berechtigung nötig.",
           "similarityThreshold": "Ähnlichkeitsschwelle",
           "similarityThresholdHint": "Verwirft Chunks, deren Ähnlichkeitswert vom Retriever unter diesem Wert (0–1) liegt. Gefiltert wird nach dem Wert des Retrievers, nicht nach dem Relevanzmodell.",
           "similarityThresholdMaybeIgnored": "Hier gilt er nur, wo die Werte Kosinus-Ähnlichkeiten sind, und wirkt daher vielleicht gar nicht. Leere das Feld, um ihn zu entfernen.",
@@ -5180,6 +5328,25 @@
         "title": "Erweiterte Einstellungen"
       },
       "retryFailedFiles": "Jetzt erneut versuchen",
+      "s3Skipped": {
+        "changed": "Diese Kopie hat sich geändert. Schließe den Dialog und prüfe die Datei erneut.",
+        "confirm": "Indexierte Kopie von „{{name}}“ entfernen?",
+        "consequence": "Die Kopie wird aus DocsGPT entfernt. Das Objekt bleibt in S3 und kann erneut indexiert werden, wenn Größe und Dateityp zulässig sind.",
+        "excludedType": "Ausgeschlossener oder nicht unterstützter Dateityp.",
+        "label": "Dateien übersprungen",
+        "loadFailed": "Die übersprungenen Dateien konnten nicht geladen werden.",
+        "noText": "Die Datei enthält keinen lesbaren Text.",
+        "notIndexed": "Keine indexierte Kopie.",
+        "remove": "Kopie entfernen",
+        "removeFailed": "Die indexierte Kopie konnte nicht entfernt werden. Versuche es erneut.",
+        "removeNamed": "Indexierte Kopie von „{{name}}“ entfernen",
+        "retained": "Ältere Kopie weiterhin durchsuchbar.",
+        "searchable": "Ältere Kopien können veraltet sein. Sie bleiben durchsuchbar, bis sie entfernt oder ersetzt werden.",
+        "summary_one": "DocsGPT hat {{files}} S3-Datei übersprungen.",
+        "summary_other": "DocsGPT hat {{files}} S3-Dateien übersprungen.",
+        "tooLarge": "Überschreitet die Grenze von {{limit}}.",
+        "undecodable": "Die Datei ist kein gültiger UTF-8-Text."
+      },
       "searchChunks": "Chunks durchsuchen",
       "searchPlaceholder": "Wissen durchsuchen…",
       "sections": {
@@ -5203,6 +5370,16 @@
         "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
         "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren.",
         "partlyIndexed": "Teilweise indexiert"
+      },
+      "storeChange": {
+        "confirm": "Einstellungen gespeichert. Den gesamten Index jetzt in {{configured}} neu aufbauen?",
+        "guide": "Anleitung zum manuellen Neuaufbau",
+        "instructions": "Ändere in den Einstellungen der Quelle eine Chunking-Einstellung, speichere sie und bestätige „Erneut indexieren“. Beim normalen erneuten Indexieren können unveränderte Dateien übersprungen werden.",
+        "omitManual": "Ich stimme dem Neuaufbau ohne manuell hinzugefügte Chunks zu.",
+        "paused": "Synchronisierung pausiert. Diese Quelle wurde in {{indexed}} indexiert. DocsGPT verwendet jetzt {{configured}}.",
+        "risks": "Für OCR und Embeddings können Kosten anfallen. Sichere zuerst manuelle Änderungen und aufbewahrte S3-Inhalte. Sie sind möglicherweise nur in {{indexed}} verfügbar.",
+        "unchecked": "Synchronisierung pausiert. DocsGPT konnte nicht prüfen, in welchem Vektorspeicher der Index dieser Quelle liegt.",
+        "uncheckedHelp": "Lade die Seite gleich neu. Wenn diese Meldung bleibt, bitte deinen Administrator, die Datenbankverbindung zu prüfen."
       },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",
@@ -5258,7 +5435,8 @@
         "empty": "Keine Chunks für diese Anfrage abgerufen.",
         "emptyWithThreshold": "Keine Chunks haben die Ähnlichkeitsschwelle ({{threshold}}) erreicht. Senke sie, um knappe Treffer zu sehen.",
         "errors": {
-          "failed": "Retrieval-Test fehlgeschlagen. Bitte versuche es erneut."
+          "failed": "Retrieval-Test fehlgeschlagen. Bitte versuche es erneut.",
+          "modelUnavailable": "Wähle ein verfügbares Modell für die LLM-Vorfilterung, schalte die Vorfilterung aus oder bitte einen Administrator, ein Standardmodell festzulegen."
         },
         "filter": {
           "afterSearch": "Bei diesem Vektorspeicher läuft der Filter nach der Suche, daher kommen eventuell weniger Chunks zurück.",
@@ -6118,12 +6296,18 @@
         "cancel": "Abbrechen",
         "credentialNames": {
           "apiKey": "API-Schlüssel",
-          "bearer": "Token",
-          "password": "Passwort"
+          "bearer": "Token"
         },
         "defaultServerName": "Mein MCP-Server",
         "discoveredTools_one": "{{formatted}} Aktion gefunden",
         "discoveredTools_other": "{{formatted}} Aktionen gefunden",
+        "duplicate": {
+          "create": "Neu erstellen",
+          "description": "Erstelle eine separate Konfiguration oder aktualisiere einen gespeicherten Server. Beim Aktualisieren werden seine Einstellungen ersetzt und die Aktionsberechtigungen auf die Standardwerte zurückgesetzt.",
+          "select": "Wähle den Server aus, den du aktualisieren möchtest.",
+          "title": "Diese Serveradresse ist bereits gespeichert",
+          "update": "Bestehenden aktualisieren"
+        },
         "errors": {
           "apiKeyRequired": "API-Schlüssel ist erforderlich",
           "invalidUrl": "Gib eine gültige URL ein",
@@ -6145,20 +6329,26 @@
         "password": "Passwort",
         "placeholders": {
           "apiKey": "Dein geheimer API-Schlüssel",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Dein geheimes Token",
           "oauthScopes": "OAuth-Bereiche (durch Kommas getrennt)",
           "password": "Dein Passwort",
+          "savedHeader": "Leer lassen, um den gespeicherten Header beizubehalten",
           "username": "Dein Benutzername"
         },
         "reconnectServer": "Server erneut verbinden",
         "save": "Speichern",
         "savedKeyHint": "Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
+        "savedPasswordHint": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten (nur solange der Server unverändert ist).",
+        "savedUsernameHint": "Ein Benutzername ist gespeichert. Leer lassen, um ihn zu behalten (nur solange der Server unverändert ist).",
         "serverChangedNotice": "Der Server hat sich geändert, daher werden die gespeicherten Zugangsdaten ({{credential}}) gelöscht. Gib sie für den neuen Server ein, um zu speichern.",
+        "serverChangedNoticeBasic": "Der Server hat sich geändert, daher werden der gespeicherte Benutzername und das Passwort gelöscht. Gib beide für den neuen Server ein, um zu speichern.",
         "serverName": "Servername",
         "serverUrl": "Server-URL",
         "sharedByEditor": "Geteilt von {{owner}} · du bist Bearbeiter",
         "sharedCredentialsNotice": "Gespeicherte Zugangsdaten bleiben verborgen. Was du eingibst, ersetzt sie für alle, die dieses Tool nutzen.",
         "sharedOAuthOwnerOnly": "Nur der Eigentümer kann die Verbindung dieses Servers ändern oder die Anmeldung neu verbinden. Du kannst ihn weiterhin umbenennen und seine Aktionen bearbeiten.",
+        "sseHint": "Falls es sich um einen älteren SSE-Server handelt, öffne „{{section}}“, stelle „{{field}}“ auf „{{option}}“ und versuche es erneut.",
         "team": {
           "eachPerson": "Jede Person meldet sich mit ihrem eigenen Konto an",
           "eachPersonHint": "Alle, die diesen Server nutzen, melden sich mit ihrem eigenen Konto an. Du brauchst zuerst unter Persönlich eine eigene Anmeldung dafür.",
@@ -6171,10 +6361,18 @@
         "test": "Testen",
         "testBeforeSave": "Teste die Verbindung, bevor du speicherst.",
         "timeout": "Timeout (Sekunden)",
+        "transport": "Transport",
+        "transportHint": "Die automatische Auswahl versucht zuerst Streamable HTTP. Wähle SSE, wenn die Verbindung zu einem älteren SSE-Server fehlschlägt.",
+        "transports": {
+          "auto": "Automatisch",
+          "http": "Streamable HTTP",
+          "sse": "SSE (ältere Server)"
+        },
         "username": "Benutzername"
       },
       "method": "Methode",
       "name": "Name",
+      "needsValue": "Wert fehlt",
       "noActionsFound": "Keine Aktionen gefunden",
       "noActionsMatch": "Keine Aktionen passen zu deiner Suche",
       "noToolsFound": "Keine Werkzeuge gefunden",

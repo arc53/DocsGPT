@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from flask import jsonify, make_response, Response
 from flask_restx import Namespace
@@ -17,7 +17,12 @@ from docsgpt import tracing
 from docsgpt.api.answer.segments import AnswerSegments, merge_tool_calls
 from docsgpt.background.context import bind_turn as bind_background_turn
 from docsgpt.background.fold import fold_turn as fold_background_turn
-from docsgpt.api.answer.services.continuation_service import ContinuationService
+from docsgpt.api.answer.services.continuation_service import (
+    NOT_PENDING_CODE,
+    NOT_PENDING_MESSAGE,
+    ContinuationNotPendingError,
+    ContinuationService,
+)
 from docsgpt.agents.attachment_budget import AttachmentPlan, plan_listing
 from docsgpt.api.answer.services.artifact_delivery import ArtifactDescriber
 from docsgpt.api.answer.services.conversation_service import (
@@ -25,17 +30,13 @@ from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
 from docsgpt.connectors.attribution import client_sources
-from docsgpt.core.model_utils import (
-    get_api_key_for_provider,
-    get_default_model_id,
-    get_provider_from_model_id,
-)
-
+from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record as decision_record
 from docsgpt.error import bounded_error_text, sanitize_api_error, user_facing_error
 from docsgpt.llm.deadlines import interruptible
-from docsgpt.llm.llm_creator import LLMCreator
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.quotas.agent_limits import agent_limit_exceeded
 from docsgpt.quotas.http import agent_limit_response, quota_exceeded_response
 from docsgpt.quotas.payer import agent_payer_and_team, billed_to, published_access_payer
@@ -54,11 +55,15 @@ from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
+from docsgpt.storage.db.deferred import run_later
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
     record_event,
 )
 from docsgpt.utils import check_required_fields
+
+if TYPE_CHECKING:
+    from docsgpt.llm.base import BaseLLM
 
 logger = logging.getLogger(__name__)
 
@@ -629,6 +634,42 @@ def _native_image_names(agent: Any) -> List[str]:
         return []
     return names
 
+
+def _title_llm(
+    visibility: str,
+    model_id: Optional[str],
+    model_user_id: Optional[str],
+    user_api_key: Optional[str],
+    decoded_token: Dict[str, Any],
+    agent_id: Optional[str],
+) -> Optional["BaseLLM"]:
+    """Build the optional title client without jeopardizing an answer or pause.
+
+    A hidden chat keeps the question prefix. A listed chat uses the same
+    fallback when its title model was disabled or removed, including while
+    the answer was streaming. Never send the conversation to a substitute.
+    """
+    title_model_id = settings.TITLE_MODEL_ID or model_id
+    if visibility != "listed" or not title_model_id:
+        return None
+    try:
+        llm = LLMCreator.create_llm(
+            None,
+            api_key=None,
+            user_api_key=user_api_key,
+            decoded_token=decoded_token,
+            model_id=title_model_id,
+            agent_id=agent_id,
+            model_user_id=model_user_id,
+            stateless=True,
+        )
+    except (ModelNotAvailableError, CredentialScopeError):
+        logger.warning("Skipping conversation title because its model is unavailable")
+        return None
+    llm._token_usage_source = "title"
+    return llm
+
+
 class BaseAnswerResource:
     """Shared base class for answer endpoints"""
 
@@ -650,7 +691,7 @@ class BaseAnswerResource:
                 return missing
             return None
         required_fields = ["question"]
-        if require_conversation_id:
+        if require_conversation_id or "skip_pause_expires_at" in data:
             required_fields.append("conversation_id")
         if missing_fields := check_required_fields(data, required_fields):
             return missing_fields
@@ -723,18 +764,28 @@ class BaseAnswerResource:
         for key, value in log_data.items():
             if isinstance(value, str) and len(value) > 10000:
                 log_data[key] = value[:10000]
-        try:
-            with db_session() as conn:
-                UserLogsRepository(conn).insert(
-                    user_id=log_data.get("user"),
-                    endpoint="stream_answer",
-                    data=log_data,
+
+        def write() -> None:
+            try:
+                with db_session() as conn:
+                    UserLogsRepository(conn).insert(
+                        user_id=log_data.get("user"),
+                        endpoint="stream_answer",
+                        data=log_data,
+                    )
+            except Exception as log_err:
+                logger.error(
+                    f"Failed to persist stream_answer user log: {log_err}",
+                    exc_info=True,
                 )
-        except Exception as log_err:
-            logger.error(
-                f"Failed to persist stream_answer user log: {log_err}",
-                exc_info=True,
-            )
+
+        if error or (extra or {}).get("stopped"):
+            # Logs hides a failed turn's system error row in favour of this one,
+            # and a stopped turn has no other entry: don't lose it with the process.
+            write()
+        else:
+            # The row is built above; the client's ``end`` event does not wait for the insert.
+            run_later(write)
 
     @staticmethod
     def _prepare_tool_calls_for_logging(
@@ -895,16 +946,15 @@ class BaseAnswerResource:
         Returns:
             None, or the refusal Response.
         """
-        error = self.check_usage(
-            processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
-        )
-        if error is None or not conversation_id:
-            return error
-        user = processor.initial_user_id or (processor.decoded_token or {}).get("sub")
         try:
-            ContinuationService().release_claim(str(conversation_id), user)
+            error = self.check_usage(
+                processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
+            )
         except Exception:
-            logger.exception("Failed to release resume claim after a usage refusal")
+            processor.release_resume_claim(conversation_id)
+            raise
+        if error is not None:
+            processor.release_resume_claim(conversation_id)
         return error
 
     @_traced_stream
@@ -985,6 +1035,7 @@ class BaseAnswerResource:
             Server-sent event strings
         """
         response_full, thought, source_log_docs, tool_calls = "", "", [], []
+        sources_received = False
         # A resumed turn's calls from the rounds before its approval pauses: the
         # message keeps them with the calls this stream makes.
         prior_tool_calls: List[Dict] = list((_continuation or {}).get("prior_tool_calls") or [])
@@ -1066,6 +1117,8 @@ class BaseAnswerResource:
                     "Input guardrail scan failed; persisting the question unredacted"
                 )
 
+        # A conversation this turn creates has no background results to fold in.
+        continues_conversation = bool(conversation_id)
         # The workspace a new conversation is created in; without it the agent's applies.
         team_kwargs: Dict[str, Any] = {"team_id": workspace_team_id} if workspace_team_id else {}
         wal_eligible = should_persist and not _continuation
@@ -1171,23 +1224,10 @@ class BaseAnswerResource:
             if streaming_marked or not reserved_message_id:
                 return
             try:
-                self.conversation_service.update_message_status(
-                    reserved_message_id, "streaming",
-                )
+                self.conversation_service.mark_streaming(reserved_message_id)
             except Exception:
                 logger.exception(
-                    "update_message_status streaming failed for %s",
-                    reserved_message_id,
-                )
-            # Re-stamp last_heartbeat_at on the transition too; harmless given
-            # the seed at generation start and the background ticker below.
-            try:
-                self.conversation_service.heartbeat_message(
-                    reserved_message_id,
-                )
-            except Exception:
-                logger.exception(
-                    "initial heartbeat seed failed for %s",
+                    "mark_streaming failed for %s",
                     reserved_message_id,
                 )
             streaming_marked = True
@@ -1360,7 +1400,9 @@ class BaseAnswerResource:
 
         # One batched journal writer per stream.
         journal_writer: Optional[BatchedJournalWriter] = (
-            BatchedJournalWriter(reserved_message_id)
+            # An interrupted resume is rebuilt from its journal, so a resumed
+            # turn's events are committed before the client sees more.
+            BatchedJournalWriter(reserved_message_id, background=not _continuation)
             if reserved_message_id
             else None
         )
@@ -1371,6 +1413,30 @@ class BaseAnswerResource:
         artifact_describer = ArtifactDescriber((decoded_token or {}).get("sub"), conversation_id)
         if prior_tool_calls:
             artifact_describer.tool_calls(prior_tool_calls)
+
+        def _unrecorded_error(payload: dict | None = None) -> str:
+            """Report the failure to this client without ending replay for the shared message."""
+            if journal_writer is not None:
+                journal_writer.close()
+            return format_sse_event(
+                payload or {"type": "error", "error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE}, sequence_no
+            )
+
+        def _recover_decision() -> bool | None:
+            """Return None before acceptance, otherwise whether recovery committed."""
+            claim = getattr(agent, "accepted_pause", None)
+            if not _continuation or not isinstance(claim, tuple):
+                return None
+            try:
+                progress = {"response": response_full, "thought": thought, "segments": segments.items}
+                if sources_received:
+                    progress["sources"] = source_log_docs
+                return ContinuationService().finish_interrupted(claim, progress, tool_calls)
+            except Exception:
+                # Never stamp the message terminally failed while the saved
+                # checkpoint is the only copy of a person's answers.
+                logger.exception("Deferring recovery of interrupted decision for %s", reserved_message_id)
+                return False
 
         def _emit(payload: dict) -> str:
             """Format-and-journal one SSE event.
@@ -1435,7 +1501,7 @@ class BaseAnswerResource:
                 # over different text, and a remote check would be paid twice.
                 # Background results that finished unseen go in front of it.
                 model_question = raw_question
-                if wal_eligible and conversation_id:
+                if wal_eligible and conversation_id and continues_conversation:
                     model_question, folded = fold_background_turn(
                         str(conversation_id), (decoded_token or {}).get("sub"), raw_question
                     )
@@ -1456,13 +1522,13 @@ class BaseAnswerResource:
             # any depth; a supersede still waits for the next chunk or boundary.
             gen_iter = interruptible(gen_iter, lambda: StreamStopped() if stop_asked.is_set() else None)
 
-            # Seed a liveness heartbeat the moment generation starts, before
-            # the first chunk. The row is still ``pending`` here; this stamps a
-            # fresh ``last_heartbeat_at`` so a model that takes a while to emit
-            # its first token (or only streams ``thought`` chunks) is protected
-            # from the reconciler's staleness sweep from t=0 — not only from the
-            # first interval tick after the first answer chunk.
-            if reserved_message_id:
+            # A liveness heartbeat from the moment generation starts, so a model
+            # that takes a while to emit its first token (or only streams
+            # ``thought`` chunks) is protected from the reconciler's staleness
+            # sweep from t=0 — not only from the first interval tick on. A row
+            # this turn reserved got it with its insert, moments ago; a
+            # resumed turn's older row gets it here.
+            if reserved_message_id and not wal_eligible:
                 try:
                     self.conversation_service.heartbeat_message(
                         reserved_message_id,
@@ -1534,6 +1600,7 @@ class BaseAnswerResource:
                     # Copies without the prompt-only keys: these go to the
                     # client and the stored turn; the agent keeps its own.
                     source_log_docs = client_sources(line["sources"])
+                    sources_received = True
                     for source in source_log_docs:
                         truncated_source = source.copy()
                         if "text" in truncated_source:
@@ -1656,6 +1723,11 @@ class BaseAnswerResource:
                     }
                 )
 
+            # The row turns terminal below, and its events must be journaled by
+            # then. Started here, the write overlaps the work in between.
+            if journal_writer is not None:
+                journal_writer.start_flush()
+
             # A team agent's key with its setting on ``ask``: the gated calls are asked about in
             # Activity (``person_requests.tool_pause``) and the turn ends like any other, waiting.
             # Nothing is saved under the team's principal, whom nobody can answer for.
@@ -1703,6 +1775,8 @@ class BaseAnswerResource:
 
             # ---- Paused: save continuation state and end stream early ----
             if paused:
+                if journal_writer is not None:
+                    journal_writer.flush()
                 continuation = getattr(agent, "_pending_continuation", None)
                 trace = tracing.current_trace()
                 if trace is not None:
@@ -1774,31 +1848,8 @@ class BaseAnswerResource:
                     # First-turn pause needs a conversation row to attach to.
                     if not conversation_id and should_persist:
                         try:
-                            provider = (
-                                get_provider_from_model_id(
-                                    model_id,
-                                    user_id=model_user_id
-                                    or (
-                                        decoded_token.get("sub")
-                                        if decoded_token
-                                        else None
-                                    ),
-                                )
-                                if model_id
-                                else settings.LLM_PROVIDER
-                            )
-                            sys_api_key = get_api_key_for_provider(
-                                provider or settings.LLM_PROVIDER
-                            )
-                            llm = LLMCreator.create_llm(
-                                provider or settings.LLM_PROVIDER,
-                                api_key=sys_api_key,
-                                user_api_key=user_api_key,
-                                decoded_token=decoded_token,
-                                model_id=model_id,
-                                agent_id=agent_id,
-                                model_user_id=model_user_id,
-                                stateless=True,
+                            llm = _title_llm(
+                                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
                             )
                             conversation_id = (
                                 self.conversation_service.save_conversation(
@@ -1824,7 +1875,12 @@ class BaseAnswerResource:
                                 exc_info=True,
                             )
 
-                    state_saved = bool(conversation_id) and self._save_pause_state(
+                    response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
+                    # Commit the prefix before another request can claim the
+                    # pause. Recovery replays events written since that claim.
+                    if journal_writer is not None:
+                        journal_writer.flush()
+                    expires_at = conversation_id and self._save_pause_state(
                         agent=agent,
                         continuation=continuation,
                         conversation_id=str(conversation_id),
@@ -1845,9 +1901,14 @@ class BaseAnswerResource:
                     # assistant's questions): the approval event, then a toast
                     # or a push and the unread mark unless they watch the chat.
                     # A ``requires_client_execution`` pause is the client's to
-                    # resolve, so nobody is told. Gated on ``state_saved``: a
+                    # resolve, so nobody is told. Gated on the save: a
                     # missing pending_tool_state row would 404 the resume.
-                    if state_saved:
+                    if expires_at:
+                        if pending_pause_event is not None:
+                            data = pending_pause_event["data"]
+                            data["pending_tool_calls"] = [
+                                {**call, "expires_at": expires_at} for call in data["pending_tool_calls"]
+                            ]
                         notify_paused_turn(
                             user_id=decoded_token.get("sub") if decoded_token else None,
                             conversation_id=str(conversation_id),
@@ -1872,35 +1933,9 @@ class BaseAnswerResource:
                     journal_writer.close()
                 return
 
-            # Hidden API conversations keep the deterministic fallback title.
-            # Do not put an extra (potentially high-reasoning) LLM request on
-            # their response critical path.
-            llm = None
-            if visibility == "listed":
-                title_model_id = settings.TITLE_MODEL_ID or model_id
-                provider = (
-                    get_provider_from_model_id(
-                        title_model_id,
-                        user_id=model_user_id
-                        or (decoded_token.get("sub") if decoded_token else None),
-                    )
-                    if title_model_id
-                    else settings.LLM_PROVIDER
-                )
-                system_api_key = get_api_key_for_provider(
-                    provider or settings.LLM_PROVIDER
-                )
-                llm = LLMCreator.create_llm(
-                    provider or settings.LLM_PROVIDER,
-                    api_key=system_api_key,
-                    user_api_key=user_api_key,
-                    decoded_token=decoded_token,
-                    model_id=title_model_id,
-                    agent_id=agent_id,
-                    model_user_id=model_user_id,
-                    stateless=True,
-                )
-                llm._token_usage_source = "title"
+            llm = _title_llm(
+                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+            )
 
             # The error was recorded above so the failure stays greppable, but
             # it only *fails* the turn when nothing was produced. An error
@@ -1919,6 +1954,8 @@ class BaseAnswerResource:
                 # A secret the owner chose to show the assistant is stored as its reference
                 # if the model repeated it (the stream already carried it as written).
                 response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
+                if journal_writer is not None:
+                    journal_writer.flush()
                 if reserved_message_id is not None:
                     finalize_outcome = self.conversation_service.finalize_message(
                         reserved_message_id,
@@ -2130,39 +2167,13 @@ class BaseAnswerResource:
             # below: journal ``end`` only when the row actually matches,
             # else journal ``error`` so a reconnecting client sees a
             # failed terminal state instead of a blank "success".
-            finalized_complete = False
-            if should_persist and response_full:
+            recovered = _recover_decision()
+            finalized_complete = recovered is True
+            if recovered is None and should_persist and response_full:
                 try:
-                    llm = None
-                    if visibility == "listed":
-                        title_model_id = settings.TITLE_MODEL_ID or model_id
-                        provider = (
-                            get_provider_from_model_id(
-                                title_model_id,
-                                user_id=model_user_id
-                                or (
-                                    decoded_token.get("sub")
-                                    if decoded_token
-                                    else None
-                                ),
-                            )
-                            if title_model_id
-                            else settings.LLM_PROVIDER
-                        )
-                        sys_api_key = get_api_key_for_provider(
-                            provider or settings.LLM_PROVIDER
-                        )
-                        llm = LLMCreator.create_llm(
-                            provider or settings.LLM_PROVIDER,
-                            api_key=sys_api_key,
-                            user_api_key=user_api_key,
-                            decoded_token=decoded_token,
-                            model_id=title_model_id,
-                            agent_id=agent_id,
-                            model_user_id=model_user_id,
-                            stateless=True,
-                        )
-                        llm._token_usage_source = "title"
+                    llm = _title_llm(
+                        visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+                    )
                     if reserved_message_id is not None:
                         outcome = self.conversation_service.finalize_message(
                             reserved_message_id,
@@ -2223,7 +2234,7 @@ class BaseAnswerResource:
             # Journal a terminal event so reconnecting clients stop tailing;
             # ``end`` only when the row is ``complete``, else ``error``.
             terminal: Optional[dict] = None
-            if reserved_message_id is not None:
+            if reserved_message_id is not None and recovered is not False:
                 try:
                     sequence_no += 1
                     if finalized_complete:
@@ -2333,6 +2344,9 @@ class BaseAnswerResource:
                 # Raised here, not by a close(): the generator ends normally.
                 return
             raise
+        except ContinuationNotPendingError:
+            yield _unrecorded_error()
+            return
         except StreamSuperseded as e:
             # Deliberately ahead of the generic handler below: this is not a
             # failure and must not be finalized as one. The row is gone, so
@@ -2372,6 +2386,15 @@ class BaseAnswerResource:
                 surface="v1" if getattr(agent, "is_v1", False) is True else "chat",
                 image_names=_native_image_names(agent),
             )
+            # Before the row turns ``failed``, as on the normal exit.
+            if journal_writer is not None:
+                journal_writer.flush()
+            error_event = {
+                "type": "error",
+                "error": public_error.message,
+                "code": public_error.code,
+                **({"params": public_error.params} if public_error.params else {}),
+            }
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.
@@ -2379,40 +2402,26 @@ class BaseAnswerResource:
             trace = tracing.current_trace()
             if trace is not None:
                 trace.outcome = tracing.STATUS_ERROR
-            # This process took the resume claim, so it owns releasing it. The
-            # only other way back is ``revert_stale_resuming``'s 600 s grace,
-            # which leaves the user locked out of their own conversation for
-            # ten minutes after a resume that errored: ``load_state`` sees
-            # only ``pending`` rows, so the paused turn is still resumable but
-            # invisible, and every retry inside the window gets another 409.
-            # Not on the ``StreamSuperseded`` path above — there the turn was
-            # deliberately replaced and the row is legitimately gone.
+            recovered = _recover_decision()
             claim_released = False
-            if _continuation and conversation_id:
+            claim = (_continuation or {}).get("resume_claim")
+            if recovered is None and claim and conversation_id:
                 try:
                     claim_released = ContinuationService().release_claim(
-                        str(conversation_id),
-                        decoded_token.get("sub", "local"),
+                        str(conversation_id), decoded_token.get("sub", "local"), claim,
                     )
-                except Exception as release_err:
-                    logger.error(
-                        f"Failed to release resume claim after a failed "
-                        f"resume: {release_err}",
-                        exc_info=True,
-                    )
-            if reserved_message_id is not None:
-                # Releasing the claim above says "this turn is retryable"; the
-                # row must not simultaneously be stamped terminally failed in a
-                # way the retry cannot overwrite. A resume reuses the SAME
-                # ``reserved_message_id`` (stream_processor stores it in the
-                # persisted ``agent_config``), so the retry's own
-                # ``finalize_message(status="complete")`` is gated by
-                # ``only_if_non_terminal`` and lands ``ALREADY_FAILED`` — the
-                # user watches a correct answer stream in and finds
-                # "Response was terminated prior to completion" on reload.
-                # Mark the failure retryable so the reclaim hole in
-                # ``update_message_by_id`` lets that second answer through,
-                # exactly as it already does for the reconciler's own marker.
+                except Exception:
+                    logger.exception("Failed to release resume claim after a failed resume")
+                    yield _unrecorded_error(error_event)
+                    return
+                if not claim_released:
+                    # A successor may own the same message. Leave recovery to
+                    # the current worker or the stale-claim cleanup.
+                    yield _unrecorded_error()
+                    return
+            if recovered is None and reserved_message_id is not None:
+                # The next retry reuses this message. Mark the failure so
+                # claiming the pause can restore the message to streaming.
                 failure_metadata = dict(query_metadata or {})
                 failure_metadata["error"] = public_error.message
                 failure_metadata["error_code"] = public_error.code
@@ -2455,14 +2464,13 @@ class BaseAnswerResource:
                 passthrough=passthrough,
                 error=bounded_error_text(e),
             )
-            yield _emit(
-                {
-                    "type": "error",
-                    "error": public_error.message,
-                    "code": public_error.code,
-                    **({"params": public_error.params} if public_error.params else {}),
-                }
-            )
+            if recovered is not None or claim_released:
+                # A retry can claim the pause even after the failure commits.
+                # For retries and interrupted decisions, let the replay watchdog
+                # read the current message status instead of ending replay here.
+                yield _unrecorded_error(error_event)
+                return
+            yield _emit(error_event)
             # Drain the terminal ``error`` event we just yielded so a
             # reconnecting client sees it on snapshot.
             if journal_writer is not None:
@@ -2494,7 +2502,11 @@ class BaseAnswerResource:
                     flush_guardrails(reserved_message_id)
                 except Exception:
                     logger.exception("Guardrail audit flush failed")
-            # The journal kept the stream as written; put back any secret the owner showed the assistant.
+            # The journal kept the stream as written, and all of it must be there
+            # by now (a client can leave at any frame); put back any secret the
+            # owner showed the assistant.
+            if journal_writer is not None:
+                journal_writer.close()
             _seal_exposed_journal(agent, decoded_token, reserved_message_id)
 
     def _save_pause_state(
@@ -2514,7 +2526,7 @@ class BaseAnswerResource:
         tool_calls: List[Dict[str, Any]],
         passthrough: Optional[Dict[str, Any]] = None,
         prior_turn: Optional[Dict[str, Any]] = None,
-    ) -> bool:
+    ) -> Optional[str]:
         """Save a paused turn's continuation state so a later request can resume it.
 
         Args:
@@ -2538,16 +2550,19 @@ class BaseAnswerResource:
                 so far; the resume finalizes its row with them first.
 
         Returns:
-            Whether the state was saved.
+            The stored deadline on success, otherwise None.
         """
+        from docsgpt.agents import chat_pause
+
         tool_executor = getattr(agent, "tool_executor", None)
         try:
-            ContinuationService().save_state(
+            saved_tools, pause_context = chat_pause.snapshot(tool_executor, continuation)
+            return ContinuationService().save_state(
                 conversation_id=str(conversation_id),
                 user=(decoded_token or {}).get("sub", "local"),
                 messages=continuation["messages"],
                 pending_tool_calls=continuation["pending_tool_calls"],
-                tools_dict=continuation["tools_dict"],
+                tools_dict=saved_tools,
                 tool_schemas=getattr(agent, "tools", []),
                 agent_config={
                     "model_id": model_id or self.default_model_id,
@@ -2555,8 +2570,7 @@ class BaseAnswerResource:
                     # back to caller's layer.
                     "model_user_id": model_user_id,
                     "llm_name": getattr(agent, "llm_name", settings.LLM_PROVIDER),
-                    "api_key": getattr(agent, "api_key", None),
-                    "user_api_key": user_api_key,
+                    "chat_pause": pause_context,
                     # An API-key caller stays one after a
                     # resume (owner-account write rules).
                     "external_api_caller": getattr(
@@ -2570,6 +2584,7 @@ class BaseAnswerResource:
                     ),
                     "agent_id": agent_id,
                     "agent_type": agent.__class__.__name__,
+                    "is_v1": getattr(agent, "is_v1", False) is True,
                     # The sources so far, in full and in
                     # citation order: the resumed agent
                     # starts from them, so a hit after the
@@ -2580,7 +2595,7 @@ class BaseAnswerResource:
                     # Kept with the schema: a resume that sends
                     # no response_format reuses both.
                     "json_schema_strict": getattr(agent, "json_schema_strict", True),
-                    "retriever_config": getattr(agent, "retriever_config", None),
+                    "retriever_config": chat_pause.without_credentials(getattr(agent, "retriever_config", None)),
                     # Guardrails must survive the pause: a
                     # resumed turn is still the same turn.
                     "guardrails": (
@@ -2631,13 +2646,12 @@ class BaseAnswerResource:
                     tool_executor, "client_tools", None
                 ),
             )
-            return True
         except Exception as e:
             logger.error(
                 f"Failed to save continuation state: {str(e)}",
                 exc_info=True,
             )
-            return False
+            return None
 
     def _finalize_stateless_tool_pause(
         self,

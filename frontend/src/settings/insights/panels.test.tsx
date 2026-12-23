@@ -266,6 +266,21 @@ describe('insight panels', () => {
     expect(headline().querySelector('[data-direction]')).toBeNull();
   });
 
+  it('shows no change, and nothing in its place, when the earlier period is not kept', () => {
+    // The server sends previous: null once the earlier period starts before
+    // the labels it keeps (a 90-day window at the default retention).
+    act(() =>
+      root.render(<AnswerStatusPanel data={insights({ previous: null })} />),
+    );
+    expect(headline().querySelector('[data-direction]')).toBeNull();
+    expect(headline().textContent).not.toContain(`${P}.headline.previous`);
+    act(() =>
+      root.render(<RepliesPanel data={insights({ previous: null })} />),
+    );
+    expect(headline().querySelector('[data-direction]')).toBeNull();
+    expect(headline().textContent).not.toContain(`${P}.headline.previous`);
+  });
+
   it('shows the outcomes as bars when too few weeks hold enough to chart', () => {
     const series = [
       week('2026-10-12', '2026-10-18', { questions: 50, replies: 30 }),

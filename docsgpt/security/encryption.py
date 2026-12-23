@@ -289,6 +289,23 @@ def current_key_id() -> str:
     return _key_id(_master_key(settings.ENCRYPTION_SECRET_KEY))
 
 
+def keyed_digest(purpose: str, data: bytes) -> str:
+    """HMAC ``data`` under this deployment's own key, so nobody else can recompute it from a guess.
+
+    The digest is the same in every process that shares ENCRYPTION_SECRET_KEY,
+    and changes when that key is rotated.
+
+    Args:
+        purpose: A fixed name for what the digest is for; digests of different purposes never match.
+        data: What to identify.
+
+    Returns:
+        The digest in hex.
+    """
+    master = _master_key(settings.ENCRYPTION_SECRET_KEY)
+    return hmac.new(master, purpose.encode() + b"\0" + data, hashlib.sha256).hexdigest()
+
+
 def is_default_encryption_key() -> bool:
     """Whether ENCRYPTION_SECRET_KEY is still the public default."""
     return settings.ENCRYPTION_SECRET_KEY == DEFAULT_ENCRYPTION_KEY

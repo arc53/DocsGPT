@@ -20,7 +20,7 @@ from flask_restx import fields, Resource
 from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied, ResourceAccess
-from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source
+from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source, store_refusal
 from docsgpt.api.user.sources.routes import _WIKI_NO_SYNC, _is_wiki, _with_scheme, sources_ns
 from docsgpt.api.user.sources.upload import _website_config_error
 from docsgpt.api.user.tasks import sync_source, website_pages
@@ -195,6 +195,10 @@ def _load_website(
         _refuse("Not a website source", "not_website")
     if action != "view_config" and _is_wiki(doc):
         _refuse(_WIKI_NO_SYNC, "wiki")
+    if action != "view_config":
+        refusal = store_refusal(doc)
+        if refusal is not None:
+            raise _Refused(refusal)
     return doc, ra, config
 
 

@@ -35,6 +35,27 @@ describe('stream requests say the app renders question forms', () => {
     });
   });
 
+  it('recognizes an untyped SSE conflict from a competing resume', async () => {
+    service.answerStream.mockResolvedValue(
+      new Response(
+        'data: {"type":"error","error":"Resume already in progress for this conversation."}\n\n',
+        { status: 409, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    const events: unknown[] = [];
+    await handleSubmitToolActions(
+      'conv-1',
+      [{ call_id: 'ask-1', skipped: true }],
+      'tok',
+      new AbortController().signal,
+      (event) => events.push(JSON.parse(event.data)),
+    );
+    expect(events).toMatchObject([
+      { type: 'error', code: 'resume_in_progress' },
+    ]);
+    expect(service.answerStream).toHaveBeenCalledTimes(1);
+  });
+
   it('on a resume, answers included', async () => {
     await handleSubmitToolActions(
       'conv-1',

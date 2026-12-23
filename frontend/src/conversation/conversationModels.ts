@@ -171,6 +171,8 @@ export interface RetrievalPayload {
   active_folders?: string[];
   retriever?: string;
   conversation_id: string | null;
+  /** Original deadline of the pause the user confirmed skipping. */
+  skip_pause_expires_at?: string;
   prompt_id?: string | null;
   isNoneDoc: boolean;
   index?: number;

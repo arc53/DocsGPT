@@ -32,7 +32,10 @@ import { PersonRequestError } from '../api/services/personRequestsService';
 import notificationsReducer, {
   sseEventReceived,
 } from '../notifications/notificationsSlice';
-import type { ChatRequestView } from '../personRequests/chatRequest';
+import {
+  type ChatRequestView,
+  readChatRequest,
+} from '../personRequests/chatRequest';
 import type { PersonRequest } from '../personRequests/types';
 import ConversationBubble from './ConversationBubble';
 import type { WorkflowProgress } from './conversationModels';
@@ -619,6 +622,37 @@ describe('the request card: settled, from the stored record', () => {
       'The person who pays for this run can no longer pay for it, so the run stopped after the answer.',
     );
   });
+
+  it.each([
+    [
+      'model_unavailable',
+      'No usable model is selected. Choose an available model or ask an administrator to check the agent and default model settings.',
+    ],
+    ['unknown', 'The run couldn’t go on after the answer.'],
+  ])(
+    'shows the safe resume failure for %s on the settled card',
+    async (code, expected) => {
+      await render({
+        personRequest: readChatRequest({
+          ...CARD,
+          status: 'answered',
+          answer: { id: 'approve', label: 'Approve' },
+          answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+          answered_at: NOW,
+          run_ended: {
+            failed_reason: 'resume_failed',
+            error_code: code,
+            error: 'Private model information',
+          },
+        })!,
+      });
+      expect(record()!.textContent).toContain('You answered “Approve”');
+      expect(record()!.querySelector('[data-slot="alert"]')!.textContent).toBe(
+        expected,
+      );
+      expect(service.get).not.toHaveBeenCalled();
+    },
+  );
 
   it('reads an open request past its deadline as expired', async () => {
     service.get.mockResolvedValue({

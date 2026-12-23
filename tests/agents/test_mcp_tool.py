@@ -196,7 +196,7 @@ class TestCreateTransport:
         assert transport is not None
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
-    def test_auto_detects_sse(self, mock_setup):
+    def test_auto_starts_with_http_even_on_sse_path(self, mock_setup):
         from docsgpt.agents.tools.mcp_tool import MCPTool
 
         tool = MCPTool(
@@ -207,7 +207,9 @@ class TestCreateTransport:
             }
         )
         transport = tool._create_transport()
-        assert transport is not None
+        from fastmcp.client.transports import StreamableHttpTransport
+
+        assert isinstance(transport, StreamableHttpTransport)
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
     def test_stdio_transport_disabled(self, mock_setup):
@@ -771,10 +773,9 @@ class TestMcpAppsResults:
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._setup_client")
     def test_app_call_retries_with_listed_schemas_after_a_header_mismatch(self, mock_setup, mcp_config):
         from fastmcp.client.client import CallToolResult
-        from mcp.shared.exceptions import MCPError
-        from mcp.types import HEADER_MISMATCH, TextContent
+        from mcp.types import TextContent
 
-        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.agents.tools.mcp_tool import MCPTool, _ToolHeaderMismatch
 
         tool = MCPTool(mcp_config)
         tool._client = MagicMock()
@@ -784,7 +785,7 @@ class TestMcpAppsResults:
         def run(operation, *args, **kwargs):
             calls.append(operation)
             if operation == "call_tool_raw" and calls.count("call_tool_raw") == 1:
-                raise MCPError(HEADER_MISMATCH, "missing Mcp-Param-repo")
+                raise _ToolHeaderMismatch("missing Mcp-Param-repo")
             return [] if operation == "list_tools" else result
 
         with patch.object(MCPTool, "_run_async_operation", side_effect=run):

@@ -97,7 +97,7 @@ _SCHEDULE_ID = "The schedule's id, from list_schedules."
 _FOLDER_ID = "The folder's id, from list_folders."
 _FOLDER_TYPE = "agent, source (Knowledge), tool or prompt: the kind of the items."
 _FOLDER_COUNT_TYPE = "agent, source, tool or prompt: the kind item_count counts. Leave empty to count every kind."
-_PERIOD = "One of last_hour, last_24_hour, last_7_days, last_15_days, last_30_days."
+_PERIOD = "One of last_hour, last_24_hour, last_7_days, last_15_days, last_30_days, last_90_days."
 _SYNC = "How often to re-fetch: never, daily, weekly or monthly."
 _WEBSITE_ENTRIES = (
     "What to fetch, each {url, mode: page|site, max_pages, path_prefix, include_subdomains, "
@@ -229,6 +229,13 @@ CATALOG: tuple[Action, ...] = (
     Action("get_agent_webhook", "GET", "/api/agent_webhook",
            "Get the incoming webhook URL of an agent. The URL is a secret: whoever has it can run the agent.",
            {"id": _req(_AGENT_ID)}),
+    Action("reset_agent_webhook", "POST", "/api/agent_webhook/regenerate",
+           "Replace an agent's webhook URL. The old URL stops working at once and the new one is returned, "
+           "so every service that posts to the old URL must be given the new one. Only for a webhook that is on.",
+           {"id": _req(_AGENT_ID)}),
+    Action("turn_off_agent_webhook", "DELETE", "/api/agent_webhook",
+           "Turn an agent's webhook off. Its URL stops working at once; turning it on again makes a new URL.",
+           {"id": _req(_AGENT_ID)}, active=False),
     Action("list_agent_folders", "GET", "/api/agents/folders/", "List the folders agents are kept in."),
     Action("get_agent_folder", "GET", "/api/agents/folders/<string:folder_id>", "Read one folder and the agents in it.",
            {"folder_id": _req("The folder's id, from list_agent_folders.")}),
@@ -804,7 +811,11 @@ CATALOG = tuple(
 
 #: Token routes that are not actions, by reason. Every route in ``RULES`` is here or in ``CATALOG``.
 LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
-    "wipes the whole account's history in one call": (("/api/delete_all_conversations", "GET"),),
+    "the confirmation flow for removing a previously indexed S3 copy": (
+        ("/api/sources/<string:source_id>/s3-skipped", "GET"),
+        ("/api/sources/<string:source_id>/s3-skipped", "DELETE"),
+    ),
+    "wipes a workspace's chat list in one call": (("/api/delete_all_conversations", "DELETE"),),
     "read only by the app's delete confirm, and a token can't delete a custom model": (
         ("/api/user/models/<string:model_id>/usage", "GET"),
     ),

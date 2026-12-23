@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "すべてのモニター",
       "answer": "回答する",
+      "answerBy": "{{time}}までに回答",
       "apiRequests_one": "{{formatted}} 件のリクエスト",
       "apiRequests_other": "{{formatted}} 件のリクエスト",
       "approval": "承認",
@@ -243,7 +244,6 @@
         "timeout": "タイムアウト",
         "tool_not_allowed": "許可されていないツール"
       },
-      "expires": "{{time}}に期限切れ",
       "feedsSources_one": "{{formatted}} 件のソースで使用中",
       "feedsSources_other": "{{formatted}} 件のソースで使用中",
       "filter": "表示",
@@ -355,8 +355,21 @@
     "deleteFailed": "エージェントを削除できませんでした。もう一度お試しください。",
     "description": "指示、追加知識、スキルの組み合わせを含むDocsGPTのカスタムバージョンを発見して作成します",
     "edit": "編集",
+    "exportAccessRequired": "エージェントと使用するすべての項目に対して、編集者以上の権限が必要です。権限がない項目の編集権限を申請するか、権限を持つ同僚にエクスポートを依頼してください。",
     "exportAgent": "YAML としてエクスポート",
     "exportAgentFailed": "エージェントをエクスポートできませんでした",
+    "exportBlocked": {
+      "access": "次の項目の編集者権限が必要です: {{items}}。権限を申請するか、権限を持つ同僚にエージェントのエクスポートを依頼してください。",
+      "named": {
+        "folder": "フォルダ「{{name}}」",
+        "model": "モデル「{{name}}」",
+        "prompt": "プロンプト「{{name}}」",
+        "source": "ソース「{{name}}」",
+        "tool": "ツール「{{name}}」"
+      },
+      "private": "所有者だけがエクスポートできます: {{items}}。これらへのアクセス権は共有できません。所有者にエージェントのエクスポートを依頼するか、先にエージェントから外してください。",
+      "teamLocked": "ロックされたチームの項目はエクスポートできません: {{items}}。先にチームのロックを解除してもらうか、エージェントから外してください。"
+    },
     "filters": {
       "all": "すべて",
       "byMe": "自分の",
@@ -400,11 +413,23 @@
         "requestLimit": "リクエスト上限",
         "requestLimiting": "リクエスト制限",
         "requestLimitingDescription": "このエージェントに対して行える1日の合計リクエスト数を制限します",
+        "searchCalls": "ナレッジ検索",
+        "searchCallsCount": "1回の回答あたりのナレッジ検索回数",
+        "searchCallsDescription": "1回の回答でエージェントのナレッジを検索する回数の上限です。超えると、エージェントは見つかった内容で回答します。0 で制限なし。オフにするとこのインスタンスの設定を使います。",
+        "searchCallsRange": "{{min, number}}～{{max, number}} 回の範囲で入力してください。",
         "systemPromptOverride": "プロンプトの上書きを許可",
         "systemPromptOverrideDescription": "v1 API呼び出し元がこのエージェントのシステムプロンプトを置き換えることを許可します",
         "tokenLimit": "トークン上限",
         "tokenLimiting": "トークン制限",
         "tokenLimitingDescription": "このエージェントが使用できる1日の合計トークン数を制限します",
+        "toolRounds": "ツールラウンド",
+        "toolRoundsCount": "1回の回答あたりのツールラウンド数",
+        "toolRoundsDescription": "1回の回答で行うツール呼び出しのラウンド数の上限です。超えると、エージェントはツールを使わずに回答します。オフにするとこのインスタンスの設定を使います。",
+        "toolRoundsRange": "{{min, number}}～{{max, number}} ラウンドの範囲で入力してください。",
+        "turnDeadline": "ツールの制限時間",
+        "turnDeadlineDescription": "モデルの応答を待つ時間を含め、エージェントがツールを呼び出せる時間を制限します。現在のラウンドが終わると、エージェントはツールを使わずに回答します。0 で制限なし。オフにするとインスタンスの設定を使います。",
+        "turnDeadlineRange": "{{min, number}}～{{max, number}} 秒の範囲で入力してください。",
+        "turnDeadlineSeconds": "ツールの制限時間（秒）",
         "unattended": {
           "ask": "アクティビティで確認して待つ",
           "askHint": "誰かが承認または拒否するまで、実行は一時停止します。",
@@ -605,9 +630,12 @@
         "sources": "ナレッジ"
       },
       "modelsPopup": {
+        "defaultRequired": "このエージェントのデフォルトモデルを選択してください。",
         "noOptionsMessage": "利用可能なモデルがありません",
         "searchPlaceholder": "モデルを検索...",
-        "title": "モデルを選択"
+        "title": "モデルを選択",
+        "unavailable": "保存済みのモデルが利用できません。別のモデルを選択するか、利用できないモデルを削除してください。",
+        "unavailableLabel": "利用できないモデル"
       },
       "placeholders": {
         "agentName": "エージェント名",
@@ -617,6 +645,7 @@
         "enterRequestLimit": "リクエスト制限を入力",
         "enterTokenLimit": "トークン制限を入力",
         "historyLimitDefault": "コンテキスト上限の近くで要約",
+        "instanceDefault": "インスタンスのデフォルト",
         "selectDefaultModel": "デフォルトモデルを選択",
         "selectModels": "このエージェントのモデルを選択",
         "selectSources": "ナレッジを選択",
@@ -674,9 +703,12 @@
         "removeLabel": "{{name}} を削除",
         "title": "一部のツール、ソース、プロンプトが実行されていません",
         "unnamed": {
+          "folder": "フォルダ {{id}}",
+          "model": "モデル {{id}}",
           "prompt": "プロンプト {{id}}",
           "source": "ソース {{id}}",
-          "tool": "ツール {{id}}"
+          "tool": "ツール {{id}}",
+          "workflow": "ワークフロー {{id}}"
         }
       },
       "sections": {
@@ -891,12 +923,18 @@
         "errors": {
           "instructionRequired": "指示は必須です。",
           "runAtInPast": "未来の日時を選択してください。",
-          "saveFailed": "スケジュールを保存できませんでした。"
+          "saveFailed": "スケジュールを保存できませんでした。",
+          "tooFrequentHours_one": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentHours_other": "このインスタンスでは、スケジュールは {{formatted}} 時間に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_one": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。",
+          "tooFrequentMinutes_other": "このインスタンスでは、スケジュールは {{formatted}} 分に 1 回までしか実行できません。もっと間隔の長いタイミングを選んでください。"
         },
         "frequency": {
           "daily": "毎日",
+          "hourly": "毎時",
           "monthly": "毎月",
           "once": "1回",
+          "weekdays": "平日",
           "weekly": "毎週",
           "yearly": "毎年"
         },
@@ -1227,6 +1265,7 @@
         "modeSimple": "シンプル",
         "modelNoStructuredOutput": "選択したモデルは構造化出力に対応していません。",
         "modelPlaceholder": "モデルを選択",
+        "modelUnavailable": "保存済みのモデルが利用できません。このステップに別のモデルを選択してください。",
         "newWorkflow": "新しいワークフロー",
         "nodeActions": "ノードの操作",
         "nodeId": "ノード ID",
@@ -1298,6 +1337,15 @@
         "native": "ネイティブ"
       },
       "fitView": "全体を表示",
+      "limits": {
+        "file": "ファイル内の全分岐のノード数 · {{nodes}} / {{limit}}",
+        "fileMax": "ワークフローファイルのノード数は全分岐の合計で {{limit}} 個までです。",
+        "fileOver": "このワークフローには全分岐で {{nodes}} 個のノードがあります。エージェントファイルの上限は {{limit}} 個です。ノードを削除するか、管理者にファイルの上限引き上げを依頼してください。",
+        "loopOver": "「{{loop}}」の 1 項目でノードを {{visits}} 回訪問する可能性があります。{{limit}} 回以内になるように経路を短くしてください。",
+        "pathOver": "ノードを {{visits}} 回訪問する経路があります。開始、終了、再訪問を含めて {{limit}} 回以内になるように経路を短くしてください。",
+        "savedOver": "保存しましたが、訪問回数の上限を超える経路があります",
+        "visits": "経路ごと、ループの項目ごとに、ノードの訪問は {{limit}} 回までです。開始、終了、再訪問も含みます。"
+      },
       "mobileBlocker": {
         "body": "ワークフロービルダーには、より幅の広い画面が必要です。パソコンを使うか、タブレットを横向きにしてください。",
         "title": "より大きな画面で開いてください"
@@ -1440,6 +1488,7 @@
         "conditionNeedsElse": "条件「{{name}}」には Else 分岐が必要です",
         "conditionTwoOutgoing": "条件「{{name}}」には出力接続が 2 つ以上必要です",
         "conditionUnknownBranch": "条件「{{name}}」に不明な分岐「{{handle}}」からの接続があります",
+        "duplicateIds": "ノードの ID は重複できません。接続の ID も重複できません。",
         "edgeSource": "接続が存在しない接続元ノードを参照しています",
         "edgeTarget": "接続が存在しない接続先ノードを参照しています",
         "endIncoming": "終了ノード「{{name}}」には入力接続が必要です",
@@ -1492,11 +1541,13 @@
   "auth": {
     "account": "アカウント",
     "accountDisabled": "アカウントが無効化されています。管理者にお問い合わせください。",
+    "configLoadError": "サインイン設定を読み込めませんでした。",
     "notAuthorized": "このアカウントにはこのワークスペースへのアクセス権がありません。別のアカウントでサインインするか、管理者にお問い合わせください。",
     "signInToContinue": "続行するにはDocsGPTにサインインしてください",
     "signInWith": "{{provider}}でサインイン",
     "signInWithSSO": "SSOでサインイン",
-    "signOut": "サインアウト"
+    "signOut": "サインアウト",
+    "unavailable": "現在サインインできません。しばらくしてからもう一度お試しください。"
   },
   "backgroundJobs": {
     "card": {
@@ -1562,6 +1613,13 @@
       "notNow": "今はしない",
       "promptBody": "離れている間にバックグラウンドの処理が終わったら、ブラウザーの通知でお知らせします。",
       "promptTitle": "完了したら通知しますか？"
+    },
+    "result": {
+      "back": "ジョブの結果に戻る",
+      "empty": "このジョブには出力がありません。",
+      "loadError": "ジョブの結果を読み込めませんでした",
+      "notFound": "このジョブはもう利用できません。",
+      "title": "ジョブの結果"
     },
     "wake": {
       "approval": "承認の回答が届きました",
@@ -1729,12 +1787,16 @@
       "contextLengthKnowledge": "このメッセージと添付ファイルは、モデルのコンテキストウィンドウに収まりません。ファイルの数を減らすか小さいファイルを送るか、ファイル全体を送る代わりに、チャットが検索できるナレッジソースにしてください。",
       "contextLengthSized": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか、小さいファイルを送ってください。",
       "contextLengthSizedKnowledge": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか小さいファイルを送るか、ファイル全体を送る代わりに、チャットが検索できるナレッジソースにしてください。",
+      "modelUnavailable": "利用できるモデルが選択されていません。利用可能なモデルを選択するか、エージェントとデフォルトモデルの設定を確認するよう管理者に依頼してください。",
       "noAnswer": "モデルが回答を始めないまま推論を続けたため、停止しました。もう一度試すか、別のモデルを選んでください。",
       "requestCheckFailed": "このチャットが誰かの回答を待っているか確認できなかったため、何も変更していません。もう一度お試しください。",
       "requestOpen": "このチャットは誰かの回答を待っています。依頼が回答されるか取り消されると、以前のメッセージを編集できます。",
+      "resumeModelUnavailable": "元のモデルを利用できません。後でもう一度試すか、別のモデルで新しいチャットを開始してください。",
       "serverError": "しばらくしてからもう一度お試しください。ご不便をおかけして申し訳ありません。",
       "stopped": "何も書かれる前にこの応答を停止しました。もう一度お試しください。",
-      "timeLimit": "制限時間に達したため停止しました。ここまでの進行状況は保存されています。"
+      "timeLimit": "制限時間に達したため停止しました。ここまでの進行状況は保存されています。",
+      "workflowLoopModelUnavailable": "ループ「{{loop}}」の全{{total}}件中{{item}}件目でエラーが発生しました。ステップ「{{step}}」のモデルを利用できません。ワークフロービルダーでこのステップを開き、別のモデルを選択してワークフローを保存してください。",
+      "workflowModelUnavailable": "ステップ「{{step}}」のモデルを利用できません。ワークフロービルダーでこのステップを開き、別のモデルを選択してワークフローを保存してください。"
     },
     "exportMarkdown": "Markdown としてエクスポート",
     "failedTitle": "応答を生成できませんでした",
@@ -1772,6 +1834,15 @@
         "loading": "アプリを読み込み中…",
         "ready": "操作可能"
       }
+    },
+    "models": {
+      "choose": "メッセージを送信するにはモデルを選択してください。",
+      "hostedAlias": "{{name}}（DocsGPT ホスト版）",
+      "hostedDocsGPT": "DocsGPT（ホスト版）",
+      "loadFailed": "モデルを読み込めませんでした。",
+      "loadFailedDefault": "モデルを読み込めませんでした。メッセージはデフォルトのモデルに送信されます。",
+      "loadFailedSaved": "モデルを読み込めませんでした。メッセージは {{model}} に送信されます。",
+      "none": "利用できるモデルがありません。管理者にモデルの設定を依頼してください。"
     },
     "openFile": "ファイルを開く",
     "opensInNewTab": "新しいタブで開きます",
@@ -1937,7 +2008,11 @@
       "reconnectGeneric": "このツールのアカウントに再度サインインしてください。",
       "secretRefLabel": "「{{label}}」({{ref}})",
       "secretRefs": "承認すると、実行時に {{refs}} の署名シークレットが入力されます。アシスタントがその値を見ることはありません。",
+      "sendAnyway": "このまま送信",
       "skip": "スキップ",
+      "skipChanged": "保留中のリクエストが変わったため、メッセージ「{{question}}」は送信されませんでした。",
+      "skipTitle": "保留中のリクエストをスキップしますか？",
+      "skipWarning": "このメッセージを送信すると、このチャットで保留中のツール呼び出しと質問がすべてスキップされます。後から回答することはできません。",
       "state": {
         "approval": "承認が必要",
         "approved": "承認済み",
@@ -2071,12 +2146,16 @@
         "missing": {
           "agentType": "エージェントタイプ",
           "contextLimit": "有効なコンテキスト上限",
+          "defaultModel": "デフォルトモデル",
           "description": "説明",
           "guardrails": "設定済みのガードレール",
           "jsonSchema": "有効なJSON応答スキーマ",
           "name": "名前",
           "origins": "許可するオリジン",
           "prompt": "プロンプト",
+          "searchCalls": "有効なナレッジ検索回数の上限",
+          "toolRounds": "有効なツールラウンド数の上限",
+          "turnDeadline": "有効なツールの制限時間",
           "unattendedApprovals": "ツールの承認者"
         },
         "next": "次へ: {{step}}",
@@ -2643,10 +2722,18 @@
       "resetKey": "キーをリセット",
       "resetKeyConfirm": "「{{name}}」の API キーをリセットしますか？",
       "resetKeyConsequence": "現在のキーはすぐに使えなくなるため、使用している箇所をすべて更新する必要があります。この操作は元に戻せません。",
+      "resetUrl": "URL をリセット",
+      "resetWebhookConfirm": "「{{name}}」の Webhook URL をリセットしますか？",
+      "resetWebhookConsequence": "現在の URL はすぐに使えなくなるため、この URL に送信しているサービスをすべて更新する必要があります。この操作は元に戻せません。",
       "teamLocked": "{{team}} はロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "teamLockedNoTeam": "このチームはロックされているため、このエージェントには公開リンク、APIキー、Webhook を設定できません。ロックを解除できるのはチームの所有者だけです。",
       "test": "テスト",
       "title": "アクセス詳細",
+      "turnOff": "オフにする",
+      "turnOffWebhook": "Webhook をオフにする",
+      "turnOffWebhookConfirm": "「{{name}}」の Webhook をオフにしますか？",
+      "turnOffWebhookConsequence": "URL はすぐに使えなくなります。Webhook を再びオンにすると、新しい URL が作成されます。",
+      "webhookActions": "Webhook の操作",
       "webhookUrl": "Webhook URL"
     },
     "chunk": {
@@ -2681,7 +2768,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API キー（空欄にするとこのモデルをスキップ）",
+      "approversOmitted": "指名された承認者はファイルに含まれません。依頼はチームの管理者、または個人用ワークスペースでは自分に届きます。インポート後に承認者を再指定できます。",
       "cancel": "キャンセル",
+      "chooseModel": "モデルを選択",
+      "confirmChanges": "{{name}} への変更を承認します。",
       "continueToAgent": "エージェントへ進む",
       "description": "エージェントの YAML ファイルをアップロードしてください。ソースとツールはあなたのアカウント内のものと照合され、見つからないものは次のステップで割り当てるか作成できます。新しいエージェントは下書きとしてインポートされます。再インポートすると一致するエージェントが更新され、現在のステータスは維持されます。",
       "dropzoneText": "クリックしてアップロード、または .yaml ファイルをドラッグ＆ドロップ",
@@ -2690,37 +2780,64 @@
       "folderMissing": "{{name}}: この名前のフォルダはありません",
       "import": "インポート",
       "importError": "インポートに失敗しました",
+      "inheritModel": "実行時のモデルを使用",
       "invalidFileType": ".yaml または .yml ファイルのみ対応しています",
       "leaveUnattached": "割り当てない",
+      "liveUpdate": "このエージェントは公開されています。変更はすぐに反映されます。",
       "matched": "一致",
       "missing": "不足",
       "modelCustom": "{{name}}: カスタムモデル",
+      "modelKeyAlternative": "上の欄に API キーを入力して、ファイルから「{{name}}」を追加することもできます。",
       "modelLeftOff": "{{name}}: まだチームのモデルではないため、外されます",
+      "modelReviewRequired": "ワークフローにモデルの選択が必要です。ファイルをもう一度確認し、代わりのモデルまたはデフォルトを選択してください。",
       "models": "モデル",
       "planWarningsTitle": "インポート前に確認してください:",
       "readError": "このエージェントファイルを読み込めませんでした",
+      "removalKinds": {
+        "approver": "指名された承認者",
+        "default_model": "デフォルトモデル",
+        "folder": "ナレッジフォルダー",
+        "model": "モデル",
+        "prompt": "プロンプト",
+        "source": "ソース",
+        "tool": "ツール",
+        "workflow": "ワークフロー"
+      },
+      "removals": "インポートすると、次の項目がエージェントから削除されます。確定する前に下の対応付けを確認してください。",
+      "resolveModels": "不足しているモデルごとに、代わりのモデルまたはデフォルトを選択してください。",
       "review": "確認",
+      "reviewChanged": "インポート先または変更内容が確認時と異なります。インポートする前にファイルを再確認してください。",
+      "reviewChanges": "{{name}} への変更を確認",
+      "reviewMappings": "インポートする前に新しい対応付けを確認してください。",
       "secretPlaceholder": "{{field}}（空欄にするとこのツールをスキップ）",
+      "slugCollision": "ファイル内のエージェント ID は {{name}} の ID と異なります。スラッグのみが一致します。",
+      "sourceAmbiguous": "同じ名前のソースが複数あります。「{{name}}」に使うソースを選んでください。",
       "sourceFor": "{{name}} に使うソース",
       "sourceMatched": "{{name}}: 既存のソースを使用",
       "sourceMissing": "{{name}}: 見つかりません",
       "sources": "ソース",
+      "stepModel": "{{name}} のモデル",
       "title": "YAML からエージェントをインポート",
       "toolBuiltin": "{{type}}: 組み込み",
       "toolCreate": "{{name}}: 新規作成されます",
       "toolReuse": "{{name}}: 既存のツールを再利用",
       "toolUnavailable": "{{type}}: このインスタンスでは利用できないため、スキップされます",
       "tools": "ツール",
+      "useFileModel": "ファイル内の「{{name}}」を使用",
+      "useInstanceDefault": "インスタンスのデフォルトを使用",
       "warningsTitle": "エージェントを下書きとしてインポートしました。確認が必要な項目があります:",
       "warningsTitlePublished": "公開中のエージェントを更新しました。確認が必要な項目があります:",
       "willCreate": "新しいエージェントを作成します。",
       "willUpdate": "既存のエージェントを更新します（{{matchedBy}} で一致）。",
       "workflowCreate": "{{nodes}} ノードのワークフローが含まれています。ワークフローは自動的に作成されます。",
+      "workflowDefaultModel": "ワークフロー実行時のデフォルトモデル",
       "workflowDelete": "ワークフローが含まれていません。このエージェントの既存のワークフロー（{{nodes}} ノード）と、その実行履歴およびアーティファクトは完全に削除されます。",
       "workflowUpdate": "{{nodes}} ノードのワークフローが含まれています。既存のワークフローが更新されます。"
     },
     "importSpec": {
       "actionsFound": "{{count}} 件のアクションが見つかりました",
+      "authConflict": "{{action}} の認証をインポートできませんでした。2 つの認証情報が同じフィールド「{{parameter}}」を使用しています。",
+      "authNotImported": "{{action}} の認証をインポートできませんでした。API キーとパスパラメーターまたは URL のプレースホルダーが同じ名前「{{parameter}}」を使っています。",
       "baseUrl": "ベースURL",
       "cancel": "キャンセル",
       "description": "OpenAPI 3.x または Swagger 2.0 の仕様ファイルをアップロードして、アクションを自動生成します。",
@@ -2757,10 +2874,13 @@
         "sourceCount": "取得したドキュメントの数",
         "sourceDocuments": "ドキュメントオブジェクトのリスト",
         "sourceSummaries": "内容の別名（後方互換）",
-        "systemDate": "現在の日付（YYYY-MM-DD）",
+        "systemDate": "現在の日付（UTC、YYYY-MM-DD）",
+        "systemLocalDate": "ローカルの日付（YYYY-MM-DD）",
+        "systemLocalTime": "ローカルの時刻（HH:MM:SS）",
         "systemRequestId": "一意のリクエスト ID",
-        "systemTime": "現在の時刻（HH:MM:SS）",
+        "systemTime": "現在の時刻（UTC、HH:MM:SS）",
         "systemTimestamp": "ISO 8601 タイムスタンプ",
+        "systemTimezone": "ローカルのタイムゾーン（例: Europe/Berlin）",
         "systemUserId": "現在のユーザー ID"
       },
       "systemVariablesDropdownLabel": "システム変数",
@@ -2779,6 +2899,8 @@
       "searchPlaceholder": "会話を検索"
     },
     "shareConv": {
+      "chunks": "取得するチャンク数（top-k）",
+      "chunksHint": "ソースに独自の設定がない場合に使われます。",
       "create": "作成",
       "label": "共有ページを作成して共有する",
       "note": "ソースドキュメント、個人情報、および以降の会話は非公開のままになります",
@@ -2817,7 +2939,8 @@
         "description": "リリースして添付ファイルをアップロード",
         "title": "添付ファイルをここにドロップ"
       },
-      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 25 MB まで）",
+      "dropzoneHint": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで）",
+      "dropzoneHintAudioCap": "PDF、Word、Excel、PowerPoint、Markdown、HTML、画像、音声、EPUB、JSON、ZIP（各 {{size}} MB まで、音声は {{audioSize}} MB まで）",
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
@@ -2825,9 +2948,10 @@
         "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
-      "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",
+      "filesRejected": "追加されませんでした（{{size}} MB を超えているか、未対応の形式です）: {{files}}",
       "fromService": "サービスから",
       "github": {
+        "branchOrFolder": "追加できるのはリポジトリ全体のみです。DocsGPT はデフォルトブランチを読み込みます。代わりに https://github.com/{{repo}} を貼り付けてください。",
         "connect": "GitHub を接続",
         "privateHint": "プライベートリポジトリですか？同期するには GitHub アカウントを接続してください。"
       },
@@ -3055,6 +3179,18 @@
     "waitingMore_one": "アクティビティに他{{formatted}}件",
     "waitingMore_other": "アクティビティに他{{formatted}}件"
   },
+  "ocrLanguageWarning": {
+    "failed": "{{files}} からテキストを抽出できませんでした。",
+    "incomplete": "{{files}} の OCR 結果が不完全です。",
+    "label": "OCR 結果が不完全",
+    "originalKept": "{{files}} からテキストを抽出できませんでした。元のファイルは添付されたままです。",
+    "repair": "管理者に依頼して、ワーカー上の Tesseract と対象の言語パックをインストールまたは修復してください。Docker の場合は INSTALL_TESSERACT=true を設定し、TESSERACT_LANGS に必要な言語を指定してイメージを再ビルドしてください。",
+    "retryAttachment": "その後、ファイルをもう一度添付してください。",
+    "retrySource": "その後、ソースを再取り込みするか同期してください。",
+    "retryUpload": "その後、もう一度アップロードしてください。",
+    "unavailable": "Tesseract が {{languages}} を読み込めませんでした。",
+    "unverified": "{{languages}} での Tesseract の動作を確認できませんでした。"
+  },
   "pageNotFound": {
     "goHome": "ホームに戻る",
     "message": "お探しのページは存在しません。",
@@ -3249,6 +3385,7 @@
       },
       "showAll": "すべて表示（{{formatted}}）",
       "showFewer": "表示を減らす",
+      "showMore": "さらに表示",
       "stats": {
         "chats": "チャット",
         "chatsDetail": "チャットした人が支払い",
@@ -3612,7 +3749,8 @@
           "last15Days": "過去15日間の会話はありません",
           "last24Hours": "過去24時間の会話はありません",
           "last30Days": "過去30日間の会話はありません",
-          "last7Days": "過去7日間の会話はありません"
+          "last7Days": "過去7日間の会話はありません",
+          "last90Days": "過去90日間の会話はありません"
         },
         "noConversationsDescription": "インサイトは各会話の数分後に表示されます。",
         "notEnough": "データがまだ足りません（現在 {{formatted}} 件）",
@@ -3871,6 +4009,7 @@
         "noTools": "この接続のツールはまだありません。",
         "paused": "同期を一時停止中",
         "refreshFailed": "ツールを更新できませんでした。",
+        "refreshFailedSseHint": "古い SSE サーバーの場合は、「{{reconnect}}」を選び、「{{field}}」で「{{option}}」を選択してください。",
         "refreshTools": "ツールを更新",
         "refreshed": "ツールを更新しました: {{added}} 件追加、{{removed}} 件削除。",
         "remove": "削除",
@@ -3885,6 +4024,8 @@
         "syncRefusedInvalid": "このソースが見つかりませんでした。",
         "syncRefusedNotSyncable": "このソースは同期できません。",
         "syncRefusedReconnect": "同期する前に、所有者がこのソースのアカウントを再接続する必要があります。",
+        "syncRefusedVectorStore": "ベクトルストアが変更されました。ソースの設定を開いて再構築の手順を確認してください。",
+        "syncRefusedVectorStoreUnchecked": "このソースが使用しているベクトルストアを確認できませんでした。しばらくしてからもう一度お試しください。",
         "syncRefusedWiki": "このソースは Wiki になりました。直接編集するもので、同期はしません。",
         "syncStarting": "同期を開始しています…",
         "toolOff": "オフ",
@@ -3976,13 +4117,18 @@
         "includeCommentsDescription": "各課題にそのコメントを追加します。",
         "includeDocuments": "プロジェクトのドキュメントを含める",
         "includeDocumentsDescription": "選択したプロジェクトの Linear ドキュメントを同期します。",
+        "incomplete": "インデックスに登録する Linear の項目を確認できなかったため、インデックスは変更されていません。再試行するか、より小規模なチームやプロジェクトを選択してください。",
+        "limited": "Linear の同期が上限に達しました。古い課題やプロジェクトのドキュメント、上限を超えたコメントが含まれていない可能性があります。",
         "loadFailed": "Linear のチームとプロジェクトを読み込めませんでした。",
         "noMatches": "検索に一致するチームやプロジェクトはありません。",
+        "pageLimit": "Linear のページ数が上限に達しました。より小規模なチームやプロジェクトを選択するか、LINEAR_MAX_PAGES の値を引き上げるよう管理者に依頼してください。",
+        "partial": "Linear の一部の課題、コメント、プロジェクトのドキュメントを最後まで読み取れませんでした。もう一度同期してください。",
         "projects": "プロジェクト",
         "projectsHint": "これらのプロジェクトの課題を同期します。",
         "search": "チームとプロジェクトを検索",
         "teams": "チーム",
-        "teamsHint": "これらのチームの課題を同期します。"
+        "teamsHint": "これらのチームの課題を同期します。",
+        "unconfirmed": "Linear から {{picks}} の項目が返されず、接続中のアカウントのアクセス権も確認できませんでした。インデックスは変更されていません。Linear でアクセス権を確認してから、もう一度同期してください。チームやプロジェクトが Linear で削除されている場合は、このソースを削除し、それを除いて追加し直してください。"
       },
       "loadFailed": "コネクタを読み込めませんでした。",
       "noMatches": "検索に一致するコネクタはありません。",
@@ -4224,6 +4370,7 @@
         "baseUrlScheme": "ベース URL は http:// または https:// で始まる必要があります",
         "contextWindowRange": "コンテキストウィンドウは 1,000 から 10,000,000 の範囲で指定してください",
         "displayNameRequired": "表示名は必須です",
+        "hostedDisabled": "DocsGPT ホスト版は無効です。別のエンドポイントを選択するか、管理者にお問い合わせください。",
         "modelIdRequired": "モデル ID は必須です",
         "saveFailed": "カスタムモデルの保存に失敗しました",
         "testFailed": "接続テストに失敗しました"
@@ -4278,8 +4425,8 @@
         },
         "delete": {
           "fellBack": "モデルを確認してください: {{names}}",
-          "mayBeUsed": "このモデルを使うチームのエージェントは既定のモデルで動作し、このモデルを設定したワークフローのステップは、誰かが別のモデルを選ぶまで停止します。この操作は元に戻せません。",
-          "usedBy": "{{names}} が使用しています。エージェントは既定のモデルで動作し、このモデルを設定したワークフローのステップは、誰かが別のモデルを選ぶまで停止します。この操作は元に戻せません。"
+          "mayBeUsed": "このモデルをデフォルトに設定しているエージェントと、このモデルを使うワークフローのステップは、別のモデルを選択するまで実行できません。削除は取り消せません。",
+          "usedBy": "{{names}} が使用しています。このモデルをデフォルトに設定しているエージェントと、このモデルを使うワークフローのステップは、別のモデルを選択するまで実行できません。削除は取り消せません。"
         },
         "emptyAdmin": "チーム用に追加されたモデルはまだありません。追加すると、チームの全員が使えます。",
         "emptyMember": "チーム用に追加されたモデルはまだありません。チームの管理者が追加できます。",
@@ -4731,6 +4878,7 @@
       "deleteDirectoryConsequence": "中のものもすべて削除されます。この操作は元に戻せません。",
       "deleteFileConsequence": "チャンクも削除されます。この操作は元に戻せません。",
       "deleteItemFailed": "「{{name}}」を削除できませんでした。",
+      "deleteLastFiles": "このソースを再構築するには、ファイルを少なくとも 1 つ残してください。",
       "deleteSource": "ソースを削除",
       "deleteUsedBy_one": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
       "deleteUsedBy_other": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
@@ -5124,7 +5272,7 @@
             "hybrid": "ハイブリッド"
           },
           "showLinks": "元のファイルにリンクする",
-          "showLinksHint": "引用とエージェントに、各ドキュメントの元のリンク（Webページ、リポジトリのファイル、Issue、または同期元サービスでのファイル）が渡されます。リンクを開くには、引き続きそこでのアクセス権が必要な場合があります。",
+          "showLinksHint": "引用に元のドキュメントへのリンクを表示し、エージェントにも共有します。設定の変更は新しい回答と検索にのみ適用されます。リンクを開くにはアクセス権が必要な場合があります。",
           "similarityThreshold": "類似度しきい値",
           "similarityThresholdHint": "リトリーバーの類似度スコアがこの値（0〜1）未満のチャンクを除外します。関連度モデルではなく、リトリーバーのスコアで絞り込みます。",
           "similarityThresholdMaybeIgnored": "ここではスコアがコサイン類似度の場合にのみ適用されるため、効果がないことがあります。削除するには欄を空にしてください。",
@@ -5135,6 +5283,24 @@
         "title": "詳細設定"
       },
       "retryFailedFiles": "今すぐ再試行",
+      "s3Skipped": {
+        "changed": "このコピーは変更されました。ダイアログを閉じて、ファイルをもう一度確認してください。",
+        "confirm": "「{{name}}」のインデックス済みコピーを削除しますか？",
+        "consequence": "DocsGPT からコピーを削除します。S3 のオブジェクトは残り、サイズとファイル形式の条件を満たせば再びインデックスに登録されます。",
+        "excludedType": "除外対象または未対応のファイル形式です。",
+        "label": "スキップしたファイル",
+        "loadFailed": "スキップしたファイルを読み込めませんでした。",
+        "noText": "ファイルに読み取れるテキストがありません。",
+        "notIndexed": "インデックス済みのコピーはありません。",
+        "remove": "コピーを削除",
+        "removeFailed": "インデックス済みのコピーを削除できませんでした。もう一度お試しください。",
+        "removeNamed": "「{{name}}」のインデックス済みコピーを削除",
+        "retained": "以前のコピーは引き続き検索できます。",
+        "searchable": "以前のコピーの内容は古い可能性があります。削除または置換するまでは検索対象に含まれます。",
+        "summary_other": "DocsGPT は S3 のファイルを {{files}} 件スキップしました。",
+        "tooLarge": "上限の {{limit}} を超えています。",
+        "undecodable": "ファイルは有効な UTF-8 テキストではありません。"
+      },
       "searchChunks": "チャンクを検索",
       "searchPlaceholder": "ナレッジを検索…",
       "sections": {
@@ -5158,6 +5324,16 @@
         "partial": "一部のみ：{{total}} 件中 {{indexed}} 件のファイルをインデックス済み、上限 {{limit}} トークン。",
         "partialHint": "残りをインデックスするには、フォルダをより小さいソースに分割するか、サブフォルダを選ぶか、重複を削除してください。",
         "partlyIndexed": "一部のみインデックス済み"
+      },
+      "storeChange": {
+        "confirm": "設定を保存しました。今すぐ {{configured}} でインデックス全体を再構築しますか？",
+        "guide": "手動で再構築する手順",
+        "instructions": "ソースの設定でチャンク分割の設定を 1 つ変更し、保存して「再インデックス」を確定してください。通常の再インデックスでは変更のないファイルがスキップされることがあります。",
+        "omitManual": "手動で追加したチャンクを含めずに再構築することに同意します。",
+        "paused": "同期を一時停止しました。このソースのインデックスは {{indexed}} にあります。現在、DocsGPT は {{configured}} を使用しています。",
+        "risks": "OCR と埋め込みの生成には料金がかかる場合があります。手動での編集内容や保持されている S3 のコンテンツは {{indexed}} にしかない可能性があるため、先にバックアップしてください。",
+        "unchecked": "同期を一時停止しました。このソースのインデックスがどのベクトルストアにあるか、DocsGPT は確認できませんでした。",
+        "uncheckedHelp": "しばらくしてからページを再読み込みしてください。このメッセージが消えない場合は、データベース接続の確認を管理者に依頼してください。"
       },
       "subtitle": "DocsGPT が検索・引用できるコンテンツ：アップロード、ウェブサイト、Wiki、接続から同期したコンテンツ。",
       "syncConfirmation": "「{{sourceName}}」を同期しますか？",
@@ -5213,7 +5389,8 @@
         "empty": "このクエリで取得されたチャンクはありません。",
         "emptyWithThreshold": "類似度しきい値（{{threshold}}）以上のチャンクがありません。しきい値を下げると、惜しい候補を確認できます。",
         "errors": {
-          "failed": "検索テストに失敗しました。もう一度お試しください。"
+          "failed": "検索テストに失敗しました。もう一度お試しください。",
+          "modelUnavailable": "LLM による選別に利用可能なモデルを指定するか、選別をオフにするか、管理者にデフォルトモデルの設定を依頼してください。"
         },
         "filter": {
           "afterSearch": "このベクトルストアではフィルターが検索の後に適用されるため、返されるチャンクが少なくなることがあります。",
@@ -6071,12 +6248,18 @@
         "cancel": "キャンセル",
         "credentialNames": {
           "apiKey": "API キー",
-          "bearer": "トークン",
-          "password": "パスワード"
+          "bearer": "トークン"
         },
         "defaultServerName": "マイ MCP サーバー",
         "discoveredTools_one": "{{formatted}} 件のアクションが見つかりました",
         "discoveredTools_other": "{{formatted}} 件のアクションが見つかりました",
+        "duplicate": {
+          "create": "新規作成",
+          "description": "別の設定を作成するか、保存済みのサーバーを更新します。更新すると、設定が置き換わり、アクションの権限が初期値に戻ります。",
+          "select": "更新するサーバーを選択してください。",
+          "title": "このサーバーアドレスは保存済みです",
+          "update": "既存のサーバーを更新"
+        },
         "errors": {
           "apiKeyRequired": "API キーは必須です",
           "invalidUrl": "有効な URL を入力してください",
@@ -6098,20 +6281,26 @@
         "password": "パスワード",
         "placeholders": {
           "apiKey": "シークレット API キー",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "シークレットトークン",
           "oauthScopes": "OAuth スコープ（カンマ区切り）",
           "password": "パスワード",
+          "savedHeader": "空欄の場合は保存済みのヘッダーを使用します",
           "username": "ユーザー名"
         },
         "reconnectServer": "サーバーに再接続",
         "save": "保存",
         "savedKeyHint": "キーが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedPasswordHint": "パスワードが保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
+        "savedUsernameHint": "ユーザー名が保存されています。空のままにすると保持されます（サーバーが変わらない場合のみ）。",
         "serverChangedNotice": "サーバーが変更されたため、保存済みの{{credential}}は消去されます。保存するには新しいサーバー用に入力してください。",
+        "serverChangedNoticeBasic": "サーバーが変更されたため、保存済みのユーザー名とパスワードは消去されます。保存するには新しいサーバー用に入力してください。",
         "serverName": "サーバー名",
         "serverUrl": "サーバー URL",
         "sharedByEditor": "{{owner}} が共有 · あなたは編集者です",
         "sharedCredentialsNotice": "保存済みの認証情報は表示されません。入力した内容は、このツールを使うすべての人の認証情報を置き換えます。",
         "sharedOAuthOwnerOnly": "このサーバーの接続を変更したり、サインインを再接続したりできるのはオーナーだけです。名前の変更とアクションの編集は引き続き行えます。",
+        "sseHint": "古い SSE サーバーの場合は、「{{section}}」を開き、「{{field}}」で「{{option}}」を選択して、もう一度お試しください。",
         "team": {
           "eachPerson": "各自が自分のアカウントでサインイン",
           "eachPersonHint": "このサーバーを使う人は、それぞれ自分のアカウントでサインインします。まず個人で、このサーバーに自分でサインインしておく必要があります。",
@@ -6124,10 +6313,18 @@
         "test": "テスト",
         "testBeforeSave": "保存する前に接続をテストしてください。",
         "timeout": "タイムアウト（秒）",
+        "transport": "トランスポート",
+        "transportHint": "自動では最初に Streamable HTTP を試します。古い SSE サーバーに接続できない場合は、SSE を選択してください。",
+        "transports": {
+          "auto": "自動",
+          "http": "Streamable HTTP",
+          "sse": "SSE（従来方式）"
+        },
         "username": "ユーザー名"
       },
       "method": "メソッド",
       "name": "名前",
+      "needsValue": "値の入力が必要",
       "noActionsFound": "アクションが見つかりません",
       "noActionsMatch": "検索に一致するアクションがありません",
       "noToolsFound": "ツールが見つかりません",

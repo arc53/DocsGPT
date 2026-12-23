@@ -23,6 +23,7 @@ from typing import Any, Optional
 from sqlalchemy import Connection, cast, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import agents_table
 from docsgpt.workspaces.principal import PRINCIPAL_PREFIX
@@ -116,6 +117,7 @@ class AgentsRepository:
             return None
         return val
 
+    @request_memo.writes("agents")
     def create(self, user_id: str, name: str, status: str, **kwargs) -> dict:
         values: dict = {"user_id": user_id, "name": name, "status": status}
 
@@ -202,12 +204,14 @@ class AgentsRepository:
         return agent_row_to_dict(row)
 
     def find_by_key(self, key: str) -> Optional[dict]:
-        result = self._conn.execute(
-            text("SELECT * FROM agents WHERE key = :key"),
-            {"key": key},
-        )
-        row = result.fetchone()
-        return agent_row_to_dict(row)
+        def load() -> Optional[dict]:
+            result = self._conn.execute(
+                text("SELECT * FROM agents WHERE key = :key"),
+                {"key": key},
+            )
+            return agent_row_to_dict(result.fetchone())
+
+        return request_memo.memoized("agents", f"key:{key}", load, also=lambda row: [f"id:{row['id']}"])
 
     def find_by_shared_token(self, token: str) -> Optional[dict]:
         """Resolve a publicly-shared agent by its rotating share token.
@@ -278,6 +282,7 @@ class AgentsRepository:
         )
         return int(result.scalar() or 0)
 
+    @request_memo.writes("agents")
     def touch_for_workflow(self, workflow_id: str) -> None:
         """Move ``updated_at`` on every agent linked to ``workflow_id``.
 
@@ -315,6 +320,7 @@ class AgentsRepository:
         ).fetchall()
         return [str(row[0]) for row in rows]
 
+    @request_memo.writes("agents")
     def move_source(
         self, user_id: str, old_source_id: str, new_source_id: str, agent_ids: Optional[list[str]] = None,
     ) -> int:
@@ -367,13 +373,40 @@ class AgentsRepository:
         the caller may see this agent (see team sharing). Never call this on a
         raw user-supplied id without that check — it bypasses the dual-key guard.
         """
+        def load() -> Optional[dict]:
+            if not looks_like_uuid(agent_id):
+                return None
+            result = self._conn.execute(
+                text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"),
+                {"id": agent_id},
+            )
+            row = result.fetchone()
+            return agent_row_to_dict(row)
+
+        return request_memo.memoized("agents", f"id:{agent_id}", load)
+
+    def get_for_update(self, agent_id: str) -> Optional[dict]:
+        """Fetch an agent by id and lock its row until the transaction ends, with NO ownership scoping.
+
+        A read-check-write of one column (resetting a webhook URL while another
+        admin turns it off) reads through this, so the two run one after the
+        other and the second sees what the first committed. ``FOR NO KEY
+        UPDATE``, the lock an ``UPDATE`` of the row takes anyway, so rows that
+        only reference the agent don't wait. The same caller rule as
+        :meth:`get_by_id`: only after an access check.
+
+        Args:
+            agent_id: The agent's id.
+
+        Returns:
+            Optional[dict]: The agent, or None when there is none.
+        """
         if not looks_like_uuid(agent_id):
             return None
-        result = self._conn.execute(
-            text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"),
+        row = self._conn.execute(
+            text("SELECT * FROM agents WHERE id = CAST(:id AS uuid) FOR NO KEY UPDATE"),
             {"id": agent_id},
-        )
-        row = result.fetchone()
+        ).fetchone()
         return agent_row_to_dict(row)
 
     def find_image_record(self, agent_id: str) -> Optional[dict]:
@@ -419,6 +452,7 @@ class AgentsRepository:
         )
         return [agent_row_to_dict(r) for r in result.fetchall()]
 
+    @request_memo.writes("agents")
     def update_by_id(
         self, agent_id: str, fields: dict, expected_updated_at=None
     ) -> Optional[bool]:
@@ -493,6 +527,7 @@ class AgentsRepository:
         )
         return [agent_row_to_dict(r) for r in result.fetchall()]
 
+    @request_memo.writes("agents")
     def update(
         self, agent_id: str, user_id: str, fields: dict, expected_updated_at=None
     ) -> Optional[bool]:
@@ -558,6 +593,7 @@ class AgentsRepository:
             return None
         return False
 
+    @request_memo.writes("agents")
     def update_by_legacy_id(self, legacy_mongo_id: str, user_id: str, fields: dict) -> bool:
         """Update an agent addressed by the Mongo ObjectId string."""
         legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
@@ -566,6 +602,7 @@ class AgentsRepository:
             return False
         return self.update(agent["id"], user_id, fields)
 
+    @request_memo.writes("agents")
     def delete(self, agent_id: str, user_id: str) -> bool:
         result = self._conn.execute(
             text("DELETE FROM agents WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),

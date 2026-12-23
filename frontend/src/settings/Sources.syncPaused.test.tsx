@@ -3,7 +3,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
 import type { Doc } from '../models/misc';
+import type { SSEEvent } from '../notifications/notificationsSlice';
 import type { SourceSyncPaused } from '../payer/types';
+
+const syncUpdates = vi.hoisted(() => ({
+  events: [] as SSEEvent[],
+  dispatch: vi.fn(async () => [] as Doc[]),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -19,7 +25,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('react-redux', () => ({
-  useDispatch: () => vi.fn(),
+  useDispatch: () => syncUpdates.dispatch,
   useSelector: (selector: (state: unknown) => unknown) =>
     selector({
       preference: { token: null, sourceDocs: [] },
@@ -70,7 +76,7 @@ vi.mock('react-redux', () => ({
           },
         },
       },
-      notifications: { recentEvents: [] },
+      notifications: { recentEvents: syncUpdates.events },
       folders: {
         tree: {
           items: [],
@@ -100,7 +106,26 @@ vi.mock('../hooks', () => ({
   useLoaderState: (initial: boolean) => useState(initial),
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
-vi.mock('../api/services/userService', () => ({ default: {} }));
+vi.mock('../api/services/userService', () => ({
+  default: {
+    getS3Skipped: vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        total: 1,
+        retained: 1,
+        files: [
+          {
+            path: 'docs/old.md',
+            reason: 'file_too_big',
+            retained: true,
+            revision: 'v1',
+          },
+        ],
+      }),
+    })),
+  },
+}));
 vi.mock('../api/services/modelService', () => ({
   default: { getModels: vi.fn(), transformModels: vi.fn(() => []) },
 }));
@@ -168,6 +193,8 @@ let root: Root;
 beforeEach(() => {
   localStorage.clear();
   reconnect.mockClear();
+  syncUpdates.events.length = 0;
+  syncUpdates.dispatch.mockResolvedValue([]);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -425,6 +452,81 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
     expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partialHint',
     );
+  });
+
+  it('shows the retained S3 warning on the card and names the file once on open', async () => {
+    await mount({
+      ...teamDoc(null),
+      type: 's3',
+      s3_skipped: { files: 1, retained: 1 },
+    });
+    expect(status()?.getAttribute('data-source-status')).toBe('s3Skipped');
+    expect(await hint('[data-source-status]')).toContain(
+      'settings.sources.s3Skipped.searchable',
+    );
+    await openSource();
+    const notices = container.querySelectorAll(
+      '[data-source-status="s3Skipped"][role="note"]',
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0].textContent).toContain('docs/old.md');
+    expect(notices[0].textContent).toContain(
+      'settings.sources.s3Skipped.remove',
+    );
+  });
+
+  it('refreshes an open S3 source after failed, unchanged and recovered syncs', async () => {
+    const doc = { ...teamDoc(null), type: 's3' };
+    await mount(doc);
+    await openSource();
+    const notice = () =>
+      container.querySelector('[data-source-status="s3Skipped"][role="note"]');
+    expect(notice()).toBeNull();
+
+    const payload = { source_id: doc.id, loader: 's3', operation: 'sync' };
+    syncUpdates.dispatch.mockResolvedValue([
+      { ...doc, s3_skipped: { files: 1, retained: 1 } },
+    ]);
+    syncUpdates.events.unshift({ type: 'source.ingest.failed', payload });
+    await mount(doc);
+    expect(notice()?.textContent).toContain('docs/old.md');
+
+    syncUpdates.events.unshift({
+      type: 'source.ingest.completed',
+      payload: { ...payload, no_changes: true },
+    });
+    await mount(doc);
+    expect(notice()?.textContent).toContain('docs/old.md');
+
+    syncUpdates.dispatch.mockResolvedValue([{ ...doc, s3_skipped: null }]);
+    syncUpdates.events.unshift({ type: 'source.ingest.completed', payload });
+    await mount(doc);
+    expect(notice()).toBeNull();
+  });
+
+  it('keeps language and file details visible even beside a token limit', async () => {
+    const ocr_language_warning = {
+      unavailable: ['chi_sim'],
+      files: ['dir/mixed.pdf', 'image.png'],
+    };
+    await mount({ ...teamDoc(null), ocr_language_warning });
+    expect(status()?.getAttribute('data-source-status')).toBe('ocrLanguages');
+    expect(await hint('[data-source-status]')).toContain('chi_sim');
+    await mount({
+      ...teamDoc(null),
+      ocr_language_warning,
+      ingest_limit: PARTIAL,
+    });
+    await openSource();
+    const alert = container.querySelector(
+      '[data-source-status="ocrLanguages"]',
+    );
+    expect(alert?.textContent).toContain('dir/mixed.pdf');
+    expect(alert?.textContent).toContain('image.png');
+    expect(alert?.textContent).toContain('ocrLanguageWarning.retrySource');
+    expect(
+      container.querySelector('[data-source-status="partial"]'),
+    ).toBeTruthy();
   });
 
   it('counts the files whose OCR was skipped', async () => {

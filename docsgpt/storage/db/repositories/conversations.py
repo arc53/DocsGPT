@@ -20,8 +20,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Iterable, Optional
 
-from sqlalchemy import Connection, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Connection, cast, func, text
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import conversations_table, conversation_messages_table
@@ -871,7 +871,11 @@ class ConversationsRepository:
         return deleted
 
     def delete_all_for_user(self, user_id: str, team_id: Optional[str] = None) -> int:
-        """Delete every conversation the user has in one workspace, with its artifacts and traces.
+        """Delete every listed conversation the user has in one workspace, with its artifacts and traces.
+
+        Only ``visibility = 'listed'`` rows go: the chat list the person sees. An agent's API key, widget
+        and share-link chats are stored under its owner's id but unlisted, and stay with their traces and
+        artifacts (the agent's Logs).
 
         Args:
             user_id: Whose conversations.
@@ -894,14 +898,14 @@ class ConversationsRepository:
         self._conn.execute(
             text(
                 "DELETE FROM request_traces WHERE conversation_id IN "
-                "(SELECT id FROM conversations WHERE user_id = :user_id "
+                "(SELECT id FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
                 "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid))"
             ),
             params,
         )
         result = self._conn.execute(
             text(
-                "DELETE FROM conversations WHERE user_id = :user_id "
+                "DELETE FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
                 "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid)"
             ),
             params,
@@ -1159,8 +1163,12 @@ class ConversationsRepository:
         attachments: list[str] | None = None,
         model_id: str | None = None,
         metadata: dict | None = None,
+        heartbeat: bool = False,
     ) -> dict:
-        """Pre-persist a placeholder assistant message before the LLM call."""
+        """Pre-persist a placeholder assistant message before the LLM call.
+
+        ``heartbeat`` also stamps ``last_heartbeat_at``, as :meth:`heartbeat_message` would.
+        """
         self._conn.execute(
             text(
                 "SELECT id FROM conversations "
@@ -1187,6 +1195,10 @@ class ConversationsRepository:
             "model_id": model_id,
             "message_metadata": metadata or {},
         }
+        if heartbeat:
+            values["message_metadata"] = cast(metadata or {}, JSONB).op("||")(
+                func.jsonb_build_object("last_heartbeat_at", func.clock_timestamp())
+            )
         if attachments:
             resolved = self._resolve_attachment_refs(
                 [str(a) for a in attachments],
@@ -1279,10 +1291,9 @@ class ConversationsRepository:
            answer refused and replaced by "Response was terminated prior to
            completion". Matched on the reconciler's own error string, and
            skipping rows whose awaiting-approval prompt it already revoked.
-        2. A row marked ``resume_retryable`` by the stream handler, which sets
-           it only when it also released the continuation claim — i.e. it
-           explicitly handed the turn back for a retry that reuses this same
-           row id.
+        2. A row marked ``resume_retryable`` after releasing a continuation
+           claim. A retry normally restores it to ``streaming`` on claim,
+           but expiry or abandonment can finalize it without another claim.
 
         Everything else stays terminal: genuine failures (client disconnect,
         provider errors, the pending-tool cleanup task) are unaffected.
@@ -1326,7 +1337,7 @@ class ConversationsRepository:
         # does this fire" query.
         reclaim_strip = (
             " - 'error' - 'reconcile_attempts' - 'last_reconcile_seen_heartbeat'"
-            " - 'resume_retryable'"
+            " - 'resume_retryable' - 'error_code' - 'error_params'"
             if reclaim_reconciler_failed
             else ""
         )
@@ -1373,6 +1384,21 @@ class ConversationsRepository:
             )
         update_where = ["id = CAST(:id AS uuid)"]
         if only_if_non_terminal:
+            metadata = filtered.get("metadata")
+            if filtered.get("status") == "failed" and isinstance(metadata, dict) and metadata.get("resume_retryable"):
+                # Release and failure are separate transactions. Lock the
+                # released pause before writing its message, or a retry
+                # that claimed it in between could lose its heartbeat.
+                update_where.append("""
+                    EXISTS (
+                        SELECT 1 FROM pending_tool_state p
+                        WHERE p.conversation_id = conversation_messages.conversation_id
+                          AND p.user_id = conversation_messages.user_id
+                          AND p.agent_config->>'reserved_message_id' = conversation_messages.id::text
+                          AND p.status = 'pending'
+                        FOR UPDATE
+                    )
+                """)
             terminal_gate = "status NOT IN ('complete', 'failed')"
             if reclaim_reconciler_failed:
                 terminal_gate = (
@@ -1384,13 +1410,7 @@ class ConversationsRepository:
                     "(message_metadata->>'reconciler_cleared_approval')::boolean,"
                     " false) = false"
                     ") OR ("
-                    # Second hole, same principle: the stream handler that
-                    # failed a resume also handed the turn back by releasing
-                    # the continuation claim, so it stamped the row
-                    # ``resume_retryable``. The retry reuses this very row
-                    # (the reserved id lives in the persisted agent_config);
-                    # without this it would land ALREADY_FAILED and the
-                    # user's second, successful answer would be discarded.
+                    # A released pause may be retired without a retry.
                     "status = 'failed' "
                     "AND COALESCE("
                     "(message_metadata->>'resume_retryable')::boolean,"
@@ -1437,10 +1457,7 @@ class ConversationsRepository:
             return MessageUpdateOutcome.ALREADY_COMPLETE
         if prior_status == "failed":
             return MessageUpdateOutcome.ALREADY_FAILED
-        # ``only_if_non_terminal=False`` always updates an existing row,
-        # so reaching here means the gate excluded it for some status
-        # the terminal set doesn't cover — treat as "not found" rather
-        # than inventing a new variant.
+        # A late retryable failure found no matching pending pause.
         return MessageUpdateOutcome.NOT_FOUND
 
     def update_message_status(

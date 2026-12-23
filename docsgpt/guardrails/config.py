@@ -386,14 +386,16 @@ class AgentConfig(BaseModel):
     # the instance's TOOL_SCRIPT_ENABLED. No UI.
     tool_script: Optional[ToolScriptConfig] = None
     # Tool-call rounds one turn of this agent may run before it answers
-    # without tools; None keeps the instance's MAX_TOOL_ITERATIONS. No UI.
+    # without tools; None keeps the instance's MAX_TOOL_ITERATIONS. Set in the
+    # agent form's advanced settings.
     max_tool_rounds: Optional[StrictInt] = None
     # Wall-clock seconds one turn's tool loop may run before it answers
     # without tools; 0 sets no deadline, None keeps the instance's
-    # AGENT_TURN_DEADLINE_SECONDS. No UI.
+    # AGENT_TURN_DEADLINE_SECONDS. Set in the agent form's advanced settings.
     turn_deadline_seconds: Optional[StrictInt] = None
     # internal_search calls one turn of this agent may run; 0 sets no limit,
-    # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. No UI.
+    # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. Set in the agent
+    # form's advanced settings.
     max_search_calls: Optional[StrictInt] = None
 
     @field_validator("max_search_calls")

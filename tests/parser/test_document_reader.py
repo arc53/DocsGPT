@@ -573,8 +573,8 @@ def test_vanilla_converter_applies_inference_settings(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "docling", fake_docling)
     monkeypatch.setitem(sys.modules, "docling.document_converter", fake_dc_module)
 
-    path = tmp_path / "doc.pdf"
-    path.write_bytes(b"%PDF")
+    path = tmp_path / "doc.docx"
+    path.write_bytes(b"stub")
 
     out = dr._docling_structured(path, ocr_enabled=False, include_tables=False, parser=None)
 

@@ -205,25 +205,22 @@ class TestParamHeaderMaps:
 
 @pytest.mark.unit
 class TestHeaderMismatchRetry:
-    def test_protocol_header_mismatch_is_retried(self):
-        import docsgpt.agents.tools.mcp_tool as mcp_mod
+    @pytest.mark.parametrize("app", [False, True])
+    def test_other_rpcs_cannot_trigger_a_retry(self, monkeypatch: pytest.MonkeyPatch, app: bool) -> None:
+        """An earlier header mismatch in a chain is not a refusal of this call."""
+        from unittest.mock import Mock
+
         from mcp.shared.exceptions import MCPError
         from mcp.types import HEADER_MISMATCH
 
-        error = MCPError(HEADER_MISMATCH, 'header mismatch: missing Mcp-Param-repo header for parameter "repo"')
-        assert mcp_mod._is_header_mismatch(error)
-        try:
-            raise RuntimeError("call_tool failed") from error
-        except RuntimeError as wrapped:
-            assert mcp_mod._is_header_mismatch(wrapped)
-
-    def test_a_tool_failure_that_mentions_the_header_is_not_retried(self):
-        import docsgpt.agents.tools.mcp_tool as mcp_mod
-        from fastmcp.exceptions import ToolError
-        from mcp.shared.exceptions import MCPError
-
-        assert not mcp_mod._is_header_mismatch(ToolError("could not update: header mismatch on Mcp-Param-repo"))
-        assert not mcp_mod._is_header_mismatch(MCPError(-32602, "header mismatch: Mcp-Param-repo"))
+        tool = _tool("http://127.0.0.1:1/mcp")
+        failure = MCPError(-32602, "header mismatch: Mcp-Param-repo")
+        failure.__cause__ = MCPError(HEADER_MISMATCH, "earlier failure")
+        run = Mock(side_effect=failure)
+        monkeypatch.setattr(tool, "_run_async_operation", run)
+        with pytest.raises(Exception, match="Mcp-Param-repo"):
+            (tool.call_app_tool if app else tool.execute_action)("issue_write")
+        run.assert_called_once()
 
     def test_a_tool_failure_is_called_once(self, monkeypatch):
         from fastmcp.exceptions import ToolError

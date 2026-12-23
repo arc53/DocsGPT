@@ -193,6 +193,39 @@ describe('Activity toolbar', () => {
       expect(container.textContent).toContain(label);
   });
 
+  it('labels each device answer in the command pill, with its tone', async () => {
+    feed.current = ['accepted', 'denied', 'auto_approved', 'dispatched'].map(
+      (outcome, i) => ({
+        ...row(String(i), 'dana'),
+        feed: 'device',
+        event: 'device.run_command',
+        category: 'device',
+        outcome,
+      }),
+    );
+    await actorCells();
+    const pills = Array.from(container.querySelectorAll('tbody tr'))
+      .filter((tr) => tr.querySelector('button'))
+      .map(
+        (tr) =>
+          tr.querySelectorAll('td')[1].querySelectorAll('[data-variant]')[1],
+      );
+    expect(
+      pills.map((pill) => [
+        pill.textContent,
+        pill.getAttribute('data-variant'),
+      ]),
+    ).toEqual([
+      ['Approved', 'success'],
+      ['Denied', 'destructive'],
+      ['Auto-approved', 'info'],
+      ['Dispatched', 'neutral'],
+    ]);
+    expect(
+      container.querySelectorAll('tbody [data-status-level]'),
+    ).toHaveLength(0);
+  });
+
   it('still names an actor repeated from the row above, muted', async () => {
     feed.current = [row('1', 'dana'), row('2', 'dana'), row('3', 'lena')];
     const cells = await actorCells();

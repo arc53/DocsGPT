@@ -10,7 +10,14 @@ vi.mock('../preferences/preferenceApi', async (importOriginal) => ({
   getDocs: async () => [],
 }));
 vi.mock('../api/services/userService', () => ({
-  default: { getConfig: async () => ({ json: async () => ({}) }) },
+  default: {
+    getConfig: async () => ({
+      json: async () => ({
+        workflow_max_visits: 50,
+        agent_import_max_workflow_nodes: 140,
+      }),
+    }),
+  },
 }));
 // The workspace list never answers: the test switches by hand.
 vi.mock('../api/services/workspacesService', () => ({
@@ -74,6 +81,22 @@ afterEach(() => {
   container.remove();
   setRequestWorkspace('personal', 0);
   localStorage.clear();
+});
+
+it('keeps the server workflow limits for the builder and file operations', async () => {
+  getConversations.mockResolvedValueOnce({ data: [], loading: false });
+  const store = makeStore();
+  await act(async () =>
+    root.render(
+      <Provider store={store}>
+        <Init />
+      </Provider>,
+    ),
+  );
+  expect(store.getState().preference.workflowLimits).toEqual({
+    visits: 50,
+    fileNodes: 140,
+  });
 });
 
 describe('the sidebar chat list across a switch', () => {

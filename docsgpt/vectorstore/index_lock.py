@@ -89,9 +89,18 @@ def connection_fetch_lock_key(connection_id: str) -> str:
     return f"docsgpt:connection_fetch_lock:{connection_id}"
 
 
+#: The Redis key of the lock on the ``index-lexical`` sweep as a whole.
+LEXICAL_SWEEP_LOCK_KEY = "docsgpt:lexical:sweep_lock"
+
+
 def document_key_index_lock_key(table_name: str) -> str:
     """The Redis key of the lock on a vectors table's document-key index build."""
     return f"docsgpt:vectors:doc_key_index_lock:{table_name}"
+
+
+def source_vector_index_lock_key(table_name: str) -> str:
+    """The Redis key of the lock on a vectors table's per-source vector index builds."""
+    return f"docsgpt:vectors:source_index_lock:{table_name}"
 
 
 _SOURCE_BUSY = "Another change to this source is still running; try again when it finishes"
@@ -296,3 +305,35 @@ def document_key_index_lock(table_name: str) -> AbstractContextManager[None]:
         document_key_index_lock_key(table_name), 0, 0,
         busy_message=f"Another process is building the document-key index of {table_name}",
     )
+
+
+def source_vector_index_lock(table_name: str) -> AbstractContextManager[None]:
+    """Hold the lock on a vectors table's per-source vector index builds for the block, without waiting.
+
+    One build at a time per table, across processes; held and released as
+    :func:`document_key_index_lock` is.
+
+    Args:
+        table_name: The vectors table.
+
+    Raises:
+        SourceBusy: Another process holds the lock.
+    """
+    return _redis_lock(
+        source_vector_index_lock_key(table_name), 0, 0,
+        busy_message=f"Another process is building a per-source vector index of {table_name}",
+    )
+
+
+def lexical_sweep_lock() -> AbstractContextManager[None]:
+    """Hold the lock on the ``index-lexical`` sweep for the block, without waiting.
+
+    One sweep at a time: a tick that starts while the last one still runs
+    (a first fill of many sources) gives way at once instead of taking a
+    second ingest slot. Held, renewed and released as
+    :func:`document_key_index_lock` is; without Redis the block runs unlocked.
+
+    Raises:
+        SourceBusy: Another sweep holds the lock.
+    """
+    return _redis_lock(LEXICAL_SWEEP_LOCK_KEY, 0, 0, busy_message="Another index-lexical sweep is running")

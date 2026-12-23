@@ -5,6 +5,7 @@ from flask import make_response, request
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.api import api
 
 from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
@@ -16,6 +17,7 @@ from docsgpt.api.answer.services.continuation_service import (
     ContinuationNotPendingError,
     InvalidToolActionsError,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
 )
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
@@ -50,6 +52,13 @@ class AnswerResource(Resource, BaseAnswerResource):
             "conversation_id": fields.String(
                 required=False,
                 description="Existing conversation ID (loads history)",
+            ),
+            "skip_pause_expires_at": fields.String(
+                required=False,
+                description=(
+                    "To skip a displayed pause with a new question, send its exact expires_at value. "
+                    "If that round is no longer pending, the request returns 409 without sending the question."
+                ),
             ),
             "prompt_id": fields.String(
                 required=False, default="default", description="Prompt ID"
@@ -97,6 +106,13 @@ class AnswerResource(Resource, BaseAnswerResource):
                 required=False,
                 description="Dynamic parameters to inject into prompt template",
             ),
+            "timezone": fields.String(
+                required=False,
+                description=(
+                    "IANA time zone (such as 'Europe/Berlin') of the prompt's system.local_date, "
+                    "system.local_time and system.timezone. Left out, or not a known zone: UTC"
+                ),
+            ),
             "capabilities": fields.List(
                 fields.String,
                 required=False,
@@ -136,6 +152,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                     data["tool_actions"], data["conversation_id"]
                 )
                 if not processor.decoded_token:
+                    processor.release_resume_claim(data["conversation_id"])
                     return make_response({"error": "Unauthorized"}, 401)
                 if error := self.check_usage_on_resume(
                     processor, data["conversation_id"]
@@ -160,6 +177,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                         "request_id": processor.request_id,
                         "reasoning_content": reasoning_content,
                         "prior_tool_calls": processor.prior_tool_calls,
+                        "resume_claim": processor.resume_claim,
                         "prior_turn": processor.prior_turn,
                     },
                 )
@@ -230,9 +248,9 @@ class AnswerResource(Resource, BaseAnswerResource):
         except UsageRefused as refused:
             # A limit used up, found before setup reached a model.
             return refused.response
-        except ContextOverflowError as e:
-            # A turn too big for the window, found before any provider call.
-            logger.info("/api/answer - turn does not fit the context window: %s", bounded_error_text(e))
+        except (ContextOverflowError, ModelNotAvailableError) as e:
+            # Setup failed before a provider call. Return a curated reason and remedy.
+            logger.info("/api/answer - cannot start the turn: %s", bounded_error_text(e))
             public = user_facing_error(e)
             body = {"error": public.message, "code": public.code}
             if public.params:
@@ -258,9 +276,8 @@ class AnswerResource(Resource, BaseAnswerResource):
                 {"error": NOT_PENDING_MESSAGE, "code": NOT_PENDING_CODE},
                 409,
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on (a decision
-            # for a question, say). Nothing ran and the pause still waits.
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info(
                 "/api/answer - tool actions refused for conversation %s: %s",
                 data.get("conversation_id"),

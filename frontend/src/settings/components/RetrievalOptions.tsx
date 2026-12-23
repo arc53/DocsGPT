@@ -286,9 +286,8 @@ const CHUNKING_STRATEGIES: ChunkingStrategy[] = [
 const CLASSIC_RETRIEVER = 'classic';
 const HYBRID_RETRIEVER = 'hybrid';
 const GRAPHRAG_RETRIEVER = 'graphrag';
-// Sentinel select value for "use the instance default model" (Select can't take
-// an empty/null item value); maps to extraction_model = null on change.
-const GRAPH_DEFAULT_MODEL = '__default__';
+// Select needs a nonempty value for an inherited model. Both settings store null.
+const INHERIT_MODEL = '__default__';
 
 /**
  * The vector store's capabilities (/api/config `vector_store`), or null/undefined
@@ -599,7 +598,7 @@ type RetrievalOptionsProps = {
   // store can't run is left out with no reason line. Unknown (the default)
   // hides nothing.
   storeCapabilities?: StoreCapabilities;
-  // Models for the graph extraction-model picker, same shape as the agent form.
+  // Models for screening and graph extraction in the current workspace.
   availableModels?: Model[];
   // Shows only the knobs that change what a query retrieves, hiding the
   // ingest-time groups (chunking, graph extraction) and `exposure` (which picks
@@ -753,10 +752,14 @@ export default function RetrievalOptions({
   };
 
   // The catalog first, then the team's custom models, then the caller's own.
-  const modelOptions = useMemo(
-    () => groupModels(availableModels),
-    [availableModels],
-  );
+  const modelItems = useMemo(() => {
+    const groups = groupModels(availableModels);
+    return [...groups.builtin, ...groups.team, ...groups.user].map((model) => (
+      <SelectItem key={model.id} value={model.id}>
+        {model.display_name}
+      </SelectItem>
+    ));
+  }, [availableModels]);
 
   const tr = (key: string, opts?: Record<string, unknown>) =>
     t(`settings.sources.retrievalOptions.${key}`, opts ?? {});
@@ -764,6 +767,8 @@ export default function RetrievalOptions({
   const tag = (key: string) => (creating ? null : tr(key));
 
   const prescreen = value.retrieval.prescreen;
+  const missingScreeningModel =
+    !!prescreen.model && !availableModels.some((m) => m.id === prescreen.model);
   const reranker = value.retrieval.reranker;
   const relevanceOn = decision.relevance && reranker.mode !== 'off';
   const filtering = decision.relevance && reranker.mode === 'filter';
@@ -1005,6 +1010,43 @@ export default function RetrievalOptions({
       {/* LLM screening's inputs (kept as floating-label cards) */}
       {prescreen.enabled && (
         <div className="border-border ml-4 flex flex-col gap-4 rounded-lg border p-4">
+          {!creating && !retrievalOnly && (
+            <SettingRow
+              label={tr('prescreen.model')}
+              htmlFor="retrieval-prescreen-model"
+              alignStart
+            >
+              <Select
+                value={
+                  missingScreeningModel
+                    ? ''
+                    : (prescreen.model ?? INHERIT_MODEL)
+                }
+                disabled={disabled}
+                onValueChange={(id) =>
+                  setPrescreen({ model: id === INHERIT_MODEL ? null : id })
+                }
+              >
+                <SelectTrigger
+                  id="retrieval-prescreen-model"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue
+                    placeholder={t('agents.form.modelsPopup.unavailableLabel')}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={INHERIT_MODEL}>
+                    {queryOnly
+                      ? tr('graph.defaultModel')
+                      : tr('prescreen.modelPlaceholder')}
+                  </SelectItem>
+                  {modelItems}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          )}
           <Input
             type="number"
             min={value.retrieval.chunks}
@@ -1271,11 +1313,11 @@ export default function RetrievalOptions({
               alignStart
             >
               <Select
-                value={value.graph.extraction_model ?? GRAPH_DEFAULT_MODEL}
+                value={value.graph.extraction_model ?? INHERIT_MODEL}
                 disabled={disabled}
                 onValueChange={(v) =>
                   setGraph({
-                    extraction_model: v === GRAPH_DEFAULT_MODEL ? null : v,
+                    extraction_model: v === INHERIT_MODEL ? null : v,
                   })
                 }
               >
@@ -1287,24 +1329,10 @@ export default function RetrievalOptions({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={GRAPH_DEFAULT_MODEL}>
+                  <SelectItem value={INHERIT_MODEL}>
                     {tr('graph.defaultModel')}
                   </SelectItem>
-                  {modelOptions.builtin.map((m) => (
-                    <SelectItem key={`builtin-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
-                  {modelOptions.team.map((m) => (
-                    <SelectItem key={`team-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
-                  {modelOptions.user.map((m) => (
-                    <SelectItem key={`user-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
+                  {modelItems}
                 </SelectContent>
               </Select>
             </SettingRow>

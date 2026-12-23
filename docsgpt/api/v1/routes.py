@@ -32,6 +32,7 @@ from docsgpt.api.answer.services.continuation_service import (
     InvalidToolActionsError,
     RESUME_IN_PROGRESS_MESSAGE,
     ResumeInProgressError,
+    ResumeModelUnavailableError,
     answered_call_ids,
 )
 from docsgpt import tracing
@@ -59,9 +60,11 @@ from docsgpt.api.v1.translator import (
     translate_response,
     translate_stream_event,
 )
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.error import CONTEXT_LENGTH_EXCEEDED, bounded_error_text, user_facing_error
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
@@ -72,6 +75,8 @@ v1_bp = Blueprint("v1", __name__, url_prefix="/v1")
 # ``docsgpt.attachments_mode``: ``auto`` plans what fits into the prompt (the
 # default); ``reference`` keeps the files out of it for the tools to work on.
 ATTACHMENTS_MODES = ("auto", "reference")
+
+_DONE_FRAME = "data: [DONE]\n\n"
 
 
 def _extract_bearer_token() -> Optional[str]:
@@ -236,7 +241,7 @@ def _error_frames(response: Response) -> Generator[str, None, None]:
     if not isinstance(body, dict) or "error" not in body:
         body = {"error": {"message": "Internal server error", "type": "server_error"}}
     yield f"data: {json.dumps(body)}\n\n"
-    yield "data: [DONE]\n\n"
+    yield _DONE_FRAME
 
 
 def _stream_after_parsing(
@@ -333,8 +338,12 @@ def _response_usage(agent: Any) -> Dict[str, Any]:
     the accumulator carries provider-exact counts whenever the upstream
     reported them (see ``_prefer_provider_usage``), including
     ``prompt_tokens_details.cached_tokens`` and ``cache_write_tokens``.
+    A workflow agent's own ``token_usage`` is preferred: it adds every agent
+    node's LLM to its own, which ``agent.llm`` alone would miss.
     """
-    tokens = getattr(getattr(agent, "llm", None), "token_usage", {}) or {}
+    tokens = getattr(agent, "token_usage", None)
+    if not isinstance(tokens, dict):
+        tokens = getattr(getattr(agent, "llm", None), "token_usage", {}) or {}
     prompt = int(tokens.get("prompt_tokens", 0) or 0)
     completion = int(tokens.get("generated_tokens", 0) or 0)
     usage: Dict[str, Any] = {
@@ -649,6 +658,7 @@ def chat_completions():
                 "reserved_message_id": processor.reserved_message_id,
                 "request_id": processor.request_id,
                 "prior_tool_calls": getattr(processor, "prior_tool_calls", []),
+                "resume_claim": getattr(processor, "resume_claim", None),
                 "prior_turn": getattr(processor, "prior_turn", {}),
             }
             question = ""
@@ -659,6 +669,8 @@ def chat_completions():
             continuation = None
 
         if not processor.decoded_token:
+            if claimed_conversation_id:
+                processor.release_resume_claim(claimed_conversation_id)
             return make_response(
                 jsonify({"error": {"message": "Unauthorized", "type": "auth_error"}}),
                 401,
@@ -699,7 +711,7 @@ def chat_completions():
             # claims a key. This is a known, accepted limitation.
             # The stream writes the trace once it runs, after this returns.
             processor.handoff_trace()
-            frames = _stream_response(
+            frames = request_memo.carry(_stream_response(
                 helper,
                 question,
                 agent,
@@ -713,7 +725,7 @@ def chat_completions():
                 client_session,
                 finalize_stateless_tool_pause,
                 attachment_ids=internal_data.get("attachments") or None,
-            )
+            ))
             return Response(
                 with_sse_keepalive(frames, on_disconnect=client_gone.set) if keepalive else frames,
                 mimetype="text/event-stream",
@@ -728,7 +740,13 @@ def chat_completions():
         # build, immediately before running the agent) so a duplicate retry
         # short-circuits to the cached body / 409 instead of re-running.
         if idem_key:
-            claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+            claimed = False
+            try:
+                claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+            finally:
+                # A replay, a conflict or a failed lookup never starts the turn.
+                if not claimed and claimed_conversation_id:
+                    processor.release_resume_claim(claimed_conversation_id)
             if not claimed:
                 # ``completed`` cache hit, or a 409 for an in-flight same-key
                 # request — either way return without re-running the agent.
@@ -737,28 +755,31 @@ def chat_completions():
                 tracing.discard(processor.trace)
                 return replay
 
-        # An exception from the agent run propagates to the ``except`` handlers
-        # below, which release the claim so a genuine retry can re-claim.
-        response = _non_stream_response(
-            helper,
-            question,
-            agent,
-            processor,
-            model_name,
-            continuation,
-            should_persist,
-            visibility,
-            strip_reasoning_leak,
-            client_session,
-            finalize_stateless_tool_pause,
-            attachment_ids=internal_data.get("attachments") or None,
-        )
-
-        # Cache only successful (2xx) responses; ``finalize`` releases the
-        # claim on a non-2xx so a real retry can still succeed (matches OpenAI).
-        if idem_key:
-            v1_idempotency.finalize(idem_key, response)
-        return response
+        # Only this block owns the idempotency key. A refusal during
+        # setup must leave another request's pending key alone.
+        try:
+            response = _non_stream_response(
+                helper,
+                question,
+                agent,
+                processor,
+                model_name,
+                continuation,
+                should_persist,
+                visibility,
+                strip_reasoning_leak,
+                client_session,
+                finalize_stateless_tool_pause,
+                attachment_ids=internal_data.get("attachments") or None,
+            )
+            # Only successful responses are cached. Finalize releases the key on a non-2xx.
+            if idem_key:
+                v1_idempotency.finalize(idem_key, response)
+            return response
+        except Exception:
+            if idem_key:
+                v1_idempotency.release(idem_key)
+            raise
 
     def _error_response(error: BaseException) -> Response:
         """The response for an error raised while setting up or running the request."""
@@ -768,8 +789,6 @@ def chat_completions():
             # A limit used up, found before setup reached a model; nothing was claimed.
             return refused.response
         except ResumeInProgressError:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             return make_response(
                 jsonify({
                     "error": {
@@ -783,8 +802,6 @@ def chat_completions():
         except ContinuationNotPendingError:
             # Results for calls whose pause is over (a new turn moved past it,
             # or it expired) while another pause waits: nothing ran.
-            if idem_key:
-                v1_idempotency.release(idem_key)
             return make_response(
                 jsonify({
                     "error": {
@@ -795,21 +812,17 @@ def chat_completions():
                 }),
                 409,
             )
-        except InvalidToolActionsError as e:
-            # Actions that don't fit the calls the pause waits on: nothing ran
-            # and the pause still waits.
-            if idem_key:
-                v1_idempotency.release(idem_key)
+        except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
+            # Nothing ran and the pause still waits. Only send the public reason.
             logger.info("/v1/chat/completions tool actions refused: %s", e.message)
             return _invalid_request(e.message, e.code)
+        except ModelNotAvailableError as e:
+            public = user_facing_error(e, surface="v1")
+            return _invalid_request(public.message, public.code)
         except ContextOverflowError as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.info(f"/v1/chat/completions request does not fit the model: {e}")
             return _context_length_response(e)
         except ValueError as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.error(
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},
@@ -819,8 +832,6 @@ def chat_completions():
                 400,
             )
         except Exception as e:
-            if idem_key:
-                v1_idempotency.release(idem_key)
             logger.error(
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},
@@ -843,14 +854,14 @@ def chat_completions():
             processor.handoff_trace()
             return Response(
                 with_sse_keepalive(
-                    _stream_after_parsing(
+                    request_memo.carry(_stream_after_parsing(
                         current_app._get_current_object(),
                         ingest,
                         internal_data,
                         processor,
                         _serve,
                         _error_response,
-                    ),
+                    )),
                     on_disconnect=client_gone.set,
                 ),
                 mimetype="text/event-stream",
@@ -945,8 +956,6 @@ def _stream_response(
         # Translate to standard format
         if event_data.get("type") == "end":
             event_data["finish_reason"] = _response_finish_reason(agent)
-        if event_data.get("type") == "end" and include_usage:
-            yield make_usage_chunk(completion_id, model_name, _response_usage(agent))
         translated = translate_stream_event(
             event_data,
             completion_id,
@@ -954,6 +963,9 @@ def _stream_response(
             strip_reasoning_leak,
             translation_state,
         )
+        # As OpenAI does: the usage chunk follows the finish chunk and comes just before [DONE].
+        if event_data.get("type") == "end" and include_usage and translated and translated[-1] == _DONE_FRAME:
+            translated.insert(-1, make_usage_chunk(completion_id, model_name, _response_usage(agent)))
         for chunk in translated:
             yield chunk
 
