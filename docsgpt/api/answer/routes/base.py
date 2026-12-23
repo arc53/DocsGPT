@@ -1064,7 +1064,8 @@ class BaseAnswerResource:
         # Whether the client already has text of this answer (before a pause included). A client appends
         # what it is sent, so structured text beside other text goes out in order, as text.
         text_sent = bool(response_full)
-        # Set once this stream gave up its claim on a resumed pause itself: it finished the turn, or paused it again.
+        # Set once this stream gave up its claim on a resumed pause itself: that it finished the turn, or paused
+        # it again, is saved. Until then the claim can be lost to another request.
         claim_settled = False
         query_metadata: Dict[str, Any] = {}
         # The order text, thought and tool calls arrived in, saved under
@@ -1898,8 +1899,7 @@ class BaseAnswerResource:
                     # claims it. The row is finalized as complete below, so
                     # the state names no message to finalize.
                     if should_persist and continuation and conversation_id:
-                        claim_settled = True
-                        self._save_pause_state(
+                        claim_settled = bool(self._save_pause_state(
                             agent=agent,
                             continuation=continuation,
                             conversation_id=str(conversation_id),
@@ -1913,7 +1913,10 @@ class BaseAnswerResource:
                             request_id=request_id,
                             tool_calls=tool_calls,
                             passthrough=passthrough,
-                        )
+                        ))
+                        if not claim_settled:
+                            # Not given up after all, so it can have been lost meanwhile.
+                            _require_message()
                     # Flush the held pause event now (after the state is
                     # saved), in its original position ahead of the terminal
                     # id/end events.
@@ -1979,7 +1982,6 @@ class BaseAnswerResource:
                     # pause. Recovery replays events written since that claim.
                     if journal_writer is not None:
                         journal_writer.flush()
-                    claim_settled = True
                     expires_at = conversation_id and self._save_pause_state(
                         agent=agent,
                         continuation=continuation,
@@ -1996,6 +1998,10 @@ class BaseAnswerResource:
                         passthrough=passthrough,
                         prior_turn={"response": response_full, "thought": thought, "segments": segments.items},
                     )
+                    claim_settled = bool(expires_at)
+                    if not claim_settled:
+                        # Not given up after all, so it can have been lost meanwhile.
+                        _require_message()
 
                     # Tell the person the turn waits on (an approval or the
                     # assistant's questions): the approval event, then a toast
@@ -2200,7 +2206,6 @@ class BaseAnswerResource:
             # Only this turn's: a later turn that paused meanwhile owns the
             # conversation's row now.
             if _continuation and conversation_id:
-                claim_settled = True
                 try:
                     cont_service = ContinuationService()
                     cont_service.delete_state(
@@ -2208,6 +2213,7 @@ class BaseAnswerResource:
                         decoded_token.get("sub", "local"),
                         message_id=reserved_message_id,
                     )
+                    claim_settled = True
                 except Exception as e:
                     logger.error(
                         f"Failed to delete continuation state on resume "

@@ -340,17 +340,22 @@ CUTS = {
     "stopped": ["stop"],
     "client_gone": ["gone"],
 }
+# What the turn ends on without being cut.
+ENDS = {**CUTS, "finished": []}
 
 
 def _cut_resume(
     pg_conn: Connection, flask_app: Flask, cut: str, *, owner: str, accepted: bool = False, held: bool = True,
-    close_after: int | None = None, failing_checks: Container[int] = (),
+    close_after: int | None = None, failing_checks: Container[int] = (), broken_write: str | None = None,
+    **stream_options: object,
 ) -> dict:
     """A resumed turn that holds structured text when ``cut`` ends it, ``owner`` having the message by then.
 
     ``owner`` is ``self`` (this attempt), ``successor`` (cleanup returned the pause and another request claimed
     it), ``waiting`` (returned, nobody claimed it) or ``retired`` (its message was finalized without it).
     ``failing_checks`` numbers the claim checks (from 1) that the database gives no answer to.
+    ``broken_write`` names the ``ContinuationService`` write that fails, ``owner`` taking over just before it
+    rather than before the cut.
     """
     from docsgpt.api.answer.routes.base import BaseAnswerResource, ClientDisconnected, StreamStopped
     from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
@@ -390,11 +395,12 @@ def _cut_resume(
             assert repo.accept_decisions(claim["id"], claim["resumed_at"], {}, ["call-5"])
         if held:
             yield HELD
-        _take_over()
+        if broken_write is None:
+            _take_over()
         seen["state"] = repo.load_state_any(conv, USER)
         seen["message"] = _message(pg_conn, mid)
         seen["journal"] = MessageEventsRepository(pg_conn).read_after(mid)
-        for event in CUTS[cut]:
+        for event in ENDS[cut]:
             if event == "stop":
                 raise StreamStopped()
             if event == "gone":
@@ -413,13 +419,22 @@ def _cut_resume(
             raise RuntimeError("database unavailable")
         return owns_claim(service, claim)
 
+    def _broken(*_args: object, **_kwargs: object) -> None:
+        _take_over()
+        seen["state"] = repo.load_state_any(conv, USER)
+        seen["message"] = _message(pg_conn, mid)
+        seen["journal"] = MessageEventsRepository(pg_conn).read_after(mid)
+        raise RuntimeError("database unavailable")
+
     with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), patch(
         "docsgpt.monitors.secret_refs.exposed_values", return_value={}
     ), patch("docsgpt.events.publisher.publish_user_event"), patch("docsgpt.background.wake.schedule_pending"), patch(
         "docsgpt.api.answer.routes.base.stop_requested", return_value=False
     ), patch("docsgpt.api.answer.routes.base._title_llm", return_value=None), patch(
         "docsgpt.api.answer.routes.base.notify_paused_turn"
-    ), patch.object(ContinuationService, "owns_claim", _check):
+    ), patch.object(ContinuationService, "owns_claim", _check), (
+        patch.object(ContinuationService, broken_write, _broken) if broken_write else nullcontext()
+    ):
         stream = BaseAnswerResource().complete_stream(
             question="", agent=agent, conversation_id=conv, user_api_key=None, decoded_token={"sub": USER},
             model_id="gpt-4", should_persist=True,
@@ -427,6 +442,7 @@ def _cut_resume(
                 "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING], "tool_actions": [],
                 "reserved_message_id": mid, "request_id": "req-1", "resume_claim": (claim["id"], claim["resumed_at"]),
             },
+            **stream_options,
         )
         for frame in stream:
             sent.append(json.loads(next(ln[6:] for ln in frame.splitlines() if ln.startswith("data: "))))
@@ -517,6 +533,44 @@ def test_one_failed_check_keeps_the_saved_answer_and_the_journal_alike(
         return
     answer = "".join(event["payload"].get("answer", "") for event in result["journal"])
     assert result["message"]["response"] == answer
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("owner", ["successor", "waiting"])
+@pytest.mark.parametrize(("cut", "broken_write", "options"), [
+    ("pause", "save_state", {}),
+    ("approval", "save_state", {}),
+    ("pause", "save_state", {"finalize_tool_pause_as_complete": True}),
+    ("finished", "delete_state", {}),
+])
+def test_a_claim_counts_as_settled_only_once_that_is_saved(
+    pg_conn: Connection, flask_app: Flask, cut: str, broken_write: str, options: dict, owner: str, accepted: bool,
+) -> None:
+    """The write that would have settled the pause fails, another request having it by then, and the client leaves."""
+    from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE
+
+    def _run(**kwargs: object) -> dict:
+        return _cut_resume(pg_conn, flask_app, cut, accepted=accepted, broken_write=broken_write, **options, **kwargs)
+
+    whole = _run(owner="self")
+    # The first event after that write.
+    leaves_at = next(
+        i for i, event in enumerate(whole["sent"], start=1) if event["type"] in ("tool_calls_pending", "id")
+    )
+    # Still this attempt's: its turn ends as it would have.
+    assert whole["sent"][-1]["type"] == "end"
+    result = _run(owner=owner, close_after=leaves_at)
+
+    if cut == "finished":
+        assert result["sent"][-1]["type"] == "id"
+    else:
+        # Nobody is shown a card that answers another request's pause.
+        assert result["sent"][-1]["code"] == NOT_PENDING_CODE
+    assert result["state"] == result["seen"]["state"]
+    for kept in ("status", "response", "tool_calls"):
+        assert result["message"][kept] == result["seen"]["message"][kept]
+    added = result["whole_journal"][len(result["seen"]["journal"]):]
+    assert not {"end", "error"} & {event["event_type"] for event in added}
 
 
 def test_a_retraction_is_journaled_before_the_next_check(pg_conn: Connection, flask_app: Flask) -> None:
