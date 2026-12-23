@@ -311,8 +311,14 @@ def _replay(
         ``(summary, history)``: ``summary`` is None when no usable point exists.
     """
     from docsgpt.api.answer.services.compression.service import CompressionService
-    from docsgpt.api.answer.services.compression.types import latest_usable_compression_point
+    from docsgpt.api.answer.services.compression.types import (
+        latest_usable_compression_point,
+        without_partial_summaries,
+    )
 
+    # A summary may lack a failed turn, unless this history would replay the turn.
+    replayed = [message if message.get("status") in (None, "complete") else {} for message in messages]
+    conversation = without_partial_summaries({**conversation, "queries": replayed})
     metadata = conversation.get("compression_metadata") or {}
     if not (metadata.get("is_compressed") and latest_usable_compression_point(metadata.get("compression_points"))):
         return None, _history(messages, model_id, user_id, context_window_limit)

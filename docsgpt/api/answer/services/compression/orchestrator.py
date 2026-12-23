@@ -15,6 +15,7 @@ from docsgpt.api.answer.services.compression.types import (
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
+    without_partial_summaries,
 )
 from docsgpt.core.model_utils import (
     get_api_key_for_provider,
@@ -83,7 +84,8 @@ class CompressionOrchestrator:
                 past it are summarized too, keeping the newest half of it
                 word for word.
             skip_failed_turns: Leave failed turns out of the summary and of
-                the recent queries.
+                the recent queries. Otherwise a saved summary that left one
+                out is not used.
 
         Returns:
             CompressionResult with summary and recent queries
@@ -105,6 +107,8 @@ class CompressionOrchestrator:
                 # may still be running in it, its question in the summary.
                 excluded_failed = failed_turn_ids(conversation)
                 conversation = without_failed_turns(conversation)
+            else:
+                conversation = without_partial_summaries(conversation)
 
             def _of_this_read(result: CompressionResult) -> CompressionResult:
                 result.excluded_failed = excluded_failed

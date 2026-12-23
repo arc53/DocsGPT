@@ -109,6 +109,57 @@ def _left_out_failed_turns(point: Any, queries: List[Any]) -> bool:
     return True
 
 
+def _with_points(conversation: Dict[str, Any], kept: List[Any]) -> Dict[str, Any]:
+    """The conversation with only the ``kept`` of its compression points; itself when that is all of them."""
+    compression = conversation.get("compression_metadata") or {}
+    if len(kept) == len(compression.get("compression_points") or []):
+        return conversation
+    latest = latest_usable_compression_point(kept) or {}
+    return {
+        **conversation,
+        "compression_metadata": {
+            **compression,
+            "is_compressed": bool(kept),
+            "compression_points": kept,
+            "last_compression_at": latest.get("timestamp"),
+        },
+    }
+
+
+def _lacks_a_turn(point: Any, queries: List[Any]) -> bool:
+    """Whether a compression point left out one of the turns up to its ``query_index``.
+
+    A turn left out after that index is still replayed word for word, so it
+    is not missing.
+    """
+    if not isinstance(point, dict):
+        return False
+    excluded = {str(turn) for turn in point.get("excluded_failed") or []}
+    covered = point.get("query_index")
+    if not excluded or not isinstance(covered, int):
+        return False
+    return any(isinstance(query, dict) and str(query.get("id") or "") in excluded for query in queries[: covered + 1])
+
+
+def without_partial_summaries(conversation: Dict[str, Any]) -> Dict[str, Any]:
+    """The conversation without the compression points that lack one of its turns.
+
+    For a history that replays failed turns. A point made for one that leaves
+    them out (``without_failed_turns``) stands in for turns it does not hold,
+    which would then be missing from the history, so an earlier point, or the
+    turns themselves, stand in for it.
+
+    Args:
+        conversation: The conversation, with its ``queries``.
+
+    Returns:
+        A copy; ``conversation`` itself when there is nothing to leave out.
+    """
+    queries = conversation.get("queries") or []
+    points = (conversation.get("compression_metadata") or {}).get("compression_points") or []
+    return _with_points(conversation, [point for point in points if not _lacks_a_turn(point, queries)])
+
+
 def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
     """The conversation with its failed turns marked as rows no history replays or summarizes.
 
@@ -126,22 +177,12 @@ def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
         A copy; ``conversation`` itself when there is nothing to leave out.
     """
     queries = conversation.get("queries") or []
-    compression = conversation.get("compression_metadata") or {}
-    points = compression.get("compression_points") or []
+    points = (conversation.get("compression_metadata") or {}).get("compression_points") or []
     kept = [point for point in points if _left_out_failed_turns(point, queries)]
     if len(kept) == len(points) and not any(_turn_failed(query) for query in queries):
         return conversation
-    if len(kept) < len(points):
-        latest = latest_usable_compression_point(kept) or {}
-        compression = {
-            **compression,
-            "is_compressed": bool(kept),
-            "compression_points": kept,
-            "last_compression_at": latest.get("timestamp"),
-        }
     return {
-        **conversation,
-        "compression_metadata": compression,
+        **_with_points(conversation, kept),
         "queries": [
             {**query, "metadata": {**(query.get("metadata") or {}), COMPRESSION_SUMMARY_MARKER: True}}
             if _turn_failed(query)

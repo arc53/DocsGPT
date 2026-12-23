@@ -20,6 +20,7 @@ from docsgpt.api.answer.services.compression.types import (
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
+    without_partial_summaries,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -1167,6 +1168,8 @@ class StreamProcessor:
             if self.share_link_id:
                 self.excluded_failed = failed_turn_ids(conversation)
                 conversation = without_failed_turns(conversation)
+            else:
+                conversation = without_partial_summaries(conversation)
 
             self.earlier_attachments = self._with_request_earlier_attachments(
                 self._load_earlier_attachments(conversation)

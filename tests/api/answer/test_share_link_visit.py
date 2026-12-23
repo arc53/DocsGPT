@@ -547,6 +547,82 @@ class TestAFailedTurnsRetry:
         assert not getattr(visitor.processor, "compressed_summary", None)
         assert _turns(visitor.history)[2:] == [("first", "re: first"), ("keyed", "re: keyed")]
 
+    @pytest.mark.parametrize("answered_since", [False, True])
+    def test_a_visits_summary_is_not_used_when_the_failed_turn_is_replayed(self, db, monkeypatch, answered_since):
+        """Asked with the key alone, a question replays failed turns, which the summary of a visit lacks."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        with self._summaries("ok"):
+            visitor.ask("retried", conversation_id=conversation_id, **body)
+        [point] = self._saved_points(db, conversation_id)
+        assert (point["query_index"], point["excluded_failed"]) == (1, [str(turns[1]["id"])])
+        if answered_since:
+            self._set_status(db, turns[1]["id"], "complete")
+
+        visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"])
+
+        assert not getattr(visitor.processor, "compressed_summary", None)
+        assert [prompt for prompt, _ in _turns(visitor.history)] == ["first", "broken", "retried"]
+
+        # The visit goes on with its own summary while the turn is still a failed one.
+        visitor.ask("next", conversation_id=conversation_id, **body)
+        assert getattr(visitor.processor, "compressed_summary", None) == (None if answered_since else "ok")
+
+    def test_a_summary_made_without_the_link_does_not_build_on_a_visits(self, db, monkeypatch):
+        """The new one holds every turn, and each kind of question then uses its own."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        with self._summaries("of the visit"):
+            visitor.ask("retried", conversation_id=conversation_id, **body)
+
+        with self._summaries("of every turn") as prompts:
+            visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"])
+
+        assert "of the visit" not in prompts[0] and "broken" in prompts[0] and "re: first" in prompts[0]
+        assert "excluded_failed" not in self._saved_points(db, conversation_id)[-1]
+        for asked, summary in (({"api_key": body["api_key"]}, "of every turn"), (body, "of the visit")):
+            with self._summaries(over_the_limit=False):
+                visitor.ask("next", conversation_id=conversation_id, **asked)
+            assert visitor.processor.compressed_summary == summary
+
+    @pytest.mark.parametrize("point", [
+        {"query_index": 0, "excluded_failed": ["broken"]},
+        {"query_index": 0, "turn_index": 2, "excluded_failed": ["broken"]},
+        {"query_index": 1, "excluded_failed": ["a turn no longer in the chat"]},
+        {"query_index": 1, "excluded_failed": []},
+        {"query_index": 1},
+    ])
+    def test_a_summary_that_lacks_no_turn_it_covers_is_used_without_the_link(self, db, monkeypatch, point):
+        """A turn left out past ``query_index`` is replayed word for word, so it is not missing."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        if "excluded_failed" in point:
+            left_out = [str(turns[1]["id"]) if turn == "broken" else turn for turn in point["excluded_failed"]]
+            point = {**point, "excluded_failed": left_out}
+        self._save_points(db, conversation_id, {
+            "compressed_summary": "so far", "timestamp": "2099-01-01T00:00:00+00:00", **point,
+        })
+
+        visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"])
+
+        assert visitor.processor.compressed_summary == "so far"
+        assert [prompt for prompt, _ in _turns(visitor.history)] == ["broken"][point["query_index"]:]
+
+    def test_an_earlier_summary_with_every_turn_takes_the_place_of_a_visits(self, db, monkeypatch):
+        """The turns past it are whole only up to one still being answered."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        visitor.ask("retried", conversation_id=conversation_id, **body)
+        self._set_status(db, turns[1]["id"], "streaming")
+        self._save_points(
+            db, conversation_id,
+            {"query_index": 0, "compressed_summary": "first turn", "timestamp": "2020-01-01T00:00:00+00:00"},
+            {"query_index": 2, "compressed_summary": "the visit", "timestamp": "2020-01-02T00:00:00+00:00",
+             "excluded_failed": [str(turns[1]["id"])]},
+        )
+
+        visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"])
+
+        assert visitor.processor.compressed_summary == "first turn"
+        assert [prompt for prompt, _ in _turns(visitor.history)] == ["broken", "retried"]
+        assert visitor.processor.history_bound == 0
+
     def test_the_failed_turns_size_does_not_start_a_compression(self, db, monkeypatch):
         """Counted, a long failed question would summarize a chat that is nowhere near the limit."""
         visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(

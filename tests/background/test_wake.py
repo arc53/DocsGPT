@@ -808,6 +808,33 @@ class TestHeadlessTurnInputs:
         assert summary is None
         assert [h["prompt"] for h in history] == ["q0", "q1", "q2"]
 
+    @pytest.mark.parametrize(
+        "left_out, used",
+        [
+            # Never replayed here, so nothing is missing.
+            ({"status": "failed"}, True),
+            # Failed after some text: stored complete, with its error.
+            ({"status": "complete", "metadata": {"error": "node broke"}}, False),
+            # Answered after the summary was made.
+            ({"status": "complete", "metadata": {}}, False),
+        ],
+    )
+    def test_a_summary_that_lacks_a_replayed_turn_is_not_used(self, left_out, used):
+        messages = [
+            {"id": f"m{i}", "prompt": f"q{i}", "response": f"a{i}", "status": "complete", "metadata": {}}
+            for i in range(4)
+        ]
+        messages[1].update(left_out)
+        conversation = {"id": "c1", "compression_metadata": {"is_compressed": True, "compression_points": [
+            {"query_index": 2, "compressed_summary": "q0 and q2.", "compressed_token_count": 5,
+             "excluded_failed": ["m1"]},
+        ]}}
+
+        summary, history = continuation._replay(conversation, messages, "m-c", "u1")
+
+        assert summary == ("q0 and q2." if used else None)
+        assert [h["prompt"] for h in history] == (["q3"] if used else ["q0", "q1", "q2", "q3"])
+
     def test_agentless_config(self):
         config = continuation._agent_config(MagicMock(), {"user_id": "u1", "agent_id": None}, "m-1")
         assert config["user_id"] == "u1"
