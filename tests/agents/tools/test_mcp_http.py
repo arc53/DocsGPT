@@ -219,6 +219,18 @@ def test_a_real_header_refusal_is_retried_only_once(server: Server, app: bool, s
     assert server.list_tools.call_count == 1
 
 
+def _open_get_stream(server: Server) -> None:
+    """Give the session an id, without which the SDK opens no GET stream."""
+
+    def initialize(payload: dict) -> httpx2.Response:
+        response = _initialize(payload)
+        response.headers["Mcp-Session-Id"] = "session-1"
+        return response
+
+    server.endpoint = b": comment\n\n"
+    server.initialize.side_effect = initialize
+
+
 def _request_during_the_call(
     server: Server,
     *,
@@ -273,14 +285,8 @@ def _request_during_the_call(
         replies.append(payload)
         return httpx2.Response(reply_status)
 
-    def initialize(payload: dict) -> httpx2.Response:
-        response = _initialize(payload)
-        response.headers["Mcp-Session-Id"] = "session-1"  # The SDK opens the GET stream only for a session.
-        return response
-
     if get_stream:
-        server.endpoint = b": comment\n\n"
-        server.initialize.side_effect = initialize
+        _open_get_stream(server)
     server.respond = handle
     server.call.side_effect = lambda payload: httpx2.Response(
         200, headers={"Content-Type": "text/event-stream"}, stream=Stream(payload)
@@ -410,6 +416,57 @@ def test_an_unfinished_call_is_continued_but_never_restarted(server: Server, sta
     with pytest.raises(Exception, match="401 Unauthorized" if status == 401 else "Rejected"):
         tool.execute_action(ACTION)
     assert [call.get("requestState") for call in server.calls] == [None, "round-2"]
+
+
+def _notify_during_the_call(server: Server, method: str, get_stream: bool = False) -> None:
+    """Have the server send one notification mid-call, then fail the call over its headers with HTTP 200."""
+
+    class Stream(httpx2.AsyncByteStream):
+        def __init__(self, payload: dict) -> None:
+            params = {
+                "notifications/progress": {"progressToken": payload["params"]["_meta"]["progressToken"], "progress": 1},
+                "notifications/message": {"level": "info", "data": "Creating the issue"},
+            }.get(method, {})
+            note = json.dumps({"jsonrpc": "2.0", "method": method, "params": params}).encode()
+            self.note = b"event: message\ndata: " + note + b"\n\n"
+            self.failure = b"event: message\ndata: "
+            self.failure += _error(payload, "Failed", code=HEADER_MISMATCH).content + b"\n\n"
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            if not get_stream:
+                yield self.note + self.failure
+                return
+            while not hasattr(server, "events"):
+                await asyncio.sleep(0)
+            server.events.messages.put_nowait(self.note)
+            await asyncio.sleep(0.02)  # Let the client read the other stream.
+            yield self.failure
+
+    if get_stream:
+        _open_get_stream(server)
+    server.call.side_effect = lambda payload: httpx2.Response(
+        200, headers={"Content-Type": "text/event-stream"}, stream=Stream(payload)
+    )
+
+
+@pytest.mark.parametrize("app", [True, False])
+@pytest.mark.parametrize("method, get_stream, calls", [
+    ("notifications/progress", False, 1),
+    ("notifications/progress", True, 1),
+    ("notifications/message", False, 1),
+    # A log outside the call's response may be about anything, and a changed tool list explains the refusal.
+    ("notifications/message", True, 2),
+    ("notifications/tools/list_changed", False, 2),
+])
+def test_a_sign_that_the_tool_is_running_never_replays_the_call(
+    server: Server, app: bool, method: str, get_stream: bool, calls: int
+) -> None:
+    """Progress, or a log in the call's own response, means the server took the call."""
+    _notify_during_the_call(server, method, get_stream)
+    tool = MCPTool({"server_url": URL})
+    with pytest.raises(Exception, match="Failed"):
+        (tool.call_app_tool if app else tool.execute_action)(ACTION)
+    assert len(server.calls) == calls
 
 
 def test_do_not_reuse_challenge_status_after_a_disconnect(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:

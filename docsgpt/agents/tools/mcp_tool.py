@@ -40,7 +40,7 @@ from mcp.client.auth.utils import (
     issuers_match,
     validate_metadata_issuer,
 )
-from mcp.shared.dispatcher import CallOptions, DispatchContext, OnRequest
+from mcp.shared.dispatcher import CallOptions, DispatchContext, OnNotify, OnRequest
 from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 from mcp.shared.inbound import (
@@ -145,7 +145,7 @@ class _MCPRequestStatus:
     status_code: int | None = None
     legacy_candidate: bool = False
     challenged: bool = False
-    server_asked: bool = False
+    server_active: bool = False
 
 
 _mcp_request_status: ContextVar[_MCPRequestStatus | None] = ContextVar("_mcp_request_status", default=None)
@@ -201,24 +201,34 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
     """Associate transport evidence with the individual RPC that produced it."""
 
     _allow_legacy = True
-    # Server requests that came outside any RPC's own response, on the session's GET stream.
-    _unplaced_requests = 0
+    # Signs of a running call that came outside any RPC's own response, on the session's GET stream.
+    _unplaced_activity = 0
 
-    async def run(self, on_request: OnRequest, *args: Any, **kwargs: Any) -> None:
-        """Note each request the server makes, before it is answered.
+    async def run(self, on_request: OnRequest, on_notify: OnNotify, *args: Any, **kwargs: Any) -> None:
+        """Note each message that shows the server took a call: a request of its own, progress or a log.
 
         The SDK handles one in the context of the POST whose response carried
-        it, so it sees that RPC's status. The GET stream has none.
+        it, so it sees that RPC's status. The GET stream has none, and a log
+        there may be about anything. Other notifications say nothing of a call.
         """
 
-        async def note_request(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        def note_activity() -> None:
             if (status := _mcp_request_status.get()) is not None:
-                status.server_asked = True
+                status.server_active = True
             else:
-                self._unplaced_requests += 1
+                self._unplaced_activity += 1
+
+        async def note_request(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+            note_activity()
             return await on_request(dctx, method, params)
 
-        await super().run(note_request, *args, **kwargs)
+        async def note_notification(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> None:
+            placed = _mcp_request_status.get() is not None
+            if method == "notifications/progress" or (method == "notifications/message" and placed):
+                note_activity()
+            await on_notify(dctx, method, params)
+
+        await super().run(note_request, note_notification, *args, **kwargs)
 
     async def send_raw_request(
         self,
@@ -230,7 +240,7 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
     ) -> dict[str, Any]:
         """Identify refused HTTP handshakes and tool requests before SDK result validation."""
         status = _MCPRequestStatus()
-        unplaced_requests = self._unplaced_requests
+        unplaced_activity = self._unplaced_activity
         token = _mcp_request_status.set(status)
         try:
             result = await super().send_raw_request(method, params, opts, _related_request_id=_related_request_id)
@@ -249,12 +259,12 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
             # FastMCP may call tools/list to validate the result *after* a
             # successful write. Only a refusal of tools/call itself is safe
             # to retry. Neither exception text nor an earlier cause proves it.
-            # A server that made a request of its own meanwhile may have run the
-            # tool. One on the GET stream could belong to any call in flight.
+            # A server that was active meanwhile may have run the tool. Activity
+            # on the GET stream could belong to any call in flight.
             # A call with ``requestState`` is the SDK's next round of one the
             # server already took.
-            server_asked = status.server_asked or self._unplaced_requests != unplaced_requests
-            can_retry = method == "tools/call" and not server_asked and "requestState" not in (params or {})
+            server_active = status.server_active or self._unplaced_activity != unplaced_activity
+            can_retry = method == "tools/call" and not server_active and "requestState" not in (params or {})
             if status.status_code == HTTPStatus.UNAUTHORIZED:
                 if can_retry:
                     raise _ToolCallUnauthorized("HTTP 401 Unauthorized") from exc
