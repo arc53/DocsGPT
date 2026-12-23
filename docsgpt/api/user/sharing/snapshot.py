@@ -240,7 +240,9 @@ def files_key_may_not_read(
     Attachments don't record who uploaded them, only the messages they were
     sent with do. While a promptable link hands the key out, a file is refused
     once any message outside this agent's hidden chats carries it; a file no
-    message carries is taken for this turn's upload.
+    message carries is taken for this turn's upload. A zip and the files
+    unpacked from it are refused together, whichever of them was sent and
+    whichever ``rows`` holds: the zip's bytes contain every one of them.
 
     Args:
         conn: Open connection.
@@ -253,13 +255,7 @@ def files_key_may_not_read(
     """
     if not rows or not key_backs_promptable_link(conn, api_key):
         return set()
-    # A zip's member is sent under the zip's id.
-    sent_as = {}
-    for row in rows:
-        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        parent = metadata.get("parent_attachment_id")
-        sent_as[str(row["id"])] = {str(row["id"]), *([str(parent)] if parent else [])}
-    elsewhere = AttachmentsRepository(conn).sent_outside_agents_hidden_chats(
-        sorted(set().union(*sent_as.values())), api_key, agent_id
-    )
+    repo = AttachmentsRepository(conn)
+    sent_as = repo.archive_families(rows)
+    elsewhere = repo.sent_outside_agents_hidden_chats(sorted(set().union(*sent_as.values())), api_key, agent_id)
     return {row_id for row_id, ids in sent_as.items() if ids & elsewhere}

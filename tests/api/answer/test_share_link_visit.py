@@ -8,6 +8,7 @@ key request names must be that agent's.
 
 from __future__ import annotations
 
+import io
 import json
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -985,8 +986,41 @@ def _send(conn, conversation_id: str, *files: dict) -> None:
     )
 
 
+def _zip(conn, *names: str, **fields) -> tuple[dict, ...]:
+    """A finished zip upload: the zip's row, then one row per file unpacked from it."""
+    bundle = _file(conn, "all.zip", metadata={"archive": {"status": "complete"}}, **fields)
+    return bundle, *(
+        _file(conn, name, metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": index})
+        for index, name in enumerate(names)
+    )
+
+
 def _names(rows: list[dict]) -> list[str]:
     return [row["filename"] for row in rows]
+
+
+def _bytes_tools_load(db, attachments: list[dict], reference: str) -> bytes | None:
+    """The original bytes ``code_executor`` loads for one of the turn's files, or None when it finds no such file."""
+    from docsgpt.agents.tools import attachment_bridge
+    from docsgpt.agents.tools.code_executor import CodeExecutorTool
+
+    storage, loaded = MagicMock(), []
+    storage.get_file.side_effect = lambda path: io.BytesIO(f"bytes of {path}".encode())
+
+    @contextmanager
+    def _yield():
+        yield db
+
+    def _persist(**kwargs):
+        loaded.append(kwargs["data"])
+        return {"artifact_id": str(uuid.uuid4())}
+
+    config = {"attachments": attachments, "conversation_id": str(uuid.uuid4())}
+    with patch.object(attachment_bridge, "db_readonly", _yield), patch.object(
+        attachment_bridge.StorageCreator, "get_storage", return_value=storage
+    ), patch.object(attachment_bridge, "persist_new_artifact", side_effect=_persist):
+        CodeExecutorTool(config, user_id="olga")._bridge_chat_attachment(reference)
+    return loaded[0] if loaded else None
 
 
 @pytest.mark.unit
@@ -1053,22 +1087,68 @@ class TestTheFilesAKeyMayName:
         assert _names(visitor.processor.attachments) == ["one.txt", "two.txt"]
         assert _names(visitor.processor.earlier_attachments) == ["one.txt"]
 
-    def test_a_zip_and_its_members_are_refused_together(self, db):
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    @pytest.mark.parametrize("handle", ["id", "legacy_mongo_id"])
+    @pytest.mark.parametrize("sent", ["zip", "member"])
+    @pytest.mark.parametrize("named", ["zip", "member", "sibling"])
+    def test_a_zip_and_its_files_are_refused_together(self, db, resource, handle, sent, named):
+        """The zip's bytes hold every file in it, so none of them opens once one was sent elsewhere."""
+        key = _agent(db)["key"]
+        shared, own = _chat(db), _file(db, "mine.txt")
+        rows = dict(zip(["zip", "member", "sibling"], _zip(db, "a.txt", "b.txt")))
+        _send(db, shared, rows[sent])
+        visitor = _Visitor(resource)
+
+        _, conversation_id, _ = visitor.ask(
+            "q", api_key=key, share_link_id=_link(db, shared, key), attachments=[rows[named][handle], own[handle]]
+        )
+
+        assert _names(visitor.processor.attachments) == ["mine.txt"]
+        assert visitor.processor.missing_attachment_ids == [str(rows[named][handle])]
+        stored = ConversationsRepository(db).get_messages(conversation_id)
+        assert str(rows[named]["id"]) not in [str(a) for m in stored for a in m.get("attachments") or []]
+
+    def test_tools_cannot_load_a_refused_file_through_its_zip(self, db):
         key = _agent(db)["key"]
         shared = _chat(db)
-        bundle = _file(db, "all.zip", metadata={"archive": {"status": "complete"}})
-        member = _file(db, "a.txt", metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": 0})
-        sent_alone = _file(db, "b.txt", metadata={"archive": {"status": "complete"}})
-        inner = _file(db, "c.txt", metadata={"parent_attachment_id": str(sent_alone["id"]), "archive_index": 0})
-        _send(db, shared, bundle, inner)
+        bundle, member = _zip(db, "a.txt")
+        link = _link(db, shared, key)
+        visitor = _Visitor()
+
+        visitor.ask("q", api_key=key, share_link_id=link, attachments=[str(bundle["id"])])
+        loaded = _bytes_tools_load(db, visitor.processor.attachments, "all.zip")
+        assert loaded == f"bytes of {bundle['upload_path']}".encode()
+
+        _send(db, shared, member)
+        visitor.ask("q", api_key=key, share_link_id=link, attachments=[str(bundle["id"])])
+        assert _bytes_tools_load(db, visitor.processor.attachments, "all.zip") is None
+
+    def test_a_visitors_own_zip_opens_next_to_the_owners_copy_of_it(self, db):
+        key = _agent(db)["key"]
+        shared = _chat(db)
+        theirs, own = _zip(db, "a.txt", content_hash="z1"), _zip(db, "a.txt", content_hash="z1")
+        _send(db, shared, theirs[1])
         visitor = _Visitor()
 
         visitor.ask(
-            "q", api_key=key, share_link_id=_link(db, shared, key),
-            attachments=[str(bundle["id"]), str(member["id"]), str(sent_alone["id"])],
+            "q", api_key=key, share_link_id=_link(db, shared, key), attachments=[str(theirs[0]["id"]), str(own[0]["id"])]
         )
 
-        assert _names(visitor.processor.attachments) == ["b.txt"]
+        assert [row["id"] for row in visitor.processor.attachments] == [own[0]["id"], own[1]["id"]]
+
+    def test_a_zip_is_unchanged_for_its_owner_and_for_a_key_without_a_promptable_link(self, db):
+        agent = _agent(db)
+        shared = _chat(db)
+        bundle, member = _zip(db, "a.txt")
+        _send(db, shared, member)
+        _link(db, shared, None, promptable=False)
+        visitor = _Visitor()
+        visitor.ask("q", api_key=agent["key"], attachments=[str(bundle["id"])])
+        assert _names(visitor.processor.attachments) == ["all.zip", "a.txt"]
+
+        _link(db, shared, agent["key"])
+        owner = StreamProcessor({}, {"sub": "olga"})
+        assert _names(owner._get_attachments_content([str(bundle["id"])], "olga")) == ["all.zip", "a.txt"]
 
     def test_a_failed_check_opens_no_file(self, db):
         key = _agent(db)["key"]
@@ -1108,6 +1188,38 @@ class TestTheFilesAKeyMayName:
 
         assert _names(processor.attachments) == ["mine.txt"]
 
+    @pytest.mark.parametrize("sent", [0, 1])
+    def test_v1_refuses_a_zip_with_its_files(self, db, sent):
+        key = _agent(db)["key"]
+        shared, rows = _chat(db), _zip(db, "a.txt", "b.txt")
+        _send(db, shared, rows[sent])
+        _link(db, shared, key)
+
+        _, processor = _ask_v1(db, key, docsgpt={"attachments": [str(row["id"]) for row in rows]})
+
+        assert processor.attachments == []
+        for row in rows:
+            processor.data["earlier_attachments"] = [str(row["legacy_mongo_id"])]
+            assert processor._with_request_earlier_attachments([]) == []
+
+    def test_v1_stores_a_resent_file_again_when_its_zip_is_off_limits(self, db):
+        """The same bytes as a file in the owner's zip: that file's row is not the request's."""
+        from docsgpt.api.v1 import attachments as ingest
+
+        agent = _agent(db)
+        shared = _chat(db)
+        _, member, sibling = _zip(db, "a.txt", "b.txt")
+        _link(db, shared, agent["key"])
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        with patch("docsgpt.storage.db.session.db_readonly", _yield):
+            assert ingest._open_to_agents_key(sibling, str(agent["id"]))
+            _send(db, shared, member)
+            assert not ingest._open_to_agents_key(sibling, str(agent["id"]))
+
     def test_v1_stores_a_resent_file_again_when_the_owners_copy_is_off_limits(self, db):
         """Whoever sends the bytes has the file, but must not be handed the owner's row for it."""
         from docsgpt.api.v1 import attachments as ingest
@@ -1134,7 +1246,7 @@ class TestTheFilesAKeyMayName:
         assert [entry[1] for entry in after.pending] == ["fresh"]
 
     def test_v1_stores_a_resent_zip_again_when_one_of_its_files_is_off_limits(self, db):
-        """The zip's own row is open to the key, but the turn would lose the member the owner sent elsewhere."""
+        """The zip's own row was sent nowhere, but a file unpacked from it was."""
         from docsgpt.api.v1 import attachments as ingest
         from docsgpt.api.v1.translator import InlineFile
 
@@ -1161,25 +1273,29 @@ class TestTheFilesAKeyMayName:
         assert after.converted == {}
         assert [entry[1] for entry in after.pending] == ["fresh"]
 
-    def test_an_earlier_zip_and_a_resumed_one_keep_a_refused_member_out(self, db):
+    @pytest.mark.parametrize("attached", [0, 1, 2])
+    def test_an_earlier_zip_and_a_resumed_one_are_refused_with_a_refused_member(self, db, attached):
+        """The visit attached the zip, or one of its files, before the owner sent one of them elsewhere."""
         agent = _agent(db)
         shared = _chat(db)
-        bundle = _file(db, "all.zip", metadata={"archive": {"status": "complete"}})
-        members = [
-            _file(db, name, metadata={"parent_attachment_id": str(bundle["id"]), "archive_index": index})
-            for index, name in enumerate(["a.txt", "b.txt"])
-        ]
+        rows = _zip(db, "a.txt", "b.txt")
         visit = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="hidden")
-        _send(db, visit, bundle)
-        _send(db, shared, members[0])
+        _send(db, visit, rows[attached])
         _link(db, shared, agent["key"])
         visitor = _Visitor()
+        visitor.ask("q", api_key=agent["key"], conversation_id=visit)
+        before = _names(visitor.processor.earlier_attachments)
+        assert before == (["all.zip", "a.txt", "b.txt"] if attached == 0 else [rows[attached]["filename"]])
 
+        _send(db, shared, rows[1])
         visitor.ask("q", api_key=agent["key"], conversation_id=visit)
 
-        assert _names(visitor.processor.earlier_attachments) == ["all.zip", "b.txt"]
-        added = visitor.processor._resume_added_attachments(None, None, [str(bundle["id"])])
-        assert _names(added) == ["all.zip", "b.txt"]
+        assert visitor.processor.earlier_attachments == []
+        named = str(rows[attached]["id"])
+        assert visitor.processor._resume_added_attachments(None, None, [named]) == []
+        for saved in ({"current": [named]}, {"earlier": [named]}):
+            restored, _ = visitor.processor._resumed_attachment_kwargs(saved)
+            assert (restored["attachments"], restored["earlier_attachments"]) == ([], [])
 
 
 @pytest.mark.unit

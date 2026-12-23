@@ -287,6 +287,46 @@ class AttachmentsRepository:
         """
         return self._with_archive_members(rows, user_id, "*")
 
+    def archive_families(self, rows: list[dict]) -> dict[str, set[str]]:
+        """Each attachment's id with those of its zip and of every file unpacked from that zip.
+
+        The files of a zip inside a zip are members of the uploaded one, so a
+        family is one level deep.
+
+        Args:
+            rows: Attachment rows (``id``, ``user_id``, ``metadata``).
+
+        Returns:
+            ``{attachment id: ids}``; a file that has nothing to do with a zip
+            has only its own id.
+        """
+        archives: dict[str, str] = {}
+        for row in rows:
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            parent = metadata.get("parent_attachment_id")
+            if parent or is_archive_row(row):
+                archives[str(row["id"])] = str(parent or row["id"])
+        members: dict[str, set[str]] = {}
+        if archives:
+            result = self._conn.execute(
+                text(
+                    "SELECT metadata->>'parent_attachment_id' AS archive_id, id::text AS id FROM attachments "
+                    "WHERE user_id = ANY(:user_ids) AND metadata->>'parent_attachment_id' = ANY(:archive_ids)"
+                ),
+                {
+                    "user_ids": sorted({str(row["user_id"]) for row in rows}),
+                    "archive_ids": sorted(set(archives.values())),
+                },
+            )
+            for member in result.fetchall():
+                members.setdefault(member.archive_id, set()).add(member.id)
+        families: dict[str, set[str]] = {}
+        for row in rows:
+            row_id = str(row["id"])
+            archive = archives.get(row_id)
+            families[row_id] = {row_id, archive, *members.get(archive, ())} if archive else {row_id}
+        return families
+
     def first_conversations(self, rows: list[dict], user_id: str) -> dict[str, str]:
         """The conversation each attachment was first sent in, for its lineage (M04).
 
