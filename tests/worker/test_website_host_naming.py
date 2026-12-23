@@ -11,10 +11,12 @@ The tracer's real ``remote_worker`` and ``WebsiteLoader`` over a fake web
 
 from __future__ import annotations
 
+import types
+
 import pytest
 import requests
 
-from docsgpt.parser.remote import page_content
+from docsgpt.parser.remote import page_content, website_loader
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.parser.remote.test_website_loader import page, urlset
 from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken by name
@@ -83,6 +85,7 @@ class TestHostNaming:
 SITE = "https://docs.example.com/"
 SITEMAP, ROBOTS = f"{SITE}sitemap.xml", f"{SITE}robots.txt"
 KEPT, PRIVATE, OTHER = f"{SITE}kept", f"{SITE}private/setup", "https://login.example.org/setup"
+MOVED = f"{SITE}moved"
 PRIVATE_DISALLOWED = ("text/plain", "User-agent: *\nDisallow: /private\n")
 WHOLE_SITE = {"url": SITE, "mode": "site", "discovery": "sitemap"}
 
@@ -113,6 +116,26 @@ def site_web(fake_web, monkeypatch):
 
     monkeypatch.setattr(page_content, "pinned_fetch_bytes", _fetch)
     return web
+
+
+def _late_after(monkeypatch, url):
+    """Pass every load deadline once ``url`` was fetched; returns whether that happened."""
+    import time
+
+    fetch = page_content.pinned_fetch_bytes
+    late = []
+
+    def _fetch(address, **kwargs):
+        answer = fetch(address, **kwargs)
+        if address == url:
+            late.append(address)
+        return answer
+
+    monkeypatch.setattr(page_content, "pinned_fetch_bytes", _fetch)
+    for module in (page_content, website_loader):
+        clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() + (1e9 if late else 0))
+        monkeypatch.setattr(module, "time", clock)
+    return lambda: bool(late)
 
 
 @pytest.mark.unit
@@ -195,3 +218,33 @@ class TestMovingASitesPage:
         remote_world.sync("website", {"entries": [entry, WHOLE_SITE, self.BLOG], "respect_robots": True})
 
         assert set(_paths(remote_world)) == {PRIVATE, KEPT, BLOG_URL}
+
+    @pytest.mark.parametrize("respect", [True, False])
+    def test_a_site_that_ran_out_of_time_does_not_turn_the_page_down(
+        self, remote_world, site_web, monkeypatch, respect,
+    ):
+        """One site may not go where the page now leads; the deadline passes before the other site is asked."""
+        sites = [{**WHOLE_SITE, "path_prefix": "/guide"}, WHOLE_SITE]
+        # The first site keeps another page, so nothing but the page's own answer decides.
+        first = f"{SITE}guide/first"
+        site_web.sites[first] = page("First", "The first page of the guide, written out in full.") + (VALIDATORS,)
+        site_web.sites[SITEMAP] = urlset(first, SETUP_URL, KEPT)
+        remote_world.ingest("website", {"entries": sites, "respect_robots": respect})
+        site_web.target = MOVED
+        site_web.sites[MOVED] = page("Moved", "The setup guide at its new address, written out in full.")
+        late = _late_after(monkeypatch, MOVED)
+
+        remote_world.sync("website", {"entries": [*sites, self.BLOG], "respect_robots": respect})
+
+        assert late() and _paths(remote_world)[SETUP_URL] == "guide/setup.md"
+
+    def test_a_page_whose_landing_could_not_be_checked_in_time_stays(self, remote_world, site_web, monkeypatch):
+        """Every address on the way was allowed, then the time ran out before the page it leads to was taken."""
+        remote_world.ingest("website", {"entries": [WHOLE_SITE], "respect_robots": True})
+        site_web.target = MOVED
+        site_web.sites[MOVED] = page("Moved", "The setup guide at its new address, written out in full.")
+        late = _late_after(monkeypatch, MOVED)
+
+        remote_world.sync("website", {"entries": [WHOLE_SITE, self.BLOG], "respect_robots": True})
+
+        assert late() and _paths(remote_world)[SETUP_URL] == "guide/setup.md"

@@ -223,6 +223,7 @@ class SitemapLoader:
         keep_links: bool = False,
         budget: Optional[FetchBudget] = None,
         check_hop: Optional[Callable[[str], None]] = None,
+        rejects: Optional[Callable[[str], bool]] = None,
     ):
         """
         Args:
@@ -236,12 +237,15 @@ class SitemapLoader:
             check_hop: Asked about each address a page redirects to before it
                 is requested (``fetch_page``); ``None`` follows them all. A
                 sitemap file's own redirects are followed whatever it says.
+            rejects: Whether an address ``accept`` turned down is out for good,
+                not just impossible to tell now. ``None`` when it always is.
         """
         self.limit = limit
         self.accept = accept
         self.keep_links = keep_links
         self.budget = budget
         self.check_hop = check_hop
+        self.rejects = rejects
         # Whether the last walk found more pages than the limit took.
         self.limit_reached = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
@@ -250,7 +254,7 @@ class SitemapLoader:
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
         # The pages left out because they redirect where ``accept`` or
-        # ``check_hop`` doesn't let the site reach.
+        # ``check_hop`` doesn't let the site reach (one they can't tell about failed for now).
         self.dropped: Set[str] = set()
         # What the index holds of each page (``BaseRemote.previous``), and the
         # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
@@ -361,6 +365,9 @@ class SitemapLoader:
                             note_requested_url(by_key[landed], url)
                         continue
                     if not within_url_limits(page_url) or (self.accept is not None and not self.accept(page_url)):
+                        if self.rejects is not None and not self.rejects(page_url):
+                            self.fetch_failed[url] = f"It redirects to {page_url}, which could not be checked in time"
+                            continue
                         logger.info(f"Dropping {url}: it redirects out of scope to {page_url}")
                         self.dropped.add(url)
                         continue

@@ -521,6 +521,18 @@ class RobotsFilter:
             raise DisallowedRedirectError(f"it redirects to {url}, which robots.txt disallows")
         raise RedirectError(f"It redirects to {url}: {_OUT_OF_TIME if self.cut_short else ROBOTS_UNREAD}")
 
+    def rejects(self, url: str) -> bool:
+        """Whether an address ``accepts`` turned down is out for good: out of scope, or disallowed by rules read.
+
+        ``accepts`` also answers False when it can't tell: the load ran out
+        of time, or a robots.txt could not be read. That removes no page.
+        Asks for no robots.txt itself.
+        """
+        if not within_url_limits(url) or not self._scope.accepts(url):
+            return True
+        known = self._files.known(url)
+        return known is not None and known.rules is not None and not known.rules.allows(url)
+
     def may_hold(self, url: str) -> bool:
         """Whether an indexed page may still belong to the site: in scope, and not disallowed as far as is known."""
         if not self._scope.accepts(url):
@@ -572,6 +584,10 @@ class UnchangedPages:
     def accepts(self, url: str) -> bool:
         """Whether the site may fetch ``url``."""
         return (self.guard or self.scope).accepts(url)
+
+    def rejects(self, url: str) -> bool:
+        """Whether the site may not fetch ``url``, as opposed to not being able to tell now."""
+        return self.guard.rejects(url) if self.guard is not None else not self.scope.accepts(url)
 
     def may_hold(self, url: str) -> bool:
         """Whether an indexed page may still belong to the site."""
@@ -1163,7 +1179,8 @@ class WebsiteLoader(BaseRemote):
         It is no page entry: the scope and robots.txt of the site that listed
         it cover it and wherever it now redirects. A page that leads where no
         site of its may go is left out, as if the sitemap had just listed it;
-        one that can't be fetched now stays as indexed.
+        one that can't be fetched now stays as indexed, and so does one that a
+        site of its could not be asked about (the load ran out of time).
 
         Args:
             key: The page's ``doc_key``.
@@ -1178,10 +1195,16 @@ class WebsiteLoader(BaseRemote):
         dropped = False
         for site in sites:
             if not site.accepts(key):
+                if not site.rejects(key):
+                    # Not asked is not turned down, whatever the sites before it said.
+                    self.fetch_failed[key] = _OUT_OF_TIME if site.guard.cut_short else ROBOTS_UNREAD
+                    dropped = False
+                    break
                 continue
             loader = SitemapLoader(
                 accept=site.accepts, keep_links=keep_links, budget=fetches,
                 check_hop=site.guard.check_hop if site.guard is not None else None,
+                rejects=site.rejects,
             )
             docs = loader.load_pages([key])
             if site.guard is not None:
@@ -1344,6 +1367,7 @@ class WebsiteLoader(BaseRemote):
             loader = SitemapLoader(
                 limit=limit, accept=accepts, keep_links=keep_links, budget=fetches,
                 check_hop=guard.check_hop if guard is not None else None,
+                rejects=guard.rejects if guard is not None else None,
             )
             loader.previous = previous or {}
             urls = loader.collect_urls(sitemaps)
