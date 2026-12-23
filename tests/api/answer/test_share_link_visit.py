@@ -250,8 +250,13 @@ class TestGoingOnFromAStoredResponse:
     TURNS = {"here": [("q0", "a0"), ("q1", "a1")], "there": [("other", "chat")], None: []}
 
     @pytest.fixture(autouse=True, params=[True, False])
-    def _compression(self, request, monkeypatch):
+    def _compression(self, request, db, monkeypatch):
+        """``db`` comes first: it turns compression off."""
         monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", request.param)
+        return request.param
+
+    def test_both_ways_of_loading_the_history_are_covered(self, _compression):
+        assert settings.ENABLE_CONVERSATION_COMPRESSION is _compression
 
     def _bodies(self, db) -> dict:
         key = _agent(db)["key"]
