@@ -32,6 +32,7 @@ from docsgpt.storage.db.repositories.schedule_runs import (
 )
 from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
+from docsgpt.tracing import schedule as schedule_trace
 from docsgpt.workspaces.principal import is_principal_id
 
 logger = logging.getLogger(__name__)
@@ -680,6 +681,12 @@ def execute_scheduled_run_body(run_id: str, celery_task_id: Optional[str]) -> Di
         return _skip_paused(run, schedule, pause)
     _publish_run_event("schedule.run.started", {**run, "status": "running"}, schedule)
 
+    with schedule_trace.scheduled_run(run_id):
+        return _run_claimed(run_id, run, schedule, agent_config)
+
+
+def _run_claimed(run_id: str, run: dict, schedule: dict, agent_config: dict) -> Dict[str, Any]:
+    """Execute and record the claimed run after releasing the schedule's lock."""
     started = datetime.now(timezone.utc)
     instruction = schedule.get("instruction") or ""
     allowlist = schedule.get("tool_allowlist") or []
@@ -938,6 +945,7 @@ def finish_scheduled_run(
                 {"status": "completed", "next_run_at": None},
             )
 
+    schedule_trace.recorded(run_id, new_status)
     # A report with no answer around it still tells the chat why.
     turn = _turn_of(outcome, error_type, error_text)
     chat_pending = chat_due and not _deliver_turn(schedule, updated_run or run, turn)
@@ -1075,6 +1083,7 @@ def _record_waiting(
             and schedule.get("status") == "active"
         ):
             SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
+    schedule_trace.recorded(run_id, "waiting")
     if updated is not None and (first or (resumed and updated.get("status") == "success")):
         _publish_run_event("schedule.run.completed", updated, schedule, waiting=True)
     waiting = outcome.get("waiting") or {}

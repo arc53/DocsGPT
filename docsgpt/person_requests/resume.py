@@ -63,6 +63,7 @@ from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.tracing.schedule import scheduled_run
 from docsgpt.workspaces.principal import is_principal_id
 
 logger = logging.getLogger(__name__)
@@ -244,7 +245,8 @@ def _go_on(claimed: dict, checkpoint: dict, request: dict) -> dict:
     spent = budget_stop(checkpoint)
     if spent is not None:
         return _end_run(claimed, checkpoint, request, BUDGET_EXCEEDED, output=output, sentence=spent)
-    return _carry_on(claimed, checkpoint, request, handle, output)
+    with scheduled_run(checkpoint.get("schedule_run_id")):
+        return _carry_on(claimed, checkpoint, request, handle, output)
 
 
 # ---------------------------------------------------------------------------

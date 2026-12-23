@@ -78,6 +78,7 @@ from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.tracing.schedule import scheduled_run
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +290,8 @@ def _go_on(claimed: dict, request: dict) -> dict:
         else:
             tool_pause.link(pause_id, str(asked["id"]), following)
             return {"resumed": False, "waiting": str(asked["id"])}
-    return _carry_on(pause_id, state)
+    with scheduled_run(state.get("schedule_run_id")):
+        return _carry_on(pause_id, state)
 
 
 class _PauseTaken(Exception):

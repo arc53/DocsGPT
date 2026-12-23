@@ -51,6 +51,7 @@ from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.templates.namespaces import local_zone_name
+from docsgpt.tracing.schedule import finish_headless
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -366,7 +367,7 @@ def run_agent_headless(
             status = tracing.STATUS_ERROR
             raise
         finally:
-            tracing.flush(trace, status)
+            finish_headless(trace, status)
 
 
 def _run_agent_headless(
