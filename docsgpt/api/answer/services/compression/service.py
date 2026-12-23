@@ -58,6 +58,7 @@ class CompressionService:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         excluded_failed: Optional[List[str]] = None,
+        history_snapshot: Optional[str] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation history up to specified index.
@@ -75,6 +76,7 @@ class CompressionService:
                 mid-turn summary holds; recorded on the point.
             turn_message_id: That turn's row id; recorded on the point.
             excluded_failed: Row ids of the failed turns left out of the history; recorded on the point.
+            history_snapshot: The share link's snapshot in the history; recorded on the point.
 
         Returns:
             CompressionMetadata with compression details
@@ -218,6 +220,7 @@ class CompressionService:
                 turn_index=turn_index,
                 turn_message_id=turn_message_id,
                 excluded_failed=excluded_failed,
+                history_snapshot=history_snapshot,
             )
 
             return compression_metadata
@@ -236,6 +239,7 @@ class CompressionService:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         excluded_failed: Optional[List[str]] = None,
+        history_snapshot: Optional[str] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation and save to database.
@@ -245,6 +249,7 @@ class CompressionService:
             conversation: Full conversation document
             compress_up_to_index: Last query index to include
             excluded_failed: Row ids of the failed turns left out of the history; recorded on the point
+            history_snapshot: The share link's snapshot in the history; recorded on the point
 
         Returns:
             CompressionMetadata
@@ -266,6 +271,7 @@ class CompressionService:
             turn_index=turn_index,
             turn_message_id=turn_message_id,
             excluded_failed=excluded_failed,
+            history_snapshot=history_snapshot,
         )
 
         # Save to database

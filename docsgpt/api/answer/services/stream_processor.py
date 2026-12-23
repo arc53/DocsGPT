@@ -16,11 +16,15 @@ from docsgpt.api.answer.services.compression import CompressionOrchestrator
 from docsgpt.api.answer.services.compression.threshold_checker import uses_responses_api
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
+    NO_SNAPSHOT,
     failed_turn_ids,
+    has_unrecorded_summary,
     history_start,
     is_compression_summary_row,
     latest_usable_compression_point,
+    snapshot_id,
     without_failed_turns,
+    without_other_snapshots,
     without_partial_summaries,
     without_response_id,
     without_unlike_start,
@@ -740,6 +744,9 @@ class StreamProcessor:
     share_link_id: Optional[str] = None
     #: That link's snapshot, read once the link is checked; it opens the turn's history.
     _link_snapshot: Optional[List[Dict[str, Any]]] = None
+    # Whether saved summaries that don't say which snapshot they hold may be used
+    # (``_uses_unrecorded_summaries``, asked once per turn).
+    _unrecorded_summaries: bool = True
     #: The agent of the request's API key, set where the key's chat is checked.
     _key_agent_id: Optional[str] = None
 
@@ -792,6 +799,9 @@ class StreamProcessor:
         # What the history starts with when that isn't the conversation's own
         # first turn (a share link's snapshot, or a later turn after a trim).
         self.history_start: Optional[str] = None
+        # The share link's snapshot in this turn's history or summary; a
+        # compression during the turn records it.
+        self.history_snapshot: Optional[str] = NO_SNAPSHOT
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -1155,6 +1165,11 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            self._unrecorded_summaries = self._uses_unrecorded_summaries(conversation)
+            conversation = without_other_snapshots(
+                conversation, snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded=self._unrecorded_summaries,
+            )
             if self.share_link_id:
                 self.excluded_failed = failed_turn_ids(conversation)
                 conversation = without_failed_turns(conversation)
@@ -1217,6 +1232,25 @@ class StreamProcessor:
             sent = json.loads(self.data.get("history", "[]"))
             self.history = self._trimmed_history(sent)
 
+    def _uses_unrecorded_summaries(self, conversation: Dict[str, Any]) -> bool:
+        """Whether this turn may use saved summaries that don't say which share link's snapshot they hold.
+
+        Not in a visit to a share link, where one may hold a snapshot that has
+        changed since; anywhere else none can.
+        """
+        if self.share_link_id:
+            return False
+        if not has_unrecorded_summary(conversation):
+            return True
+        from docsgpt.api.user.sharing.snapshot import may_be_link_visit
+
+        try:
+            with db_readonly() as conn:
+                return not may_be_link_visit(conn, conversation)
+        except Exception:
+            logger.exception("Could not tell whether conversation %s is a visit to a link", self.conversation_id)
+            return False
+
     def _trimmed_history(self, turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The newest of ``turns`` that fit the model's window and the agent's limits.
 
@@ -1257,7 +1291,11 @@ class StreamProcessor:
             self.history = self._trimmed_history([*snapshot, *self.history])
             kept = max(len(self.history) - stored, 0)
             dropped = max(stored - len(self.history), 0)
-            self.history_start = history_start(self.share_link_id, self.history[:kept], dropped)
+            if kept:
+                self.history_snapshot = snapshot_id(self.share_link_id, snapshot)
+            self.history_start = history_start(
+                self.share_link_id, self.history[:kept], dropped, summarized=self.history_snapshot
+            )
             if dropped:
                 # A saved turn is missing too, so a summary made during this turn
                 # doesn't cover it and must not be stored as if it did.
@@ -1298,6 +1336,8 @@ class StreamProcessor:
                 context_window_limit=self._context_window_limit(),
                 history_token_limit=self._history_token_limit(),
                 skip_failed_turns=bool(self.share_link_id),
+                snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded_summaries=self._unrecorded_summaries,
             )
 
             if not result.success:
@@ -1325,6 +1365,7 @@ class StreamProcessor:
 
             if result.compressed_summary:
                 self.compressed_summary = result.compressed_summary
+                self.history_snapshot = result.history_snapshot
                 self.compressed_summary_tokens = TokenCounter.count_message_tokens(
                     [{"content": result.compressed_summary}]
                 )
@@ -3693,6 +3734,7 @@ class StreamProcessor:
         agent.history_bound = agent_config.get("history_bound")
         agent.excluded_failed = agent_config.get("excluded_failed")
         agent.history_start = agent_config.get("history_start")
+        agent.history_snapshot = agent_config.get("history_snapshot")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -4091,6 +4133,7 @@ class StreamProcessor:
         agent.history_bound = getattr(self, "history_bound", None)
         agent.excluded_failed = getattr(self, "excluded_failed", None)
         agent.history_start = getattr(self, "history_start", None)
+        agent.history_snapshot = getattr(self, "history_snapshot", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

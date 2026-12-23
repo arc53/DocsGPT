@@ -13,6 +13,10 @@ from typing import Any, Dict, Iterable, List, Optional
 COMPRESSION_SUMMARY_PROMPT = "[Context Compression Summary]"
 COMPRESSION_SUMMARY_MARKER = "compression_summary"
 
+# ``history_snapshot`` of a summary, or a turn, that holds no share link's
+# snapshot. Not None, which says that nothing is known about it.
+NO_SNAPSHOT = "none"
+
 
 def is_usable_compression_point(point: Any) -> bool:
     """True when a saved compression point can stand in for the history it
@@ -196,7 +200,9 @@ def without_unlike_chain(queries: List[Any], left_out: Iterable[str]) -> List[An
     return [*queries[:last], without_response_id(turn), *queries[last + 1:]]
 
 
-def history_start(link_id: Any, snapshot: List[Dict[str, Any]], dropped: int = 0) -> Optional[str]:
+def history_start(
+    link_id: Any, snapshot: List[Dict[str, Any]], dropped: int = 0, summarized: Optional[str] = None
+) -> Optional[str]:
     """What a turn's history starts with instead of the conversation's own first turn, as a value to compare.
 
     Kept beside the turn's stored response (``history_start`` metadata), whose
@@ -206,15 +212,66 @@ def history_start(link_id: Any, snapshot: List[Dict[str, Any]], dropped: int = 0
         link_id: The share link the question came through, if any.
         snapshot: The turns of that link's snapshot the history opens with.
         dropped: How many of the conversation's own oldest turns were cut to fit.
+        summarized: The :func:`snapshot_id` its summary holds, when no turn of that snapshot is replayed next to it.
 
     Returns:
         A fingerprint; None when the history is the conversation's own turns, from the first one.
     """
-    if not snapshot and not dropped:
+    summarized = None if snapshot or summarized == NO_SNAPSHOT else summarized
+    if not snapshot and not dropped and not summarized:
         return None
     # The turns too: the owner can edit or retry a shared turn, and the link then shows other text.
-    opening = [str(link_id).lower() if snapshot else None, snapshot, dropped]
+    opening = [str(link_id).lower() if snapshot else None, snapshot, dropped, *([summarized] if summarized else [])]
     return hashlib.sha256(json.dumps(opening, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def snapshot_id(link_id: Any, snapshot: Optional[List[Dict[str, Any]]]) -> str:
+    """The share link's snapshot a turn opens with, as the value its summaries record (``history_snapshot``).
+
+    Of the whole snapshot, whatever part of it fits a turn: a summary made
+    from the newest shared turns is as current as those turns are.
+
+    Args:
+        link_id: The share link the question came through, if any.
+        snapshot: Every turn the link shows.
+
+    Returns:
+        A fingerprint of the link and its turns; ``NO_SNAPSHOT`` without any.
+    """
+    return history_start(link_id, snapshot or []) or NO_SNAPSHOT
+
+
+def _saved_points(conversation: Dict[str, Any]) -> List[Any]:
+    return (conversation.get("compression_metadata") or {}).get("compression_points") or []
+
+
+def has_unrecorded_summary(conversation: Dict[str, Any]) -> bool:
+    """Whether a saved compression point doesn't say which snapshot it holds: older ones don't."""
+    return any(isinstance(point, dict) and not point.get("history_snapshot") for point in _saved_points(conversation))
+
+
+def without_other_snapshots(conversation: Dict[str, Any], snapshot: str, *, unrecorded: bool) -> Dict[str, Any]:
+    """The conversation without the compression points that hold another share link's snapshot, or an older one.
+
+    A summary made while a visit's question is answered is made from the whole
+    history, the snapshot in front included. The owner can change a shared
+    turn since, and the visit can go on through another link or none. Such a
+    summary would bring the old snapshot back, so an earlier point, or the
+    turns themselves, stand in for it.
+
+    Args:
+        conversation: The conversation, with its ``compression_metadata``.
+        snapshot: The :func:`snapshot_id` of the history that will use the points.
+        unrecorded: Whether to keep points that don't say what they hold.
+
+    Returns:
+        A copy; ``conversation`` itself when there is nothing to leave out.
+    """
+    def _fits(point: Any) -> bool:
+        held = point.get("history_snapshot") if isinstance(point, dict) else NO_SNAPSHOT
+        return held in (NO_SNAPSHOT, snapshot) if held else unrecorded
+
+    return _with_points(conversation, [point for point in _saved_points(conversation) if _fits(point)])
 
 
 def without_unlike_start(history: List[Dict[str, Any]], start: Optional[str]) -> List[Dict[str, Any]]:
@@ -314,6 +371,9 @@ class CompressionMetadata:
     # made from; for a mid-turn point, of the history its turn began with.
     # Empty for a turn that replays failed turns.
     excluded_failed: Optional[List[str]] = None
+    # The share link's snapshot in the summary (``snapshot_id``), or
+    # ``NO_SNAPSHOT``. None when it can't be told.
+    history_snapshot: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for DB storage."""
@@ -333,6 +393,8 @@ class CompressionMetadata:
             data["turn_message_id"] = self.turn_message_id
         if self.excluded_failed:
             data["excluded_failed"] = list(self.excluded_failed)
+        if self.history_snapshot:
+            data["history_snapshot"] = self.history_snapshot
         return data
 
 
@@ -351,6 +413,8 @@ class CompressionResult:
     last_compression_at: Optional[Any] = None
     # Row ids of the failed turns left out of the summary and the queries.
     excluded_failed: List[str] = field(default_factory=list)
+    # The snapshot the summary holds, as on its point (``CompressionMetadata.history_snapshot``).
+    history_snapshot: Optional[str] = None
 
     @classmethod
     def success_with_compression(

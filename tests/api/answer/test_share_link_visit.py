@@ -24,7 +24,7 @@ from docsgpt.api.answer.routes.answer import AnswerResource
 from docsgpt.api.answer.routes.base import BaseAnswerResource
 from docsgpt.api.answer.routes.stream import StreamResource
 from docsgpt.api.answer.services.compression.orchestrator import CompressionOrchestrator
-from docsgpt.api.answer.services.compression.types import CompressionResult
+from docsgpt.api.answer.services.compression.types import NO_SNAPSHOT, CompressionResult
 from docsgpt.api.answer.services.stream_processor import ChatWorkspaceError, StreamProcessor
 from docsgpt.core.settings import settings
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
@@ -144,6 +144,31 @@ def _chains(processor: StreamProcessor) -> bool:
     )
     with patch.object(settings, "OPENAI_RESPONSES_CHAIN_ACROSS_TURNS", True):
         return bool(BaseAgent._previous_response_choice(agent)[0])
+
+
+def _compress_mid_turn(db, conversation_id: str, processor: StreamProcessor, agent=None) -> None:
+    """Have the turn being answered summarize its history and tool work, as the real handler does; it has to work."""
+    row = ConversationsRepository(db).get_messages(conversation_id)[-1]
+    agent = agent or SimpleNamespace(
+        history_bound=processor.history_bound, excluded_failed=processor.excluded_failed,
+        history_snapshot=getattr(processor, "history_snapshot", None),
+    )
+    agent.__dict__.update(
+        conversation_id=conversation_id, initial_user_id="olga", model_id="m", decoded_token={},
+        compressed_summary=getattr(processor, "compressed_summary", None),
+        tool_executor=SimpleNamespace(message_id=str(row["id"])),
+    )
+    call = {"id": "c1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+    assert LLMHandlerCreator.create_handler("openai")._perform_mid_execution_compression(agent, [
+        {"role": "system", "content": "s"},
+        *({"role": role, "content": turn[key]} for turn in processor.history
+          for role, key in (("user", "prompt"), ("assistant", "response"))),
+        {"role": "user", "content": row["prompt"]},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "found it " * 20},
+    ])[0]
+    # The later turns' own work is stamped with the compression this one made.
+    processor.last_compression_at = agent.last_compression_at
 
 
 def _count(conn, table: str) -> int:
@@ -361,7 +386,7 @@ class TestAFailedTurnsRetry:
 
     @staticmethod
     def _save_points(db, conversation_id: str, *points: dict) -> None:
-        points = [{"compressed_token_count": 5, **point} for point in points]
+        points = [{"compressed_token_count": 5, "history_snapshot": NO_SNAPSHOT, **point} for point in points]
         ConversationsRepository(db).update_compression_metadata(conversation_id, "olga", {
             "is_compressed": True, "last_compression_at": points[-1]["timestamp"], "compression_points": points,
         })
@@ -585,22 +610,7 @@ class TestAFailedTurnsRetry:
 
         def _summarize_tool_work(processor) -> None:
             self._set_status(db, turns[1]["id"], "failed")
-            row = ConversationsRepository(db).get_messages(conversation_id)[2]
-            agent = SimpleNamespace(
-                conversation_id=conversation_id, initial_user_id="olga", model_id="m", decoded_token={},
-                compressed_summary=getattr(processor, "compressed_summary", None),
-                history_bound=processor.history_bound, excluded_failed=processor.excluded_failed,
-                tool_executor=SimpleNamespace(message_id=str(row["id"])),
-            )
-            call = {"id": "c1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
-            assert LLMHandlerCreator.create_handler("openai")._perform_mid_execution_compression(agent, [
-                {"role": "system", "content": "s"},
-                *({"role": role, "content": turn[key]} for turn in processor.history
-                  for role, key in (("user", "prompt"), ("assistant", "response"))),
-                {"role": "user", "content": "retried"},
-                {"role": "assistant", "content": None, "tool_calls": [call]},
-                {"role": "tool", "tool_call_id": "c1", "content": "found it " * 20},
-            ])[0]
+            _compress_mid_turn(db, conversation_id, processor)
 
         replies = ["ok"] * built_on_a_summary + ["work done"]
         with self._summaries(*replies, over_the_limit=built_on_a_summary):
@@ -829,6 +839,252 @@ class TestAFailedTurnsRetry:
 
         compress.assert_not_called()
         assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
+
+@pytest.mark.unit
+class TestASummaryThatHoldsTheSnapshot:
+    """A turn summarized while it is answered puts the link's snapshot into the saved summary."""
+
+    save_points = staticmethod(TestAFailedTurnsRetry._save_points)
+    saved_points = staticmethod(TestAFailedTurnsRetry._saved_points)
+    summaries = staticmethod(TestAFailedTurnsRetry._summaries)
+    OWN = [("first", "re: first"), ("second", "re: second")]
+
+    @pytest.fixture
+    def visit(self, db, monkeypatch):
+        """A visit of two turns; the second one's history and work, the snapshot included, are in a saved summary."""
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        agent = _agent(db)
+        shared = _chat(db)
+        links = {"here": _link(db, shared, agent["key"]),
+                 "there": _link(db, _chat(db, turns=[("other", "chat")]), agent["key"], first_n=1)}
+        visit = SimpleNamespace(key=agent["key"], agent_id=str(agent["id"]), shared=shared, visitor=_Visitor(), links=links)
+        _, visit.id, _ = self._ask(visit, "first", "here")
+        with self.summaries("old snapshot", over_the_limit=False) as prompts:
+            self._ask(visit, "second", "here", work=lambda processor: self._mid_turn(db, visit, processor))
+        assert "a1" in prompts[0]
+        return visit
+
+    @staticmethod
+    def _mid_turn(db, visit, processor):
+        _compress_mid_turn(db, visit.id, processor)
+        return _stored_response(processor)
+
+    @staticmethod
+    def _ask(visit, question, link, **kwargs):
+        body = {"share_link_id": visit.links[link]} if link else {}
+        if getattr(visit, "id", None):
+            body["conversation_id"] = visit.id
+        return visit.visitor.ask(question, api_key=visit.key, **body, **kwargs)
+
+    @staticmethod
+    def _edit(db, visit):
+        turn = ConversationsRepository(db).get_messages(visit.shared)[1]
+        db.execute(text("UPDATE conversation_messages SET response = 'fixed' WHERE id = :id"), {"id": str(turn["id"])})
+
+    @staticmethod
+    def _summary(visit):
+        return getattr(visit.visitor.processor, "compressed_summary", None)
+
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    @pytest.mark.parametrize("change", ["none", "edited", "there", None])
+    def test_is_used_only_with_that_snapshot(self, db, visit, change, resource):
+        visit.visitor.resource = resource
+        if change == "edited":
+            self._edit(db, visit)
+        link = "here" if change in ("none", "edited") else change
+
+        self._ask(visit, "third", link)
+
+        snapshot = {"none": [("q0", "a0"), ("q1", "a1")], "edited": [("q0", "a0"), ("q1", "fixed")],
+                    "there": [("other", "chat")], None: []}[change]
+        if change == "none":
+            assert self._summary(visit) == "old snapshot"
+            assert _turns(visit.visitor.history) == [*snapshot, self.OWN[1]]
+        else:
+            assert not self._summary(visit)
+            assert _turns(visit.visitor.history) == [*snapshot, *self.OWN]
+        assert _chains(visit.visitor.processor) is (change == "none")
+
+    def test_is_used_again_once_the_visit_returns_to_the_link(self, db, visit):
+        self._ask(visit, "third", None)
+        self._ask(visit, "fourth", "here")
+        assert self._summary(visit) == "old snapshot"
+
+    def test_v1_does_not_use_it(self, db, visit):
+        _, processor = _ask_v1(db, visit.key, conversation_id=visit.id)
+        assert not processor.compressed_summary
+        assert _turns(processor.history) == self.OWN
+
+    def test_a_first_questions_summary_holds_it_too(self, db, monkeypatch):
+        """No stored turn is read then, only the snapshot."""
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+
+        def _summarize(_processor) -> None:
+            [visit] = [c for c in db.execute(text("SELECT id::text FROM conversations WHERE visibility = 'hidden'"))]
+            _compress_mid_turn(db, visit[0], visitor.processor)
+
+        with self.summaries("old snapshot"):
+            _, conversation_id, _ = visitor.ask("first", work=_summarize, **body)
+        visitor.ask("second", conversation_id=conversation_id, **body)
+        assert visitor.processor.compressed_summary == "old snapshot"
+        visitor.ask("third", conversation_id=conversation_id, api_key=key)
+        assert not visitor.processor.compressed_summary
+
+    @pytest.mark.parametrize("newer", ["between_turns", "mid_turn"])
+    def test_a_summary_built_on_it_holds_it_as_well(self, db, visit, newer):
+        with self.summaries("newer", over_the_limit=newer == "between_turns") as prompts:
+            work = None if newer == "between_turns" else (lambda p: _compress_mid_turn(db, visit.id, p))
+            self._ask(visit, "third", "here", work=work)
+        assert "old snapshot" in prompts[0]
+        assert [p["compressed_summary"] for p in self.saved_points(db, visit.id)] == ["old snapshot", "newer"]
+
+        self._ask(visit, "fourth", "here")
+        assert self._summary(visit) == "newer"
+        self._ask(visit, "fifth", None)
+        assert not self._summary(visit)
+
+    def test_a_new_summary_does_not_build_on_another_snapshots(self, db, visit):
+        """The same words with another snapshot are a point of their own, and each question finds its own."""
+        self._edit(db, visit)
+        with self.summaries("new snapshot", over_the_limit=False) as prompts:
+            self._ask(visit, "third", "here", work=lambda p: _compress_mid_turn(db, visit.id, p))
+        assert "old snapshot" not in prompts[0] and "fixed" in prompts[0] and "re: first" in prompts[0]
+        self._ask(visit, "fourth", "here")
+        assert self._summary(visit) == "new snapshot"
+
+    def test_a_summary_of_the_visits_own_turns_goes_with_any_snapshot(self, db, visit):
+        """Made between turns, it holds no snapshot, whichever link or key asked."""
+        with self.summaries("own turns") as prompts:
+            self._ask(visit, "third", None)
+        assert "old snapshot" not in prompts[0] and "re: first" in prompts[0]
+        for link in ("here", "there", None):
+            self._ask(visit, "next", link)
+            assert self._summary(visit) == "own turns"
+
+    def test_an_earlier_summary_that_fits_takes_its_place(self, db, visit):
+        held = self.saved_points(db, visit.id)[0]
+        self.save_points(
+            db, visit.id,
+            {"query_index": 0, "compressed_summary": "first turn", "timestamp": "2020-01-01T00:00:00+00:00"}, held,
+        )
+        self._edit(db, visit)
+        self._ask(visit, "third", "here")
+        assert self._summary(visit) == "first turn"
+        assert _turns(visit.visitor.history) == [("q0", "a0"), ("q1", "fixed"), self.OWN[1]]
+        assert visit.visitor.processor.history_bound == 1
+
+    def test_a_snapshot_left_only_in_the_summary_still_tells_the_transcripts_apart(self, db, visit):
+        """No shared turn fits next to the summary, but the stored transcript has the snapshot all the same."""
+        with patch.object(StreamProcessor, "_within_history_limit", lambda _self, history: history[-1:]):
+            self._ask(visit, "third", "here", work=_stored_response)
+            assert _turns(visit.visitor.history) == [self.OWN[1]]
+            assert visit.visitor.processor.history_snapshot != NO_SNAPSHOT
+        self._ask(visit, "fourth", None)
+        assert not self._summary(visit)
+        assert not _chains(visit.visitor.processor)
+
+    def test_a_summary_with_no_shared_turn_in_it_goes_with_any_snapshot(self, db, monkeypatch):
+        """The snapshot was cut to fit, so what the turn summarized has none of it."""
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        with patch.object(
+            StreamProcessor, "_within_history_limit", lambda _self, history: history[-1:]
+        ), self.summaries("own", over_the_limit=False):
+            visitor.ask("second", conversation_id=conversation_id,
+                        work=lambda p: _compress_mid_turn(db, conversation_id, p), **body)
+        visitor.ask("third", conversation_id=conversation_id, api_key=key)
+        assert visitor.processor.compressed_summary == "own"
+
+    def test_a_turn_resumed_after_a_pause_records_what_it_began_with(self, db, visit):
+        """The summary is made after the resume, whose agent has only the paused turn's state to go by."""
+        self._edit(db, visit)
+
+        def _resumed(processor) -> None:
+            began = {"history_bound": processor.history_bound, "excluded_failed": processor.excluded_failed,
+                     "history_snapshot": processor.history_snapshot}
+            state = SimpleNamespace(attachments=[], llm=None, **began)
+            saved = json.loads(json.dumps(BaseAgent.paused_turn_state(state)))
+            self._edit(db, visit)
+            _compress_mid_turn(db, visit.id, processor, SimpleNamespace(**{key: saved[key] for key in began}))
+
+        with self.summaries("after the pause", over_the_limit=False):
+            self._ask(visit, "third", "here", work=_resumed)
+        self._ask(visit, "fourth", "here")
+        assert self._summary(visit) == "after the pause"
+        self._ask(visit, "fifth", "there")
+        assert not self._summary(visit)
+
+    @pytest.mark.parametrize("asked", ["here", "there", None, "v1"])
+    @pytest.mark.parametrize("mid_turn", [True, False])
+    def test_an_older_summary_that_does_not_say_is_not_used_in_a_visit(self, db, visit, asked, mid_turn):
+        """It can hold a snapshot itself, or be built on a summary that did."""
+        [point] = self.saved_points(db, visit.id)
+        kept = ("query_index", "timestamp", *(("turn_index", "turn_message_id") if mid_turn else ()))
+        self.save_points(db, visit.id, {
+            "compressed_summary": "old snapshot", "history_snapshot": None, **{key: point[key] for key in kept},
+        })
+        if asked == "v1":
+            _, processor = _ask_v1(db, visit.key, conversation_id=visit.id)
+        else:
+            self._ask(visit, "third", asked)
+            processor = visit.visitor.processor
+        assert not processor.compressed_summary
+        assert _turns(processor.history)[-2:] == self.OWN
+
+    @pytest.mark.parametrize("chat", ["listed", "of a key no link has", "of a read-only link's key"])
+    def test_an_older_summary_that_does_not_say_is_used_in_any_other_chat(self, db, monkeypatch, chat):
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        agent = _agent(db)
+        if chat != "of a key no link has":
+            _link(db, _chat(db), agent["key"], promptable=chat == "listed")
+        conversation_id = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"],
+                                visibility="listed" if chat == "listed" else "hidden")
+        self.save_points(db, conversation_id, {
+            "query_index": 0, "compressed_summary": "so far", "timestamp": "2020-01-01T00:00:00+00:00",
+            "history_snapshot": None, "turn_index": 1,
+        })
+        processor = StreamProcessor(
+            {"question": "q", "conversation_id": conversation_id}, {"sub": "olga"}
+        )
+        processor.initial_user_id = "olga"
+        processor._load_conversation_history()
+        assert processor.compressed_summary == "so far"
+        assert _turns(processor.history) == [("q1", "a1")]
+
+    def test_a_failed_check_uses_no_older_summary(self, db, visit):
+        [point] = self.saved_points(db, visit.id)
+        self.save_points(db, visit.id, {**point, "history_snapshot": None})
+        with patch("docsgpt.api.user.sharing.snapshot.may_be_link_visit", side_effect=RuntimeError("db")):
+            self._ask(visit, "third", None)
+        assert not self._summary(visit)
+
+    @pytest.mark.parametrize("recorded", [True, False])
+    def test_a_background_continuation_does_not_use_it(self, db, visit, recorded):
+        """It replays the visit's own turns, with no snapshot in front."""
+        from docsgpt.background import continuation
+
+        if not recorded:
+            [point] = self.saved_points(db, visit.id)
+            self.save_points(db, visit.id, {**point, "history_snapshot": None})
+        repo = ConversationsRepository(db)
+        with patch.object(continuation, "db_readonly", lambda: nullcontext(db)), patch(
+            "docsgpt.agents.headless_runner.run_agent_headless"
+        ) as run:
+            continuation._run_turn(
+                repo.get_any(visit.id, "olga"), repo.get_messages(visit.id), [{"title": "Done", "body": "ok"}],
+                message_id=str(uuid.uuid4()),
+            )
+        sent = run.call_args.kwargs
+        assert sent["compressed_summary"] is None
+        assert _turns(sent["chat_history"]) == self.OWN
+        assert "response_id" not in sent["chat_history"][-1]["metadata"]
 
 
 @pytest.mark.unit

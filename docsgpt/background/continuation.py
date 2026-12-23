@@ -307,6 +307,20 @@ def _replayed(message: Dict[str, Any]) -> bool:
     return message.get("status") in (None, "complete")
 
 
+def _without_link_snapshots(conn: Connection, conversation: Dict[str, Any]) -> Dict[str, Any]:
+    """The conversation without saved summaries that hold a share link's snapshot, which this history doesn't."""
+    from docsgpt.api.answer.services.compression.types import (
+        NO_SNAPSHOT,
+        has_unrecorded_summary,
+        without_other_snapshots,
+    )
+    from docsgpt.api.user.sharing.snapshot import may_be_link_visit
+
+    # A summary that doesn't say can hold one only in a visit to a link.
+    unrecorded = has_unrecorded_summary(conversation) and not may_be_link_visit(conn, conversation)
+    return without_other_snapshots(conversation, NO_SNAPSHOT, unrecorded=unrecorded)
+
+
 def _left_out_turns(conversation: Dict[str, Any], messages: List[Dict[str, Any]]) -> List[str]:
     """Row ids of the turns the history of :func:`_replay` lacks.
 
@@ -645,6 +659,7 @@ def _run_turn(
     model_id = _last_model(messages)
     with db_readonly() as conn:
         agent_config = _agent_config(conn, conversation, model_id)
+        conversation = _without_link_snapshots(conn, conversation)
     if agent_config is None:
         raise LookupError("the conversation's agent no longer exists")
     query = wake.render_events(wakes)

@@ -376,6 +376,7 @@ class TestCompressMidExecution:
                 model_user_id=None, persist_query_index=None, turn_index=None, turn_message_id=None,
                 persist_point=True,
                 excluded_failed=None,
+                history_snapshot=None,
             )
 
     def test_loads_conversation_when_not_provided(

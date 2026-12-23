@@ -495,6 +495,8 @@ class TestPauseAndResume:
         assert agent.paused_turn_state()["history_start"] is None
         agent.history_start = "a link's"
         assert agent.paused_turn_state()["history_start"] == "a link's"
+        agent.history_snapshot = "a snapshot"
+        assert agent.paused_turn_state()["history_snapshot"] == "a snapshot"
 
     def test_the_resumed_agent_gets_it_back(self, monkeypatch, pg_conn):
         from contextlib import nullcontext
@@ -518,6 +520,7 @@ class TestPauseAndResume:
                 "context_window_limit": LIMIT, "history_bound": 3,
                 "excluded_failed": ["m1"],
                 "history_start": "a link's",
+                "history_snapshot": "a snapshot",
             },
         }
         monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
@@ -538,6 +541,7 @@ class TestPauseAndResume:
         assert resumed.history_bound == 3
         assert resumed.excluded_failed == ["m1"]
         assert resumed.history_start == "a link's"
+        assert resumed.history_snapshot == "a snapshot"
 
 
 @pytest.mark.unit

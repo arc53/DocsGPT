@@ -13,6 +13,7 @@ from sqlalchemy import Connection, text
 
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.person_requests.chat import is_request_event, outside_card
+from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 
@@ -196,6 +197,27 @@ def key_backs_promptable_link(conn: Connection, api_key: str) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def may_be_link_visit(conn: Connection, conversation: Dict[str, Any]) -> bool:
+    """Whether a stored chat can be a visit to a promptable share link.
+
+    Nothing stored says so: a visit is a hidden chat with the agent whose key
+    the link carries, as that key's other chats are.
+
+    Args:
+        conn: Open connection.
+        conversation: The chat's row (``agent_id``, ``api_key``, ``visibility``).
+
+    Returns:
+        False for a chat that surely isn't one.
+    """
+    if conversation.get("visibility") != "hidden":
+        return False
+    # The key the visit started with can have been replaced since, on the link too.
+    agent = AgentsRepository(conn).get_by_id(str(conversation.get("agent_id") or ""))
+    keys = {conversation.get("api_key"), (agent or {}).get("key")} - {None, ""}
+    return any(key_backs_promptable_link(conn, key) for key in keys)
 
 
 def key_may_use_conversation(

@@ -10,11 +10,13 @@ from docsgpt.api.answer.services.compression.threshold_checker import (
 )
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
+    NO_SNAPSHOT,
     CompressionResult,
     failed_turn_ids,
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
+    without_other_snapshots,
     without_partial_summaries,
 )
 from docsgpt.core.model_utils import (
@@ -64,6 +66,8 @@ class CompressionOrchestrator:
         context_window_limit: Optional[int] = None,
         history_token_limit: Optional[int] = None,
         skip_failed_turns: bool = False,
+        snapshot: str = NO_SNAPSHOT,
+        unrecorded_summaries: bool = True,
     ) -> CompressionResult:
         """
         Check if compression is needed and perform it if so.
@@ -86,6 +90,10 @@ class CompressionOrchestrator:
             skip_failed_turns: Leave failed turns out of the summary and of
                 the recent queries. Otherwise a saved summary that left one
                 out is not used.
+            snapshot: The ``snapshot_id`` of what the turn's history opens
+                with; a saved summary that holds another is not used.
+            unrecorded_summaries: Use saved summaries that don't say which
+                snapshot they hold (older ones).
 
         Returns:
             CompressionResult with summary and recent queries
@@ -101,6 +109,7 @@ class CompressionOrchestrator:
                     f"Conversation {conversation_id} not found for user {user_id}"
                 )
                 return CompressionResult.failure("Conversation not found")
+            conversation = without_other_snapshots(conversation, snapshot, unrecorded=unrecorded_summaries)
             excluded_failed: List[str] = []
             if skip_failed_turns:
                 # What this very read left out: a turn that fails from here on
@@ -110,8 +119,16 @@ class CompressionOrchestrator:
             else:
                 conversation = without_partial_summaries(conversation)
 
+            # The turns summarized here are the conversation's own: a snapshot
+            # gets into the new summary only with the one it builds on.
+            built_on = latest_usable_compression_point(
+                (conversation.get("compression_metadata") or {}).get("compression_points")
+            )
+            held = built_on.get("history_snapshot") if built_on else NO_SNAPSHOT
+
             def _of_this_read(result: CompressionResult) -> CompressionResult:
                 result.excluded_failed = excluded_failed
+                result.history_snapshot = held if result.compressed_summary else NO_SNAPSHOT
                 return result
 
             # Use model-owner scope so per-user BYOM context windows
@@ -168,6 +185,7 @@ class CompressionOrchestrator:
                 model_user_id=model_user_id,
                 keep_recent_tokens=history_token_limit // 2 if history_full else None,
                 excluded_failed=excluded_failed,
+                history_snapshot=held,
             ))
 
         except Exception as e:
@@ -196,6 +214,7 @@ class CompressionOrchestrator:
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
         excluded_failed: Optional[List[str]] = None,
+        history_snapshot: Optional[str] = None,
     ) -> CompressionResult:
         """
         Perform the actual compression operation.
@@ -216,6 +235,8 @@ class CompressionOrchestrator:
                 turn only.
             excluded_failed: Row ids of the failed turns left out of the
                 history; recorded on the point.
+            history_snapshot: The share link's snapshot in what is
+                summarized; recorded on the point.
 
         Returns:
             CompressionResult
@@ -334,6 +355,7 @@ class CompressionOrchestrator:
                     turn_index=turn_index,
                     turn_message_id=turn_message_id,
                     excluded_failed=excluded_failed,
+                    history_snapshot=history_snapshot,
                 )
             else:
                 # For this turn only: nothing is stored.
@@ -424,6 +446,7 @@ class CompressionOrchestrator:
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
         excluded_failed: Optional[List[str]] = None,
+        history_snapshot: Optional[str] = None,
     ) -> CompressionResult:
         """
         Perform compression during tool execution.
@@ -446,6 +469,8 @@ class CompressionOrchestrator:
                 turn only.
             excluded_failed: Row ids of the failed turns left out of the
                 turn's history; recorded on the point.
+            history_snapshot: The share link's snapshot in the turn's
+                history or summary; recorded on the point.
 
         Returns:
             CompressionResult
@@ -478,6 +503,7 @@ class CompressionOrchestrator:
                 turn_message_id=turn_message_id,
                 persist_point=persist_point,
                 excluded_failed=excluded_failed,
+                history_snapshot=history_snapshot,
             )
 
         except Exception as e:

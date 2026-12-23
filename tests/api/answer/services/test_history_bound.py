@@ -62,6 +62,7 @@ def test_the_turns_agent_gets_the_bound_and_the_failed_turns_left_out():
     processor.model_id = "m1"
     processor.source = {}
     processor.history_bound, processor.excluded_failed = 4, ["m1"]
+    processor.history_snapshot = "a snapshot"
     agent = MagicMock()
     module = "docsgpt.api.answer.services.stream_processor"
     with patch(f"{module}.get_provider_from_model_id", return_value="openai"), patch(
@@ -74,3 +75,4 @@ def test_the_turns_agent_gets_the_bound_and_the_failed_turns_left_out():
         processor.create_agent()
 
     assert (agent.history_bound, agent.excluded_failed) == (4, ["m1"])
+    assert agent.history_snapshot == "a snapshot"
