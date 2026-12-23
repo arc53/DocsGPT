@@ -564,6 +564,61 @@ class TestBatchedJournalWriter:
             writer.close()
             mock_repo_cls.return_value.bulk_record.assert_not_called()
 
+    @pytest.mark.parametrize("held_for", [0, 1, 2])
+    def test_every_write_checks_the_claim_first(self, held_for):
+        """The batch, its rows one by one, and a renumbered row: whichever finds the claim gone writes nothing."""
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        collision = IntegrityError("insert", {}, Exception("duplicate key"))
+        checks = iter([True] * held_for + [False] * 5)
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p as topic, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            claims.return_value.holds_claim.side_effect = lambda *_claim: next(checks)
+            repo = repo_cls.return_value
+            repo.bulk_record.side_effect = repo.record.side_effect = collision
+            repo.latest_sequence_no.return_value = 4
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.fence(("pause-1", "2026-01-01"))
+            writer.record(0, "answer", {"text": "stale"})
+            writer.record(1, "answer", {"text": "stale"})
+            writer.flush()
+
+            assert writer.lost
+            assert repo.bulk_record.call_count + repo.record.call_count == held_for
+            assert writer.record(2, "end", {"type": "end"}) is False
+            writer.close()
+            assert repo.bulk_record.call_count + repo.record.call_count == held_for
+            topic.return_value.publish.assert_not_called()
+            topic.return_value.publish_all.assert_not_called()
+
+    def test_a_lifted_fence_is_not_checked(self):
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.fence(("pause-1", "2026-01-01"))
+            writer.fence(None)
+            writer.record(0, "answer", {"text": "mine"})
+            writer.flush()
+            claims.return_value.holds_claim.assert_not_called()
+            repo_cls.return_value.bulk_record.assert_called_once()
+
+    @pytest.mark.parametrize("held_for", [0, 1])
+    def test_a_single_event_checks_the_claim_too(self, held_for):
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        checks = iter([True] * held_for + [False])
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p as topic, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            claims.return_value.holds_claim.side_effect = lambda *_claim: next(checks)
+            repo = repo_cls.return_value
+            repo.record.side_effect = IntegrityError("insert", {}, Exception("duplicate key"))
+            repo.latest_sequence_no.return_value = 4
+            assert record_event("msg-1", 0, "end", {"type": "end"}, claim=("pause-1", "2026-01-01")) is False
+            assert repo.record.call_count == held_for
+            topic.return_value.publish.assert_not_called()
+
     def test_record_after_close_returns_false(self):
         """Writing past ``close()`` must not silently land in a stale
         buffer — return False so the caller's flow surfaces the bug.

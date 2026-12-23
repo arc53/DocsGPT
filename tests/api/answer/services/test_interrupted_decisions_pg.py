@@ -347,7 +347,7 @@ ENDS = {**CUTS, "finished": []}
 def _cut_resume(
     pg_conn: Connection, flask_app: Flask, cut: str, *, owner: str, accepted: bool = False, held: bool = True,
     close_after: int | None = None, failing_checks: Container[int] = (), broken_write: str | None = None,
-    **stream_options: object,
+    lost_after: str | None = None, **stream_options: object,
 ) -> dict:
     """A resumed turn that holds structured text when ``cut`` ends it, ``owner`` having the message by then.
 
@@ -355,10 +355,12 @@ def _cut_resume(
     it), ``waiting`` (returned, nobody claimed it) or ``retired`` (its message was finalized without it).
     ``failing_checks`` numbers the claim checks (from 1) that the database gives no answer to.
     ``broken_write`` names the ``ContinuationService`` write that fails, ``owner`` taking over just before it
-    rather than before the cut.
+    rather than before the cut. ``lost_after`` says ``owner`` takes over right after a claim check that found the
+    claim held (``check``), or right after the journal was written (``flush``).
     """
     from docsgpt.api.answer.routes.base import BaseAnswerResource, ClientDisconnected, StreamStopped
     from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from docsgpt.streaming.message_journal import BatchedJournalWriter
     from tests.api.answer.test_base_routes import _patch_db_session
 
     turn = _paused_turn(pg_conn)
@@ -372,6 +374,11 @@ def _cut_resume(
     agent._pending_continuation = {"pending_tool_calls": [WAITING], "messages": [], "tools_dict": {}}
     agent._get_truncated_tool_calls.return_value = []
     seen = {}
+
+    def _look() -> None:
+        seen["state"] = repo.load_state_any(conv, USER)
+        seen["message"] = _message(pg_conn, mid)
+        seen["journal"] = MessageEventsRepository(pg_conn).read_after(mid)
 
     def _take_over() -> None:
         if owner == "self":
@@ -395,11 +402,9 @@ def _cut_resume(
             assert repo.accept_decisions(claim["id"], claim["resumed_at"], {}, ["call-5"])
         if held:
             yield HELD
-        if broken_write is None:
+        if broken_write is None and lost_after is None:
             _take_over()
-        seen["state"] = repo.load_state_any(conv, USER)
-        seen["message"] = _message(pg_conn, mid)
-        seen["journal"] = MessageEventsRepository(pg_conn).read_after(mid)
+        _look()
         for event in ENDS[cut]:
             if event == "stop":
                 raise StreamStopped()
@@ -417,13 +422,26 @@ def _cut_resume(
     def _check(service: ContinuationService, claim: tuple[str, str]) -> bool:
         if next(checks) in failing_checks:
             raise RuntimeError("database unavailable")
-        return owns_claim(service, claim)
+        owned = owns_claim(service, claim)
+        if lost_after == "check" and not seen.get("taken"):
+            _lose_now()
+        return owned
+
+    def _lose_now() -> None:
+        seen["taken"] = True
+        _take_over()
+        _look()
+
+    flush = BatchedJournalWriter.flush
+
+    def _flush(writer: BatchedJournalWriter) -> None:
+        flush(writer)
+        if lost_after == "flush" and writer._claim and not seen.get("taken"):
+            _lose_now()
 
     def _broken(*_args: object, **_kwargs: object) -> None:
         _take_over()
-        seen["state"] = repo.load_state_any(conv, USER)
-        seen["message"] = _message(pg_conn, mid)
-        seen["journal"] = MessageEventsRepository(pg_conn).read_after(mid)
+        _look()
         raise RuntimeError("database unavailable")
 
     with flask_app.app_context(), _patch_db_session(pg_conn), _patch_db(pg_conn), patch(
@@ -432,7 +450,9 @@ def _cut_resume(
         "docsgpt.api.answer.routes.base.stop_requested", return_value=False
     ), patch("docsgpt.api.answer.routes.base._title_llm", return_value=None), patch(
         "docsgpt.api.answer.routes.base.notify_paused_turn"
-    ), patch.object(ContinuationService, "owns_claim", _check), (
+    ), patch.object(ContinuationService, "owns_claim", _check), patch.object(
+        BatchedJournalWriter, "flush", _flush
+    ), (
         patch.object(ContinuationService, broken_write, _broken) if broken_write else nullcontext()
     ):
         stream = BaseAnswerResource().complete_stream(
@@ -473,6 +493,43 @@ def test_a_resume_that_lost_the_message_writes_nothing_more_to_it(
     for kept in ("status", "response", "tool_calls"):
         assert result["message"][kept] == result["seen"]["message"][kept]
     assert result["state"] == result["seen"]["state"]
+
+
+@pytest.mark.parametrize("options", [{}, {"finalize_tool_pause_as_complete": True}])
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("owner", ["successor", "waiting", "retired"])
+@pytest.mark.parametrize("lost_after", ["check", "flush"])
+@pytest.mark.parametrize("cut", list(CUTS))
+def test_a_resume_that_loses_the_message_between_its_check_and_its_write_writes_nothing(
+    pg_conn: Connection, flask_app: Flask, cut: str, lost_after: str, owner: str, accepted: bool, held: bool,
+    options: dict,
+) -> None:
+    """An attempt can stall after a check for longer than cleanup waits, so the write checks the claim itself."""
+    if cut == "text" and (not held or lost_after == "flush"):
+        pytest.skip("the answer goes on, and one that ends normally is saved as it is")
+    if options and cut not in ("pause", "approval"):
+        pytest.skip("only a pause ends another way there")
+    result = _cut_resume(
+        pg_conn, flask_app, cut, owner=owner, accepted=accepted, held=held, lost_after=lost_after, **options
+    )
+
+    assert result["seen"]["taken"]
+    assert result["whole_journal"] == result["seen"]["journal"]
+    for kept in ("status", "response", "tool_calls"):
+        assert result["message"][kept] == result["seen"]["message"][kept]
+    assert result["state"] == result["seen"]["state"]
+    assert "tool_calls_pending" not in [event["type"] for event in result["sent"]]
+
+
+def test_an_answer_that_goes_on_after_a_check_is_journaled_whatever_happens_to_the_claim(
+    pg_conn: Connection, flask_app: Flask,
+) -> None:
+    """A later turn that pauses replaces the conversation's one pause row, and this answer is still its own."""
+    result = _cut_resume(pg_conn, flask_app, "text", owner="retired", lost_after="flush")
+
+    assert "".join(event["payload"].get("answer", "") for event in result["journal"]) == HELD["answer"] + " and text"
+    assert result["journal"][-1]["event_type"] == "end"
 
 
 @pytest.mark.parametrize("cut", list(CUTS))

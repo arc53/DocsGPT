@@ -17,11 +17,13 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import Connection
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.storage.db.repositories.message_events import (
     MessageEventsRepository,
 )
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.serialization import wire_safe
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.streaming.broadcast_channel import Topic
@@ -70,17 +72,30 @@ def _is_foreign_key_violation(exc: IntegrityError) -> bool:
     return sqlstate == _FK_VIOLATION_SQLSTATE
 
 
+def _holds(conn: Connection, claim: Optional[tuple[str, str]]) -> bool:
+    """Whether what this transaction writes is still the claiming attempt's to write (always, without a claim).
+
+    The claimed row stays locked until the transaction ends, so nobody can
+    take the claim between this answer and the write.
+    """
+    return claim is None or PendingToolStateRepository(conn).holds_claim(*claim)
+
+
 def record_event(
     message_id: str,
     sequence_no: int,
     event_type: str,
     payload: Optional[dict[str, Any]] = None,
+    *,
+    claim: Optional[tuple[str, str]] = None,
 ) -> bool:
     """Journal one SSE event and publish it live. Best-effort.
 
     ``payload`` must be a ``dict`` or ``None`` (non-dicts are dropped so
-    live and replay envelopes stay byte-identical). Returns ``True`` when
-    the journal INSERT committed. Never raises.
+    live and replay envelopes stay byte-identical). With ``claim``, the event
+    of a resumed turn is neither written nor published once another request
+    has its message (see :meth:`BatchedJournalWriter.fence`). Returns ``True``
+    when the journal INSERT committed. Never raises.
     """
     if not message_id or not event_type:
         logger.warning(
@@ -115,6 +130,8 @@ def record_event(
         # the reconnect endpoint reads the journal from a separate
         # connection and only sees committed rows.
         with db_session() as conn:
+            if not _holds(conn, claim):
+                return False
             MessageEventsRepository(conn).record(
                 message_id, sequence_no, event_type, materialised_payload
             )
@@ -151,6 +168,8 @@ def record_event(
                     )
                 materialised_seq = (latest if latest is not None else -1) + 1
                 with db_session() as conn:
+                    if not _holds(conn, claim):
+                        return False
                     MessageEventsRepository(conn).record(
                         message_id,
                         materialised_seq,
@@ -265,6 +284,28 @@ class BatchedJournalWriter:
         # Latched once the parent row is found to be gone. A deleted parent
         # never returns, so every subsequent write would FK-fail identically.
         self._parent_missing = False
+        # The resume claim a write needs, and whether one found it gone.
+        self._claim: Optional[tuple[str, str]] = None
+        self.lost = False
+
+    def fence(self, claim: Optional[tuple[str, str]]) -> None:
+        """Write only while ``claim`` is held, from here on; None lifts that.
+
+        A stream that resumes a pause can stall for so long that cleanup takes
+        it for dead and another request resumes the same message. Each write
+        checks the claim in its own transaction, so a stall before it can't put
+        this stream's events among the other's. A write that finds the claim
+        gone drops everything and sets ``lost``.
+
+        Args:
+            claim: The pause's row id and ``resumed_at``, as claimed.
+        """
+        self._claim = claim
+
+    def _lose(self) -> None:
+        logger.info("BatchedJournalWriter: another request has message_id=%s; dropping its events", self._message_id)
+        self.lost = True
+        self.discard()
 
     def record(
         self,
@@ -273,6 +314,8 @@ class BatchedJournalWriter:
         payload: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Buffer one event; maybe start a write. Publish happens after journal commit."""
+        if self.lost:
+            return False
         if self._closed:
             logger.warning(
                 "BatchedJournalWriter.record after close: "
@@ -419,6 +462,9 @@ class BatchedJournalWriter:
         missing = pending
         try:
             with db_session() as conn:
+                if not _holds(conn, self._claim):
+                    self._lose()
+                    return
                 repository = MessageEventsRepository(conn)
                 if self._interrupted and pending:
                     missing = self._not_journaled(repository, pending)
@@ -500,6 +546,9 @@ class BatchedJournalWriter:
             committed_seq: Optional[int] = None
             try:
                 with db_session() as conn:
+                    if not _holds(conn, self._claim):
+                        self._lose()
+                        return
                     MessageEventsRepository(conn).record(
                         self._message_id, seq, event_type, payload
                     )
@@ -513,6 +562,9 @@ class BatchedJournalWriter:
                     retry_seq = (latest if latest is not None else -1) + 1
                     pending[0] = (retry_seq, event_type, payload)
                     with db_session() as conn:
+                        if not _holds(conn, self._claim):
+                            self._lose()
+                            return
                         MessageEventsRepository(conn).record(
                             self._message_id, retry_seq, event_type, payload
                         )

@@ -281,7 +281,7 @@ class TestCompleteStreamStructuredOutput:
                     raise event
                 yield event
 
-        writer = MagicMock()
+        writer = MagicMock(lost=False)
         writer.record.side_effect = lambda _seq, _kind, payload: journal.append(payload)
         with flask_app.app_context(), patch.object(
             base_mod, "BatchedJournalWriter", return_value=writer

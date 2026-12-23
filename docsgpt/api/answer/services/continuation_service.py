@@ -520,6 +520,7 @@ class ContinuationService:
         tool_schemas: List[Dict],
         agent_config: Dict,
         client_tools: Optional[List[Dict]] = None,
+        claim: Optional[tuple[str, str]] = None,
     ) -> str:
         """Save execution state for later continuation.
 
@@ -536,9 +537,14 @@ class ContinuationService:
             tool_schemas: LLM-formatted tool schemas (agent.tools).
             agent_config: Config needed to recreate the agent on resume.
             client_tools: Client-provided tool schemas for client-side execution.
+            claim: The claim on the pause this turn resumed and pauses again: the state is saved only while
+                it is held.
 
         Returns:
             The ISO 8601 deadline stored by Postgres, for the stream and chat cards.
+
+        Raises:
+            ContinuationNotPendingError: Another request has the claimed pause by now.
         """
         with db_session() as conn:
             conv = ConversationsRepository(conn).get_by_legacy_id(conversation_id)
@@ -556,7 +562,10 @@ class ContinuationService:
                     f"{conversation_id!r} is neither a PG UUID nor a "
                     f"backfilled legacy Mongo id."
                 )
-            saved = PendingToolStateRepository(conn).save_state(
+            repo = PendingToolStateRepository(conn)
+            if claim is not None and not repo.holds_claim(*claim):
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+            saved = repo.save_state(
                 pg_conv_id,
                 user,
                 messages=_make_serializable(messages),

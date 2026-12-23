@@ -1067,6 +1067,9 @@ class BaseAnswerResource:
         # Set once this stream gave up its claim on a resumed pause itself: that it finished the turn, or paused
         # it again, is saved. Until then the claim can be lost to another request.
         claim_settled = False
+        # The claim, from a check that found it held until the stream goes on: what is written meanwhile is
+        # written only while it still is, however long the stream stalls after the check.
+        checked_claim: Optional[tuple[str, str]] = None
         query_metadata: Dict[str, Any] = {}
         # The order text, thought and tool calls arrived in, saved under
         # ``query_metadata["segments"]`` so a reload renders the turn as it streamed.
@@ -1483,7 +1486,8 @@ class BaseAnswerResource:
 
             Cleanup returns a pause whose stream looks dead, and another request can
             then resume it on the same message. The journal is keyed by the message
-            alone, so a stream that lost its claim must stop writing.
+            alone, so a stream that lost its claim must stop writing. Until the stream
+            goes on (:func:`_stream_on`), each write checks the claim again as it commits.
 
             Raises:
                 Exception: The claim could not be read.
@@ -1495,10 +1499,38 @@ class BaseAnswerResource:
             # what is written after the check is still this stream's to write.
             self.conversation_service.heartbeat_message(reserved_message_id)
             if ContinuationService().owns_claim(claim):
+                _check_writes_against(claim)
                 return True
             if journal_writer is not None:
                 journal_writer.discard()
             return False
+
+        def _check_writes_against(claim: Optional[tuple[str, str]]) -> None:
+            nonlocal checked_claim
+            checked_claim = claim
+            if journal_writer is not None:
+                journal_writer.fence(claim)
+
+        def _settle_claim(saved: bool) -> None:
+            """Note whether this stream just gave up its claim itself; what it still writes is its own then."""
+            nonlocal claim_settled
+            claim_settled = saved
+            if saved:
+                _check_writes_against(None)
+
+        def _commit_journal() -> None:
+            """Write what is buffered; end the stream when another request turns out to have its message."""
+            if journal_writer is None:
+                return
+            journal_writer.flush()
+            if journal_writer.lost:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
+        def _stream_on() -> None:
+            """Go back to writing without checks, once what the last check was for is written."""
+            if checked_claim is not None:
+                _commit_journal()
+                _check_writes_against(None)
 
         def _require_message() -> None:
             """End the stream, writing nothing more, when another request has its message by now."""
@@ -1634,6 +1666,7 @@ class BaseAnswerResource:
                 started_published = True
 
             for line in gen_iter:
+                _stream_on()
                 # The emit loop is where the stream regains control between
                 # rounds, so this is the cheapest place to honour a cancel.
                 # Bound: a stream sitting inside one long tool call emits
@@ -1768,10 +1801,10 @@ class BaseAnswerResource:
                             # A client stops reading at the error.
                             first_events = _release_held()
                         last_events = [*first_events, _emit({"type": "error", "error": error_text, **error_extra})]
-                        if guardrail_meta and journal_writer is not None:
+                        if guardrail_meta:
                             # Now, while the message is known to be this stream's: recovery
                             # rebuilds it from the journal, which has the text taken back.
-                            journal_writer.flush()
+                            _commit_journal()
                         yield from last_events
                     elif line.get("type") == "tool_call":
                         # The turn waits at such a call, so the text comes before its card.
@@ -1807,6 +1840,7 @@ class BaseAnswerResource:
                         yield _emit(line)
                     else:
                         yield _emit(line)
+            _stream_on()
             _record_answered_by(agent, query_metadata)
             if stream_error or paused:
                 # The message, or the pause, is saved below.
@@ -1875,8 +1909,7 @@ class BaseAnswerResource:
 
             # ---- Paused: save continuation state and end stream early ----
             if paused:
-                if journal_writer is not None:
-                    journal_writer.flush()
+                _commit_journal()
                 continuation = getattr(agent, "_pending_continuation", None)
                 if trace is not None:
                     trace.outcome = tracing.STATUS_PAUSED
@@ -1899,7 +1932,8 @@ class BaseAnswerResource:
                     # claims it. The row is finalized as complete below, so
                     # the state names no message to finalize.
                     if should_persist and continuation and conversation_id:
-                        claim_settled = bool(self._save_pause_state(
+                        _settle_claim(bool(self._save_pause_state(
+                            claim=checked_claim,
                             agent=agent,
                             continuation=continuation,
                             conversation_id=str(conversation_id),
@@ -1913,7 +1947,7 @@ class BaseAnswerResource:
                             request_id=request_id,
                             tool_calls=tool_calls,
                             passthrough=passthrough,
-                        ))
+                        )))
                         if not claim_settled:
                             # Not given up after all, so it can have been lost meanwhile.
                             _require_message()
@@ -1935,6 +1969,7 @@ class BaseAnswerResource:
                         model_id=model_id,
                         should_persist=should_persist,
                         emit=_emit,
+                        claim=checked_claim,
                     )
                     if journal_writer is not None:
                         journal_writer.close()
@@ -1980,9 +2015,9 @@ class BaseAnswerResource:
                     response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
                     # Commit the prefix before another request can claim the
                     # pause. Recovery replays events written since that claim.
-                    if journal_writer is not None:
-                        journal_writer.flush()
+                    _commit_journal()
                     expires_at = conversation_id and self._save_pause_state(
+                        claim=checked_claim,
                         agent=agent,
                         continuation=continuation,
                         conversation_id=str(conversation_id),
@@ -1998,7 +2033,7 @@ class BaseAnswerResource:
                         passthrough=passthrough,
                         prior_turn={"response": response_full, "thought": thought, "segments": segments.items},
                     )
-                    claim_settled = bool(expires_at)
+                    _settle_claim(bool(expires_at))
                     if not claim_settled:
                         # Not given up after all, so it can have been lost meanwhile.
                         _require_message()
@@ -2060,8 +2095,7 @@ class BaseAnswerResource:
                 # A secret the owner chose to show the assistant is stored as its reference
                 # if the model repeated it (the stream already carried it as written).
                 response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
-                if journal_writer is not None:
-                    journal_writer.flush()
+                _commit_journal()
                 if reserved_message_id is not None:
                     finalize_outcome = self.conversation_service.finalize_message(
                         reserved_message_id,
@@ -2084,6 +2118,7 @@ class BaseAnswerResource:
                         async_title_generation=llm is not None,
                         # It ran to the end: unread unless the user watches it.
                         mark_unread_when_away=True,
+                        **({"claim": checked_claim} if checked_claim else {}),
                     )
                     if finalize_outcome is MessageUpdateOutcome.UPDATED:
                         # A Stop that landed after the last event still stops the turn's jobs.
@@ -2213,7 +2248,7 @@ class BaseAnswerResource:
                         decoded_token.get("sub", "local"),
                         message_id=reserved_message_id,
                     )
-                    claim_settled = True
+                    _settle_claim(True)
                 except Exception as e:
                     logger.error(
                         f"Failed to delete continuation state on resume "
@@ -2279,6 +2314,8 @@ class BaseAnswerResource:
             if journal_writer is not None:
                 journal_writer.flush()
                 journal_writer.close()
+                if journal_writer.lost:
+                    owns_message, held_events = False, []
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
             tool_calls = _turn_tool_calls(agent, tool_calls)
             # The chat's own Stop stores the request and then closes the
@@ -2320,6 +2357,7 @@ class BaseAnswerResource:
                                 ),
                             } if llm is not None else None,
                             async_title_generation=llm is not None,
+                            **({"claim": checked_claim} if checked_claim else {}),
                         )
                         # ``ALREADY_COMPLETE`` means the normal-path
                         # finalize at line 632 won the race: the DB row
@@ -2360,6 +2398,8 @@ class BaseAnswerResource:
             # Journal a terminal event so reconnecting clients stop tailing;
             # ``end`` only when the row is ``complete``, else ``error``.
             terminal: Optional[dict] = None
+            # Recovering an accepted decision gave the claim up.
+            still_claimed = {"claim": checked_claim} if checked_claim and recovered is None else {}
             if reserved_message_id is not None and recovered is not False:
                 try:
                     sequence_no += 1
@@ -2375,6 +2415,7 @@ class BaseAnswerResource:
                             sequence_no,
                             "end",
                             terminal,
+                            **still_claimed,
                         )
                     else:
                         # Nothing was persisted under the complete status
@@ -2406,6 +2447,7 @@ class BaseAnswerResource:
                                 error=None if stopped else ConnectionError(
                                     "client disconnected before response was persisted"
                                 ),
+                                **still_claimed,
                             )
                         except Exception as fin_err:
                             logger.error(
@@ -2430,6 +2472,7 @@ class BaseAnswerResource:
                             sequence_no,
                             "error",
                             terminal,
+                            **still_claimed,
                         )
                 except Exception as journal_err:
                     logger.error(
@@ -2539,6 +2582,8 @@ class BaseAnswerResource:
             held_events = _release_held() if owns_message else []
             if journal_writer is not None:
                 journal_writer.flush()
+                if journal_writer.lost:
+                    held_events = []
             response_full, thought = _seal_exposed_text(agent, decoded_token, response_full, thought)
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.
@@ -2670,6 +2715,7 @@ class BaseAnswerResource:
         tool_calls: List[Dict[str, Any]],
         passthrough: Optional[Dict[str, Any]] = None,
         prior_turn: Optional[Dict[str, Any]] = None,
+        claim: Optional[tuple[str, str]] = None,
     ) -> Optional[str]:
         """Save a paused turn's continuation state so a later request can resume it.
 
@@ -2692,9 +2738,13 @@ class BaseAnswerResource:
                 logs the turn with them.
             prior_turn: The turn's ``response``, ``thought`` and ``segments``
                 so far; the resume finalizes its row with them first.
+            claim: The claim on the pause this turn resumed, which the new one replaces only while it is held.
 
         Returns:
             The stored deadline on success, otherwise None.
+
+        Raises:
+            ContinuationNotPendingError: Another request has the turn by now.
         """
         from docsgpt.agents import chat_pause
 
@@ -2789,7 +2839,10 @@ class BaseAnswerResource:
                 client_tools=getattr(
                     tool_executor, "client_tools", None
                 ),
+                **({"claim": claim} if claim else {}),
             )
+        except ContinuationNotPendingError:
+            raise
         except Exception as e:
             logger.error(
                 f"Failed to save continuation state: {str(e)}",
@@ -2812,6 +2865,7 @@ class BaseAnswerResource:
         model_id: Optional[str],
         should_persist: bool,
         emit: Any,
+        claim: Optional[tuple[str, str]] = None,
     ) -> Generator[str, None, None]:
         """Finalize a client-tool pause as ``complete`` for the ``/v1`` path.
 
@@ -2838,6 +2892,8 @@ class BaseAnswerResource:
             model_id: Model id used for the request.
             should_persist: Whether persistence is enabled for this request.
             emit: The stream's ``_emit`` callable for SSE framing/journaling.
+            claim: The claim on the pause this turn resumed, when it could not be given up: the row is
+                finalized only while it is held.
 
         Yields:
             The terminal ``id`` and ``end`` SSE event strings.
@@ -2862,6 +2918,7 @@ class BaseAnswerResource:
                     model_id=model_id or self.default_model_id,
                     metadata=query_metadata if query_metadata else None,
                     status="complete",
+                    **({"claim": claim} if claim else {}),
                 )
             except Exception as e:
                 logger.error(
