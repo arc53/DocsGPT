@@ -238,9 +238,8 @@ export const ShareConversationModal = ({
   const [linksFailed, setLinksFailed] = useState(false);
   const [showAll, setShowAll] = useState(false);
   // Links revoked here: a list read or a Create that raced the revoke must not
-  // bring one back.
+  // bring one back, so rows and the address on show are checked against it.
   const [revokedIds, setRevokedIds] = useState<readonly string[]>([]);
-  const revokedIdsRef = useRef<readonly string[]>([]);
   // The agents whose key a link revoked here leaves working.
   const [liveKeyAgents, setLiveKeyAgents] = useState<ShareLinkAgent[]>([]);
   // Kept while the confirm closes, so its text doesn't empty on the way out.
@@ -294,6 +293,15 @@ export const ShareConversationModal = ({
   const links = (info?.links ?? []).filter(
     (link) => !revokedIds.includes(link.identifier),
   );
+  const shownIdentifier =
+    identifier && !revokedIds.includes(identifier) ? identifier : null;
+
+  // The full list's step ends with its last link: one made later is shown on
+  // the form.
+  const ranEmpty = info !== null && links.length === 0;
+  useEffect(() => {
+    if (ranEmpty) setShowAll(false);
+  }, [ranEmpty]);
 
   // Which Create the dialog still waits for: a change of settings moves it
   // on, so an answer made for the old settings lands nowhere.
@@ -342,12 +350,6 @@ export const ShareConversationModal = ({
         if (made) void loadLinks();
         if (request !== requestId.current) return;
         if (made) {
-          // The same settings give back an existing link, which may have been
-          // revoked while this waited.
-          if (revokedIdsRef.current.includes(data.identifier)) {
-            setStatus('idle');
-            return;
-          }
           setIdentifier(data.identifier);
           setStatus('fetched');
         } else {
@@ -376,11 +378,7 @@ export const ShareConversationModal = ({
     );
     // Already gone (revoked in another tab): what the reader asked for.
     if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
-    revokedIdsRef.current = [...revokedIdsRef.current, link.identifier];
-    setRevokedIds(revokedIdsRef.current);
-    // The address on show is dead now.
-    if (link.identifier === identifier) resetLink();
-    if (links.length <= 1) setShowAll(false);
+    setRevokedIds((ids) => [...ids, link.identifier]);
     const { agent } = link;
     if (link.is_promptable && agent)
       setLiveKeyAgents((agents) => [
@@ -565,10 +563,10 @@ export const ShareConversationModal = ({
           <Button place="footer" type="button" onClick={close}>
             {t('actions.done')}
           </Button>
-        ) : status === 'fetched' && identifier ? (
+        ) : status === 'fetched' && shownIdentifier ? (
           <CopyButton
             size="lg"
-            textToCopy={linkAddress(identifier)}
+            textToCopy={linkAddress(shownIdentifier)}
             copyLabel={t('modals.saveKey.copy')}
             copiedLabel={t('modals.saveKey.copied')}
           />
@@ -683,7 +681,7 @@ export const ShareConversationModal = ({
               </SettingRow>
             )}
             <span className="no-scrollbar border-border text-foreground w-full overflow-x-auto rounded-full border-2 px-4 py-3 whitespace-nowrap">
-              {linkAddress(identifier ?? '....')}
+              {linkAddress(shownIdentifier ?? '....')}
             </span>
           </div>
           {info?.reason !== 'not_owner' && (

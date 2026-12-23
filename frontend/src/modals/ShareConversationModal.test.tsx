@@ -634,6 +634,96 @@ describe('ShareConversationModal', () => {
       ).toBe(false);
     });
 
+    it('takes off an address that Create showed while its revoke was pending', async () => {
+      let created: (value: unknown) => void = () => undefined;
+      let revoked: (value: unknown) => void = () => undefined;
+      mocks.shareConversation.mockReturnValue(
+        new Promise((resolve) => {
+          created = resolve;
+        }),
+      );
+      mocks.revokeShareLink.mockReturnValue(
+        new Promise((resolve) => {
+          revoked = resolve;
+        }),
+      );
+      listed([readOnly('r1')]);
+      await open();
+      await act(async () => createButton().click());
+      await pick(0, `${L}.revoke`);
+      await submitRevoke();
+      await act(async () =>
+        created(await respond({ success: true, identifier: 'r1' })),
+      );
+      await act(async () => revoked(await respond({ success: true })));
+      expect(rows()).toHaveLength(0);
+      expect(dialog().textContent).not.toContain('/share/r1');
+      expect(buttonByText('modals.saveKey.copy')).toBeUndefined();
+      expect(createButton()).toBeDefined();
+    });
+
+    it('keeps the created address when another link is revoked', async () => {
+      mocks.shareConversation.mockReturnValue(
+        respond({ success: true, identifier: 'r1' }),
+      );
+      mocks.revokeShareLink.mockReturnValue(respond({ success: true }));
+      listed([readOnly('r1'), readOnly('r2')]);
+      await open();
+      await act(async () => createButton().click());
+      await pick(1, `${L}.revoke`);
+      await submitRevoke();
+      expect(rows()).toHaveLength(1);
+      expect(dialog().textContent).toContain('/share/r1');
+      expect(buttonByText('modals.saveKey.copy')).toBeDefined();
+    });
+
+    it('keeps both links out after two quick revokes and a list read from before', async () => {
+      mocks.revokeShareLink.mockReturnValue(respond({ success: true }));
+      listed([readOnly('r1'), readOnly('r2'), readOnly('r3')]);
+      await open();
+      const reads: ((value: unknown) => void)[] = [];
+      mocks.getShareLinks.mockImplementation(
+        () => new Promise((resolve) => reads.push(resolve)),
+      );
+      await pick(0, `${L}.revoke`);
+      await submitRevoke();
+      await pick(0, `${L}.revoke`);
+      await submitRevoke();
+      expect(mocks.revokeShareLink.mock.calls.map(([id]) => id)).toEqual([
+        'r1',
+        'r2',
+      ]);
+      const before = shareInfo({
+        links: [readOnly('r1'), readOnly('r2'), readOnly('r3')],
+      });
+      for (const read of reads)
+        await act(async () => read(await respond(before)));
+      expect(rows()).toHaveLength(1);
+      await pick(0, `${L}.copyLink`);
+      expect(copy).toHaveBeenCalledWith(`${window.location.origin}/share/r3`);
+    });
+
+    it('stays on the form for a link created after the full list ran empty', async () => {
+      listed(['1', '2', '3', '4', '5', '6'].map((id) => readOnly(id)));
+      mocks.revokeShareLink.mockReturnValue(respond({ success: true }));
+      await open();
+      await act(async () =>
+        buttonByText('settings.teams.share.showAll').click(),
+      );
+      // The other five were revoked in another tab.
+      listed([]);
+      await pick(0, `${L}.revoke`);
+      await submitRevoke();
+      expect(createButton()).toBeDefined();
+      mocks.shareConversation.mockReturnValue(
+        respond({ success: true, identifier: 'new' }),
+      );
+      listed([readOnly('new')]);
+      await act(async () => createButton().click());
+      expect(dialog().textContent).toContain('/share/new');
+      expect(buttonByText('modals.saveKey.copy')).toBeDefined();
+    });
+
     it('puts a new link first after Create', async () => {
       mocks.shareConversation.mockReturnValue(
         respond({ success: true, identifier: 'new' }),
