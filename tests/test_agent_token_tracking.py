@@ -13,16 +13,15 @@ class MockAgent(BaseAgent):
 
 
 @pytest.fixture
-def mock_agent():
-    """Create a mock agent for testing"""
-    agent = MockAgent(
+def mock_agent() -> MockAgent:
+    """Count tokens without creating a provider client or requiring deployment keys."""
+    return MockAgent(
         endpoint="test",
         llm_name="openai",
         model_id="gpt-4o",
         api_key="test-key",
+        llm=Mock(model_id="gpt-4o"),
     )
-    agent.llm = Mock()
-    return agent
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ import uploadReducer, {
   addAttachment,
   selectCompletedAttachments,
   selectSendableAttachmentIds,
+  updateAttachment,
   type Attachment,
 } from '../upload/uploadSlice';
 import userService from '../api/services/userService';
@@ -139,6 +140,7 @@ describe('MessageInput send with a failed attachment', () => {
     loading = false,
     sendBlocked = false,
     confirmSend?: (send: () => void) => void,
+    queuedQuestion?: string,
   ) => {
     await act(async () => {
       root.render(
@@ -149,6 +151,7 @@ describe('MessageInput send with a failed attachment', () => {
               confirmSend={confirmSend}
               loading={loading}
               sendBlocked={sendBlocked}
+              queuedQuestion={queuedQuestion}
               showSourceButton={false}
               showToolButton={false}
               autoFocus={false}
@@ -270,6 +273,46 @@ describe('MessageInput send with a failed attachment', () => {
     );
     expect(send?.disabled).toBe(true);
   });
+
+  it.each(['', 'My existing draft'])(
+    'keeps a suggestion unsent while choosing a model, preserving the draft "%s"',
+    async (draft) => {
+      await render(false, true);
+      if (draft) await type(draft);
+      await render(false, true, undefined, 'Suggested question');
+      expect(textarea().value).toBe(draft || 'Suggested question');
+      await render(false, true);
+      await type('Still editing');
+      await render();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(textarea().value).toBe('Still editing');
+      await pressEnter();
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Still editing');
+    },
+  );
+
+  it.each([false, true])(
+    'flushes a suggestion after upload only if model selection stayed valid (blocked: %s)',
+    async (blocked) => {
+      store.dispatch(addAttachment(att({ status: 'processing' })));
+      await render(false, false, undefined, 'Summarise the file');
+      expect(onSubmit).not.toHaveBeenCalled();
+      await render(false, blocked);
+      await act(async () => {
+        store.dispatch(
+          updateAttachment({ id: 'ok-1', updates: { status: 'completed' } }),
+        );
+      });
+      if (blocked) {
+        await type('New draft');
+        await render();
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(textarea().value).toBe('New draft');
+      } else {
+        expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Summarise the file');
+      }
+    },
+  );
 
   it('sends when the only attachment failed on the network', async () => {
     await render();

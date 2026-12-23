@@ -174,6 +174,11 @@ class TestMilvusSplitRows:
         texts = ["x" * (TEXT_MAX_BYTES * 2 + 1), "small", ""]
 
         assert store.rows_for(texts) == 5 == len(store.add_texts(texts, [{}, {}, {}]))
+        store._client.query.return_value = [{"count(*)": 5}]
+        assert store.has_expected_rows(texts)
+        store._client.query.assert_called_once_with(
+            collection_name="c", filter='source_id == "src-A"', output_fields=["count(*)"], consistency_level="Strong",
+        )
 
     def test_a_sync_adds_a_split_chunk_and_the_files_after_it(self, monkeypatch):
         from docsgpt.parser import incremental

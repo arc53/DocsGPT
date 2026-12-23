@@ -47,7 +47,8 @@ from docsgpt.core.model_utils import (
     get_model_capabilities,
     get_provider_from_model_id,
     get_token_limit,
-    validate_model_id,
+    model_is_usable,
+    resolve_dispatch_provider,
 )
 from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
@@ -1619,72 +1620,44 @@ class StreamProcessor:
             logger.error(f"Error opening attachments connection: {e}", exc_info=True)
         return attachments
 
-    def _validate_and_set_model(self):
-        """Pick model_id with agent authority on agent-bound chats.
+    def _validate_and_set_model(self) -> None:
+        """Resolve the selected model before any retrieval or history compression.
 
-        An agent runs on its default under its owner's account. Without an
-        agent, the requested model resolves in the chat's account: the
-        caller's in Personal, the team's principal in a team chat, where the
-        caller's own custom models are refused.
+        The agent's choice takes precedence over the body. An omitted choice inherits the
+        deployment default. A saved choice that has become unusable must be fixed explicitly.
 
         Raises:
-            ChatWorkspaceError: 400 ``custom_model_personal_only`` for the caller's own model in a team chat.
-            ValueError: Any other requested model this chat doesn't offer.
+            ChatWorkspaceError: The caller requested a personal model in a team chat.
+            ModelNotAvailableError: The selected model or an inherited default is unavailable.
         """
-        from docsgpt.core.model_settings import ModelRegistry
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
 
-        requested_model = self.data.get("model_id")
-        # Caller picks from their own BYOM layer; agent defaults resolve
-        # under the owner's layer (shared agents have caller != owner).
-        caller_user_id = self.initial_user_id
-        owner_user_id = self.agent_config.get("user_id") or caller_user_id
-
-        # Agent-bound: agent's default_model_id wins, body's model_id is dropped.
+        caller = self.initial_user_id
         agent_bound = self._agent_data is not None
+        team_id = getattr(self, "workspace_team_id", None)
         if agent_bound:
-            agent_default_model = self.agent_config.get("default_model_id", "")
-            if agent_default_model and validate_model_id(
-                agent_default_model, user_id=owner_user_id
-            ):
-                self.model_id = agent_default_model
-                self.model_user_id = owner_user_id
-            else:
-                self.model_id = get_default_model_id()
-                self.model_user_id = None
-            return
-
-        if requested_model:
-            # A team chat offers the instance's models and the team's own, which
-            # resolve in the team's account; a person's own models stay out of it.
-            team_id = getattr(self, "workspace_team_id", None)
-            scope_user_id = principal_id(team_id) if team_id else caller_user_id
-            if not validate_model_id(requested_model, user_id=scope_user_id):
-                if team_id and caller_user_id and validate_model_id(requested_model, user_id=caller_user_id):
-                    raise ChatWorkspaceError(
-                        400,
-                        "custom_model_personal_only",
-                        "Your own custom models can't be used in a team chat. "
-                        "Pick one of the team's models or a model the whole instance offers.",
-                    )
-                registry = ModelRegistry.get_instance()
-                available_models = [
-                    m.id
-                    for m in registry.get_enabled_models(user_id=scope_user_id)
-                ]
-                raise ValueError(
-                    f"Invalid model_id '{requested_model}'. "
-                    f"Available models: {', '.join(available_models[:5])}"
-                    + (
-                        f" and {len(available_models) - 5} more"
-                        if len(available_models) > 5
-                        else ""
-                    )
-                )
-            self.model_id = requested_model
-            self.model_user_id = scope_user_id
+            requested = self.agent_config.get("default_model_id")
+            # Even an inherited default can have an agent owner's custom backups.
+            owner = self.agent_config.get("user_id") or caller
         else:
-            self.model_id = get_default_model_id()
-            self.model_user_id = None
+            requested = self.data.get("model_id")
+            owner = principal_id(team_id) if team_id else caller
+
+        if requested and not model_is_usable(requested, user_id=owner):
+            if not agent_bound and team_id and caller and model_is_usable(requested, user_id=caller):
+                raise ChatWorkspaceError(
+                    400,
+                    "custom_model_personal_only",
+                    "Your own custom models can't be used in a team chat. "
+                    "Pick one of the team's models or a model the whole instance offers.",
+                )
+            raise ModelNotAvailableError(requested, "Invalid model_id. Choose an enabled model.")
+        self.model_id = requested or get_default_model_id()
+        if not self.model_id:
+            raise ModelNotAvailableError(None, "Choose an enabled model or ask an administrator to set a default.")
+        # The chosen model can be a shared default while backups and search
+        # screening still resolve custom ids inside the selected workspace.
+        self.model_user_id = owner if agent_bound or requested or team_id else None
 
     def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
         """Get the live key after checking access, optionally recording a new use."""
@@ -2368,9 +2341,9 @@ class StreamProcessor:
             else:
                 with db_readonly() as conn:
                     if draft_row.get("agent_type") == "workflow":
-                        from docsgpt.api.user.agents.graph_checks import unfinished_graph_errors
+                        from docsgpt.api.user.agents.graph_checks import run_graph_errors
 
-                        if unfinished_graph_errors(conn, draft_row):
+                        if run_graph_errors(conn, draft_row):
                             raise UnfinishedWorkflowError()
                     self._agent_data = self._agent_run_data(conn, draft_row)
             if self._agent_data.get("_id"):
@@ -3323,7 +3296,6 @@ class StreamProcessor:
         # right scope; non-None for shared-agent owner BYOM where the
         # caller's identity differs from the model owner's.
         model_user_id = agent_config.get("model_user_id")
-        llm_name = agent_config.get("llm_name", settings.LLM_PROVIDER)
         from docsgpt.agents.chat_pause import ChatResume, restore_tools
         from docsgpt.api.user.resource_access import run_reader
 
@@ -3344,9 +3316,17 @@ class StreamProcessor:
         json_schema, json_schema_strict, json_object = self._resume_output_format(agent_config)
         retriever_config = agent_config.get("retriever_config")
 
-        # Recreate dependencies
+        # Use the authorized owner's account on older pauses that predate an explicit scope.
+        # The saved provider is only a hint. Rebuild internal search with the same live model.
+        model_user_id = model_user_id or live.get("user_id")
+        if not model_user_id and self.workspace_team_id:
+            model_user_id = principal_id(self.workspace_team_id)
+        llm_name = resolve_dispatch_provider(
+            agent_config.get("llm_name"), model_id, user_id=model_user_id or self.initial_user_id,
+        )
         system_api_key = get_api_key_for_provider(llm_name)
         credentials = {
+            "model_id": model_id, "model_user_id": model_user_id, "llm_name": llm_name,
             "api_key": system_api_key, "user_api_key": user_api_key, "decoded_token": self.decoded_token,
         }
         if retriever_config:

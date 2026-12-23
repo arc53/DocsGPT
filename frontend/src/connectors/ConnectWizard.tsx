@@ -99,6 +99,7 @@ import type {
   ConnectionTool,
   ConnectorAuthKind,
   ConnectorDefinition,
+  McpTransport,
 } from './types';
 import {
   urlParameterValid,
@@ -109,7 +110,13 @@ import {
 export type WizardMode = 'connect' | 'reconnect' | 'sync' | 'done';
 
 type McpSaveConfig =
-  McpOAuthConfig | { server_url: string; auth_type: 'none'; timeout: number };
+  | McpOAuthConfig
+  | {
+      server_url: string;
+      auth_type: 'none';
+      timeout: number;
+      transport_type?: McpTransport;
+    };
 
 /**
  * Why the wizard opened. `knowledge` (Add knowledge, Knowledge's Connect a
@@ -162,6 +169,7 @@ export default function ConnectWizard({
   mode: initialMode = 'connect',
   connectionId: initialConnectionId = null,
   mcpToolId,
+  mcpTransport,
   purpose,
   owner,
   folderId = null,
@@ -175,6 +183,7 @@ export default function ConnectWizard({
   connectionId?: string | null;
   /** Reconnecting an MCP preset: the tool to update rather than add. */
   mcpToolId?: string;
+  mcpTransport?: McpTransport;
   purpose?: LaunchPurpose;
   /** `team`: the current team's accounts; the caller's own otherwise. */
   owner?: 'team';
@@ -252,6 +261,7 @@ export default function ConnectWizard({
   // Bumped to remount the pickers after a reconnect or an account switch.
   const [pickerKey, setPickerKey] = useState(0);
   const [mcpReconnectToolId, setMcpReconnectToolId] = useState(mcpToolId);
+  const [reconnectTransport, setReconnectTransport] = useState(mcpTransport);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [accountName, setAccountName] = useState('');
   const [setupValues, setSetupValues] = useState<Record<string, string>>({});
@@ -527,6 +537,7 @@ export default function ConnectWizard({
   );
   const mcpConfig = (): McpOAuthConfig => ({
     server_url: presetUrl,
+    ...(reconnectTransport && { transport_type: reconnectTransport }),
     auth_type: 'oauth',
     oauth_scopes: connector.oauth_scopes ?? [],
     timeout: 30,
@@ -549,7 +560,10 @@ export default function ConnectWizard({
               ? config
               : { ...config, oauth_task_id: taskId ?? '' },
           ...(choice?.on_duplicate !== 'update' && { status: true }),
-          ...(mcpReconnectToolId && { id: mcpReconnectToolId }),
+          ...(mcpReconnectToolId &&
+            (!team || config.auth_type === 'none') && {
+              id: mcpReconnectToolId,
+            }),
           ...mcpOwner(),
           ...choice,
         },
@@ -652,6 +666,7 @@ export default function ConnectWizard({
     saveMcp(
       {
         server_url: presetUrl,
+        ...(reconnectTransport && { transport_type: reconnectTransport }),
         auth_type: 'none',
         timeout: 30,
       },
@@ -977,7 +992,10 @@ export default function ConnectWizard({
       const tool = (
         detail?.connection?.tools as ConnectionTool[] | undefined
       )?.find((item) => item.name === 'mcp_tool');
-      if (tool) setMcpReconnectToolId(tool.id);
+      if (tool) {
+        setMcpReconnectToolId(tool.id);
+        setReconnectTransport(tool.mcp_config?.transport_type);
+      }
     }
   };
   const onReconnect = reconnectsInPlace(connector)

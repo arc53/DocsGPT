@@ -160,7 +160,11 @@ def record_fields(row: dict) -> dict:
         the current setting; ``model_current`` says whether that is the current ``EMBEDDINGS_NAME`` (an older
         model's index can't take chunk edits until a re-ingest), so callers never need the setting itself.
     """
+    from docsgpt.storage.db import source_store
+
+    mismatch = source_store.mismatch(row)
     return {
+        **({"vector_store_mismatch": mismatch} if mismatch else {}),
         "description": row.get("description"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
@@ -200,9 +204,13 @@ class SourceOperationalState(BaseModel):
     """The keys of ``sources.metadata``: a source's operational state, not display or provenance.
 
     What the workers and routes keep about running a source, each key owned
-    by its writer: ``ocr`` (remote OCR billed: last run and period totals,
+    by its writer: ``vector_store`` (the last published index's backend),
+    ``store_rebuild`` (a pending chunk-setting confirmation for a store change),
+    ``ocr`` (remote OCR billed: last run and period totals,
     ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
-    reason, files, since), ``ingest_limit`` (partly indexed under the token
+    reason, files, since), ``ocr_language_warning`` (affected files and packs),
+    ``s3_skipped`` (policy skips and retained copies),
+    ``ingest_limit`` (partly indexed under the token
     limit), ``website`` (the last crawl report: pages, sites, fetched_at),
     ``sync_failures`` and ``sync_paused`` (``parser/sync_health.py``),
     ``fetch_failures`` (per path, the syncs in a row that could not fetch
@@ -226,8 +234,12 @@ class SourceOperationalState(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    vector_store: Optional[str] = None
+    store_rebuild: Optional[Dict[str, str]] = None
     ocr: Optional[Dict[str, Any]] = None
     ocr_skipped: Optional[Dict[str, Any]] = None
+    ocr_language_warning: Optional[Dict[str, Any]] = None
+    s3_skipped: Optional[Dict[str, int]] = None
     ingest_limit: Optional[Dict[str, Any]] = None
     website: Optional[Dict[str, Any]] = None
     sync_failures: Optional[Dict[str, Any]] = None

@@ -205,11 +205,11 @@ Nothing pauses. The model keeps running on the key they entered, also after they
 
 - **Copy to a team.** On one of your own models in Personal, **Copy to a team** gives a team you're an Admin of its own copy, with the same key. Your model stays as it is. See [Copy a model to a team](/Models/custom-models#copy-a-model-to-a-team).
 - **Move.** When an agent [moves into the team](#move-to-team-and-back), your custom model on it switches to the team's matching model, if the team has one; see [What can't move](#what-cant-move).
-- **Import.** An agent imported into a team uses the team's model with the same base URL and model ID. Without one, an Admin enters the API key and the import adds the model to the team; for an Editor, the model is left off: "not the team's model yet, will be left off". A model named only by its id is used only if the team owns it.
+- **Import.** An agent imported into a team uses the team's model with the same base URL and model ID. An Admin can add a missing model with its API key. An Editor can select a model the workspace already has. For a workflow step with an unavailable model, [choose a replacement or explicitly use the run's model](/Using/web-app#import-an-agent-from-yaml). A custom model named only by ID must belong to the team.
 
 ### Deleting a team model
 
-Deleting a team model asks you to confirm and names the team's agents and workflows that use it. An agent set to it runs on the instance's default model instead. A workflow node set to it stops with *Model '…' is not available* until someone picks another model for the node; see [Where the model appears](/Models/custom-models#where-the-model-appears).
+Before you confirm deletion, review the team's agents and workflows that use the model. If you disable or delete it, agents that use it as their primary model and workflow steps set to it stop until you restore the model or choose a replacement. See [Where the model appears](/Models/custom-models#where-the-model-appears).
 
 While the team has a custom model, the team can't be deleted: a team Admin removes them on the team's **Custom models** page first. The team's **Settings** names them and offers **Open Custom models**.
 
@@ -314,7 +314,7 @@ Locking pauses what is already outside. Nothing is deleted, and unlocking brings
 - **Shares with other teams pause.** What uses a shared item in the other team runs without it, and a shared agent stops answering that team's members.
 - **The team's agents stop answering outside.** API key, widget, public link, webhook, `/v1` and MCP callers are told the agent is paused, and so are signed-in visitors on a public link. Members still chat with the agents in the app.
 - **The team's shared chat links stop opening**, and nobody can make new ones. The same goes for chat links other teams made with the team's agents.
-- **Nothing moves out.** Nobody can move items or folders out of the team, or export its agents. An agent with outside access can't move in.
+- **Nothing moves out.** Nobody can move items or folders out of the team, export its agents or export another team's agent that uses one of its items. An agent with outside access can't move in.
 
 Admins can still publish a draft agent for the team's members; it gets no API key.
 

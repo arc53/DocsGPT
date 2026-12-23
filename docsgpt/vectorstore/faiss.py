@@ -372,8 +372,9 @@ class FaissStore(BaseVectorStore):
         Args:
             source_id: Source whose index to open.
             embeddings_key: API key handed to the embeddings provider.
-            docs_init: Documents to build a fresh index from. Loads the stored
-                index instead when omitted.
+            docs_init: Documents to build a fresh index from. An empty list
+                builds an empty index at the current model's width. Only
+                omitting the documents opens the stored index.
             embedding_texts: Optional bounded text used only to compute vectors;
                 full document text is still stored in the sidecar.
             ids: Chunk ids to keep when building. Generated when omitted.
@@ -402,14 +403,14 @@ class FaissStore(BaseVectorStore):
         self._unit = None
 
         try:
-            if docs_init:
+            if docs_init is not None:
                 self._build_from_documents(
                     docs_init,
                     embedding_texts=embedding_texts,
                     ids=ids,
                     batch_size=batch_size,
                 )
-            elif not (create_if_missing and self._nothing_stored()):
+            elif not (create_if_missing and self.index_files_missing(self.storage, source_id)):
                 self._load_from_storage()
         except Exception as e:
             raise Exception(f"Error loading FAISS index: {str(e)}")
@@ -444,6 +445,16 @@ class FaissStore(BaseVectorStore):
             raise ValueError("embedding_texts must match docs_init length")
 
         faiss = _dependable_faiss_import()
+        if not texts:
+            # With no first document to tell us the width, probe only a
+            # provider that doesn't report it. Never add a placeholder row.
+            dimension = getattr(self.embeddings, "dimension", None)
+            if dimension is None:
+                dimension = len(self.embeddings.embed_query("dimension probe"))
+            if dimension <= 0:
+                raise ValueError("Cannot build an empty FAISS index without a positive embedding dimension")
+            self.index = faiss.IndexFlatL2(dimension)
+            return
         ids = list(ids) if ids else None
         step = batch_size if batch_size and batch_size > 0 else len(texts)
         for start in range(0, len(texts), max(1, step)):
@@ -458,10 +469,12 @@ class FaissStore(BaseVectorStore):
                 ids[start:stop] if ids else None,
             )
 
-    def _nothing_stored(self) -> bool:
-        """Whether storage holds none of this source's index files."""
+    @classmethod
+    def index_files_missing(cls, storage: Any, source_id: str) -> bool:
+        """Whether storage holds none of this source's index files, including legacy sidecars."""
+        directory = get_vectorstore(source_id)
         names = (FAISS_INDEX, JSON_SIDECAR, PICKLE_SIDECAR)
-        return not any(self.storage.file_exists(f"{self.path}/{name}") for name in names)
+        return not any(storage.file_exists(f"{directory}/{name}") for name in names)
 
     def _load_from_storage(self) -> None:
         """Load the index and a sidecar that belongs to it, preferring JSON over the pickle.
@@ -1118,11 +1131,18 @@ class FaissStore(BaseVectorStore):
             with open(os.path.join(directory, name), "wb") as f:
                 f.write(payload)
 
-    def save_local(self, path: Optional[str] = None) -> bool:
-        """Store the index, and when ``path`` is given also write its files into that local folder."""
+    def save_local(self, path: Optional[str] = None, *, publish: bool = True) -> bool:
+        """Save the index files.
+
+        Args:
+            path: Local folder for the worker's copy, when requested.
+            publish: Also replace the live index. An ingest leaves that to
+                the API, after it accepts the worker's upload.
+        """
         if path:
             self._write_index_files(path)
-        self._save_to_storage()
+        if publish:
+            self._save_to_storage()
         return True
 
     # -- Introspection ---------------------------------------------------
@@ -1151,6 +1171,10 @@ class FaissStore(BaseVectorStore):
                 f"`python -m docsgpt.scripts.reembed` or point "
                 f"EMBEDDINGS_NAME back at the original model."
             )
+
+    def count_chunks(self) -> int:
+        """Count vectors in the index that will be saved."""
+        return int(self.index.ntotal) if self.index is not None else 0
 
     def get_chunks(self) -> List[Dict[str, Any]]:
         """Return every chunk held in the index."""

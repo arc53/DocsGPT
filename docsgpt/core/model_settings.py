@@ -116,6 +116,16 @@ class AvailableModel:
     # Decrypted/resolved at registry-merge time. Never serialized.
     api_key: Optional[str] = field(default=None, repr=False, compare=False)
 
+    # True only for a compatible server deliberately configured without a key.
+    keyless: bool = False
+
+    @property
+    def hosted_docsgpt(self) -> bool:
+        """Whether this model sends requests to hosted DocsGPT, regardless of its display label."""
+        from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
+
+        return self.provider == ModelProvider.DOCSGPT or hosted_docsgpt_endpoint(self.base_url)
+
     def to_dict(self) -> Dict:
         result = {
             "id": self.id,
@@ -132,6 +142,8 @@ class AvailableModel:
             "enabled": self.enabled,
             "source": self.source,
         }
+        if self.hosted_docsgpt:
+            result["hosted_docsgpt"] = True
         if self.base_url:
             result["base_url"] = self.base_url
         return result

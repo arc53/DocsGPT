@@ -30,6 +30,7 @@ def _make_agent(**overrides):
         "endpoint": "https://api.example.com",
         "llm_name": "openai",
         "model_id": "gpt-4",
+        "llm": MagicMock(model_id="gpt-4"),
         "api_key": "test_key",
         "user_api_key": None,
         "prompt": "You are helpful.",

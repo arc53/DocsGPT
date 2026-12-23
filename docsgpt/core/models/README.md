@@ -30,9 +30,9 @@ per-model only when needed:
 Restart the app. The new model appears in `/api/models`.
 
 > The model `id` is what gets stored in agent / workflow records. Once
-> users start picking the model, **don't rename it** — agent and
-> workflow rows reference it as a free-form string and silently fall
-> back to the system default if the id disappears.
+> users start picking the model, **keep its ID stable**. Removing or
+> renaming it leaves saved agent defaults and workflow steps unusable
+> until their owners choose another enabled model.
 
 ## Add an OpenAI-compatible provider (zero Python)
 
