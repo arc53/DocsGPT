@@ -1240,6 +1240,7 @@
         "loadFailedTitle": "无法加载工作流",
         "logicNodes": "逻辑与数据",
         "loopConcurrency": "同时处理项数",
+        "loopConcurrencyHint": "设为 1 时，循环内的 AI 智能体步骤会在每一项运行时将内容写入聊天。",
         "loopHint": "为列表中的每一项运行节点",
         "loopIntro": "循环内的节点会针对工作流状态中某个列表的每一项各运行一次。每一项都在各自的状态副本上运行，循环按列表顺序为每一项保存一个结果。",
         "loopItemVariable": "项变量",

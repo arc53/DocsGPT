@@ -1247,6 +1247,7 @@
         "loadFailedTitle": "Workflow kann nicht geladen werden",
         "logicNodes": "Logik & Daten",
         "loopConcurrency": "Elemente gleichzeitig",
+        "loopConcurrencyHint": "Bei 1 schreiben KI-Agent-Schritte in der Schleife in den Chat, während jedes Element läuft.",
         "loopHint": "Knoten für jedes Element einer Liste ausführen",
         "loopIntro": "Die Knoten in der Schleife laufen einmal für jedes Element einer Liste im Workflow-Zustand. Jedes Element läuft auf einer eigenen Kopie des Zustands, und die Schleife speichert ein Ergebnis pro Element in der Reihenfolge der Liste.",
         "loopItemVariable": "Elementvariable",

@@ -1286,6 +1286,7 @@
         "loadFailedTitle": "Impossible de charger le workflow",
         "logicNodes": "Logique et données",
         "loopConcurrency": "Éléments simultanés",
+        "loopConcurrencyHint": "Avec 1, les étapes Agent IA de la boucle écrivent dans la conversation pendant l’exécution de chaque élément.",
         "loopHint": "Exécuter des nœuds pour chaque élément d’une liste",
         "loopIntro": "Les nœuds de la boucle s’exécutent une fois pour chaque élément d’une liste de l’état du workflow. Chaque élément s’exécute sur sa propre copie de l’état, et la boucle enregistre un résultat par élément, dans l’ordre de la liste.",
         "loopItemVariable": "Variable d’élément",

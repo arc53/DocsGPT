@@ -1240,6 +1240,7 @@
         "loadFailedTitle": "無法載入工作流程",
         "logicNodes": "邏輯與資料",
         "loopConcurrency": "同時處理項目數",
+        "loopConcurrencyHint": "設為 1 時，迴圈內的 AI 代理步驟會在每個項目執行時將內容寫入聊天。",
         "loopHint": "為清單中的每個項目執行節點",
         "loopIntro": "迴圈內的節點會針對工作流程狀態中某個清單的每個項目各執行一次。每個項目都在各自的狀態副本上執行，迴圈會依清單順序為每個項目儲存一個結果。",
         "loopItemVariable": "項目變數",

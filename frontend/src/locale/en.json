@@ -1268,6 +1268,7 @@
         "loadFailedTitle": "Unable to load workflow",
         "logicNodes": "Logic & Data",
         "loopConcurrency": "Items at once",
+        "loopConcurrencyHint": "At 1, AI Agent steps inside write to the chat as each item runs.",
         "loopHint": "Run nodes for each item in a list",
         "loopIntro": "The nodes inside the loop run once for each item of a list in the workflow state. Each item runs on its own copy of the state, and the loop stores one result per item, in the list's order.",
         "loopItemVariable": "Item variable",

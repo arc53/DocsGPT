@@ -1286,6 +1286,7 @@
         "loadFailedTitle": "No se puede cargar el flujo de trabajo",
         "logicNodes": "Lógica y datos",
         "loopConcurrency": "Elementos a la vez",
+        "loopConcurrencyHint": "Con 1, los pasos de Agente de IA del bucle escriben en el chat mientras se ejecuta cada elemento.",
         "loopHint": "Ejecuta nodos para cada elemento de una lista",
         "loopIntro": "Los nodos dentro del bucle se ejecutan una vez por cada elemento de una lista del estado del flujo de trabajo. Cada elemento se ejecuta sobre su propia copia del estado, y el bucle guarda un resultado por elemento, en el orden de la lista.",
         "loopItemVariable": "Variable del elemento",
