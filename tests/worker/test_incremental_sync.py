@@ -3362,58 +3362,90 @@ class TestRemoteIncrementalSync:
 
     NO_SITEMAP = "<html><body>none</body></html>"
 
-    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
-    @pytest.mark.parametrize("robots, answers", [
-        # The start page alone is disallowed, and no sitemap lists the others.
-        ("Disallow: /$\nDisallow: /guide/p2\n", {"https://x/sitemap.xml": NO_SITEMAP}),
-        # Everything the sitemap lists is disallowed.
-        (
-            "Disallow: /$\nDisallow: /hub\nDisallow: /guide/p2\n",
-            {"https://x/sitemap.xml": "<urlset><url><loc>https://x/hub</loc></url></urlset>"},
-        ),
-        # The page that links to the others is disallowed, the start page isn't.
-        (
-            "Disallow: /hub\nDisallow: /guide/p2\n",
-            {
-                "https://x/sitemap.xml": NO_SITEMAP,
-                "https://x/": '<html><body><p>Home</p><a href="/hub">hub</a></body></html>',
-            },
-        ),
-        # A listed page is disallowed that may have led to one of the others.
-        (
-            "Disallow: /hub\nDisallow: /guide/p2\n",
-            {
-                "https://x/sitemap.xml": (
-                    "<urlset><url><loc>https://x/</loc></url><url><loc>https://x/hub</loc></url></urlset>"
-                ),
-                "https://x/": '<html><body><p>Home</p><a href="/hub">hub</a></body></html>',
-            },
-        ),
-    ], ids=["start", "whole-sitemap", "link", "part-of-sitemap"])
-    def test_pages_robots_txt_allows_stay_when_it_hides_the_way_to_them(
-        self, remote, monkeypatch, robots, answers, discovery,
+    HOME = '<html><body><p>Home</p><a href="/hub">hub</a></body></html>'
+    BARE_HOME = '<html><body><nav><a href="/hub">hub</a></nav></body></html>'
+    HUB_ONLY = "<urlset><url><loc>https://x/hub</loc></url></urlset>"
+    HOME_AND_HUB = "<urlset><url><loc>https://x/</loc></url><url><loc>https://x/hub</loc></url></urlset>"
+    HUB_RULE = "User-agent: *\nDisallow: /hub\nDisallow: /guide/p2\n"
+    START_RULE = HUB_RULE + "Disallow: /$\n"
+
+    @pytest.mark.parametrize("robots, sitemap, home, discovery, stays", [
+        # Nothing can be found from a disallowed start page: the pages the site allows stay.
+        (START_RULE, NO_SITEMAP, HOME, "auto", True),
+        (START_RULE, NO_SITEMAP, HOME, "links", True),
+        (START_RULE, HUB_ONLY, HOME, "links", True),
+        # There is no sitemap to go by.
+        (START_RULE, NO_SITEMAP, HOME, "sitemap", True),
+        # A sitemap that lists only disallowed pages is a whole listing, of none.
+        (START_RULE, HUB_ONLY, HOME, "auto", False),
+        (START_RULE, HUB_ONLY, HOME, "sitemap", False),
+        # A disallowed page in a sitemap hides no other.
+        (HUB_RULE, HOME_AND_HUB, HOME, "auto", False),
+        (HUB_RULE, HOME_AND_HUB, HOME, "sitemap", False),
+        # What a crawl from a start page it may read no longer finds is gone, though nothing was loaded.
+        (HUB_RULE, NO_SITEMAP, HOME, "auto", False),
+        (HUB_RULE, NO_SITEMAP, HOME, "links", False),
+        (HUB_RULE, NO_SITEMAP, BARE_HOME, "links", False),
+    ])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_only_a_disallowed_start_page_keeps_the_pages_a_sync_no_longer_finds(
+        self, remote, monkeypatch, robots, sitemap, home, discovery, stays, rebuild,
     ):
         remote.sync()
         remote.sync()
         self._robots_site(
-            monkeypatch, "User-agent: *\n" + robots, answers,
+            monkeypatch, robots, {"https://x/sitemap.xml": sitemap, "https://x/": home},
             [{"url": "https://x/", "mode": "site", "discovery": discovery}],
         )
 
-        remote.sync()
+        if rebuild:
+            loader = worker.RemoteCreator.create_loader("website")
+            docs = loader.load_data(None)
+            kept = set(worker._kept_on_rebuild(
+                loader, remote.row()["directory_structure"], [doc.extra_info["file_path"] for doc in docs],
+            ))
+        else:
+            result = remote.sync()
+            kept = set(remote.store.by_source()) - {"index.md"}
+            assert result.get("files_failed", 0) == (3 if stays else 0)
 
-        kept = set(remote.store.by_source())
-        assert {"guide/p0.md", "guide/p1.md", "guide/p3.md"} <= kept and "guide/p2.md" not in kept
+        assert kept == ({"guide/p0.md", "guide/p1.md", "guide/p3.md"} if stays else set())
 
-    @pytest.mark.parametrize("robots", ["", "Disallow: /elsewhere\n", "Disallow: /$\n"])
-    def test_a_page_the_sitemap_no_longer_lists_goes_when_no_listed_page_is_disallowed(
-        self, remote, monkeypatch, robots,
+    @pytest.mark.parametrize("answers, entries", [
+        # The allowed page the sitemap lists and the start page both answer no text and no link.
+        (
+            {
+                "https://x/sitemap.xml": "<urlset><url><loc>https://x/a</loc></url></urlset>",
+                "https://x/a": "<html><body></body></html>", "https://x/": "<html><body></body></html>",
+            },
+            [{"url": "https://x/", "mode": "site"}],
+        ),
+        # The site is explained, the page listed beside it isn't.
+        (
+            {"https://x/sitemap.xml": HUB_ONLY, "https://x/": BARE_HOME, "https://y/a": "<html><body></body></html>"},
+            [{"url": "https://x/", "mode": "site"}, {"url": "https://y/a", "mode": "page"}],
+        ),
+    ])
+    def test_a_load_of_nothing_robots_txt_does_not_wholly_explain_keeps_every_allowed_page(
+        self, remote, monkeypatch, answers, entries,
     ):
         remote.sync()
         remote.sync()
+        self._robots_site(monkeypatch, self.HUB_RULE, answers, entries)
+
+        assert remote.sync()["files_removed"] == 1
+        assert set(remote.store.by_source()) == {"guide/p0.md", "guide/p1.md", "guide/p3.md"}
+
+    @pytest.mark.parametrize("robots", [
+        "", "Disallow: /elsewhere\n", "Disallow: /$\n", "Disallow: /guide/p2\n",
+    ])
+    def test_a_page_the_sitemap_no_longer_lists_goes_whatever_robots_txt_says(self, remote, monkeypatch, robots):
+        remote.sync()
+        remote.sync()
+        listed = ["p0", "p2"] if "p2" in robots else ["p0"]
+        entries = "".join(f"<url><loc>https://x/guide/{name}.md</loc></url>" for name in listed)
         self._robots_site(
-            monkeypatch, "User-agent: *\n" + robots,
-            {"https://x/sitemap.xml": "<urlset><url><loc>https://x/guide/p0.md</loc></url></urlset>"},
+            monkeypatch, "User-agent: *\n" + robots, {"https://x/sitemap.xml": f"<urlset>{entries}</urlset>"},
         )
 
         assert remote.sync()["files_removed"] == 3

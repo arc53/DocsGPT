@@ -2114,10 +2114,8 @@ class TestRespectRobots:
         assert "https://x.io/private/a" not in fake.fetched
         assert fake.fetched.count(self.ROBOTS) == 1
         assert loader.report["sites"][0]["robots_skipped"] == 1
-        # /private/a may have led to other pages: those stay, unless they are disallowed themselves.
-        assert len(loader.incomplete_scopes) == 1
-        scope = loader.incomplete_scopes[0]
-        assert scope("https://x.io/c") and not scope("https://x.io/private/b")
+        # What the site lists and links to besides is all it has.
+        assert loader.incomplete_scopes == []
 
     @pytest.mark.parametrize("discovery", ["sitemap", "links"])
     def test_a_site_stopped_at_its_page_limit_keeps_no_page_for_a_disallowed_one(self, web, discovery):
@@ -2263,6 +2261,9 @@ class TestRespectRobots:
 
         assert docs == [] and not any(scope("https://x.io/a") for scope in loader.incomplete_scopes)
         assert loader.disallows("https://x.io/a")
+        # A sitemap of disallowed pages is a whole listing; from a disallowed start page nothing can be found.
+        found_out = (None, 1) if discovery == "links" else (True, 0)
+        assert (loader.listing_complete, len(loader.incomplete_scopes)) == found_out
         assert not {"https://x.io/", "https://x.io/a"} & set(fake.fetched)
         assert loader.report["sites"][0]["robots_skipped"] == (1 if discovery == "links" else 2)
 
@@ -2297,7 +2298,7 @@ class TestRespectRobots:
         loader, docs = self._load(self.SITE)
 
         assert sources(docs) == ["https://x.io/a"] and "https://x.io/" not in fake.fetched
-        assert len(loader.incomplete_scopes) == 1
+        assert loader.incomplete_scopes == []
         assert loader.report["sites"][0]["robots_skipped"] == 1
 
     def test_sitemap_files_are_read_though_disallowed(self, web):

@@ -434,8 +434,8 @@ class RobotsFilter:
         self._files = files
         # The disallowed addresses met, by the hash of their ``page_key``.
         self._skipped: Set[int] = set()
-        # Whether an address the crawl or a sitemap would have taken was disallowed, so what
-        # it leads to (its links, or the page it redirects to) may not have been found.
+        # Whether an address was left out since this was last cleared: how a
+        # site's load tells which step of it robots.txt explains.
         self.blocked = False
         # Whether a host's robots.txt could not be read, so its pages were left alone.
         self.unread = False
@@ -882,14 +882,17 @@ class WebsiteLoader(BaseRemote):
         # those that answered 404 or 410), and ``accepts`` of each site entry
         # whose pages could not all be listed (discovery or a sitemap failed
         # to fetch, a crawled page failed for now, the fetch budget or the deadline ran
-        # out, robots.txt disallows a page that may lead to others, or the site
-        # loaded nothing): a sync keeps the indexed chunks of those pages, and
+        # out, robots.txt disallows the start page of a crawl, or the site
+        # loaded nothing for no known reason): a sync keeps the indexed chunks of those pages, and
         # of every page of those sites it did not load, except the pages
         # robots.txt disallows themselves (``disallows``).
         self.fetch_failed: Dict[str, str] = {}
         self.incomplete_scopes: List[Callable[[str], bool]] = []
         # The addresses that answered 404 or 410: gone even within such a site.
         self.gone: Set[str] = set()
+        # True after a load of nothing that robots.txt wholly explains: a sync
+        # takes it at its word. ``None`` after any other.
+        self.listing_complete: Optional[bool] = None
         # What ``disallows`` answers from: the load's robots.txt files (``None``
         # when they are not respected, or no site is listed), the pages the
         # load holds, and the page entries whose address it got no answer for.
@@ -945,6 +948,7 @@ class WebsiteLoader(BaseRemote):
             the naming, ``_named_otherwise``) is fetched whole.
         """
         self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
+        self.listing_complete = None
         self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
         # fetches every page: it needs the links of each.
@@ -1085,6 +1089,9 @@ class WebsiteLoader(BaseRemote):
             self._unanswered = {
                 _page_key_or_none(entry["url"]) for entry in entries if entry["mode"] == "page"
             } - self._loaded - answered - {None}
+            if not documents and not self.not_modified and not self.incomplete_scopes and not self._unanswered:
+                # Each site that loads nothing for another reason is in ``incomplete_scopes``.
+                self.listing_complete = True
         # A page kept unchanged keeps the path it is indexed at: a fetched page never takes it.
         fetched = {document_key(doc.extra_info["source"]) for doc in documents}
         reserved = {
@@ -1164,10 +1171,11 @@ class WebsiteLoader(BaseRemote):
                 crawled page failed for a reason that may pass (its links
                 were never followed; ``unreachable_for_now``), the
                 fetch budget or the load's deadline ran out (not the page
-                limit), robots.txt disallows the start page or a page a
-                sitemap or link names (what it leads to is then not found,
-                though it may be allowed; not when the page limit is what
-                stopped the load), or nothing loaded at all. A page of the
+                limit), robots.txt disallows the start page of a crawl (so
+                no page can be found, allowed or not), or nothing loaded
+                at all for a reason other than robots.txt. A disallowed page
+                in a sitemap or behind a link is no such reason: what the
+                rest leads to is the site. A page of the
                 site the load left out may then still be there, unless
                 robots.txt disallows it. A site whose robots.txt
                 could not be read is collected with that as its ``reason``
@@ -1203,7 +1211,6 @@ class WebsiteLoader(BaseRemote):
         if guard is not None and not pasted_sitemap:
             # The start address is one of the site's: counted when disallowed, though no list names it.
             accepts(url)
-            # That hides no page a sitemap lists; a crawl from it checks it again.
             guard.blocked = False
 
         docs: List[Document] = []
@@ -1223,6 +1230,8 @@ class WebsiteLoader(BaseRemote):
         incomplete = bool(undiscovered)
         # Whether the sitemap's pages were found, unchanged since their last fetch (D22).
         sitemap_unchanged = False
+        # Whether robots.txt is why nothing loads: the listing is whole, and holds no page it allows.
+        ruled_out = False
         if sitemaps:
             loader = SitemapLoader(limit=limit, accept=accepts, keep_links=keep_links, budget=fetches)
             loader.previous = previous or {}
@@ -1237,10 +1246,18 @@ class WebsiteLoader(BaseRemote):
                 failed.update(loader.fetch_failed)
                 if gone is not None:
                     gone.update(loader.gone)
+            elif guard is not None:
+                ruled_out = guard.blocked and not loader.listing_failed
             incomplete = incomplete or loader.listing_failed
         crawls = not docs and not sitemap_unchanged and discovery != "sitemap" and not pasted_sitemap
         # A start page outside the scope is fetched for its links, but never one robots.txt disallows.
-        if crawls and (guard is None or guard.permits(url)):
+        if crawls and guard is not None and not guard.permits(url):
+            # Nothing can be found from here: no proof the pages robots.txt allows are gone,
+            # unless a sitemap was read and lists none.
+            incomplete = incomplete or not ruled_out
+        elif crawls:
+            if guard is not None:
+                guard.blocked = False
             loader = CrawlerLoader(
                 accepts, limit=limit, keep_links=keep_links, budget=fetches,
                 accept_link=guard.accepts_link if guard is not None else None,
@@ -1258,6 +1275,8 @@ class WebsiteLoader(BaseRemote):
             # a page that failed for now links to. A refused page (401, 403)
             # is kept by its ``fetch_failed`` entry and holds back no other.
             incomplete = incomplete or loader.transient_failure or loader.cut_short
+            if guard is not None and guard.blocked and not loader.start_dropped and not loader.gone:
+                ruled_out = True
         if limit_reached and fetches.spent():
             # Stopped at a limit with no fetches left: the limit came from the
             # fetches left (``budget`` is at most ``fetches.remaining``), not
@@ -1265,10 +1284,7 @@ class WebsiteLoader(BaseRemote):
             incomplete = True
         if guard is not None and (guard.unread or guard.cut_short):
             incomplete = True
-        if guard is not None and guard.blocked and not limit_reached:
-            # Pages past the page limit are left out by it, whatever robots.txt hides.
-            incomplete = True
-        if not docs and not sitemap_unchanged and not incomplete and not failed:
+        if not docs and not sitemap_unchanged and not incomplete and not failed and not ruled_out:
             # Nothing loaded and nothing reported why: no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
             incomplete = True
