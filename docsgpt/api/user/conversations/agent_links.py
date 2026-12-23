@@ -16,7 +16,10 @@ logger = logging.getLogger(__name__)
 
 
 def agent_link_tokens(
-    conn: Connection, user_id: Optional[str], conversations: Iterable[Dict[str, Any]]
+    conn: Connection,
+    user_id: Optional[str],
+    conversations: Iterable[Dict[str, Any]],
+    readable_agents: Optional[Set[str]] = None,
 ) -> Dict[str, str]:
     """The live public link token of each shared-usage chat's agent, where ``user_id`` may see it.
 
@@ -39,16 +42,25 @@ def agent_link_tokens(
         user_id: The person reading the chats.
         conversations: Conversation rows with ``id``, ``user_id``,
             ``agent_id``, ``is_shared_usage``, ``team_id`` and ``shared_token``.
+        readable_agents: The agents the request's credential may read, or None
+            for every agent. A personal access token that may read
+            conversations but not those agents gets no link for them: the
+            link is an agent access detail (see
+            :func:`~docsgpt.api.pat.rules.used_by_agent_allowlist`).
 
     Returns:
         ``{conversation_id: token}`` for the chats whose agent link the reader
         may see; chats left out have none to show.
     """
+    readable = {str(agent_id).lower() for agent_id in readable_agents} if readable_agents is not None else None
     by_agent: Dict[str, List[Dict[str, Any]]] = {}
     for conversation in conversations:
         agent_id = conversation.get("agent_id")
-        if conversation.get("is_shared_usage") and agent_id:
-            by_agent.setdefault(str(agent_id).lower(), []).append(conversation)
+        if not conversation.get("is_shared_usage") or not agent_id:
+            continue
+        agent_id = str(agent_id).lower()
+        if readable is None or agent_id in readable:
+            by_agent.setdefault(agent_id, []).append(conversation)
     if not user_id or not by_agent:
         return {}
     rows = conn.execute(
