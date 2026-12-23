@@ -53,17 +53,15 @@ def test_a_new_conversation_holds_no_saved_row():
 
 
 @pytest.mark.unit
-def test_the_turns_agent_gets_the_bound_and_the_read_time():
-    from datetime import datetime, timezone
+def test_the_turns_agent_gets_the_bound_and_the_failed_turns_left_out():
     from unittest.mock import MagicMock, patch
 
-    read_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     processor = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
     processor._get_prompt_content = MagicMock(return_value="p")
     processor.agent_config = {"agent_type": "classic", "prompt_id": "custom", "user_api_key": None}
     processor.model_id = "m1"
     processor.source = {}
-    processor.history_bound, processor.history_read_at = 4, read_at
+    processor.history_bound, processor.excluded_failed = 4, ["m1"]
     agent = MagicMock()
     module = "docsgpt.api.answer.services.stream_processor"
     with patch(f"{module}.get_provider_from_model_id", return_value="openai"), patch(
@@ -75,4 +73,4 @@ def test_the_turns_agent_gets_the_bound_and_the_read_time():
     ):
         processor.create_agent()
 
-    assert (agent.history_bound, agent.history_read_at) == (4, read_at)
+    assert (agent.history_bound, agent.excluded_failed) == (4, ["m1"])

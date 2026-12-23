@@ -759,6 +759,9 @@ class ConversationsRepository:
         # (NULL comparisons are false), so it is always appended.
         dup_index = point.get("query_index")
         dup_summary = point.get("compressed_summary")
+        # The same words over a history that left out other failed turns are
+        # another point: the saved one may be ignored where this one is used.
+        excluded_failed = point.get("excluded_failed")
         # A mid-turn point is stored only while its turn is still being
         # answered: once an edit or retry deleted or rewrote the row, the
         # summary holds a turn that was replaced.
@@ -782,6 +785,8 @@ class ConversationsRepository:
                               ->> 'query_index') = CAST(:dup_index AS text)
                          AND (compression_metadata -> 'compression_points' -> -1
                               ->> 'compressed_summary') = CAST(:dup_summary AS text)
+                         AND (compression_metadata -> 'compression_points' -> -1
+                              -> 'excluded_failed') IS NOT DISTINCT FROM CAST(:dup_excluded AS jsonb)
                         THEN compression_metadata
                         ELSE jsonb_set(
                             COALESCE(compression_metadata, '{}'::jsonb),
@@ -827,6 +832,7 @@ class ConversationsRepository:
                 "max_points": int(max_points),
                 "dup_index": None if dup_index is None else str(dup_index),
                 "dup_summary": None if dup_summary is None else str(dup_summary),
+                "dup_excluded": None if excluded_failed is None else json.dumps(excluded_failed),
                 "turn_message_id": turn_message_id,
             },
         )

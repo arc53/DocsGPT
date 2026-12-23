@@ -483,17 +483,15 @@ class TestPauseAndResume:
         agent.history_bound = 4
         assert agent.paused_turn_state()["history_bound"] == 4
 
-    def test_a_paused_turn_saves_when_its_history_was_read(
+    def test_a_paused_turn_saves_the_failed_turns_its_history_left_out(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
     ):
-        from datetime import datetime, timezone
-
         from docsgpt.agents.classic_agent import ClassicAgent
 
         agent = ClassicAgent(**agent_base_params)
-        assert agent.paused_turn_state()["history_read_at"] is None
-        agent.history_read_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        assert agent.paused_turn_state()["history_read_at"] == "2026-01-01T00:00:00+00:00"
+        assert agent.paused_turn_state()["excluded_failed"] == []
+        agent.excluded_failed = ["m1"]
+        assert agent.paused_turn_state()["excluded_failed"] == ["m1"]
 
     def test_the_resumed_agent_gets_it_back(self, monkeypatch, pg_conn):
         from contextlib import nullcontext
@@ -515,7 +513,7 @@ class TestPauseAndResume:
             "agent_config": {
                 "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
                 "context_window_limit": LIMIT, "history_bound": 3,
-                "history_read_at": "2026-01-01T00:00:00+00:00",
+                "excluded_failed": ["m1"],
             },
         }
         monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
@@ -534,7 +532,7 @@ class TestPauseAndResume:
         assert created["context_window_limit"] == LIMIT
         # The bound the turn began with, not one from the conversation now.
         assert resumed.history_bound == 3
-        assert resumed.history_read_at == "2026-01-01T00:00:00+00:00"
+        assert resumed.excluded_failed == ["m1"]
 
 
 @pytest.mark.unit

@@ -16,6 +16,7 @@ from docsgpt.api.answer.services.compression import CompressionOrchestrator
 from docsgpt.api.answer.services.compression.threshold_checker import uses_responses_api
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
+    failed_turn_ids,
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
@@ -797,9 +798,9 @@ class StreamProcessor:
         # replayed with its answer); a compression during the turn covers no
         # row past it. None when the history did not come from the database.
         self.history_bound: Optional[int] = None
-        # When a visit's stored turns were read, its failed ones left out; a
-        # compression during the turn records it. None for any other chat.
-        self.history_read_at: Optional[datetime.datetime] = None
+        # Row ids of the failed turns this turn's history leaves out (a visit
+        # to a share link); a compression during the turn records them.
+        self.excluded_failed: List[str] = []
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -1158,15 +1159,13 @@ class StreamProcessor:
         """Load conversation history either from DB or request"""
         if self.conversation_id and self.initial_user_id:
             self._retire_unanswered_pause()
-            if self.share_link_id:
-                # Taken before the read: a turn that fails from here on may still be running in it.
-                self.history_read_at = datetime.datetime.now(datetime.timezone.utc)
             conversation = self.conversation_service.get_conversation(
                 self.conversation_id, self.initial_user_id
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
             if self.share_link_id:
+                self.excluded_failed = failed_turn_ids(conversation)
                 conversation = without_failed_turns(conversation)
 
             self.earlier_attachments = self._with_request_earlier_attachments(
@@ -1362,6 +1361,9 @@ class StreamProcessor:
                 qi = offset + i
                 if 0 <= qi < len(recent) and "metadata" in recent[qi]:
                     entry["metadata"] = recent[qi]["metadata"]
+            # The history is the one the compression check read, just after
+            # this turn's own read: a turn can fail between the two.
+            self.excluded_failed = result.excluded_failed
 
         except Exception as e:
             logger.error(
@@ -3691,7 +3693,7 @@ class StreamProcessor:
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
-        agent.history_read_at = agent_config.get("history_read_at")
+        agent.excluded_failed = agent_config.get("excluded_failed")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -4088,7 +4090,7 @@ class StreamProcessor:
         # A workflow's steps render their prompts in the same zone.
         agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
-        agent.history_read_at = getattr(self, "history_read_at", None)
+        agent.excluded_failed = getattr(self, "excluded_failed", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

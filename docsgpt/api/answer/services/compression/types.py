@@ -1,8 +1,8 @@
 """Type definitions for compression module."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 # Earlier versions appended a summary row to the conversation after each
 # mid-turn compression. None are written now, but stored ones remain: history
@@ -70,55 +70,43 @@ def _turn_failed(query: Any) -> bool:
     return query.get("status") == "failed" or bool((query.get("metadata") or {}).get("error"))
 
 
-def _moment(value: Any) -> Optional[datetime]:
-    """A stored timestamp (a datetime or its ISO text) as an aware datetime, or None."""
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value.strip())
-        except ValueError:
-            return None
-    if not isinstance(value, datetime):
-        return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+def failed_turn_ids(conversation: Dict[str, Any]) -> List[str]:
+    """Row ids of the turns that had failed when ``conversation`` was read, which ``without_failed_turns`` leaves out."""
+    return [
+        str(query["id"]) for query in conversation.get("queries") or [] if _turn_failed(query) and query.get("id")
+    ]
 
 
-def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
-    """Whether a compression point may hold a turn that failed.
+def _left_out_failed_turns(point: Any, queries: List[Any]) -> bool:
+    """Whether the turns a compression point left out are the ones that failed.
 
-    It holds the tool work of the turn it was made in. It also holds every
-    turn it reaches that had not failed yet: a page that lost its stream asks
-    again while the first turn still runs. A point whose history was read after
-    the failure left the turn out. That read is the point's
-    ``history_read_at``: its ``timestamp`` is only set once the summary is
-    written, and the row of the turn it was made in once the history is ready;
-    a turn can fail before either. A point that can't say when it read is
-    taken to hold the turn.
+    A point reaches the turns up to its ``query_index`` and, made during a
+    turn, up to that turn, whose tool work it holds. Its ``excluded_failed``
+    lists the turns its read saw as failed and left out. Any other turn it
+    reaches may be in it: a page that lost its stream asks again while the
+    first turn still runs, so a turn can fail after the read, however the two
+    are dated. A point without the list left none out. A turn it left out can
+    also be answered after all, and would then be missing from the history.
 
     Args:
         point: A saved compression point.
         queries: The conversation's turns, in order.
 
     Returns:
-        True unless the point surely left every failed turn out.
+        True when the point can stand in for the turns it reaches.
     """
     if not isinstance(point, dict):
-        return False
-    turn_id = str(point.get("turn_message_id") or "")
-    made_in = next((q for q in queries if turn_id and isinstance(q, dict) and str(q.get("id")) == turn_id), None)
-    read_at = _moment(point.get("history_read_at"))
-    if turn_id:
-        started_at = _moment(made_in.get("timestamp")) if made_in else None
-        read_at = min(read_at, started_at) if read_at and started_at else None
+        return True
+    excluded = {str(turn) for turn in point.get("excluded_failed") or []}
+    made_in = str(point.get("turn_message_id") or "")
     reach = max((i for i in (point.get("query_index"), point.get("turn_index")) if isinstance(i, int)), default=-1)
     for index, query in enumerate(queries):
-        if not _turn_failed(query):
+        turn_id = str(query.get("id") or "") if isinstance(query, dict) else ""
+        if index > reach and not (made_in and turn_id == made_in):
             continue
-        if query is made_in:
-            return True
-        failed_at = _moment(query.get("updated_at"))
-        if index <= reach and (read_at is None or failed_at is None or read_at <= failed_at):
-            return True
-    return False
+        if _turn_failed(query) != (turn_id in excluded):
+            return False
+    return True
 
 
 def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
@@ -127,21 +115,22 @@ def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
     For a chat whose client replaces a failed question on screen but adds the
     retry as a new turn. The rows keep their places, which compression points
     are indexed by; only this copy is marked, the way summary rows are. Saved
-    compression points that may hold a failed turn are left out of it, so an
-    earlier point, or the turns themselves, stand in for the history.
+    compression points that may hold a failed turn, or that lack one answered
+    since, are left out of it, so an earlier point, or the turns themselves,
+    stand in for the history.
 
     Args:
         conversation: The conversation, with its ``queries``.
 
     Returns:
-        A copy; ``conversation`` itself when no turn failed.
+        A copy; ``conversation`` itself when there is nothing to leave out.
     """
     queries = conversation.get("queries") or []
-    if not any(_turn_failed(query) for query in queries):
-        return conversation
     compression = conversation.get("compression_metadata") or {}
     points = compression.get("compression_points") or []
-    kept = [point for point in points if not _may_hold_failed_turn(point, queries)]
+    kept = [point for point in points if _left_out_failed_turns(point, queries)]
+    if len(kept) == len(points) and not any(_turn_failed(query) for query in queries):
+        return conversation
     if len(kept) < len(points):
         latest = latest_usable_compression_point(kept) or {}
         compression = {
@@ -179,10 +168,10 @@ class CompressionMetadata:
     # are replayed; the point is not stored once that row is gone.
     turn_index: Optional[int] = None
     turn_message_id: Optional[str] = None
-    # When the history in the summary was read, with its failed turns left
-    # out; for a mid-turn point, when its turn began. Not set for a turn that
-    # replays failed turns. A resumed turn has it as ISO text.
-    history_read_at: Optional[Union[datetime, str]] = None
+    # Row ids of the failed turns left out of the history the summary was
+    # made from; for a mid-turn point, of the history its turn began with.
+    # Empty for a turn that replays failed turns.
+    excluded_failed: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for DB storage."""
@@ -200,8 +189,8 @@ class CompressionMetadata:
             data["turn_index"] = self.turn_index
         if self.turn_message_id:
             data["turn_message_id"] = self.turn_message_id
-        if self.history_read_at is not None:
-            data["history_read_at"] = self.history_read_at
+        if self.excluded_failed:
+            data["excluded_failed"] = list(self.excluded_failed)
         return data
 
 
@@ -218,6 +207,8 @@ class CompressionResult:
     # When the conversation was last compressed — the point this turn's
     # history reflects, whether it was made now or reused from the DB.
     last_compression_at: Optional[Any] = None
+    # Row ids of the failed turns left out of the summary and the queries.
+    excluded_failed: List[str] = field(default_factory=list)
 
     @classmethod
     def success_with_compression(

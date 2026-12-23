@@ -1,8 +1,7 @@
 """High-level compression orchestration."""
 
 import logging
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from docsgpt.api.answer.services.compression.service import CompressionService
 from docsgpt.api.answer.services.compression.threshold_checker import (
@@ -12,6 +11,7 @@ from docsgpt.api.answer.services.compression.threshold_checker import (
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
     CompressionResult,
+    failed_turn_ids,
     is_compression_summary_row,
     latest_usable_compression_point,
     without_failed_turns,
@@ -89,9 +89,6 @@ class CompressionOrchestrator:
             CompressionResult with summary and recent queries
         """
         try:
-            # Taken before the read: a turn that fails from here on may still
-            # be running in it, so its question can end up in the summary.
-            history_read_at = datetime.now(timezone.utc)
             # Conversation row is owned by the caller, not the model owner.
             conversation = self.conversation_service.get_conversation(
                 conversation_id, user_id
@@ -102,8 +99,16 @@ class CompressionOrchestrator:
                     f"Conversation {conversation_id} not found for user {user_id}"
                 )
                 return CompressionResult.failure("Conversation not found")
+            excluded_failed: List[str] = []
             if skip_failed_turns:
+                # What this very read left out: a turn that fails from here on
+                # may still be running in it, its question in the summary.
+                excluded_failed = failed_turn_ids(conversation)
                 conversation = without_failed_turns(conversation)
+
+            def _of_this_read(result: CompressionResult) -> CompressionResult:
+                result.excluded_failed = excluded_failed
+                return result
 
             # Use model-owner scope so per-user BYOM context windows
             # (e.g. 8k) compute the threshold against the right limit.
@@ -135,22 +140,22 @@ class CompressionOrchestrator:
                     summary, recent = self._read_only_service(
                         model_id
                     ).get_compressed_context(conversation)
-                    return CompressionResult.success_from_existing(
+                    return _of_this_read(CompressionResult.success_from_existing(
                         summary,
                         recent,
                         last_compression_at=(
                             compression_meta.get("last_compression_at")
                             or usable_point.get("timestamp")
                         ),
-                    )
+                    ))
                 # No compression needed, return full history
                 queries = conversation.get("queries", [])
-                return CompressionResult.success_no_compression(queries)
+                return _of_this_read(CompressionResult.success_no_compression(queries))
 
             # Perform compression. A full window summarizes everything; the
             # history limit keeps the newest half of it word for word, so the
             # next turn still sees the latest exchange.
-            return self._perform_compression(
+            return _of_this_read(self._perform_compression(
                 conversation_id,
                 conversation,
                 model_id,
@@ -158,8 +163,8 @@ class CompressionOrchestrator:
                 user_id=user_id,
                 model_user_id=model_user_id,
                 keep_recent_tokens=history_token_limit // 2 if history_full else None,
-                history_read_at=history_read_at if skip_failed_turns else None,
-            )
+                excluded_failed=excluded_failed,
+            ))
 
         except Exception as e:
             logger.error(
@@ -186,7 +191,7 @@ class CompressionOrchestrator:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
-        history_read_at: Optional[Union[datetime, str]] = None,
+        excluded_failed: Optional[List[str]] = None,
     ) -> CompressionResult:
         """
         Perform the actual compression operation.
@@ -205,8 +210,8 @@ class CompressionOrchestrator:
             turn_message_id: That turn's row id.
             persist_point: Store the point; False keeps it for the caller's
                 turn only.
-            history_read_at: When the history in the summary was read, if its
-                failed turns were left out; recorded on the point.
+            excluded_failed: Row ids of the failed turns left out of the
+                history; recorded on the point.
 
         Returns:
             CompressionResult
@@ -324,7 +329,7 @@ class CompressionOrchestrator:
                     persist_query_index=persist_query_index,
                     turn_index=turn_index,
                     turn_message_id=turn_message_id,
-                    history_read_at=history_read_at,
+                    excluded_failed=excluded_failed,
                 )
             else:
                 # For this turn only: nothing is stored.
@@ -414,7 +419,7 @@ class CompressionOrchestrator:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
-        history_read_at: Optional[Union[datetime, str]] = None,
+        excluded_failed: Optional[List[str]] = None,
     ) -> CompressionResult:
         """
         Perform compression during tool execution.
@@ -435,8 +440,8 @@ class CompressionOrchestrator:
             turn_message_id: That turn's row id.
             persist_point: Store the point; False keeps it for the caller's
                 turn only.
-            history_read_at: When the turn's history was read, if its failed
-                turns were left out; recorded on the point.
+            excluded_failed: Row ids of the failed turns left out of the
+                turn's history; recorded on the point.
 
         Returns:
             CompressionResult
@@ -468,7 +473,7 @@ class CompressionOrchestrator:
                 turn_index=turn_index,
                 turn_message_id=turn_message_id,
                 persist_point=persist_point,
-                history_read_at=history_read_at,
+                excluded_failed=excluded_failed,
             )
 
         except Exception as e:
