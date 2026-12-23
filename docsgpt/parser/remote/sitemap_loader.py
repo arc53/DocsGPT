@@ -256,7 +256,9 @@ class SitemapLoader:
         # The pages left out because they redirect where ``accept`` or
         # ``check_hop`` doesn't let the site reach (one they can't tell about failed for now).
         self.dropped: Set[str] = set()
-        # The pages that answered with no text (``BaseRemote.undecided``).
+        # Those of ``dropped`` that a robots.txt it read turned away (``DisallowedRedirectError``).
+        self.disallowed: Set[str] = set()
+        # The pages that answered with no text, and those dropped (``BaseRemote.undecided``).
         self.undecided: Set[str] = set()
         # What the index holds of each page (``BaseRemote.previous``), and the
         # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
@@ -377,6 +379,7 @@ class SitemapLoader:
                             continue
                         logger.info(f"Dropping {url}: it redirects out of scope to {page_url}")
                         self.dropped.add(url)
+                        self.undecided.add(url)
                         continue
                     loaded.add(landed)
                 # A shared extractor, so sitemap pages get a title like the
@@ -400,6 +403,8 @@ class SitemapLoader:
             except DisallowedRedirectError as e:
                 logger.info(f"Dropping {url}: {e}")
                 self.dropped.add(url)
+                self.disallowed.add(url)
+                self.undecided.add(url)
                 continue
             except Exception as e:
                 logger.error(f"Error processing URL {url}: {e}", exc_info=True)

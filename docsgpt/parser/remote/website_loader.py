@@ -90,6 +90,8 @@ _ROBOTS_MAX_BYTES = 512 * 1024
 MAX_ROBOTS_SITEMAPS = 10
 # Why a sync keeps the pages of a site whose robots.txt was out of reach.
 ROBOTS_UNREAD = "robots.txt could not be read"
+# Why a sync keeps the pages of a site that has no other left.
+_LEADS_TO_DISALLOWED = "It redirects to an address robots.txt disallows"
 # Why a sync keeps a page the load had no time left for.
 _OUT_OF_TIME = "The load ran out of time"
 # Most disallowed addresses one site's report tells apart: a sitemap can list
@@ -574,12 +576,17 @@ class UnchangedPages:
         scope: The entry's scope.
         guard: The scope with robots.txt on top, when the source respects it.
         report: The entry's report.
+        capped: Whether a limit left something of the site's sitemaps unread.
+        turned_down: The pages found, on being fetched again, to lead where
+            the site may not go, each with whether robots.txt alone is why.
     """
 
     keys: Set[str]
     scope: SiteScope
     guard: Optional[RobotsFilter] = None
     report: Dict[str, Any] = field(default_factory=dict)
+    capped: bool = False
+    turned_down: Dict[str, bool] = field(default_factory=dict)
 
     def accepts(self, url: str) -> bool:
         """Whether the site may fetch ``url``."""
@@ -1152,6 +1159,16 @@ class WebsiteLoader(BaseRemote):
                     continue
                 seen[key] = doc
                 documents.append(doc)
+        if _LEADS_TO_DISALLOWED in self.fetch_failed.values():
+            # A page entry follows its redirects whatever robots.txt says: a page it loaded is not kept as it was.
+            led = {
+                _page_key_or_none(address) for doc in documents
+                for address in [doc.extra_info["source"], *doc.extra_info["requested_urls"]]
+            }
+            self.fetch_failed = {
+                url: reason for url, reason in self.fetch_failed.items()
+                if reason != _LEADS_TO_DISALLOWED or _page_key_or_none(url) not in led
+            }
         for doc in documents:
             doc.extra_info["file_path"] = url_to_virtual_path(doc.extra_info["source"], include_host)
         self.report = {
@@ -1199,7 +1216,9 @@ class WebsiteLoader(BaseRemote):
         it cover it and wherever it now redirects. A page that leads where no
         site of its may go is left out, as if the sitemap had just listed it;
         one that can't be fetched now stays as indexed, and so does one that a
-        site of its could not be asked about (the load ran out of time).
+        site of its could not be asked about (the load ran out of time). So do
+        the pages robots.txt alone turned away when they were all the site
+        had: nothing disallows them themselves. The site was listed whole all the same.
 
         Args:
             key: The page's ``doc_key``.
@@ -1212,6 +1231,7 @@ class WebsiteLoader(BaseRemote):
         """
         docs: List[Document] = []
         dropped = False
+        disallowed = True
         for site in sites:
             if not site.accepts(key):
                 if not site.rejects(key):
@@ -1235,6 +1255,7 @@ class WebsiteLoader(BaseRemote):
                 self.not_modified.discard(key)
             # Another site that lists the page may reach further.
             dropped = bool(loader.dropped)
+            disallowed = disallowed and bool(loader.disallowed)
             if not dropped:
                 break
         if dropped:
@@ -1242,8 +1263,12 @@ class WebsiteLoader(BaseRemote):
             # Counted by the first site that listed it.
             first = sites[0]
             first.report["pages"] = max(0, first.report["pages"] - 1)
-            if not first.report["pages"]:
-                # The site is left with no page: no proof that they are gone (``_load_site``).
+            first.turned_down[key] = disallowed
+            # The site is left with no page (``_load_site``).
+            if not first.report["pages"] and all(first.turned_down.values()) and not first.capped:
+                self.fetch_failed.update(dict.fromkeys(first.turned_down, _LEADS_TO_DISALLOWED))
+            elif not first.report["pages"]:
+                # No proof that its pages are gone.
                 self.incomplete_scopes.append(first.may_hold)
         return docs
 
@@ -1326,7 +1351,9 @@ class WebsiteLoader(BaseRemote):
                 at all for a reason other than robots.txt, or with pages left
                 past a limit. A disallowed page
                 in a sitemap or behind a link is no such reason: what the
-                rest leads to is the site. A page of the
+                rest leads to is the site; nor is a page that redirects to
+                one, which is kept through ``fetch_failed`` when the site
+                loads no other. A page of the
                 site the load left out may then still be there, unless
                 robots.txt disallows it. A site whose robots.txt
                 could not be read is collected with that as its ``reason``
@@ -1386,6 +1413,8 @@ class WebsiteLoader(BaseRemote):
         sitemap_unchanged = False
         # Whether robots.txt is why nothing loads: the listing is whole, and holds no page it allows.
         ruled_out = False
+        # The pages that lead to a disallowed address, not disallowed themselves.
+        turned_away: Set[str] = set()
         # Whether a limit left something of the site unread.
         capped = False
         if sitemaps:
@@ -1402,7 +1431,9 @@ class WebsiteLoader(BaseRemote):
                 if not_modified is not None:
                     not_modified.update(loader.not_modified)
                 if unchanged is not None and loader.not_modified:
-                    unchanged.append(UnchangedPages(set(loader.not_modified), scope, guard))
+                    unchanged.append(UnchangedPages(
+                        set(loader.not_modified), scope, guard, capped=loader.limit_reached or loader.walk_capped,
+                    ))
                 found_with = "sitemap"
                 limit_reached = loader.limit_reached
                 failed.update(loader.fetch_failed)
@@ -1410,6 +1441,10 @@ class WebsiteLoader(BaseRemote):
                     gone.update(loader.gone)
                 if undecided is not None:
                     undecided.update(loader.undecided)
+                if len(loader.disallowed) == len(urls):
+                    # Every page it lists leads to a disallowed address: read whole, as with one it lists.
+                    ruled_out = not loader.listing_failed
+                    turned_away.update(loader.disallowed)
             elif guard is not None:
                 ruled_out = guard.blocked and not loader.listing_failed
             capped = loader.limit_reached or loader.walk_capped
@@ -1443,7 +1478,11 @@ class WebsiteLoader(BaseRemote):
             # a page that failed for now links to. A refused page (401, 403)
             # is kept by its ``fetch_failed`` entry and holds back no other.
             incomplete = incomplete or loader.transient_failure or loader.cut_short
-            if guard is not None and guard.blocked and not loader.start_dropped and not loader.gone:
+            turned_away.update(loader.disallowed)
+            if (
+                guard is not None and (guard.blocked or loader.disallowed)
+                and not loader.start_dropped and not loader.gone
+            ):
                 ruled_out = True
         if limit_reached and fetches.spent():
             # Stopped at a limit with no fetches left: the limit came from the
@@ -1459,6 +1498,9 @@ class WebsiteLoader(BaseRemote):
             incomplete = True
         if fetch_failed is not None:
             fetch_failed.update(failed)
+            if not docs and not sitemap_unchanged and ruled_out:
+                # All the site has left, and no robots.txt disallows them: kept as indexed.
+                fetch_failed.update(dict.fromkeys(turned_away, _LEADS_TO_DISALLOWED))
         if incomplete_scopes is not None and (incomplete or (not docs and not sitemap_unchanged and failed)):
             if guard is not None and guard.unread:
                 # First, as the reason that fits the pages of those hosts.

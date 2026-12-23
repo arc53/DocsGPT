@@ -260,3 +260,108 @@ class TestMovingASitesPage:
         loader.load_data({"entries": [entry, self.BLOG], "respect_robots": True})
 
         assert SETUP_URL in loader.not_modified and {SETUP_URL, MOVED} <= loader.undecided
+
+
+@pytest.mark.unit
+class TestASitemapPageThatLeadsToADisallowedAddress:
+    """The sitemap was read whole, so what it no longer lists goes; a page that isn't disallowed itself stays."""
+
+    BLOG = TestMovingASitesPage.BLOG
+    SIGN_IN = "https://login.example.org/robots.txt"
+
+    def _ingest(self, world, web, *listed, **site):
+        """Index the setup page and the kept one, then have the sitemap list ``listed`` alone."""
+        web.sites[ROBOTS] = PRIVATE_DISALLOWED
+        config = {"entries": [{**WHOLE_SITE, **site}], "respect_robots": True}
+        world.ingest("website", config)
+        assert set(_paths(world)) == {SETUP_URL, KEPT}
+        web.sites[SITEMAP] = urlset(*listed)
+        return config
+
+    def _sync(self, world, config, blog):
+        entries = [*config["entries"], self.BLOG] if blog else config["entries"]
+        world.sync("website", {**config, "entries": entries})
+        return set(_paths(world)) - {BLOG_URL}
+
+    @pytest.mark.parametrize("target, rules", [
+        (PRIVATE, {}), (OTHER, {SIGN_IN: ("text/plain", "User-agent: *\nDisallow: /\n")}),
+    ])
+    @pytest.mark.parametrize("discovery", ["sitemap", "auto"])
+    def test_found_so_when_it_must_move(self, remote_world, site_web, discovery, target, rules):
+        site_web.sites.update(rules)
+        config = self._ingest(remote_world, site_web, SETUP_URL, discovery=discovery)
+        site_web.target = target
+
+        assert self._sync(remote_world, config, blog=True) == {SETUP_URL}
+        assert target not in site_web.fetched
+
+    @pytest.mark.parametrize("target, rules", [
+        (PRIVATE, {}), (OTHER, {SIGN_IN: ("text/plain", "User-agent: *\nDisallow: /\n")}),
+    ])
+    @pytest.mark.parametrize("discovery", ["sitemap", "auto"])
+    @pytest.mark.parametrize("blog", [True, False])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_found_so_when_it_is_read(self, remote_world, site_web, discovery, target, rules, blog, rebuild):
+        site_web.sites.update(rules)
+        config = self._ingest(remote_world, site_web, SETUP_URL, discovery=discovery)
+        site_web.sites[SETUP_URL] = (302, target)
+        site_web.sites[SITE] = ("text/html", "<html><body></body></html>")
+        if rebuild:
+            remote_world.forget_manifest()
+
+        assert self._sync(remote_world, config, blog) == {SETUP_URL}
+        assert target not in site_web.fetched
+
+    @pytest.mark.parametrize("move", [True, False])
+    def test_a_page_led_out_of_the_site_beside_it_is_no_proof(self, remote_world, site_web, move):
+        """Not robots.txt alone left the site with no page: a sign-in page may stand before all of it."""
+        extra = f"{SITE}private-ish"
+        site_web.sites[extra] = page("Extra", "Another page of the site, written out in full.") + (VALIDATORS,)
+        site_web.sites[SITEMAP] = urlset(SETUP_URL, KEPT, extra)
+        site_web.sites[ROBOTS] = ("text/plain", "User-agent: *\nDisallow: /private/\n")
+        config = {"entries": [WHOLE_SITE], "respect_robots": True}
+        remote_world.ingest("website", config)
+        site_web.sites[SITEMAP] = urlset(SETUP_URL, extra)
+        fetch = page_content.pinned_fetch_bytes
+        whole = {SETUP_URL: (302, PRIVATE), extra: (302, OTHER)}
+
+        def _fetch(url, *, headers=None, **kwargs):
+            if url in whole and not (move and "If-None-Match" in (headers or {})):
+                site_web.sites[url] = whole[url]
+            return fetch(url, headers=headers, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(page_content, "pinned_fetch_bytes", _fetch)
+            assert self._sync(remote_world, config, blog=True) == {SETUP_URL, extra, KEPT}
+
+    def test_a_page_entry_for_it_goes_where_it_leads(self, remote_world, site_web):
+        """A page added by its address is fetched whatever robots.txt says, and answers for the site's copy too."""
+        config = self._ingest(remote_world, site_web, SETUP_URL)
+        site_web.sites[SETUP_URL] = (302, PRIVATE)
+        config["entries"].append({"url": SETUP_URL, "mode": "page"})
+
+        assert self._sync(remote_world, config, blog=False) == {PRIVATE}
+
+    def test_pages_past_the_limit_stay(self, remote_world, site_web):
+        config = self._ingest(remote_world, site_web, SETUP_URL, KEPT)
+        config["entries"][0]["max_pages"] = 1
+        site_web.target = PRIVATE
+
+        assert self._sync(remote_world, config, blog=True) == {SETUP_URL, KEPT}
+
+    @pytest.mark.parametrize("target", [PRIVATE, OTHER])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_a_link_that_leads_away_is_no_reason_on_a_load_of_nothing(
+        self, remote_world, site_web, target, rebuild,
+    ):
+        """The start page, now without text, links to a disallowed page and to one that leads elsewhere."""
+        config = self._ingest(remote_world, site_web, SETUP_URL, discovery="auto")
+        config["entries"][0]["discovery"] = "links"
+        site_web.sites[SITE] = (
+            "text/html", '<html><body><nav><a href="/private/x">x</a> <a href="/guide/setup">s</a></nav></body></html>',
+        )
+        site_web.sites[SETUP_URL] = (302, target)
+        if rebuild:
+            remote_world.forget_manifest()
+
+        assert self._sync(remote_world, config, blog=False) == {SETUP_URL}

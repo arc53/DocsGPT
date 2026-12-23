@@ -80,7 +80,10 @@ class CrawlerLoader(BaseRemote):
         self.fetch_failed: Dict[str, str] = {}
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
-        # The pages that answered with no text (``BaseRemote.undecided``).
+        # The pages behind a link that redirect to or through an address robots.txt disallows.
+        self.disallowed: Set[str] = set()
+        # The pages that answered with no text, and those that led off the site or where
+        # robots.txt lets nothing be fetched (``BaseRemote.undecided``).
         self.undecided: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
@@ -192,6 +195,7 @@ class CrawlerLoader(BaseRemote):
                     keep = self._on_site(page_url, self.accept)
                     if not keep and not is_seed:
                         logging.info(f"Dropping {current_url}: it redirects out of scope to {page_url}")
+                        self.undecided.add(current_url)
                         continue
                     if keep and is_seed and not keep_seed:
                         # A start page outside the scope that lands inside it
@@ -232,7 +236,11 @@ class CrawlerLoader(BaseRemote):
                 soup = html_soup(body, header_charset(content_type))
             except DisallowedRedirectError as e:
                 logging.info(f"Dropping {current_url}: {e}")
-                self.start_dropped = self.start_dropped or is_seed
+                self.undecided.add(current_url)
+                if is_seed:
+                    self.start_dropped = True
+                else:
+                    self.disallowed.add(current_url)
                 continue
             except Exception as e:
                 logging.error(f"Error processing URL {current_url}: {e}", exc_info=True)
