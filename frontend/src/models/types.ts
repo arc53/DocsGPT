@@ -21,6 +21,8 @@ export interface AvailableModel {
   supports_streaming: boolean;
   enabled: boolean;
   source?: ModelSource;
+  /** Set on `/api/models`' `hidden_models` entries. */
+  hidden?: boolean;
 }
 
 export interface Model {
@@ -35,6 +37,8 @@ export interface Model {
   supports_structured_output: boolean;
   supports_streaming: boolean;
   source?: ModelSource;
+  /** Runs where it is already saved, but is not offered (`offeredModels`). */
+  hidden?: boolean;
 }
 
 export interface CustomModelCapabilities {

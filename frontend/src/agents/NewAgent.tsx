@@ -224,7 +224,11 @@ import { IMPROVE_PARAMS, readImproveHandoff } from './improveLink';
 import AgentGapCards from './AgentGapCards';
 
 import { customModelRefusedIds } from '../models/customModelErrors';
-import { groupModels } from '../models/modelGroups';
+import {
+  groupModels,
+  offeredModels,
+  withHiddenModels,
+} from '../models/modelGroups';
 import type { Model } from '../models/types';
 import {
   selectCurrentOutsidePolicyOrNull,
@@ -2105,7 +2109,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       if (!response.ok) throw new Error('Failed to fetch models');
       const data = await response.json();
       if (cancelled) return;
-      const transformed = modelService.transformModels(data.models || []);
+      const transformed = modelService.transformModels(withHiddenModels(data));
       const id = transformed.find(
         (model) => model.id === data.default_model_id,
       )?.id;
@@ -2994,7 +2998,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                       onOpenChange={setIsModelsPopupOpen}
                       title={t('agents.form.modelsPopup.title')}
                       items={(() => {
-                        const groups = groupModels(availableModels);
+                        // A saved hidden model stays listed, so it can be
+                        // unticked and ticked again.
+                        const groups = groupModels(
+                          offeredModels(availableModels, [
+                            ...selectedModelIds,
+                            ...(baseline?.models ?? []),
+                            baseline?.default_model_id,
+                          ]),
+                        );
                         const items = (models: Model[], group: string) =>
                           models.map((model): MultiSelectPopoverItem => ({
                             id: model.id,
