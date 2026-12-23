@@ -1847,6 +1847,7 @@
       "update": "Actualizar"
     },
     "errors": {
+      "agentUnavailable": "Este agente no está disponible para ti. Puede que su enlace se haya desactivado o sustituido: pide a su propietario el enlace actual.",
       "clientDisconnect": "La respuesta se detuvo antes de producir nada. Inténtalo de nuevo.",
       "contextLength": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños.",
       "contextLengthKnowledge": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",

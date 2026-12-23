@@ -971,7 +971,6 @@ class BaseAnswerResource:
         attachment_ids: Optional[List[str]] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         model_id: Optional[str] = None,
         model_user_id: Optional[str] = None,
         _continuation: Optional[Dict] = None,
@@ -999,7 +998,6 @@ class BaseAnswerResource:
             attachment_ids: List of attachment IDs
             agent_id: ID of agent used
             is_shared_usage: Flag for shared agent usage
-            shared_token: Token for shared agent
             model_id: Model ID used for the request
             retrieved_docs: Pre-fetched documents for sources (optional)
             request_id: The request's id, minted by the route before the
@@ -1139,7 +1137,6 @@ class BaseAnswerResource:
                     api_key=user_api_key,
                     agent_id=agent_id,
                     is_shared_usage=is_shared_usage,
-                    shared_token=shared_token,
                     visibility=visibility,
                     model_id=model_id or self.default_model_id,
                     request_id=request_id,
@@ -1882,7 +1879,6 @@ class BaseAnswerResource:
                                     api_key=user_api_key,
                                     agent_id=agent_id,
                                     is_shared_usage=is_shared_usage,
-                                    shared_token=shared_token,
                                     visibility=visibility,
                                     **team_kwargs,
                                 )
@@ -2105,7 +2101,6 @@ class BaseAnswerResource:
                         api_key=user_api_key,
                         agent_id=agent_id,
                         is_shared_usage=is_shared_usage,
-                        shared_token=shared_token,
                         attachment_ids=attachment_ids,
                         metadata=query_metadata if query_metadata else None,
                         visibility=visibility,
@@ -2250,7 +2245,6 @@ class BaseAnswerResource:
                             api_key=user_api_key,
                             agent_id=agent_id,
                             is_shared_usage=is_shared_usage,
-                            shared_token=shared_token,
                             attachment_ids=attachment_ids,
                             metadata=query_metadata if query_metadata else None,
                             visibility=visibility,

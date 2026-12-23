@@ -1847,6 +1847,7 @@
       "update": "Mettre à jour"
     },
     "errors": {
+      "agentUnavailable": "Cet agent ne vous est pas accessible. Son lien a peut-être été désactivé ou remplacé : demandez le lien actuel à son propriétaire.",
       "clientDisconnect": "La réponse s’est arrêtée avant de produire quoi que ce soit. Réessayez.",
       "contextLength": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits.",
       "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
