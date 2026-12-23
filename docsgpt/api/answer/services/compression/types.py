@@ -1,7 +1,7 @@
 """Type definitions for compression module."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 # Earlier versions appended a summary row to the conversation after each
@@ -62,12 +62,67 @@ def is_compression_summary_row(query: Any) -> bool:
     )
 
 
+def _turn_failed(query: Any) -> bool:
+    """Whether a stored turn failed: with no answer, or after some of its text."""
+    if not isinstance(query, dict):
+        return False
+    # A turn that failed after some text is stored complete, with its error.
+    return query.get("status") == "failed" or bool((query.get("metadata") or {}).get("error"))
+
+
+def _moment(value: Any) -> Optional[datetime]:
+    """A stored timestamp (a datetime or its ISO text) as an aware datetime, or None."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
+    """Whether a compression point may hold a turn that failed.
+
+    It holds the tool work of the turn it was made in. It also holds every
+    turn it reaches that had not failed yet: a page that lost its stream asks
+    again while the first turn still runs. A point made after the failure left
+    the turn out.
+
+    Args:
+        point: A saved compression point.
+        queries: The conversation's turns, in order.
+
+    Returns:
+        True unless the point surely left every failed turn out.
+    """
+    if not isinstance(point, dict):
+        return False
+    turn_id = str(point.get("turn_message_id") or "")
+    made_in = next((q for q in queries if turn_id and isinstance(q, dict) and str(q.get("id")) == turn_id), None)
+    # A turn reads its history when it starts, whenever its summary is made.
+    read_at = _moment(made_in.get("timestamp") if made_in else point.get("timestamp"))
+    reach = max((i for i in (point.get("query_index"), point.get("turn_index")) if isinstance(i, int)), default=-1)
+    for index, query in enumerate(queries):
+        if not _turn_failed(query):
+            continue
+        if query is made_in:
+            return True
+        failed_at = _moment(query.get("updated_at"))
+        if index <= reach and (read_at is None or failed_at is None or read_at <= failed_at):
+            return True
+    return False
+
+
 def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
     """The conversation with its failed turns marked as rows no history replays or summarizes.
 
     For a chat whose client replaces a failed question on screen but adds the
     retry as a new turn. The rows keep their places, which compression points
-    are indexed by; only this copy is marked, the way summary rows are.
+    are indexed by; only this copy is marked, the way summary rows are. Saved
+    compression points that may hold a failed turn are left out of it, so an
+    earlier point, or the turns themselves, stand in for the history.
 
     Args:
         conversation: The conversation, with its ``queries``.
@@ -76,20 +131,25 @@ def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
         A copy; ``conversation`` itself when no turn failed.
     """
     queries = conversation.get("queries") or []
-
-    def _failed(query: Any) -> bool:
-        if not isinstance(query, dict):
-            return False
-        # A turn that failed after some text is stored complete, with its error.
-        return query.get("status") == "failed" or bool((query.get("metadata") or {}).get("error"))
-
-    if not any(_failed(query) for query in queries):
+    if not any(_turn_failed(query) for query in queries):
         return conversation
+    compression = conversation.get("compression_metadata") or {}
+    points = compression.get("compression_points") or []
+    kept = [point for point in points if not _may_hold_failed_turn(point, queries)]
+    if len(kept) < len(points):
+        latest = latest_usable_compression_point(kept) or {}
+        compression = {
+            **compression,
+            "is_compressed": bool(kept),
+            "compression_points": kept,
+            "last_compression_at": latest.get("timestamp"),
+        }
     return {
         **conversation,
+        "compression_metadata": compression,
         "queries": [
             {**query, "metadata": {**(query.get("metadata") or {}), COMPRESSION_SUMMARY_MARKER: True}}
-            if _failed(query)
+            if _turn_failed(query)
             else query
             for query in queries
         ],

@@ -240,6 +240,102 @@ class TestAFailedTurnsRetry:
 
         assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
 
+    def _visit_with_a_failed_turn(self, db, monkeypatch, *, question: str = "broken"):
+        """A visit whose second turn failed; returns the visitor, its chat, the request body and the turns."""
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        visitor.ask(question, conversation_id=conversation_id, fail=True, answer="", **body)
+        return visitor, conversation_id, body, ConversationsRepository(db).get_messages(conversation_id)
+
+    @staticmethod
+    def _save_points(db, conversation_id: str, *points: dict) -> None:
+        points = [{"compressed_token_count": 5, **point} for point in points]
+        ConversationsRepository(db).update_compression_metadata(conversation_id, "olga", {
+            "is_compressed": True, "last_compression_at": points[-1]["timestamp"], "compression_points": points,
+        })
+
+    @pytest.mark.parametrize("linked_by", ["turn_message_id", "turn_index"])
+    def test_a_summary_of_the_failed_turns_work_is_not_used(self, db, monkeypatch, linked_by):
+        """A turn that compressed while it ran, then failed, leaves its tool work in the saved point."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        link = {"turn_message_id": str(turns[1]["id"])} if linked_by == "turn_message_id" else {"turn_index": 1}
+        self._save_points(
+            db, conversation_id,
+            {"query_index": 0, "compressed_summary": "FAILED WORK", "timestamp": "2020-01-01T00:00:00+00:00", **link},
+        )
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert not getattr(visitor.processor, "compressed_summary", None)
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
+    def test_an_earlier_summary_takes_its_place(self, db, monkeypatch):
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        self._save_points(
+            db, conversation_id,
+            {"query_index": 0, "compressed_summary": "first turn", "timestamp": "2020-01-01T00:00:00+00:00"},
+            {"query_index": 0, "compressed_summary": "FAILED WORK", "timestamp": "2020-01-02T00:00:00+00:00",
+             "turn_index": 1, "turn_message_id": str(turns[1]["id"])},
+        )
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert visitor.processor.compressed_summary == "first turn"
+        assert str(visitor.processor.last_compression_at) == "2020-01-01T00:00:00+00:00"
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1")]
+
+    @pytest.mark.parametrize("mid_turn", [False, True])
+    @pytest.mark.parametrize("made_after_the_failure", [False, True])
+    def test_a_summary_past_the_failed_turn_counts_only_when_made_after_it(
+        self, db, monkeypatch, mid_turn, made_after_the_failure
+    ):
+        """A page that lost the stream retries while the turn still runs: a summary made then holds its question."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        visitor.ask("retried", conversation_id=conversation_id, **body)
+        retried = ConversationsRepository(db).get_messages(conversation_id)[2]
+        # The turn failed now: this transaction's one time.
+        began = "2099-01-01" if made_after_the_failure else "2020-01-01"
+        db.execute(text('UPDATE conversation_messages SET "timestamp" = :at WHERE id = :id'),
+                   {"at": began, "id": retried["id"]})
+        self._save_points(db, conversation_id, {
+            "compressed_summary": "the visit so far",
+            # The retry's own summary is stored at its end, after the other turn failed.
+            **({"query_index": 0, "turn_index": 2, "turn_message_id": str(retried["id"]),
+                "timestamp": "2099-01-02T00:00:00+00:00"}
+               if mid_turn else {"query_index": 1, "timestamp": f"{began}T00:00:00+00:00"}),
+        })
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        summary = getattr(visitor.processor, "compressed_summary", None)
+        if made_after_the_failure:
+            assert summary == "the visit so far"
+            assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("retried", "re: retried")]
+        else:
+            assert not summary
+            assert _turns(visitor.history) == [
+                ("q0", "a0"), ("q1", "a1"), ("first", "re: first"), ("retried", "re: retried")
+            ]
+
+    def test_the_failed_turns_size_does_not_start_a_compression(self, db, monkeypatch):
+        """Counted, a long failed question would summarize a chat that is nowhere near the limit."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(
+            db, monkeypatch, question="broken" + " word" * 400
+        )
+        monkeypatch.setattr(StreamProcessor, "_history_token_limit", lambda self: 200)
+
+        with patch(
+            "docsgpt.api.answer.services.compression.orchestrator.CompressionOrchestrator._perform_compression",
+            return_value=CompressionResult.failure("not wanted"),
+        ) as compress:
+            visitor.ask("next", conversation_id=conversation_id, **body)
+
+        compress.assert_not_called()
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
 
 @pytest.mark.unit
 class TestHistoryLimits:
