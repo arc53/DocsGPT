@@ -147,6 +147,27 @@ class TestExecuteScheduledRunBody:
         assert sched["consecutive_failure_count"] == 1
         assert "schedule.run.failed" in {e[0] for e in stub_events}
 
+    def test_an_unavailable_model_fails_the_run_without_naming_its_id(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        """The person who set the schedule may not own the agent, so its custom model's id stays out."""
+        from docsgpt.error import user_facing_error
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        model_id = "7f3c1f0e-1111-4222-8333-444455556666"
+        refusal = ModelNotAvailableError(model_id, "Select an enabled model.")
+        with pg_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", side_effect=refusal):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-m")
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["error_type"] == "agent_error"
+        assert row["error"] == user_facing_error(refusal).message
+        assert "schedule.run.failed" in {e[0] for e in stub_events}
+        assert model_id not in repr(stub_events)
+
     def test_an_allowance_refusal_before_start_skips_the_run_as_a_payer_pause(
         self, pg_engine, patched_engine, stub_events,
     ):

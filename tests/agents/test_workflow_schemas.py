@@ -411,6 +411,15 @@ class TestWorkflowGraph:
         return WorkflowGraph(workflow=workflow, nodes=nodes, edges=edges)
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("kind", ["node", "edge"])
+    def test_graph_rejects_duplicate_ids(self, graph: WorkflowGraph, kind: str) -> None:
+        data = graph.model_dump()
+        items = data[f"{kind}s"]
+        items[-1]["id"] = items[0]["id"]
+        with pytest.raises(ValidationError, match=f"Duplicate {kind} id"):
+            WorkflowGraph.model_validate(data)
+
+    @pytest.mark.unit
     def test_get_node_by_id_found(self, graph):
         node = graph.get_node_by_id("agent1")
         assert node is not None

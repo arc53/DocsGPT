@@ -192,7 +192,8 @@ class TestPortability:
         assert PromptsRepository(pg_conn).list_for_user(other) == []
 
     def test_reimport_switches_a_prompt_row_to_a_preset(self, pg_conn):
-        from docsgpt.api.user.agents.portability import API_VERSION, apply_import, ensure_agent_slug
+        from docsgpt.api.user.agents.portability import API_VERSION, ensure_agent_slug
+        from tests.api.test_agent_portability import _apply_confirmed
 
         user = "u-port-switch"
         prompt = PromptsRepository(pg_conn).create(user, "Sys", "Be terse")
@@ -206,7 +207,7 @@ class TestPortability:
             "metadata": {"slug": slug},
             "spec": {"name": "Bot", "retriever": "classic", "prompt": "creative"},
         }
-        apply_import(pg_conn, user, doc)
+        _apply_confirmed(pg_conn, user, doc)
         assert _stored(pg_conn, agent["id"]) == (None, "creative")
 
     def test_an_unknown_prompt_name_imports_as_default(self, pg_conn):

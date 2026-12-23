@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 import docsgpt.api.user  # noqa: F401  (loads mcp_tool without the circular import)
 from docsgpt.connectors import catalog, linear, service
+from docsgpt.core.settings import settings
 from docsgpt.security.encryption import encrypt_json
 
 # The ticks under test are the first to see their sources: see the fixture.
@@ -307,7 +308,7 @@ def _drain(session, limit=None):
 
 
 def test_a_listing_cut_by_the_page_budget_is_logged(monkeypatch, caplog):
-    monkeypatch.setattr(linear, "_MAX_PAGES", 3)
+    monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 3)
     session = _EndlessLinear()
     with caplog.at_level("WARNING", logger="docsgpt.connectors.linear"):
         records = _drain(session)
@@ -316,7 +317,7 @@ def test_a_listing_cut_by_the_page_budget_is_logged(monkeypatch, caplog):
 
 
 def test_a_listing_that_ends_or_meets_its_limit_logs_nothing(monkeypatch, caplog):
-    monkeypatch.setattr(linear, "_MAX_PAGES", 3)
+    monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 3)
     with caplog.at_level("WARNING", logger="docsgpt.connectors.linear"):
         assert len(_drain(_EndlessLinear(), limit=2)) == 2
         assert len(_drain(FakeLinear({"list_issues": {"issues": [{"id": "i1"}]}}))) == 1

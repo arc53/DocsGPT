@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from flask import jsonify, make_response, Response
 from flask_restx import Namespace
@@ -30,17 +30,13 @@ from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
 from docsgpt.connectors.attribution import client_sources
-from docsgpt.core.model_utils import (
-    get_api_key_for_provider,
-    get_default_model_id,
-    get_provider_from_model_id,
-)
-
+from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record as decision_record
 from docsgpt.error import bounded_error_text, sanitize_api_error, user_facing_error
 from docsgpt.llm.deadlines import interruptible
-from docsgpt.llm.llm_creator import LLMCreator
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.quotas.agent_limits import agent_limit_exceeded
 from docsgpt.quotas.http import agent_limit_response, quota_exceeded_response
 from docsgpt.quotas.payer import agent_payer_and_team, billed_to, published_access_payer
@@ -65,6 +61,9 @@ from docsgpt.streaming.message_journal import (
     record_event,
 )
 from docsgpt.utils import check_required_fields
+
+if TYPE_CHECKING:
+    from docsgpt.llm.base import BaseLLM
 
 logger = logging.getLogger(__name__)
 
@@ -634,6 +633,42 @@ def _native_image_names(agent: Any) -> List[str]:
     except Exception:
         return []
     return names
+
+
+def _title_llm(
+    visibility: str,
+    model_id: Optional[str],
+    model_user_id: Optional[str],
+    user_api_key: Optional[str],
+    decoded_token: Dict[str, Any],
+    agent_id: Optional[str],
+) -> Optional["BaseLLM"]:
+    """Build the optional title client without jeopardizing an answer or pause.
+
+    A hidden chat keeps the question prefix. A listed chat uses the same
+    fallback when its title model was disabled or removed, including while
+    the answer was streaming. Never send the conversation to a substitute.
+    """
+    title_model_id = settings.TITLE_MODEL_ID or model_id
+    if visibility != "listed" or not title_model_id:
+        return None
+    try:
+        llm = LLMCreator.create_llm(
+            None,
+            api_key=None,
+            user_api_key=user_api_key,
+            decoded_token=decoded_token,
+            model_id=title_model_id,
+            agent_id=agent_id,
+            model_user_id=model_user_id,
+            stateless=True,
+        )
+    except (ModelNotAvailableError, CredentialScopeError):
+        logger.warning("Skipping conversation title because its model is unavailable")
+        return None
+    llm._token_usage_source = "title"
+    return llm
+
 
 class BaseAnswerResource:
     """Shared base class for answer endpoints"""
@@ -1814,31 +1849,8 @@ class BaseAnswerResource:
                     # First-turn pause needs a conversation row to attach to.
                     if not conversation_id and should_persist:
                         try:
-                            provider = (
-                                get_provider_from_model_id(
-                                    model_id,
-                                    user_id=model_user_id
-                                    or (
-                                        decoded_token.get("sub")
-                                        if decoded_token
-                                        else None
-                                    ),
-                                )
-                                if model_id
-                                else settings.LLM_PROVIDER
-                            )
-                            sys_api_key = get_api_key_for_provider(
-                                provider or settings.LLM_PROVIDER
-                            )
-                            llm = LLMCreator.create_llm(
-                                provider or settings.LLM_PROVIDER,
-                                api_key=sys_api_key,
-                                user_api_key=user_api_key,
-                                decoded_token=decoded_token,
-                                model_id=model_id,
-                                agent_id=agent_id,
-                                model_user_id=model_user_id,
-                                stateless=True,
+                            llm = _title_llm(
+                                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
                             )
                             conversation_id = (
                                 self.conversation_service.save_conversation(
@@ -1923,35 +1935,9 @@ class BaseAnswerResource:
                     journal_writer.close()
                 return
 
-            # Hidden API conversations keep the deterministic fallback title.
-            # Do not put an extra (potentially high-reasoning) LLM request on
-            # their response critical path.
-            llm = None
-            if visibility == "listed":
-                title_model_id = settings.TITLE_MODEL_ID or model_id
-                provider = (
-                    get_provider_from_model_id(
-                        title_model_id,
-                        user_id=model_user_id
-                        or (decoded_token.get("sub") if decoded_token else None),
-                    )
-                    if title_model_id
-                    else settings.LLM_PROVIDER
-                )
-                system_api_key = get_api_key_for_provider(
-                    provider or settings.LLM_PROVIDER
-                )
-                llm = LLMCreator.create_llm(
-                    provider or settings.LLM_PROVIDER,
-                    api_key=system_api_key,
-                    user_api_key=user_api_key,
-                    decoded_token=decoded_token,
-                    model_id=title_model_id,
-                    agent_id=agent_id,
-                    model_user_id=model_user_id,
-                    stateless=True,
-                )
-                llm._token_usage_source = "title"
+            llm = _title_llm(
+                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+            )
 
             # The error was recorded above so the failure stays greppable, but
             # it only *fails* the turn when nothing was produced. An error
@@ -2200,36 +2186,9 @@ class BaseAnswerResource:
             finalized_complete = recovered is True
             if recovered is None and should_persist and response_full:
                 try:
-                    llm = None
-                    if visibility == "listed":
-                        title_model_id = settings.TITLE_MODEL_ID or model_id
-                        provider = (
-                            get_provider_from_model_id(
-                                title_model_id,
-                                user_id=model_user_id
-                                or (
-                                    decoded_token.get("sub")
-                                    if decoded_token
-                                    else None
-                                ),
-                            )
-                            if title_model_id
-                            else settings.LLM_PROVIDER
-                        )
-                        sys_api_key = get_api_key_for_provider(
-                            provider or settings.LLM_PROVIDER
-                        )
-                        llm = LLMCreator.create_llm(
-                            provider or settings.LLM_PROVIDER,
-                            api_key=sys_api_key,
-                            user_api_key=user_api_key,
-                            decoded_token=decoded_token,
-                            model_id=title_model_id,
-                            agent_id=agent_id,
-                            model_user_id=model_user_id,
-                            stateless=True,
-                        )
-                        llm._token_usage_source = "title"
+                    llm = _title_llm(
+                        visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+                    )
                     if reserved_message_id is not None:
                         outcome = self.conversation_service.finalize_message(
                             reserved_message_id,

@@ -9,6 +9,7 @@ from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
+from docsgpt.agents.citations import document_key
 from docsgpt.agents.tool_executor import ToolExecutor, record_refused_call, refusal_texts
 from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
@@ -84,11 +85,17 @@ class CitationManager:
         self._counter = 0
 
     def add(self, doc: Dict) -> int:
-        """Register a source, return its citation number. Deduplicates by source."""
-        source = doc.get("source", "")
-        title = doc.get("title", "")
+        """Give each document one reference across research steps.
+
+        Args:
+            doc: A retrieved passage with its source and document identity.
+
+        Returns:
+            The number of the first passage from this document, preserving its link state.
+        """
+        key = document_key(doc)
         for num, existing in self.citations.items():
-            if existing.get("source") == source and existing.get("title") == title:
+            if key.matches(document_key(existing)):
                 return num
         self._counter += 1
         self.citations[self._counter] = doc

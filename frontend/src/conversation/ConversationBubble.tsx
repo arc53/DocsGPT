@@ -151,6 +151,8 @@ const ConversationBubble = forwardRef<
     filesAttached?: { id: string; fileName: string }[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
+    /** A missing selection pauses editing without discarding an open draft. */
+    needsModel?: boolean;
     /**
      * Every artifact in the conversation, for resolving inline links. Refs
      * are conversation-scoped, so a link may point at an earlier turn's file.
@@ -201,6 +203,7 @@ const ConversationBubble = forwardRef<
     editConfirmation,
     filesAttached,
     canEdit = true,
+    needsModel = false,
     conversationArtifacts,
     jobArtifacts,
     onOpenArtifact,
@@ -274,8 +277,8 @@ const ConversationBubble = forwardRef<
   useOutsideAlerter(
     editableQueryRef,
     () => {
-      // Escape and clicks in the skip dialog dismiss only that dialog.
-      if (!editConfirmation?.open) setIsEditClicked(false);
+      // A click in the model picker or the skip dialog leaves the edit intact.
+      if (!needsModel && !editConfirmation?.open) setIsEditClicked(false);
     },
     [],
     true,
@@ -288,13 +291,13 @@ const ConversationBubble = forwardRef<
     }
   }, [message]);
 
+  const canSubmitEdit =
+    canEdit &&
+    !needsModel &&
+    !!editInputBox.trim() &&
+    editInputBox.trim() !== (message ?? '').trim();
   const handleEditClick = () => {
-    if (
-      !canEdit ||
-      !editInputBox.trim() ||
-      editInputBox.trim() === (message ?? '').trim()
-    )
-      return;
+    if (!canSubmitEdit) return;
     const submit = () => {
       setIsEditClicked(false);
       handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
@@ -398,6 +401,7 @@ const ConversationBubble = forwardRef<
                         label={t('conversation.edit.label')}
                         icon={ACTIONS.edit.icon}
                         variant="ghost-muted"
+                        disabled={needsModel}
                         onClick={() => {
                           setIsEditClicked(true);
                           setEditInputBox(message ?? '');
@@ -444,10 +448,7 @@ const ConversationBubble = forwardRef<
                   place="row"
                   type="button"
                   onClick={handleEditClick}
-                  disabled={
-                    !editInputBox.trim() ||
-                    editInputBox.trim() === (message ?? '').trim()
-                  }
+                  disabled={!canSubmitEdit}
                 >
                   {t('conversation.edit.update')}
                 </Button>

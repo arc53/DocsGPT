@@ -22,6 +22,8 @@ from docsgpt.core.settings import settings
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.bulk import get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
+from docsgpt.parser.file.ocr_parser import IMAGE_SUFFIXES, OcrLanguageError
+from docsgpt.parser.file.tesseract import warning_text
 from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
@@ -285,16 +287,20 @@ def _compact_table(table: Dict[str, Any]) -> Dict[str, Any]:
 def _docling_structured(path: Path, *, ocr_enabled: bool, include_tables: bool, parser: Any = None) -> Dict[str, Any]:
     """Convert a document with Docling and return markdown + structured dict + bounded tables.
 
-    When ``parser`` is the configured ``DoclingParser`` (the collapse-the-double-convert
-    path), reuse ITS converter + export so OCR/pipeline options and the export fallback
-    are honored and the content matches the legacy single-parse output exactly; otherwise
-    fall back to a vanilla converter.
+    Use the configured converter for tables and structure. Even when the
+    caller has no parser, PDFs and images must respect OCR settings, pack
+    checks and the explicit request to turn off OCR.
     """
+    if parser is None:
+        from docsgpt.parser.file.docling_parser import DoclingImageParser, DoclingPDFParser
+
+        suffix = path.suffix.lower()
+        if suffix == ".pdf":
+            parser = DoclingPDFParser(ocr_enabled=ocr_enabled)
+        elif suffix in IMAGE_SUFFIXES:
+            parser = DoclingImageParser(ocr_enabled=ocr_enabled)
     if _is_docling_parser(parser):
-        if getattr(parser, "_converter", None) is None:
-            parser._init_parser()
-        doc = parser._converter.convert(str(path)).document
-        markdown = parser._export_content(doc)
+        doc, markdown = parser.convert_document(path)
     else:
         from docling.document_converter import DocumentConverter
 
@@ -326,7 +332,13 @@ def _docling_structured(path: Path, *, ocr_enabled: bool, include_tables: bool, 
             if len(tables) >= _MAX_TABLES_RETURNED:
                 break
     page_count = len(getattr(doc, "pages", {}) or {})
-    return {"markdown": markdown, "structured": structured, "tables": tables, "page_count": page_count}
+    return {
+        "markdown": markdown,
+        "structured": structured,
+        "tables": tables,
+        "page_count": page_count,
+        **_ocr_skipped_note(parser, path),
+    }
 
 
 def _structure_summary(structured: Any) -> Dict[str, int]:
@@ -494,6 +506,8 @@ def parse_document_bytes(
     try:
         tmp_path.write_bytes(data)
         return _shape(tmp_path, suffix, output, ocr_enabled, engine, pages, max_chars, include_tables)
+    except OcrLanguageError as exc:
+        return {"error": str(exc), "code": "ocr_language_packs"}
     except OcrRefusedError as exc:
         # Not a broken document: OCR may not run for this chat or run, and
         # the document has no text without it. Say so in the caller's words.
@@ -530,6 +544,8 @@ def _shape(
     if output == "structured":
         try:
             extracted = _docling_structured(path, ocr_enabled=ocr_enabled, include_tables=include_tables)
+        except OcrLanguageError:
+            raise
         except Exception as exc:
             return {"error": f"structured parsing requires Docling: {type(exc).__name__}: {exc}"}
         bounded, truncated = _bounded(extracted["markdown"])
@@ -541,6 +557,7 @@ def _shape(
             "structured": extracted["structured"],
             "summary": _structure_summary(extracted["structured"]),
             "page_count": extracted["page_count"],
+            **{key: extracted[key] for key in ("ocr_skipped", "note") if key in extracted},
         }
 
     parser = _pick_parser(suffix, ocr_enabled=ocr_enabled, engine=engine)
@@ -577,11 +594,14 @@ def _shape(
             extracted = _docling_structured(path, ocr_enabled=ocr_enabled, include_tables=True, parser=parser)
             text = extracted["markdown"]
             tables: List[Dict[str, Any]] = [_compact_table(t) for t in extracted["tables"]]
+        except OcrLanguageError:
+            raise
         except Exception:
             text, tables = _parse_to_text(parser, path), []
         text = _apply_pages(text, pages)
         bounded, truncated = _bounded(text)
         payload: Dict[str, Any] = {"output": output, "content": bounded, "truncated": truncated}
+        payload.update(_ocr_skipped_note(parser, path))
         if tables:
             payload["tables"] = tables
         return payload
@@ -648,6 +668,11 @@ def _ocr_skipped_note(parser: Any, path: Path) -> Dict[str, Any]:
         metadata = parser.get_file_metadata(path) or {}
     except Exception:  # noqa: BLE001 - metadata never fails a read
         return {}
+    if warning := metadata.get("ocr_language_warning"):
+        return {
+            "ocr_skipped": {"reason": "language_packs", **warning},
+            "note": f"OCR for {path.name} is incomplete. {warning_text(warning)}",
+        }
     reason, pages = metadata.get("ocr_refused"), metadata.get("ocr_pages_refused")
     if not reason or not pages:
         return {}

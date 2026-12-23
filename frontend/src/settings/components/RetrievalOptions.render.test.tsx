@@ -5,6 +5,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+import type { Model } from '../../models/types';
 import RetrievalOptions, {
   DEFAULT_RETRIEVAL_OPTIONS,
   type DecisionFeatures,
@@ -459,6 +460,44 @@ describe('RetrievalOptions relevance controls', () => {
     expect(next.retrieval.reranker.mode).toBe('off');
     expect(text()).toContain('prescreen.exclusiveHint');
   });
+
+  it.each([
+    [null, 'settings.sources.retrievalOptions.graph.defaultModel'],
+    ['chosen', 'Chosen model'],
+    ['docsgpt-local', 'agents.form.modelsPopup.unavailableLabel'],
+  ])(
+    'shows the prescreen choice %s without using the first listed model',
+    (model, label) => {
+      const onChange = vi.fn();
+      const value = withRetrieval({
+        prescreen: {
+          ...DEFAULT_RETRIEVAL_OPTIONS.retrieval.prescreen,
+          enabled: true,
+          model,
+        },
+      });
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={value}
+            onChange={onChange}
+            alwaysOpen
+            queryOnly
+            availableModels={
+              [
+                { id: 'first', display_name: 'First model' },
+                { id: 'chosen', display_name: 'Chosen model' },
+              ] as Model[]
+            }
+          />,
+        );
+      });
+      expect(
+        container.querySelector('#retrieval-prescreen-model')?.textContent,
+      ).toBe(label);
+      expect(onChange).not.toHaveBeenCalled();
+    },
+  );
 
   it('shows LLM screening without a backend picker or minimum relevance', () => {
     render(

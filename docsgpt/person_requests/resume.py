@@ -263,6 +263,7 @@ def _end_run(
     output: Optional[dict],
     overwrite_finished: bool = True,
     sentence: Optional[str] = None,
+    error_code: Optional[str] = None,
 ) -> dict:
     """End a claimed run at its Ask a Person step: ``failed``, with ``failed_reason`` and the sentence.
 
@@ -279,6 +280,7 @@ def _end_run(
         overwrite_finished: False leaves a run the resume already finished alone (a crash after it).
         sentence: Why, in place of the reason's own sentence (``END_SENTENCES``): a ``resume_failed`` that
             knows its cause (:func:`agent_limit_sentence`).
+        error_code: A more specific public error code to keep with the run result and chat card.
     """
     from docsgpt.agents.workflow_agent import serialize_state, settle_ask_step
 
@@ -296,6 +298,8 @@ def _end_run(
             # What the step itself changed before the stop (its message read the documents) stays.
             steps[index]["state_delta"] = {**(steps[index].get("state_delta") or {}), **serialize_state(added)}
     result = {**state, "error": sentence, "failed_reason": reason}
+    if error_code:
+        result["error_code"] = error_code
     unwound = False
     with db_session() as conn:
         repo = WorkflowRunsRepository(conn)
@@ -327,12 +331,22 @@ def _end_run(
         )
         if only_running and not written:
             return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
-    _tell_ended(checkpoint, request, reason, sentence)
+    _tell_ended(checkpoint, request, reason, sentence, error_code=error_code)
     return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
 
 
-def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> None:
-    """Tell the run's starter and trigger that it ended at the step; never raises."""
+def _tell_ended(
+    checkpoint: dict, request: dict, reason: str, sentence: str, *, error_code: Optional[str] = None
+) -> None:
+    """Tell the run's starter and trigger that it ended at the step; never raises.
+
+    Args:
+        checkpoint: The run's saved trigger and chat identifiers.
+        request: The request that ended the run.
+        reason: The run's failed reason.
+        sentence: The public explanation for the ending.
+        error_code: Optional public code for translating the explanation on the chat card.
+    """
     trigger = checkpoint.get("trigger")
     starter = checkpoint.get("starter_id")
     conversation_id = checkpoint.get("conversation_id")
@@ -348,10 +362,15 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
             logger.exception("Reading whether run %s's starter is in its team failed", request.get("workflow_run_id"))
     try:
         if on_message:
-            card = _record_on_message(
-                checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
-            )
-            if card is not None and conversation_id and starter_told:
+            # A refusal before the engine starts has no continuation. Its public code belongs on the card.
+            ended = {"failed_reason": reason, "error": sentence}
+            if error_code:
+                ended["error_code"] = error_code
+            card = _record_on_message(checkpoint["message_id"], request, {"run_ended": ended})
+            if card is None:
+                # An edit or retry removed this request. Link to Activity without marking the new turn unread.
+                conversation_id = None
+            elif conversation_id and starter_told:
                 publish_user_event(
                     starter,
                     REQUEST_ENDED_EVENT,
@@ -457,8 +476,10 @@ def _run(
     on_event: Any = None,
     should_stop: Any = None,
 ) -> Optional[dict]:
-    """Run the rest through ``run_agent_headless``; None when the payer or the agent refused it (the run then ended)."""
+    """Run the rest headlessly, ending the run if its model, payer or agent is unavailable."""
     from docsgpt.agents.headless_runner import run_agent_headless
+    from docsgpt.error import user_facing_error
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.service import NoPayerError, QuotaExceededError
 
     trigger = checkpoint.get("trigger")
@@ -485,6 +506,19 @@ def _run(
             team_id=checkpoint.get("team_id"),
             workflow_resume=resume,
             local_timezone=checkpoint.get("timezone"),
+        )
+    except ModelNotAvailableError as exc:
+        # The run model failed before the engine could accept the answer. Step errors are engine events.
+        error = user_facing_error(exc)
+        _end_run(
+            claimed,
+            checkpoint,
+            request,
+            RESUME_FAILED,
+            output=resume["output"],
+            overwrite_finished=False,
+            sentence=error.message,
+            error_code=error.code,
         )
     except NoPayerError:
         _end_run(claimed, checkpoint, request, PAYER_LEFT, output=resume["output"])
@@ -526,6 +560,16 @@ def _deliver_in_chat(
     live = LiveTurn.open(conversation, message_id, prompt=prompt, metadata=metadata)
     if live is None:
         defer_journal_parent(message_id)
+    error_event: dict = {}
+
+    def on_event(event: dict) -> None:
+        """Keep the last public error's translation fields even if the live row could not be opened."""
+        nonlocal error_event
+        if event.get("type") == "error":
+            error_event = event if event.get("user_facing") else {}
+        if live is not None:
+            live.event(event)
+
     try:
         try:
             outcome = _run(
@@ -535,7 +579,7 @@ def _deliver_in_chat(
                 agent_config,
                 resume,
                 message_id=message_id,
-                on_event=live.event if live is not None else None,
+                on_event=on_event,
                 should_stop=live.stopped if live is not None else None,
             )
         except Exception:
@@ -549,9 +593,13 @@ def _deliver_in_chat(
         if isinstance(outcome.get("waiting"), dict):
             # Stopped again at a later step: this message shows that request's card.
             metadata = {**metadata, "person_request": outcome["waiting"]}
-        failed = bool(outcome.get("error")) and not (outcome.get("answer") or "").strip()
-        if failed:
-            metadata = {**metadata, "error": outcome.get("error")}
+        if outcome.get("error"):
+            # A later step may fail after a previous step streamed a partial answer.
+            metadata = {**metadata, "error": outcome["error"]}
+            if error_event.get("code") and outcome.get("error_type") == "stream_error":
+                metadata["error_code"] = error_event["code"]
+                if error_event.get("params"):
+                    metadata["error_params"] = error_event["params"]
         if live is not None:
             saved = live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
             if saved is MessageUpdateOutcome.NOT_FOUND:
@@ -572,11 +620,6 @@ def _deliver_in_chat(
     finally:
         if live is None:
             release_journal_parent(message_id)
-    if failed:
-        with db_session() as conn:
-            from docsgpt.storage.db.repositories.conversations import ConversationsRepository
-
-            ConversationsRepository(conn).update_message_by_id(message_id, {"status": "failed"})
     if checkpoint.get("message_id"):
         _record_on_message(checkpoint["message_id"], request, {"continued_in": message_id}, record=record)
     owner = str(conversation["user_id"])
@@ -660,7 +703,7 @@ def _append_message(conversation: dict, message_id: str, prompt: str, outcome: d
                 "sources": outcome.get("sources") or [],
                 "tool_calls": outcome.get("tool_calls") or [],
                 "model_id": outcome.get("model_id"),
-                "status": "complete",
+                "status": "failed" if metadata.get("error") else "complete",
                 "metadata": metadata,
             },
         )
@@ -719,15 +762,15 @@ def _record_on_message(
 
     try:
         with db_session() as conn:
-            row = conn.execute(
-                text("SELECT message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            # An edit can replace the card in place. Keep the check and update under the same row lock.
+            card = conn.execute(
+                text(
+                    "SELECT message_metadata->'person_request' FROM conversation_messages "
+                    "WHERE id = CAST(:id AS uuid) FOR UPDATE"
+                ),
                 {"id": str(message_id)},
-            ).fetchone()
-            if row is None:
-                return None
-            stored = (row[0] or {}).get("person_request")
-            card = dict(stored) if isinstance(stored, dict) else {"id": str(request["id"])}
-            if card.get("id") != str(request["id"]):
+            ).scalar()
+            if not isinstance(card, dict) or card.get("id") != str(request["id"]):
                 return None
             card.update(record)
             card.update(extra)
@@ -795,7 +838,8 @@ def _agent_config(checkpoint: dict) -> Optional[dict]:
     config["agent_type"] = "workflow"
     config["workflow"] = graph
     config["workflow_id"] = checkpoint.get("workflow_id")
-    # Runs as the workflow's owner, who owns the graph; a shared agent's owner is the same.
+    # This account owns the graph, tools and explicit step models. The runner separately
+    # restores the preview's selected model account from the server-side checkpoint.
     config["user_id"] = checkpoint.get("workflow_owner_id") or config.get("user_id")
     return config
 

@@ -39,6 +39,7 @@ import {
 } from '../conversation/toolPause';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
 import { readChatRequest } from '../personRequests/chatRequest';
+import { selectChatModelId } from '../preferences/preferenceSlice';
 import store from '../store';
 import {
   clearAttachments,
@@ -80,7 +81,7 @@ export const fetchPreviewAnswer = createAsyncThunk<
     if (state.preference) {
       const modelId =
         state.preference.selectedAgent?.default_model_id ||
-        state.preference.selectedModel?.id;
+        selectChatModelId(state);
 
       if (API_STREAMING) {
         await handleFetchAnswerSteaming(

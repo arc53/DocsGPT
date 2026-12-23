@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -40,13 +41,15 @@ _CLAIM_ERRORS = (
 )
 
 _lock = threading.Lock()
-_cache: dict = {
+_EMPTY_CACHE = {
     "discovery": None,
     "discovery_at": 0.0,
     "jwks": None,
     "jwks_at": 0.0,
-    "jwks_force_at": 0.0,
+    "jwks_force_at": None,
+    "jwks_force_pending": False,
 }
+_cache: dict = _EMPTY_CACHE.copy()
 
 
 class OIDCError(Exception):
@@ -54,7 +57,7 @@ class OIDCError(Exception):
 
 
 class OIDCTransientError(OIDCError):
-    """Raised when the IdP was unreachable or returned 5xx — the call can be retried.
+    """The IdP was unreachable, overloaded or returned an unreadable response.
 
     Subclasses OIDCError so existing ``except OIDCError`` handlers still catch
     it; callers that can retry (e.g. session refresh) catch this first.
@@ -64,19 +67,53 @@ class OIDCTransientError(OIDCError):
 def reset_cache() -> None:
     """Clear the cached discovery document and JWKS (used by tests)."""
     with _lock:
-        _cache.update(
-            {"discovery": None, "discovery_at": 0.0, "jwks": None, "jwks_at": 0.0, "jwks_force_at": 0.0}
-        )
+        _cache.update(_EMPTY_CACHE)
+
+
+def _response_json(response: requests.Response, endpoint: str) -> dict:
+    """Read a provider response, distinguishing lookup failures from rejected credentials.
+
+    Args:
+        response: The response from the identity provider.
+        endpoint: A diagnostic name for the endpoint.
+
+    Returns:
+        The JSON object, never an error page or a partial response.
+
+    Raises:
+        OIDCTransientError: The provider timed out, throttled the client or failed to return JSON.
+        OIDCError: The request was rejected.
+    """
+    status = response.status_code
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    # Some providers report an OAuth error in a 400 or even a 200 response.
+    # A rejected grant must never be used as an access-token-only success.
+    error = body.get("error") if isinstance(body, dict) else None
+    if status in (408, 429) or status >= 500 or error in ("server_error", "temporarily_unavailable"):
+        raise OIDCTransientError(f"{endpoint} temporarily unavailable ({status})")
+    if status != 200 or error is not None:
+        # Preserve Entra's troubleshooting code without logging responses
+        # that may echo credentials, identifiers or provider diagnostics.
+        description = body.get("error_description") if isinstance(body, dict) else None
+        code = re.search(r"\bAADSTS\d{5,10}\b", description) if isinstance(description, str) else None
+        if code:
+            logger.error("%s rejected the request (%s): %s", endpoint, status, code.group())
+        raise OIDCError(f"{endpoint} rejected the request ({status})")
+    if not isinstance(body, dict):
+        raise OIDCTransientError(f"{endpoint} returned no JSON object")
+    return body
 
 
 def _fetch_json(url: str) -> dict:
+    """Fetch discovery or signing keys, preserving retryable lookup errors."""
     try:
         response = requests.get(url, timeout=HTTP_TIMEOUT_SECONDS)
     except requests.RequestException as exc:
-        raise OIDCError(f"OIDC request to {url} failed: {exc}") from exc
-    if response.status_code != 200:
-        raise OIDCError(f"OIDC request to {url} returned {response.status_code}")
-    return response.json()
+        raise OIDCTransientError(f"OIDC request to {url} failed") from exc
+    return _response_json(response, "OIDC metadata endpoint")
 
 
 def get_discovery() -> dict:
@@ -86,6 +123,8 @@ def get_discovery() -> dict:
             return _cache["discovery"]
     url = settings.OIDC_ISSUER.rstrip("/") + "/.well-known/openid-configuration"
     document = _fetch_json(url)
+    if not all(document.get(key) for key in ("issuer", "jwks_uri", "token_endpoint")):
+        raise OIDCTransientError("Incomplete OIDC discovery document")
     with _lock:
         _cache["discovery"] = document
         _cache["discovery_at"] = time.time()
@@ -93,24 +132,34 @@ def get_discovery() -> dict:
 
 
 def get_jwks(force: bool = False) -> dict:
-    """Return the IdP JWKS; ``force=True`` bypasses the cache (key rotation)."""
+    """Return the cached signing keys or request a rate-limited refetch on key rotation.
+
+    Raises:
+        OIDCTransientError: A forced lookup is in progress or failed during cooldown.
+            The cached keys can still verify known signatures but cannot rule out rotation.
+    """
     with _lock:
-        fresh = (
-            _cache["jwks"] is not None
-            and time.time() - _cache["jwks_at"] < DISCOVERY_TTL_SECONDS
-        )
-        if not force and fresh:
-            return _cache["jwks"]
-        if force and fresh:
+        now = time.time()
+        if _cache["jwks"] is not None and now - _cache["jwks_at"] < DISCOVERY_TTL_SECONDS:
+            if not force:
+                return _cache["jwks"]
             # Rate-limit forced refetches: unauthenticated callers (back-channel
             # logout) must not be able to hammer the IdP through us.
-            if time.time() - _cache["jwks_force_at"] < FORCE_REFETCH_COOLDOWN_SECONDS:
+            last_attempt = _cache["jwks_force_at"]
+            if last_attempt is not None and now - last_attempt < FORCE_REFETCH_COOLDOWN_SECONDS:
+                if _cache["jwks_force_pending"]:
+                    raise OIDCTransientError("Provider JWKS refetch unavailable")
                 return _cache["jwks"]
-            _cache["jwks_force_at"] = time.time()
+            _cache["jwks_force_at"] = now
+            _cache["jwks_force_pending"] = True
     jwks = _fetch_json(get_discovery()["jwks_uri"])
+    keys = jwks.get("keys")
+    if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) for key in keys):
+        raise OIDCTransientError("Invalid provider JWKS")
     with _lock:
         _cache["jwks"] = jwks
         _cache["jwks_at"] = time.time()
+        _cache["jwks_force_pending"] = False
     return jwks
 
 
@@ -176,6 +225,8 @@ def _decode_verified(token: str, require: list[str]) -> dict:
     key = _resolve_signing_key(token)
     try:
         return decode(key)
+    except OIDCTransientError:
+        raise
     except _CLAIM_ERRORS as exc:
         raise OIDCError(f"token validation failed: {exc}") from exc
     except Exception:
@@ -185,6 +236,8 @@ def _decode_verified(token: str, require: list[str]) -> dict:
             raise OIDCError("No matching key in IdP JWKS")
         try:
             return decode(key)
+        except OIDCTransientError:
+            raise
         except Exception as exc:
             raise OIDCError(f"token validation failed: {exc}") from exc
 
@@ -192,6 +245,9 @@ def _decode_verified(token: str, require: list[str]) -> dict:
 def validate_id_token(id_token: str, nonce: str | None = None) -> dict:
     """Verify the ID token's signature, iss, aud, exp, and (when given) nonce; return claims."""
     claims = _decode_verified(id_token, require=["iss", "aud", "exp", "sub"])
+    for name in ("sub", "sid"):
+        if name in claims and (not isinstance(claims[name], str) or not claims[name].strip()):
+            raise OIDCError(f"Invalid ID token {name}")
     # Refresh-issued id_tokens carry no nonce; callers pass None to skip the check.
     if nonce is not None and claims.get("nonce") != nonce:
         raise OIDCError("nonce mismatch")
@@ -232,16 +288,7 @@ def _token_request(data: dict) -> dict:
     except requests.RequestException as exc:
         # Network failure — retryable.
         raise OIDCTransientError(f"Token request failed: {exc}") from exc
-    if response.status_code != 200:
-        logger.error(
-            "OIDC token request failed (%s): %s", response.status_code, response.text[:500]
-        )
-        # 5xx is an IdP-side hiccup (retryable); 4xx (e.g. invalid_grant) is a
-        # definitive rejection the caller must not retry.
-        if response.status_code >= 500:
-            raise OIDCTransientError(f"Token endpoint returned {response.status_code}")
-        raise OIDCError(f"Token endpoint returned {response.status_code}")
-    return response.json()
+    return _response_json(response, "Token endpoint")
 
 
 def exchange_code(code: str, code_verifier: str, redirect_uri: str) -> dict:
@@ -261,11 +308,18 @@ def refresh_grant(refresh_token: str) -> dict:
     return _token_request({"grant_type": "refresh_token", "refresh_token": refresh_token})
 
 
-def fetch_userinfo(access_token: str) -> dict:
-    """Fetch claims from the IdP userinfo endpoint with a Bearer access token."""
+def fetch_userinfo(access_token: str) -> dict | None:
+    """Fetch additional claims with a Bearer token.
+
+    Returns:
+        The UserInfo response, or None if the provider advertises no endpoint.
+
+    Raises:
+        OIDCError: The lookup failed. An outage is not evidence about membership.
+    """
     endpoint = get_discovery().get("userinfo_endpoint")
     if not endpoint:
-        raise OIDCError("No userinfo_endpoint in discovery document")
+        return None
     try:
         response = requests.get(
             endpoint,
@@ -273,7 +327,5 @@ def fetch_userinfo(access_token: str) -> dict:
             timeout=HTTP_TIMEOUT_SECONDS,
         )
     except requests.RequestException as exc:
-        raise OIDCError(f"userinfo request failed: {exc}") from exc
-    if response.status_code != 200:
-        raise OIDCError(f"userinfo endpoint returned {response.status_code}")
-    return response.json()
+        raise OIDCTransientError("UserInfo request failed") from exc
+    return _response_json(response, "UserInfo endpoint")

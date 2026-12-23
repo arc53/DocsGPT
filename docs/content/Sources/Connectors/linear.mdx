@@ -25,4 +25,48 @@ After signing in, turn on **Sync into Knowledge** and choose what to sync, or le
 - **Include comments** (on by default) adds each issue's comments to it.
 - **Include project documents** syncs the Linear documents of the picked projects.
 
-Each issue becomes one document with its identifier, title, state, assignee, priority, labels, description and comments, filed under its team's key (`ENG/ENG-123.md`). Archived issues are left out. Each sync reads up to 500 issues and 100 documents, most recently updated first, and up to 100 comments per issue, so for a large workspace pick teams or projects rather than everything. An admin can change these caps with `LINEAR_MAX_ISSUES`, `LINEAR_MAX_DOCUMENTS` and `LINEAR_MAX_COMMENTS` (at least 1 each). Whatever `LINEAR_MAX_ISSUES` says, one team's or one project's listing stops at about 5,000 issues (50 pages of 100), and the worker logs a warning when it does; to sync more, pick several smaller teams or projects.
+Each issue becomes one document with its identifier, title, state, assignee, priority, labels, description and
+comments, filed under its team's key (`ENG/ENG-123.md`). Archived issues are left out.
+
+## How a sync chooses what to index
+
+Each source has separate limits for issues and project documents. DocsGPT ranks issues across all selected
+teams and projects and ranks documents across all selected projects. Changing the order of your selections
+has no effect. An item counts once by its Linear UUID, or by its identifier when the UUID is missing.
+
+The most recently updated items come first. DocsGPT compares update times in UTC and places missing or
+invalid times last. When times match, even across pages, DocsGPT sorts by ID in ascending order.
+DocsGPT fetches issue details and comments only for the selected issues. If a project document can't be
+read in full, the next readable document takes its place.
+
+When a source is full, a newly updated item can displace an older one on the next sync. A confirmed
+deletion also removes the item from Knowledge, even if it was the last one. If DocsGPT has to skip a
+document or can read only part of an issue or its comments, it reports a partial sync. Sync again to
+retry missing content. If nothing is readable, the sync fails and keeps the previous index.
+
+If a team or project had indexed items and Linear now returns none, DocsGPT looks it up among the teams
+and projects the connected account can see, archived ones included. If it's there, DocsGPT removes its
+items from Knowledge. If it isn't, or the lookup fails, the sync fails, names the team or project and
+keeps the previous index. Check the account's access in Linear and sync again. If the team or project was
+deleted in Linear, remove the source and add it again without it.
+
+A sync reads the whole list of unarchived issues of each team or project, and of project documents when
+you include them, because a later page can hold newer items. It reads up to 250 pages of 100 items per
+list, or 25,000 items. An admin can change this with `LINEAR_MAX_PAGES`. A higher value lets larger
+teams sync, but uses more of Linear's hourly request limit and takes longer. If a list needs more pages,
+the sync fails and keeps the previous index.
+
+## Limits
+
+An admin can change these settings. Each must be at least 1.
+
+- **Issues** — up to 500 per source (`LINEAR_MAX_ISSUES`).
+- **Project documents** — up to 100 per source (`LINEAR_MAX_DOCUMENTS`).
+- **Comments** — up to 100 per issue when included (`LINEAR_MAX_COMMENTS`).
+- **Pages per listing** — up to 250 pages of 100 items (`LINEAR_MAX_PAGES`).
+
+DocsGPT checks every page of issues and project documents for each team or project. A later page can
+contain newer items even when the source is already full. If a listing exceeds the page limit or a
+broken cursor interrupts it, the sync fails and the previous index stays searchable. It may be out of
+date. Retry the sync, choose smaller teams or projects, or ask an admin to raise `LINEAR_MAX_PAGES`.
+Raising the item limits leaves the page limit unchanged.

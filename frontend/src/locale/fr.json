@@ -374,8 +374,21 @@
     "deleteFailed": "Impossible de supprimer l’agent. Veuillez réessayer.",
     "description": "Découvrez et créez des versions personnalisées de DocsGPT qui combinent instructions, connaissances supplémentaires et toute combinaison de compétences",
     "edit": "Modifier",
+    "exportAccessRequired": "Vous devez avoir au moins le rôle Éditeur sur l’agent et sur chaque élément qu’il utilise. Demandez les droits de modification manquants ou demandez à un collègue qui les possède d’exporter l’agent.",
     "exportAgent": "Exporter en YAML",
     "exportAgentFailed": "Échec de l’exportation de l’agent",
+    "exportBlocked": {
+      "access": "Vous devez avoir le rôle Éditeur sur : {{items}}. Demandez-le ou demandez à un collègue qui l’a d’exporter l’agent.",
+      "named": {
+        "folder": "Dossier « {{name}} »",
+        "model": "Modèle « {{name}} »",
+        "prompt": "Prompt « {{name}} »",
+        "source": "Source « {{name}} »",
+        "tool": "Outil « {{name}} »"
+      },
+      "private": "Seul le propriétaire peut exporter : {{items}}. L’accès à ces éléments ne peut pas être partagé. Demandez au propriétaire d’exporter l’agent ou retirez-les d’abord de l’agent.",
+      "teamLocked": "Les éléments d’une équipe verrouillée ne peuvent pas être exportés : {{items}}. L’équipe doit d’abord être déverrouillée, ou retirez-les de l’agent."
+    },
     "filters": {
       "all": "Tous",
       "byMe": "Mes agents",
@@ -638,9 +651,12 @@
         "sources": "Connaissances"
       },
       "modelsPopup": {
+        "defaultRequired": "Choisissez un modèle par défaut pour cet agent.",
         "noOptionsMessage": "Aucun modèle disponible",
         "searchPlaceholder": "Rechercher des modèles…",
-        "title": "Sélectionner des modèles"
+        "title": "Sélectionner des modèles",
+        "unavailable": "Un modèle enregistré n’est pas disponible. Choisissez un autre modèle ou retirez celui qui n’est pas disponible.",
+        "unavailableLabel": "Modèle indisponible"
       },
       "placeholders": {
         "agentName": "Nom de l’agent",
@@ -709,9 +725,12 @@
         "removeLabel": "Retirer {{name}}",
         "title": "Certains outils, sources ou prompts ne s’exécutent pas",
         "unnamed": {
+          "folder": "Dossier {{id}}",
+          "model": "Modèle {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Source {{id}}",
-          "tool": "Outil {{id}}"
+          "tool": "Outil {{id}}",
+          "workflow": "Workflow {{id}}"
         }
       },
       "sections": {
@@ -1292,6 +1311,7 @@
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "Le modèle sélectionné ne prend pas en charge la sortie structurée.",
         "modelPlaceholder": "Sélectionnez un modèle",
+        "modelUnavailable": "Le modèle enregistré n’est pas disponible. Choisissez un autre modèle pour cette étape.",
         "newWorkflow": "Nouveau workflow",
         "nodeActions": "Actions du nœud",
         "nodeId": "ID du nœud",
@@ -1363,6 +1383,15 @@
         "native": "Natif"
       },
       "fitView": "Ajuster la vue",
+      "limits": {
+        "file": "Nœuds du fichier, toutes branches confondues · {{nodes}} / {{limit}}",
+        "fileMax": "Les fichiers de flux de travail acceptent jusqu’à {{limit}} nœuds, toutes branches confondues.",
+        "fileOver": "Ce flux de travail contient {{nodes}} nœuds, toutes branches confondues. Les fichiers d’agent en acceptent {{limit}} au maximum. Supprimez des nœuds ou demandez à un administrateur de relever la limite du fichier.",
+        "loopOver": "Un élément de « {{loop}} » peut nécessiter {{visits}} visites de nœuds. Raccourcissez son chemin pour ne pas dépasser {{limit}} visites.",
+        "pathOver": "Un chemin peut nécessiter {{visits}} visites de nœuds. Réduisez ce nombre à {{limit}} au maximum, en comptant Départ, Fin et les visites répétées.",
+        "savedOver": "Enregistré, mais un chemin dépasse la limite de visites",
+        "visits": "Jusqu’à {{limit}} visites de nœuds par chemin et par élément de Boucle. Départ, Fin et les visites répétées comptent."
+      },
       "mobileBlocker": {
         "body": "L’éditeur de workflows nécessite un écran plus large. Utilisez un ordinateur ou tournez votre tablette en mode paysage.",
         "title": "Ouvrez sur un écran plus grand"
@@ -1514,6 +1543,7 @@
         "conditionNeedsElse": "La condition « {{name}} » doit avoir une branche Sinon",
         "conditionTwoOutgoing": "La condition « {{name}} » doit avoir au moins 2 connexions sortantes",
         "conditionUnknownBranch": "La condition « {{name}} » a une connexion depuis une branche inconnue : « {{handle}} »",
+        "duplicateIds": "Les identifiants des nœuds doivent être uniques, tout comme ceux des connexions.",
         "edgeSource": "Une connexion fait référence à un nœud source inexistant",
         "edgeTarget": "Une connexion fait référence à un nœud cible inexistant",
         "endIncoming": "Le nœud de fin « {{name}} » doit avoir une connexion entrante",
@@ -1566,11 +1596,13 @@
   "auth": {
     "account": "Compte",
     "accountDisabled": "Votre compte a été désactivé. Contactez votre administrateur.",
+    "configLoadError": "Impossible de charger les paramètres de connexion.",
     "notAuthorized": "Votre compte n’est pas autorisé à accéder à cet espace de travail. Connectez-vous avec un autre compte ou contactez votre administrateur.",
     "signInToContinue": "Connectez-vous pour accéder à DocsGPT",
     "signInWith": "Se connecter avec {{provider}}",
     "signInWithSSO": "Se connecter avec SSO",
-    "signOut": "Se déconnecter"
+    "signOut": "Se déconnecter",
+    "unavailable": "La connexion est temporairement indisponible. Réessayez dans un instant."
   },
   "backgroundJobs": {
     "card": {
@@ -1819,13 +1851,16 @@
       "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "contextLengthSized": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits.",
       "contextLengthSizedKnowledge": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
+      "modelUnavailable": "Aucun modèle utilisable n’est sélectionné. Choisissez un modèle disponible ou demandez à un administrateur de vérifier les paramètres de l’agent et du modèle par défaut.",
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
       "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
       "requestOpen": "Ce chat attend la réponse d’une personne. Vous pourrez modifier les messages précédents une fois la demande traitée ou annulée.",
       "resumeModelUnavailable": "Le modèle d’origine est indisponible. Réessayez plus tard ou lancez une nouvelle discussion avec un autre modèle.",
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
-      "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée."
+      "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée.",
+      "workflowLoopModelUnavailable": "L’élément {{item}} sur {{total}} a échoué dans la boucle « {{loop}} ». Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow.",
+      "workflowModelUnavailable": "Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow."
     },
     "exportMarkdown": "Exporter en Markdown",
     "failedTitle": "Impossible de générer une réponse",
@@ -1863,6 +1898,15 @@
         "loading": "Chargement de l’app…",
         "ready": "Interactive"
       }
+    },
+    "models": {
+      "choose": "Choisissez un modèle pour envoyer un message.",
+      "hostedAlias": "{{name}} (DocsGPT hébergé)",
+      "hostedDocsGPT": "DocsGPT (hébergé)",
+      "loadFailed": "Impossible de charger les modèles.",
+      "loadFailedDefault": "Impossible de charger les modèles. Les messages sont envoyés au modèle par défaut.",
+      "loadFailedSaved": "Impossible de charger les modèles. Les messages sont envoyés à {{model}}.",
+      "none": "Aucun modèle n’est disponible. Demandez à un administrateur d’en configurer un."
     },
     "openFile": "Ouvrir le fichier",
     "opensInNewTab": "S’ouvre dans un nouvel onglet",
@@ -2178,6 +2222,7 @@
         "missing": {
           "agentType": "de type d’agent",
           "contextLimit": "de limite de contexte valide",
+          "defaultModel": "de modèle par défaut",
           "description": "de description",
           "guardrails": "ses garde-fous configurés",
           "jsonSchema": "de schéma de réponse JSON valide",
@@ -2864,7 +2909,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "Clé API (laissez vide pour ignorer ce modèle)",
+      "approversOmitted": "Le fichier ne contient pas les noms des approbateurs. Les demandes sont adressées aux administrateurs de l’équipe ou à vous dans l’espace Personnel. Vous pouvez à nouveau choisir des personnes précises après l’importation.",
       "cancel": "Annuler",
+      "chooseModel": "Choisir un modèle",
+      "confirmChanges": "Je confirme ces modifications de {{name}}.",
       "continueToAgent": "Continuer vers l’agent",
       "description": "Importez un fichier YAML d’agent. Les sources et les outils sont associés à votre compte ; les éléments manquants peuvent être mappés ou créés à l’étape suivante. Un nouvel agent est importé en tant que brouillon ; une réimportation met à jour l’agent correspondant et conserve son statut actuel.",
       "dropzoneText": "Cliquez pour importer ou glissez-déposez un fichier .yaml",
@@ -2873,32 +2921,57 @@
       "folderMissing": "{{name}} : vous n’avez aucun dossier de ce nom",
       "import": "Importer",
       "importError": "Échec de l’import",
+      "inheritModel": "Utiliser le modèle de l’exécution",
       "invalidFileType": "Seuls les fichiers .yaml ou .yml sont pris en charge",
       "leaveUnattached": "Laisser non associé",
+      "liveUpdate": "Cet agent est publié. Les modifications prennent effet immédiatement.",
       "matched": "Trouvé",
       "missing": "Manquant",
       "modelCustom": "{{name}} : modèle personnalisé",
+      "modelKeyAlternative": "Vous pouvez aussi saisir une clé API ci-dessus pour ajouter « {{name}} » depuis le fichier.",
       "modelLeftOff": "{{name}} : pas encore un modèle de l’équipe, sera ignoré",
+      "modelReviewRequired": "Il reste un modèle à choisir pour le workflow. Vérifiez à nouveau le fichier et sélectionnez un modèle de remplacement ou le modèle par défaut.",
       "models": "Modèles",
       "planWarningsTitle": "À vérifier avant l’import :",
       "readError": "Impossible de lire ce fichier d’agent",
+      "removalKinds": {
+        "approver": "Approbateurs désignés",
+        "default_model": "Modèle par défaut",
+        "folder": "Dossiers de connaissances",
+        "model": "Modèles",
+        "prompt": "Prompts",
+        "source": "Sources",
+        "tool": "Outils",
+        "workflow": "Flux de travail"
+      },
+      "removals": "L’importation retirera les éléments suivants de l’agent. Vérifiez les correspondances ci-dessous avant de confirmer.",
+      "resolveModels": "Pour chaque modèle manquant, choisissez un modèle de remplacement ou le modèle par défaut.",
       "review": "Vérifier",
+      "reviewChanged": "La destination ou les modifications proposées ont changé depuis votre vérification. Vérifiez à nouveau le fichier avant de l’importer.",
+      "reviewChanges": "Vérifier les modifications de {{name}}",
+      "reviewMappings": "Vérifiez les nouvelles correspondances avant l’importation.",
       "secretPlaceholder": "{{field}} (laissez vide pour ignorer cet outil)",
+      "slugCollision": "L’ID de l’agent du fichier diffère de celui de {{name}}. Seul le slug correspond.",
+      "sourceAmbiguous": "Choisissez une source pour « {{name}} ». Plusieurs sources portent ce nom.",
       "sourceFor": "Source à utiliser pour {{name}}",
       "sourceMatched": "{{name}} : utilise votre source existante",
       "sourceMissing": "{{name}} : introuvable",
       "sources": "Sources",
+      "stepModel": "Modèle pour {{name}}",
       "title": "Importer un agent depuis un fichier YAML",
       "toolBuiltin": "{{type}} : intégré",
       "toolCreate": "{{name}} : sera créé",
       "toolReuse": "{{name}} : réutilise votre outil existant",
       "toolUnavailable": "{{type}} : indisponible sur cette instance, sera ignoré",
       "tools": "Outils",
+      "useFileModel": "Utiliser « {{name}} » du fichier",
+      "useInstanceDefault": "Utiliser le modèle par défaut de l’instance",
       "warningsTitle": "Agent importé en tant que brouillon. Certains éléments requièrent votre attention :",
       "warningsTitlePublished": "Votre agent en ligne a été mis à jour. Certains éléments requièrent votre attention :",
       "willCreate": "Crée un nouvel agent.",
       "willUpdate": "Met à jour un agent existant (correspondance par {{matchedBy}}).",
       "workflowCreate": "Contient un workflow de {{nodes}} nœuds — il sera créé pour vous.",
+      "workflowDefaultModel": "Modèle par défaut pour les exécutions du workflow",
       "workflowDelete": "Ne contient aucun workflow — le workflow existant de l’agent ({{nodes}} nœuds), son historique d’exécutions et ses artefacts seront définitivement supprimés.",
       "workflowUpdate": "Contient un workflow de {{nodes}} nœuds — votre workflow existant sera mis à jour."
     },
@@ -3252,6 +3325,18 @@
     "waitingMore_many": "+{{formatted}} autres dans Activité",
     "waitingMore_one": "+{{formatted}} autre dans Activité",
     "waitingMore_other": "+{{formatted}} autres dans Activité"
+  },
+  "ocrLanguageWarning": {
+    "failed": "Aucun texte n’a pu être extrait de {{files}}.",
+    "incomplete": "La reconnaissance de texte est incomplète pour {{files}}.",
+    "label": "OCR incomplet",
+    "originalKept": "Aucun texte n’a pu être extrait de {{files}}. Le fichier original reste joint.",
+    "repair": "Demandez à un administrateur d’installer ou de réparer Tesseract et ces modules linguistiques sur le serveur de traitement. Avec Docker, reconstruisez l’image avec INSTALL_TESSERACT=true et les langues requises dans TESSERACT_LANGS.",
+    "retryAttachment": "Joignez ensuite à nouveau le fichier.",
+    "retrySource": "Réimportez ou synchronisez ensuite la source.",
+    "retryUpload": "Réessayez ensuite l’envoi.",
+    "unavailable": "Tesseract n’a pas pu charger {{languages}}.",
+    "unverified": "Impossible de vérifier Tesseract pour {{languages}}."
   },
   "pageNotFound": {
     "goHome": "Aller à l’accueil",
@@ -4108,6 +4193,7 @@
         "noTools": "Aucun outil issu de cette connexion pour l’instant.",
         "paused": "Synchronisation en pause",
         "refreshFailed": "Impossible d’actualiser les outils.",
+        "refreshFailedSseHint": "S’il s’agit d’un ancien serveur SSE, choisissez « {{reconnect}} », puis « {{option}} » sous « {{field}} ».",
         "refreshTools": "Actualiser les outils",
         "refreshed": "Outils actualisés : {{added}} ajouté(s), {{removed}} retiré(s).",
         "remove": "Supprimer",
@@ -4122,6 +4208,8 @@
         "syncRefusedInvalid": "Cette source est introuvable.",
         "syncRefusedNotSyncable": "Cette source ne peut pas être synchronisée.",
         "syncRefusedReconnect": "Le propriétaire doit reconnecter le compte de cette source avant qu’elle puisse être synchronisée.",
+        "syncRefusedVectorStore": "Le stockage vectoriel a changé. Ouvrez les paramètres de la source pour consulter les instructions de reconstruction.",
+        "syncRefusedVectorStoreUnchecked": "Impossible de vérifier quel stockage vectoriel cette source utilise. Réessayez dans un instant.",
         "syncRefusedWiki": "Cette source est désormais un wiki : elle se modifie sur place et ne se synchronise plus.",
         "syncStarting": "Lancement de la synchronisation…",
         "toolOff": "Désactivé",
@@ -4221,13 +4309,18 @@
         "includeCommentsDescription": "Ajouter à chaque ticket ses commentaires.",
         "includeDocuments": "Inclure les documents de projet",
         "includeDocumentsDescription": "Synchroniser les documents Linear des projets choisis.",
+        "incomplete": "DocsGPT n’a pas pu déterminer quels éléments de Linear indexer. L’index reste inchangé. Réessayez ou choisissez des équipes ou des projets plus petits.",
+        "limited": "La synchronisation de Linear a atteint une limite. Des tickets ou documents de projet plus anciens et des commentaires supplémentaires peuvent manquer.",
         "loadFailed": "Impossible de charger vos équipes et projets Linear.",
         "noMatches": "Aucune équipe ni aucun projet ne correspond à votre recherche.",
+        "pageLimit": "Linear a atteint la limite de pages. Choisissez des équipes ou des projets plus petits, ou demandez à un administrateur d’augmenter LINEAR_MAX_PAGES.",
+        "partial": "Certains tickets, commentaires ou documents de projet Linear n’ont pas pu être lus en entier. Relancez la synchronisation pour réessayer.",
         "projects": "Projets",
         "projectsHint": "Synchroniser les tickets de ces projets.",
         "search": "Rechercher des équipes et des projets",
         "teams": "Équipes",
-        "teamsHint": "Synchroniser les tickets de ces équipes."
+        "teamsHint": "Synchroniser les tickets de ces équipes.",
+        "unconfirmed": "Linear n’a renvoyé aucun élément pour {{picks}} et DocsGPT n’a pas pu confirmer l’accès du compte connecté. L’index reste inchangé. Vérifiez l’accès dans Linear, puis relancez la synchronisation. Si une équipe ou un projet a été supprimé dans Linear, supprimez cette source et ajoutez-la de nouveau sans cet élément."
       },
       "loadFailed": "Impossible de charger les connecteurs.",
       "noMatches": "Aucun connecteur ne correspond à votre recherche.",
@@ -4481,6 +4574,7 @@
         "baseUrlScheme": "L’URL de base doit commencer par http:// ou https://",
         "contextWindowRange": "La fenêtre de contexte doit être comprise entre 1 000 et 10 000 000",
         "displayNameRequired": "Le nom d’affichage est obligatoire",
+        "hostedDisabled": "La version hébergée de DocsGPT est désactivée. Choisissez un autre point de terminaison ou contactez votre administrateur.",
         "modelIdRequired": "L’ID du modèle est obligatoire",
         "saveFailed": "Échec de l’enregistrement du modèle personnalisé",
         "testFailed": "Échec du test de connexion"
@@ -4536,8 +4630,8 @@
         },
         "delete": {
           "fellBack": "Vérifiez le modèle de : {{names}}",
-          "mayBeUsed": "Les agents de l’équipe qui l’utilisent fonctionneront avec le modèle par défaut, et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible.",
-          "usedBy": "Utilisé par {{names}}. Les agents fonctionneront avec le modèle par défaut ; les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible."
+          "mayBeUsed": "Les agents qui utilisent ce modèle par défaut et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que vous choisissiez un autre modèle. La suppression est définitive.",
+          "usedBy": "Modèle utilisé par {{names}}. Les agents qui utilisent ce modèle par défaut et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que vous choisissiez un autre modèle. La suppression est définitive."
         },
         "emptyAdmin": "Aucun modèle n’est encore ajouté pour l’équipe. Ajoutez-en un et toute l’équipe pourra l’utiliser.",
         "emptyMember": "Aucun modèle n’est encore ajouté pour l’équipe. Un administrateur de l’équipe peut en ajouter un.",
@@ -5006,6 +5100,7 @@
       "deleteDirectoryConsequence": "Tout son contenu est également supprimé. Cette action est irréversible.",
       "deleteFileConsequence": "Ses fragments sont également supprimés. Cette action est irréversible.",
       "deleteItemFailed": "Impossible de supprimer « {{name}} ».",
+      "deleteLastFiles": "Conservez au moins un fichier pour reconstruire cette source.",
       "deleteSource": "Supprimer la source",
       "deleteUsedBy_many": "Utilisée par {{usage}}, qui perdent cette source. Ses fichiers et fragments sont également supprimés. Cette action est irréversible.",
       "deleteUsedBy_one": "Utilisée par {{usage}}, qui perd cette source. Ses fichiers et fragments sont également supprimés. Cette action est irréversible.",
@@ -5429,7 +5524,7 @@
             "hybrid": "Hybride"
           },
           "showLinks": "Lier aux fichiers d'origine",
-          "showLinksHint": "Les citations et l’agent reçoivent le lien d’origine de chaque document : la page web, le fichier du dépôt, le ticket, ou le fichier dans le service d’où il a été synchronisé. Ouvrir un lien peut toujours nécessiter un accès à ce service.",
+          "showLinksHint": "Afficher les liens vers les documents d’origine dans les citations et les transmettre à l’agent. Les modifications s’appliquent uniquement aux nouvelles réponses et recherches. Une autorisation peut être nécessaire pour ouvrir un lien.",
           "similarityThreshold": "Seuil de similarité",
           "similarityThresholdHint": "Écarte les fragments dont le score de similarité du moteur de récupération est inférieur à cette valeur (0–1). Le filtre porte sur le score du moteur de récupération, pas sur le modèle de pertinence.",
           "similarityThresholdMaybeIgnored": "Ici, il ne s’applique que là où les scores sont des similarités cosinus, il peut donc rester sans effet. Videz le champ pour le retirer.",
@@ -5440,6 +5535,26 @@
         "title": "Paramètres avancés"
       },
       "retryFailedFiles": "Réessayer maintenant",
+      "s3Skipped": {
+        "changed": "Cette copie a changé. Fermez cette fenêtre et vérifiez à nouveau le fichier.",
+        "confirm": "Retirer la copie indexée de « {{name}} » ?",
+        "consequence": "La copie sera retirée de DocsGPT. L’objet restera dans S3 et pourra être indexé à nouveau si sa taille et son type sont autorisés.",
+        "excludedType": "Type de fichier exclu ou non pris en charge.",
+        "label": "Fichiers ignorés",
+        "loadFailed": "Impossible de charger les fichiers ignorés.",
+        "noText": "Le fichier ne contient aucun texte lisible.",
+        "notIndexed": "Aucune copie indexée.",
+        "remove": "Retirer la copie",
+        "removeFailed": "Impossible de retirer la copie indexée. Réessayez.",
+        "removeNamed": "Retirer la copie indexée de « {{name}} »",
+        "retained": "La copie précédente reste accessible dans les recherches.",
+        "searchable": "Les anciennes copies peuvent être obsolètes. Elles restent accessibles dans les recherches jusqu’à leur retrait ou leur remplacement.",
+        "summary_many": "DocsGPT a ignoré {{files}} fichiers S3.",
+        "summary_one": "DocsGPT a ignoré {{files}} fichier S3.",
+        "summary_other": "DocsGPT a ignoré {{files}} fichiers S3.",
+        "tooLarge": "Dépasse la limite de {{limit}}.",
+        "undecodable": "Le fichier n’est pas un texte UTF-8 valide."
+      },
       "searchChunks": "Rechercher dans les fragments",
       "searchPlaceholder": "Rechercher des connaissances…",
       "sections": {
@@ -5466,6 +5581,16 @@
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
         "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste.",
         "partlyIndexed": "Indexation partielle"
+      },
+      "storeChange": {
+        "confirm": "Paramètres enregistrés. Reconstruire maintenant tout l’index dans {{configured}} ?",
+        "guide": "Instructions de reconstruction manuelle",
+        "instructions": "Dans les paramètres de la source, modifiez un paramètre de découpage, enregistrez et confirmez « Réindexer ». Une réindexation ordinaire peut ignorer les fichiers inchangés.",
+        "omitManual": "J’accepte de reconstruire l’index sans les fragments ajoutés à la main.",
+        "paused": "Synchronisation suspendue. Cette source a été indexée dans {{indexed}}. DocsGPT utilise maintenant {{configured}}.",
+        "risks": "L’OCR et la création d’embeddings peuvent entraîner des frais. Sauvegardez d’abord vos modifications manuelles et le contenu S3 conservé. Ils risquent de n’être disponibles que dans {{indexed}}.",
+        "unchecked": "Synchronisation suspendue. DocsGPT n’a pas pu vérifier quel stockage vectoriel contient l’index de cette source.",
+        "uncheckedHelp": "Rechargez la page dans un instant. Si ce message persiste, demandez à votre administrateur de vérifier la connexion à la base de données."
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",
@@ -5521,7 +5646,8 @@
         "empty": "Aucun fragment récupéré pour cette requête.",
         "emptyWithThreshold": "Aucun fragment n’atteint le seuil de similarité ({{threshold}}). Abaissez-le pour voir les résultats proches.",
         "errors": {
-          "failed": "Échec du test de récupération. Veuillez réessayer."
+          "failed": "Échec du test de récupération. Veuillez réessayer.",
+          "modelUnavailable": "Choisissez un modèle disponible pour la présélection par LLM, désactivez la présélection ou demandez à un administrateur de définir un modèle par défaut."
         },
         "filter": {
           "afterSearch": "Sur ce magasin vectoriel, le filtre s’applique après la recherche, donc moins de fragments peuvent revenir.",
@@ -6453,9 +6579,11 @@
         "password": "Mot de passe",
         "placeholders": {
           "apiKey": "Votre clé API secrète",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Votre jeton secret",
           "oauthScopes": "Portées OAuth (séparées par des virgules)",
           "password": "Votre mot de passe",
+          "savedHeader": "Laissez vide pour conserver l’en-tête enregistré",
           "username": "Votre nom d’utilisateur"
         },
         "reconnectServer": "Reconnecter le serveur",
@@ -6470,6 +6598,7 @@
         "sharedByEditor": "Partagé par {{owner}} · vous êtes éditeur",
         "sharedCredentialsNotice": "Les identifiants enregistrés restent masqués. Toute saisie les remplace pour tous les utilisateurs de cet outil.",
         "sharedOAuthOwnerOnly": "Seul le propriétaire peut modifier la connexion de ce serveur ou renouveler sa connexion. Vous pouvez toujours le renommer et modifier ses actions.",
+        "sseHint": "S’il s’agit d’un ancien serveur SSE, ouvrez « {{section}} », choisissez « {{option}} » sous « {{field}} », puis réessayez.",
         "team": {
           "eachPerson": "Chacun se connecte avec son propre compte",
           "eachPersonHint": "Toute personne qui utilise ce serveur s’y connecte avec son propre compte. Il vous faut d’abord votre propre connexion à ce serveur dans Personnel.",
@@ -6482,6 +6611,13 @@
         "test": "Tester",
         "testBeforeSave": "Testez la connexion avant d’enregistrer.",
         "timeout": "Délai d’expiration (secondes)",
+        "transport": "Transport",
+        "transportHint": "Le mode automatique essaie d’abord Streamable HTTP. Choisissez SSE si la connexion à un ancien serveur SSE échoue.",
+        "transports": {
+          "auto": "Automatique",
+          "http": "Streamable HTTP",
+          "sse": "SSE (ancienne version)"
+        },
         "username": "Nom d’utilisateur"
       },
       "method": "Méthode",

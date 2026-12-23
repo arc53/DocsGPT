@@ -39,6 +39,10 @@ Operators who want a model available to everyone configure it on the server inst
 
 **Test connection** sends a tiny request (`hi`, with a 1-token limit, or 16 for the Responses protocol) to the endpoint with the values currently in the form, before anything is saved, and shows **Connection successful.** or the provider's error. It gives up when the endpoint stays silent for 20 seconds, so a reasoning model that takes a while to answer still passes, and it doesn't follow redirects. When you edit a saved model, leave **API key** blank to test (and keep) the stored key. If you change the base URL to another host (a different scheme, host or port), enter the key again: the stored key is only sent to the host it was saved for, so the test and the save are refused without it.
 
+If the endpoint is [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt), the operator's opt-in also
+applies to **Test connection** and to saved models under other names. When the service is off, a
+connection test stops before sending a request.
+
 ## Where the model appears
 
 Enabled custom models are listed next to the operator's models in:
@@ -47,15 +51,15 @@ Enabled custom models are listed next to the operator's models in:
 - the model selector in the agent builder and in workflow **AI Agent** nodes, where they are grouped under **My Models** (in a team, the team's models under **Team models**),
 - the model lists in a source's settings (the GraphRAG extraction model, for example).
 
-An agent that uses your custom model keeps using it for everyone who can run the agent: team members you share it with and [agent API key](/API/agent-keys) callers. Their requests go to your endpoint with your key. If you delete the model, or its key can no longer be decrypted, the agent falls back to the instance's default model.
+An agent that uses your custom model keeps using it for everyone who can run the agent: team members you share it with and [agent API key](/API/agent-keys) callers. Their requests go to your endpoint with your key. If you disable or delete the agent's default model, or its key can no longer be decrypted, the agent cannot start a turn. Choose another enabled model or restore access to the original.
 
 The same goes for a workflow **AI Agent** node set to your custom model: whoever runs the workflow agent, the node calls your endpoint with your key, and the usage counts toward the agent. A model set on a node is looked up in the workflow owner's account, so:
 
-- If you delete the model, or its key can no longer be decrypted, the nodes set to it fail with *Model '…' is not available* until you pick another model for them. They don't fall back to the default model. Disabling the model only hides it from the pickers; the nodes keep using it.
+- A step set to a disabled, deleted or inaccessible model stops until its owner selects another enabled model or restores the original.
 - A team editor of your workflow picks a node's model from your custom models, listed under **Owner's Models** in place of their own. The list their browser gets carries each model's name, provider, context window and whether it supports structured output, not its endpoint, key or other settings. The picker shows the name and provider. The context window feeds the workflow's context-limit note, and the structured-output flag the node's **Advanced settings** warning when the picked model can't return structured output. An editor's [access token](/API/personal-access-tokens#scopes) gets this list only with `models:read`. A node set to one of their own custom models can't run, because you don't have that model, so the save is refused.
 - A node without a model of its own runs on the agent's model, looked up as for the agent itself.
 
-To edit, disable or delete a model, open the **⋯** menu on its card in **Settings → Custom Models**. **Disable** hides the model from the pickers and gives its card a **Disabled** badge; **Enable** brings it back. **Delete** asks you to confirm and names the agents and workflows that use the model, so you know what falls back to the default model (or, for a workflow node, stops) as described above.
+To edit, disable or delete a model, open the **⋯** menu on its card in **Settings → Custom Models**. **Disable** removes the model from the pickers and stops new calls to it. **Enable** brings it back. Before deleting it, review the agents and workflows that use it and replace it wherever needed.
 
 ## Team models
 

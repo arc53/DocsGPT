@@ -1,7 +1,7 @@
 import i18n from 'i18next';
 
 import { baseURL } from '../api/client';
-import { ApiError } from '../api/services/apiError';
+import { ApiError, readRefusal } from '../api/services/apiError';
 import {
   reportWorkspaceRefusal,
   requestWorkspace,
@@ -113,9 +113,9 @@ async function _handlePreStreamHttpError(
           );
           code = 'agent-limit-exceeded';
         } else if (parsed && typeof parsed === 'object') {
-          // A workspace refusal keeps its code, so the chat can word it and
-          // offer the fix.
-          if (
+          // Keep the codes for refusals the chat can word and fix.
+          if (parsed.code === 'model_unavailable') code = parsed.code;
+          else if (
             typeof parsed.error === 'string' &&
             WORKSPACE_ERROR_CODES.has(parsed.error)
           )
@@ -531,9 +531,18 @@ export function handleFetchAnswer(
     .answer(payload, token, signal, headers)
     .then(async (response) => {
       if (response.ok) return response.json();
-      if (skipPauseExpiresAt !== undefined && response.status === 409) {
-        const { message, code } = readStreamError(await response.json());
-        throw new ApiError(response.status, message, code);
+      const skipConflict =
+        skipPauseExpiresAt !== undefined && response.status === 409;
+      if (response.status === 400 || skipConflict) {
+        // /api/answer uses the same {error, code} as an SSE error frame.
+        const { body } = await readRefusal(response);
+        const { message, code } = readStreamError(body ?? {});
+        if (skipConflict || code === 'model_unavailable')
+          throw new ApiError(
+            response.status,
+            message || response.statusText,
+            code,
+          );
       }
       throw new Error(response.statusText);
     })

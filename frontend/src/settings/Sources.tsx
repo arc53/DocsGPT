@@ -150,7 +150,10 @@ import GraphSourceView from '../components/graph/GraphSourceView';
 import { buildPct } from '../components/graph/useGraphBuild';
 import { clearGraphBuild, selectGraphBuilds } from './graphBuildSlice';
 import { ocrUsageLine } from './ocrUsage';
+import S3SkippedNotice from './S3SkippedNotice';
 import { sourceStatusLine, sourceWarning } from './sourceStatus';
+import SourceStoreWarning from './SourceStoreWarning';
+import { ocrLanguageMessage } from '../utils/ocrLanguageWarning';
 import {
   connectionLabel,
   sourceCardLine,
@@ -168,6 +171,7 @@ import {
   isWikiSource,
   SOURCE_KINDS,
   type SourceKindFilter,
+  storeUnchecked,
   syncNowIsPrimary,
 } from './sourceKinds';
 import UsedByAgents from './UsedByAgents';
@@ -190,6 +194,7 @@ function asListedDoc(doc: Doc & { is_nested?: boolean }): Doc {
   return {
     ...rest,
     isNested: doc.isNested ?? legacyNested,
+    vector_store_mismatch: doc.vector_store_mismatch,
     website: doc.website ?? null,
     files: doc.files ?? null,
   };
@@ -561,7 +566,13 @@ export default function Sources({
       const fresh = doc?.id
         ? paginatedDocuments?.find((d) => d.id === doc.id)
         : undefined;
-      return doc && fresh ? { ...doc, ...fresh } : doc;
+      return doc && fresh
+        ? {
+            ...doc,
+            ...fresh,
+            vector_store_mismatch: fresh.vector_store_mismatch,
+          }
+        : doc;
     });
   }, [paginatedDocuments]);
   // The last sync started from a menu or Source settings; the open website
@@ -888,6 +899,22 @@ export default function Sources({
     });
   };
 
+  // A sync can change which S3 copies are stale even when the index did not change.
+  const s3Sync = events.find(
+    (event) =>
+      event.payload?.loader === 's3' &&
+      event.payload.operation === 'sync' &&
+      (event.type === 'source.ingest.completed' ||
+        event.type === 'source.ingest.failed'),
+  );
+  const lastS3Sync = useRef(s3Sync);
+  useEffect(() => {
+    if (!s3Sync || lastS3Sync.current === s3Sync) return;
+    lastS3Sync.current = s3Sync;
+    const id = s3Sync.payload?.source_id;
+    if (typeof id === 'string') refreshOpenSource(id);
+  }, [s3Sync]);
+
   // The first load opens on the URL's page; a new search or filter starts
   // on page 1.
   const listQuery = `${debouncedSearchTerm}\n${kind}\n${usage}\n${folderId}`;
@@ -977,7 +1004,16 @@ export default function Sources({
   }, [waitingKey, startedSyncs]);
 
   // Chunk, file, wiki and graph writes follow the source's `edit` action.
-  const viewCanEdit = documentToView ? can(documentToView, 'edit') : false;
+  const viewCanEdit =
+    !!documentToView &&
+    !documentToView.vector_store_mismatch &&
+    can(documentToView, 'edit');
+  // Uploaded files can still be deleted while a store change pauses the source.
+  // An unchecked store may be the source's own, where a delete must reach the index.
+  const viewCanRemove =
+    !!documentToView &&
+    can(documentToView, 'edit') &&
+    !storeUnchecked(documentToView.vector_store_mismatch);
   // A flat source's chunk names its document: its Details open here.
   const documentDetails = useDocumentDetails(documentToView?.id ?? '');
 
@@ -1244,9 +1280,12 @@ export default function Sources({
   ) => {
     const { signIn, paused, canReconnect } = connectionAttention(connection);
     const ingest = ingestState(doc);
-    const syncPaused =
-      syncPausedText(t, doc, pauseOptions) ||
-      (paused ? connectionPauseText(t, connection, pauseOptions) : '');
+    const syncPaused = doc.vector_store_mismatch
+      ? storeUnchecked(doc.vector_store_mismatch)
+        ? t('settings.sources.storeChange.unchecked')
+        : t('settings.sources.storeChange.paused', doc.vector_store_mismatch)
+      : syncPausedText(t, doc, pauseOptions) ||
+        (paused ? connectionPauseText(t, connection, pauseOptions) : '');
     const status = sourceStatusLine(t, doc);
     const warning = status && sourceWarning(t, status);
     const reconnectLabel = signIn
@@ -1506,6 +1545,10 @@ export default function Sources({
     : null;
   // What remote OCR of this source's scans was billed this period.
   const viewOcrUsage = ocrUsageLine(t, documentToView?.ocr);
+  // Drop the open tree's cached chunks when a retained copy leaves the index.
+  const filesKey = documentToView?.s3_skipped
+    ? `${documentToView.id}:${documentToView.s3_skipped.retained}`
+    : documentToView?.id;
 
   return documentToView ? (
     <SourceFolderTrail.Provider value={folderCrumbs}>
@@ -1520,19 +1563,27 @@ export default function Sources({
               </AlertDescription>
             </Alert>
           )}
-          {viewState?.syncPaused && (
-            <Alert
-              variant={
-                syncPauseLevel(documentToView) === 'danger'
-                  ? 'destructive'
-                  : 'warning'
-              }
+          {documentToView.vector_store_mismatch ? (
+            <SourceStoreWarning
               className="mb-4"
-            >
-              <AlertDescription>
-                <p>{viewState.syncPaused}</p>
-              </AlertDescription>
-            </Alert>
+              change={documentToView.vector_store_mismatch}
+              onSettings={actions.settingsOpener(documentToView)}
+            />
+          ) : (
+            viewState?.syncPaused && (
+              <Alert
+                variant={
+                  syncPauseLevel(documentToView) === 'danger'
+                    ? 'destructive'
+                    : 'warning'
+                }
+                className="mb-4"
+              >
+                <AlertDescription>
+                  <p>{viewState.syncPaused}</p>
+                </AlertDescription>
+              </Alert>
+            )
           )}
           {viewState?.signIn &&
             viewConnection &&
@@ -1550,7 +1601,16 @@ export default function Sources({
                 </AlertDescription>
               </Alert>
             ))}
-          {viewState?.status && (
+          {documentToView.id && documentToView.s3_skipped?.files ? (
+            <S3SkippedNotice
+              key={documentToView.id}
+              sourceId={documentToView.id}
+              summary={documentToView.s3_skipped}
+              canEdit={viewCanEdit}
+              onChanged={() => refreshOpenSource(viewProps.docId)}
+            />
+          ) : null}
+          {viewState?.status && viewState.status.kind !== 's3Skipped' && (
             <Alert
               variant="warning"
               role="note"
@@ -1558,10 +1618,23 @@ export default function Sources({
               data-source-status={viewState.status.kind}
             >
               <AlertDescription>
-                <p>
+                <p className="wrap-anywhere">
                   {viewState.status.text}
                   {viewState.status.hint ? ` ${viewState.status.hint}` : ''}
                 </p>
+                {documentToView.ocr_language_warning &&
+                  viewState.status.kind !== 'ocrLanguages' && (
+                    <p
+                      className="wrap-anywhere"
+                      data-source-status="ocrLanguages"
+                    >
+                      {ocrLanguageMessage(
+                        t,
+                        documentToView.ocr_language_warning,
+                        'source',
+                      )}
+                    </p>
+                  )}
               </AlertDescription>
             </Alert>
           )}
@@ -1600,9 +1673,10 @@ export default function Sources({
             <GraphSourceView
               // One view per source: another source's waits and state never
               // carry over.
-              key={documentToView.id}
+              key={filesKey}
               {...viewProps}
               {...websiteProps}
+              canRemove={viewCanRemove}
               sourceType={documentToView.type}
               synced={viewSynced}
               canSync={canSyncSource(documentToView)}
@@ -1624,7 +1698,7 @@ export default function Sources({
               <ConnectorTree
                 // One tree per source, as above: a link to another source
                 // must not hand it the last one's reads or state.
-                key={documentToView.id}
+                key={filesKey}
                 {...treeProps}
                 sourceType={documentToView.type}
                 connection={viewConnection}
@@ -1633,10 +1707,15 @@ export default function Sources({
                 syncedAt={lastSyncedAt(documentToView)}
               />
             ) : (
-              <FileTree key={documentToView.id} {...treeProps} />
+              <FileTree
+                key={filesKey}
+                {...treeProps}
+                canRemove={viewCanRemove}
+              />
             )
           ) : (
             <Chunks
+              key={filesKey}
               documentId={documentToView.id || ''}
               documentName={documentToView.name}
               secondaryAdd={

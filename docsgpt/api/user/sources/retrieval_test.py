@@ -23,16 +23,19 @@ import math
 import time
 from typing import Any, Optional
 
-from flask import jsonify, make_response, request
+from flask import Response, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from pydantic import ValidationError
 
 from docsgpt.api import api
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
+from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.retriever.dispatcher import Dispatcher
 from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS, MAX_NAME_LENGTH, MAX_NAME_WORDS, DocumentFilter
 from docsgpt.retriever.labels import PROMPT_FIELDS
@@ -40,6 +43,7 @@ from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import RetrievalConfig, SourceConfig, validation_message
 from docsgpt.utils import num_tokens_from_string
+from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +148,11 @@ class SourceSearch(Resource):
             # the other source read endpoints (wiki pages, graph).
             with db_readonly() as conn:
                 doc, _ra = load_source(conn, source_id, user, "use")
+                # Match /api/models. Permission to read a shared source does not
+                # grant access to its owner's personal models or credentials.
+                model_owner = current_workspace(conn).owner_id
+        except WorkspaceError as err:
+            return err.response()
         except AccessDenied as err:
             return denied_response(err)
         except Exception as e:
@@ -235,16 +244,15 @@ class SourceSearch(Resource):
         except (TypeError, ValueError) as err:
             return make_response(jsonify({"success": False, "message": f"Invalid filter: {err}"}), 400)
 
-        # A test has no chat behind it, so no model was requested. Resolve the
-        # same instance default the answer path falls back to: with a bogus id
-        # the prescreen stage would call the provider, fail, and silently keep
-        # every candidate. On an instance with no models configured this is
-        # None — leave the retriever's own default in place rather than
-        # forwarding it.
-        dispatcher_kwargs = {}
+        # No chat to inherit from. An explicit prescreen model takes precedence even when
+        # the deployment has no default. Plain retrieval needs neither.
         default_model_id = get_default_model_id()
-        if default_model_id:
-            dispatcher_kwargs["model_id"] = default_model_id
+        prescreen = retrieval.prescreen_config()
+        if prescreen:
+            model_id = prescreen.model or default_model_id
+            model = ModelRegistry.get_instance().get_dispatch_model(model_id, user_id=model_owner) if model_id else None
+            if not model or not model.enabled:
+                return _unavailable_prescreen()
 
         compare = body.get("compare") is True
         decisions_seen = record.DecisionRecord()
@@ -264,16 +272,21 @@ class SourceSearch(Resource):
                 sources=[{"id": resolved_id, "retrieval": retrieval}],
                 include_scores=True,
                 usage_source=USAGE_SOURCE,
+                require_prescreen_model=True,
                 relevance_feature=USAGE_SOURCE,
                 apply_rollout=False,
                 record_candidates=compare,
-                **dispatcher_kwargs,
+                model_id=default_model_id,
+                model_user_id=model_owner,
             )
             if document_filter.active:
                 retriever.document_filter = document_filter
             with record.activate(decisions_seen):
                 docs = retriever.search(query) or []
             latency_ms = int((time.monotonic() - started) * 1000)
+        except (ModelNotAvailableError, CredentialScopeError):
+            # The model can disappear while retrieval is collecting candidates.
+            return _unavailable_prescreen()
         except Exception as e:
             logger.error(f"Retrieval test failed: {e}", exc_info=True)
             return make_response(
@@ -319,6 +332,19 @@ class SourceSearch(Resource):
                 for idx, c in enumerate(retriever.last_candidates, start=1)
             ]
         return make_response(jsonify(payload), 200)
+
+
+def _unavailable_prescreen() -> Response:
+    """Explain why the requested screening could not be tested without disclosing the endpoint."""
+    return make_response(
+        jsonify({
+            "success": False,
+            "code": "model_unavailable",
+            "message": "Choose an available prescreen model, turn off prescreening or ask an administrator "
+            "to configure a default model.",
+        }),
+        400,
+    )
 
 
 def _too_broad_message(name: str) -> str:

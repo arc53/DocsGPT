@@ -1017,7 +1017,7 @@ class TestValidateAndSetModelAgentAuthority:
             return True
 
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             side_effect=_fake_validate,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",
@@ -1037,7 +1037,7 @@ class TestValidateAndSetModelAgentAuthority:
         sp._agent_data = {"user": "u"}
         sp.agent_config = {"default_model_id": "", "user_id": "u"}
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=False,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",
@@ -1045,7 +1045,7 @@ class TestValidateAndSetModelAgentAuthority:
         ):
             sp._validate_and_set_model()
         assert sp.model_id == "global-default"
-        assert sp.model_user_id is None
+        assert sp.model_user_id == "u"  # An inherited model can have owner-scoped backups.
 
     def test_agentless_body_model_still_wins(self):
         from docsgpt.api.answer.services.stream_processor import (
@@ -1054,7 +1054,7 @@ class TestValidateAndSetModelAgentAuthority:
         sp = StreamProcessor({"model_id": "body-model"}, {"sub": "u"})
         sp._agent_data = None
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=True,
         ):
             sp._validate_and_set_model()
@@ -1210,7 +1210,7 @@ class TestAgentBoundFieldsAuthoritative:
         sp = StreamProcessor(body, {"sub": owner})
 
         with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=True,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",

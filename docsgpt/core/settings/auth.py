@@ -84,6 +84,16 @@ class AuthSettings(SettingsGroup):
     OIDC_ADMIN_GROUPS: Optional[str] = Field(
         default=None, description="Comma-separated groups granted admin; unset means no OIDC admin mapping."
     )
+    OIDC_GROUPS_REUSE_MAX_AGE_SECONDS: int = Field(
+        default=86400,
+        ge=0,
+        description=(
+            "How long after its last explicit group list a session may keep renewing under OIDC_ALLOWED_GROUPS while "
+            "the provider omits the groups (24h). After that the renewal is refused and the user must sign in again. "
+            "A removal the provider doesn't report can be missed for this long plus one "
+            "OIDC_SESSION_LIFETIME_SECONDS. 0 turns the reuse off, so every renewal needs an explicit list."
+        ),
+    )
 
     LOCAL_MODE_ADMIN: bool = Field(
         default=False,
