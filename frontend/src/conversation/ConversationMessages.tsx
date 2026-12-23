@@ -440,7 +440,9 @@ export default function ConversationMessages({
         canAddToKnowledge &&
         query.errorCode === CONTEXT_LENGTH_EXCEEDED &&
         query.attachments?.length
-          ? query.attachments
+          ? query.attachments.flatMap(({ id, fileName }) =>
+              id ? { id, fileName } : [],
+            )
           : null;
       const partialResponse =
         query.response === TERMINATED_RESPONSE_PLACEHOLDER

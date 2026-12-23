@@ -239,6 +239,14 @@ export const sharedConversationSlice = createSlice({
             query.response,
             query.thought,
           ),
+          // Names to show: nothing of the owner's files goes with a question.
+          ...(query.attachments
+            ? {
+                attachments: query.attachments.map(({ fileName }) => ({
+                  fileName,
+                })),
+              }
+            : {}),
           // Only that the turn waits (or no longer does) for a person.
           ...(personRequest ? { personRequest } : {}),
         };

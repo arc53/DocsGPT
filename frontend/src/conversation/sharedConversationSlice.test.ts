@@ -97,6 +97,28 @@ describe('a shared turn that waits for a person', () => {
   });
 });
 
+describe("the files of the shared chat's questions", () => {
+  it.each([
+    ['without ids', { fileName: 'plan.pdf' }],
+    ['with ids from an older server', { id: 'att-1', fileName: 'plan.pdf' }],
+  ])('are kept as names only (%s)', (_, file) => {
+    const state = reducer(
+      undefined,
+      setFetchedData({
+        identifier: 'share-1',
+        title: 'Plan',
+        date: '',
+        queries: [
+          { prompt: 'read it', response: 'ok', attachments: [file] },
+          { prompt: 'and now', response: 'ok' },
+        ],
+      }),
+    );
+    expect(state.queries[0].attachments).toEqual([{ fileName: 'plan.pdf' }]);
+    expect(state.queries[1]).not.toHaveProperty('attachments');
+  });
+});
+
 describe('a visit to a promptable share', () => {
   const VISIT = 'c0ffee00-0000-4000-8000-000000000001';
   const OTHER = 'c0ffee00-0000-4000-8000-000000000002';

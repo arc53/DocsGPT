@@ -148,7 +148,7 @@ const ConversationBubble = forwardRef<
       index?: number,
     ) => void;
     editConfirmation?: EditConfirmation;
-    filesAttached?: { id: string; fileName: string }[];
+    filesAttached?: { id?: string; fileName: string }[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
     /** A missing selection pauses editing without discarding an open draft. */

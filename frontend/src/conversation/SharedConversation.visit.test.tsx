@@ -20,7 +20,13 @@ vi.mock('../api/services/conversationService', () => ({
           success: true,
           title: 'Carrier onboarding',
           timestamp: '2026-12-22T08:41:00Z',
-          queries: [{ prompt: 'the shared question', response: 'hi' }],
+          queries: [
+            {
+              prompt: 'the shared question',
+              response: 'hi',
+              attachments: [{ fileName: 'plan.pdf' }],
+            },
+          ],
           api_key: 'key',
         }),
       ),
@@ -82,12 +88,12 @@ describe('a visit to a shared chat', () => {
     Array.from(container.querySelectorAll('li')).map(
       (item) => item.textContent,
     );
-  const open = async () => {
+  const open = async (attachments: object[] = []) => {
     const store = configureStore({
       reducer: {
         sharedConversation,
         preference: (state = { token: null }) => state,
-        upload: (state = { attachments: [] }) => state,
+        upload: (state = { attachments }) => state,
         workspace: (state = { current: 'personal' }) => state,
       },
     });
@@ -116,6 +122,30 @@ describe('a visit to a shared chat', () => {
     );
     const store = await open();
     expect(store.getState().sharedConversation.conversationId).toBeNull();
+  });
+
+  it("sends the visitor's own files, and none of the shared chat's", async () => {
+    answer
+      .mockReset()
+      .mockImplementation(
+        async () => new Response(JSON.stringify({ answer: 'ok', sources: [] })),
+      );
+    await open();
+    await act(async () => composer.submit('no files'));
+    expect(answer.mock.calls[0][0].attachments).toBeUndefined();
+    act(() => root.unmount());
+    root = createRoot(container);
+
+    await open([
+      {
+        id: 'row-1',
+        attachmentId: 'mine-1',
+        fileName: 'mine.pdf',
+        status: 'completed',
+      },
+    ]);
+    await act(async () => composer.submit('with my file'));
+    expect(answer.mock.calls[1][0].attachments).toEqual(['mine-1']);
   });
 
   describe('after a question failed', () => {
