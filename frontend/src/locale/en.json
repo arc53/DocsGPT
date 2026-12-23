@@ -4943,6 +4943,7 @@
       "deleteDirectoryConsequence": "Everything inside it is deleted too. This can't be undone.",
       "deleteFileConsequence": "Its chunks are deleted too. This can't be undone.",
       "deleteItemFailed": "Could not delete \"{{name}}\".",
+      "deleteLastFiles": "Keep at least one file to rebuild this source.",
       "deleteSource": "Delete source",
       "deleteUsedBy_one": "Used by {{usage}}, which loses this source. Its files and chunks are deleted too. This can't be undone.",
       "deleteUsedBy_other": "Used by {{usage}}, which lose this source. Its files and chunks are deleted too. This can't be undone.",

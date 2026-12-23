@@ -105,16 +105,18 @@ const FileTree: React.FC<FileTreeProps> = ({
   ) => {
     currentOpRef.current = operation;
     // A delete runs after its confirm has closed, so its failure is a toast.
-    const reportDeleteFailure = () => {
+    const reportDeleteFailure = (lastFiles = false) => {
       const path = operation === 'remove' ? filePath : directoryPath;
       if (operation === 'add' || !path) return;
       dispatch(
         showActionToast({
           variant: 'destructive',
-          message: t('settings.sources.deleteItemFailed', {
-            interpolation: { escapeValue: false },
-            name: path.split('/').pop(),
-          }),
+          message: lastFiles
+            ? t('settings.sources.deleteLastFiles')
+            : t('settings.sources.deleteItemFailed', {
+                interpolation: { escapeValue: false },
+                name: path.split('/').pop(),
+              }),
         }),
       );
     };
@@ -166,6 +168,8 @@ const FileTree: React.FC<FileTreeProps> = ({
         // Paused by a store change: the files are gone and nothing was queued.
         if (mountedRef.current) await controllerRef.current?.refreshDirectory();
         return true;
+      } else if (response.status === 409 && result.code === 'last_files') {
+        reportDeleteFailure(true);
       } else {
         throw new Error(
           `Failed to ${operation} ${operation === 'remove_directory' ? 'directory' : 'file(s)'}`,

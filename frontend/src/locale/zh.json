@@ -4873,6 +4873,7 @@
       "deleteDirectoryConsequence": "其中的所有内容也会一并删除。此操作无法撤销。",
       "deleteFileConsequence": "其分块也会一并删除。此操作无法撤销。",
       "deleteItemFailed": "无法删除“{{name}}”。",
+      "deleteLastFiles": "请至少保留一个文件，以便重建此来源。",
       "deleteSource": "删除来源",
       "deleteUsedBy_one": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",
       "deleteUsedBy_other": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",

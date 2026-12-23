@@ -4877,6 +4877,7 @@
       "deleteDirectoryConsequence": "其中的所有內容也會一併刪除。此操作無法復原。",
       "deleteFileConsequence": "其區塊也會一併刪除。此操作無法復原。",
       "deleteItemFailed": "無法刪除「{{name}}」。",
+      "deleteLastFiles": "請至少保留一個檔案，以便重建此來源。",
       "deleteSource": "刪除來源",
       "deleteUsedBy_one": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
       "deleteUsedBy_other": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",

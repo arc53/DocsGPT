@@ -4922,6 +4922,7 @@
       "deleteDirectoryConsequence": "Alles darin wird ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteFileConsequence": "Ihre Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteItemFailed": "„{{name}}“ konnte nicht gelöscht werden.",
+      "deleteLastFiles": "Behalte mindestens eine Datei, um diese Quelle neu aufzubauen.",
       "deleteSource": "Quelle löschen",
       "deleteUsedBy_one": "Verwendet in: {{usage}}. Er hat diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",

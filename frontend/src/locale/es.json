@@ -5099,6 +5099,7 @@
       "deleteDirectoryConsequence": "También se elimina todo su contenido. No se puede deshacer.",
       "deleteFileConsequence": "También se eliminan sus fragmentos. No se puede deshacer.",
       "deleteItemFailed": "No se pudo eliminar «{{name}}».",
+      "deleteLastFiles": "Conserva al menos un archivo para reconstruir esta fuente.",
       "deleteSource": "Eliminar fuente",
       "deleteUsedBy_many": "La usan {{usage}}, que la perderán. También se eliminan sus archivos y fragmentos. No se puede deshacer.",
       "deleteUsedBy_one": "La usa {{usage}}, que la perderá. También se eliminan sus archivos y fragmentos. No se puede deshacer.",

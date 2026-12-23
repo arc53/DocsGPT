@@ -5099,6 +5099,7 @@
       "deleteDirectoryConsequence": "Tout son contenu est également supprimé. Cette action est irréversible.",
       "deleteFileConsequence": "Ses fragments sont également supprimés. Cette action est irréversible.",
       "deleteItemFailed": "Impossible de supprimer « {{name}} ».",
+      "deleteLastFiles": "Conservez au moins un fichier pour reconstruire cette source.",
       "deleteSource": "Supprimer la source",
       "deleteUsedBy_many": "Utilisée par {{usage}}, qui perdent cette source. Ses fichiers et fragments sont également supprimés. Cette action est irréversible.",
       "deleteUsedBy_one": "Utilisée par {{usage}}, qui perd cette source. Ses fichiers et fragments sont également supprimés. Cette action est irréversible.",

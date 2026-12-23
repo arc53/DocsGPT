@@ -97,8 +97,8 @@ import FileTree from './FileTree';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const respond = (body: unknown) =>
-  Promise.resolve({ json: () => Promise.resolve(body) });
+const respond = (body: unknown, status = 200) =>
+  Promise.resolve({ status, json: () => Promise.resolve(body) });
 
 const flush = async () => {
   for (let i = 0; i < 6; i += 1) {
@@ -177,6 +177,50 @@ describe('FileTree delete', () => {
     manageSourceFiles.mockReturnValue(Promise.reject(new Error('down')));
     await deleteRow('contracts');
     expect(toasts()).toEqual(['settings.sources.deleteItemFailed(contracts)']);
+  });
+
+  it.each([
+    ['file', 'rates.pdf'],
+    ['folder', 'contracts'],
+  ])(
+    'a %s delete that would leave nothing to rebuild says to keep a file',
+    async (_, name) => {
+      manageSourceFiles.mockReturnValue(
+        respond(
+          { success: false, code: 'last_files', message: 'From the server' },
+          409,
+        ),
+      );
+      await deleteRow(name);
+      expect(toasts()).toEqual(['settings.sources.deleteLastFiles']);
+    },
+  );
+
+  it.each([
+    [
+      'a 409 with another code',
+      () => respond({ code: 'source_busy', message: 'From the server' }, 409),
+    ],
+    [
+      'the code on another status',
+      () => respond({ code: 'last_files', message: 'From the server' }, 500),
+    ],
+    ['a 409 with an empty JSON body', () => respond(null, 409)],
+    [
+      'a 409 that is not JSON',
+      () =>
+        Promise.resolve({
+          status: 409,
+          json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+        }),
+    ],
+  ])('%s keeps the generic toast', async (_, answer) => {
+    for (const name of ['rates.pdf', 'contracts']) {
+      mockDispatch.mockReset();
+      manageSourceFiles.mockReturnValue(answer());
+      await deleteRow(name);
+      expect(toasts()).toEqual([`settings.sources.deleteItemFailed(${name})`]);
+    }
   });
 
   it('a delete whose re-index fails shows the toast too', async () => {

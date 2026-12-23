@@ -4877,6 +4877,7 @@
       "deleteDirectoryConsequence": "中のものもすべて削除されます。この操作は元に戻せません。",
       "deleteFileConsequence": "チャンクも削除されます。この操作は元に戻せません。",
       "deleteItemFailed": "「{{name}}」を削除できませんでした。",
+      "deleteLastFiles": "このソースを再構築するには、ファイルを少なくとも 1 つ残してください。",
       "deleteSource": "ソースを削除",
       "deleteUsedBy_one": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
       "deleteUsedBy_other": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
