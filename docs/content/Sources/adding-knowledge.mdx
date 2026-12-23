@@ -118,7 +118,7 @@ A site's `robots.txt` can ask crawlers to stay away from some of its pages. By d
 - Each host has its own `robots.txt`, subdomains included. A site without one, or one that answers `401` or `403` for it, disallows nothing. DocsGPT reads the first 512 KB of the file.
 - If a site's `robots.txt` can't be read for now (a timeout, a `429` or a server error), the sync fetches nothing from that site and keeps the pages it has, and the next sync tries again. If only a subdomain's file can't be read, only that subdomain's pages wait.
 
-When you turn it on for a source that already has pages, the next sync removes the ones the site disallows, which can be all of them. **Settings** then shows how many addresses were skipped on the site's line, such as **14 skipped by robots.txt**.
+When you turn it on for a source that already has pages, the next sync removes the ones the site disallows, which can be all of them. A page the site allows stays, even when DocsGPT can no longer reach it because the start page, or a page that leads to it, is disallowed. A sync can then no longer tell that such a page has left the site, so remove it by hand when you don't need it. **Settings** then shows how many addresses were skipped on the site's line, such as **14 skipped by robots.txt**.
 
 ### What DocsGPT keeps from a page
 

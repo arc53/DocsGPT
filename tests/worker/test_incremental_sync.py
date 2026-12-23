@@ -3360,6 +3360,65 @@ class TestRemoteIncrementalSync:
             assert result["files_removed"] == 4 and "files_failed" not in result
             assert remote.store.by_source() == {}
 
+    NO_SITEMAP = "<html><body>none</body></html>"
+
+    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
+    @pytest.mark.parametrize("robots, answers", [
+        # The start page alone is disallowed, and no sitemap lists the others.
+        ("Disallow: /$\nDisallow: /guide/p2\n", {"https://x/sitemap.xml": NO_SITEMAP}),
+        # Everything the sitemap lists is disallowed.
+        (
+            "Disallow: /$\nDisallow: /hub\nDisallow: /guide/p2\n",
+            {"https://x/sitemap.xml": "<urlset><url><loc>https://x/hub</loc></url></urlset>"},
+        ),
+        # The page that links to the others is disallowed, the start page isn't.
+        (
+            "Disallow: /hub\nDisallow: /guide/p2\n",
+            {
+                "https://x/sitemap.xml": NO_SITEMAP,
+                "https://x/": '<html><body><p>Home</p><a href="/hub">hub</a></body></html>',
+            },
+        ),
+        # A listed page is disallowed that may have led to one of the others.
+        (
+            "Disallow: /hub\nDisallow: /guide/p2\n",
+            {
+                "https://x/sitemap.xml": (
+                    "<urlset><url><loc>https://x/</loc></url><url><loc>https://x/hub</loc></url></urlset>"
+                ),
+                "https://x/": '<html><body><p>Home</p><a href="/hub">hub</a></body></html>',
+            },
+        ),
+    ], ids=["start", "whole-sitemap", "link", "part-of-sitemap"])
+    def test_pages_robots_txt_allows_stay_when_it_hides_the_way_to_them(
+        self, remote, monkeypatch, robots, answers, discovery,
+    ):
+        remote.sync()
+        remote.sync()
+        self._robots_site(
+            monkeypatch, "User-agent: *\n" + robots, answers,
+            [{"url": "https://x/", "mode": "site", "discovery": discovery}],
+        )
+
+        remote.sync()
+
+        kept = set(remote.store.by_source())
+        assert {"guide/p0.md", "guide/p1.md", "guide/p3.md"} <= kept and "guide/p2.md" not in kept
+
+    @pytest.mark.parametrize("robots", ["", "Disallow: /elsewhere\n", "Disallow: /$\n"])
+    def test_a_page_the_sitemap_no_longer_lists_goes_when_no_listed_page_is_disallowed(
+        self, remote, monkeypatch, robots,
+    ):
+        remote.sync()
+        remote.sync()
+        self._robots_site(
+            monkeypatch, "User-agent: *\n" + robots,
+            {"https://x/sitemap.xml": "<urlset><url><loc>https://x/guide/p0.md</loc></url></urlset>"},
+        )
+
+        assert remote.sync()["files_removed"] == 3
+        assert set(remote.store.by_source()) == {"guide/p0.md"}
+
     def _moved_page(self, remote) -> None:
         """Index p2 as the page the old address ``https://x/old`` leads to."""
         remote.loader.extra["guide/p2.md"] = {"requested_urls": ["https://x/old"]}

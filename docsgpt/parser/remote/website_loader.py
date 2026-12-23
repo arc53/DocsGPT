@@ -434,6 +434,9 @@ class RobotsFilter:
         self._files = files
         # The disallowed addresses met, by the hash of their ``page_key``.
         self._skipped: Set[int] = set()
+        # Whether an address the crawl or a sitemap would have taken was disallowed, so what
+        # it leads to (its links, or the page it redirects to) may not have been found.
+        self.blocked = False
         # Whether a host's robots.txt could not be read, so its pages were left alone.
         self.unread = False
         # Whether the load ran out of time while addresses were checked.
@@ -472,8 +475,10 @@ class RobotsFilter:
                 return False
             if rules.allows(url):
                 return True
-            if count and len(self._skipped) < _MAX_ROBOTS_SKIPPED:
-                self._skipped.add(hash(page_key(url)))
+            if count:
+                self.blocked = True
+                if len(self._skipped) < _MAX_ROBOTS_SKIPPED:
+                    self._skipped.add(hash(page_key(url)))
         except ValueError:
             # An address that can't be parsed is not fetched either way.
             return False
@@ -869,16 +874,14 @@ class WebsiteLoader(BaseRemote):
         # those that answered 404 or 410), and ``accepts`` of each site entry
         # whose pages could not all be listed (discovery or a sitemap failed
         # to fetch, a crawled page failed for now, the fetch budget or the deadline ran
-        # out, or the site loaded nothing): a sync
-        # keeps the indexed chunks of those pages,
-        # and of every page of those sites it did not load.
+        # out, robots.txt disallows a page that may lead to others, or the site
+        # loaded nothing): a sync keeps the indexed chunks of those pages, and
+        # of every page of those sites it did not load, except the pages
+        # robots.txt disallows themselves (``disallows``).
         self.fetch_failed: Dict[str, str] = {}
         self.incomplete_scopes: List[Callable[[str], bool]] = []
         # The addresses that answered 404 or 410: gone even within such a site.
         self.gone: Set[str] = set()
-        # True after a load of nothing that is no failure: robots.txt disallows
-        # the pages, so a sync removes them. ``None`` when the load can't tell.
-        self.listing_complete: Optional[bool] = None
         # What ``disallows`` answers from: the load's robots.txt files (``None``
         # when they are not respected, or no site is listed), the pages the
         # load holds, and the page entries whose address it got no answer for.
@@ -934,7 +937,6 @@ class WebsiteLoader(BaseRemote):
             the naming, ``_named_otherwise``) is fetched whole.
         """
         self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
-        self.listing_complete = None
         self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
         # fetches every page: it needs the links of each.
@@ -1064,10 +1066,6 @@ class WebsiteLoader(BaseRemote):
             # cap or the load's deadline, or a site cut short.
             "limit_reached": bool(pages_cut or pages_late) or any(site["limit_reached"] for site in site_reports),
         }
-        if not documents and not self.not_modified and not self.incomplete_scopes and any(
-            site.get("robots_skipped") for site in site_reports
-        ):
-            self.listing_complete = True
         if self._robots is not None:
             unchanged = {_page_key_or_none(address) for address in self.not_modified}
             self._loaded = set(seen) | unchanged
@@ -1157,9 +1155,12 @@ class WebsiteLoader(BaseRemote):
                 crawled page failed for a reason that may pass (its links
                 were never followed; ``unreachable_for_now``), the
                 fetch budget or the load's deadline ran out (not the page
-                limit), or nothing loaded at all without robots.txt saying
-                why. A page of the site the load left out may then still be
-                there, unless robots.txt disallows it. A site whose robots.txt
+                limit), robots.txt disallows the start page or a page a
+                sitemap or link names (what it leads to is then not found,
+                though it may be allowed; not when the page limit is what
+                stopped the load), or nothing loaded at all. A page of the
+                site the load left out may then still be there, unless
+                robots.txt disallows it. A site whose robots.txt
                 could not be read is collected with that as its ``reason``
                 (``UnreadRobotsScope``).
             gone: Collects the pages that answered 404 or 410.
@@ -1193,6 +1194,8 @@ class WebsiteLoader(BaseRemote):
         if guard is not None and not pasted_sitemap:
             # The start address is one of the site's: counted when disallowed, though no list names it.
             accepts(url)
+            # That hides no page a sitemap lists; a crawl from it checks it again.
+            guard.blocked = False
 
         docs: List[Document] = []
         found_with = None
@@ -1253,8 +1256,10 @@ class WebsiteLoader(BaseRemote):
             incomplete = True
         if guard is not None and (guard.unread or guard.cut_short):
             incomplete = True
-        skipped = guard.skipped if guard is not None else 0
-        if not docs and not sitemap_unchanged and not incomplete and not failed and not skipped:
+        if guard is not None and guard.blocked and not limit_reached:
+            # Pages past the page limit are left out by it, whatever robots.txt hides.
+            incomplete = True
+        if not docs and not sitemap_unchanged and not incomplete and not failed:
             # Nothing loaded and nothing reported why: no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
             incomplete = True
@@ -1267,5 +1272,5 @@ class WebsiteLoader(BaseRemote):
             incomplete_scopes.append(guard.may_hold if guard is not None else scope.accepts)
         return docs, {
             "url": url, "found_with": found_with, "pages": len(docs), "limit_reached": limit_reached,
-            "robots_skipped": skipped,
+            "robots_skipped": guard.skipped if guard is not None else 0,
         }
