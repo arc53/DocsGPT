@@ -32,7 +32,11 @@ A promptable link doesn't reuse the agent you chatted with. DocsGPT creates a pu
 
 If you already own an agent with an API key, exactly the same prompt, source and chunk settings, and no retriever set, DocsGPT uses that agent's key instead of creating a new one. Later links with the same settings share that agent too.
 
-Questions asked on the page go through that agent's key. They are not saved as conversations, but their tokens are recorded against the agent, count toward your [usage quota](/Deploying/Usage-Quotas), and are subject to the agent's own **Token limiting** and **Request limiting**. The `(shared)` agent appears in your agent list, where you can edit it like any other agent.
+Each visit to the page is its own conversation. The model knows the shared messages and what was asked earlier in that visit, so follow-up questions work. Reloading the page, opening it in another tab or opening it as someone else starts a new visit, which shows only the shared messages.
+
+Each visit's questions and answers are saved as one conversation in the agent's **Logs**, not in your chat list. To read a visit from start to end, open one of its rows and select the ID beside **Conversation** ([Logs](/Using/analytics-and-logs#logs)).
+
+Questions asked on the page go through that agent's key. Their tokens are recorded against the agent, count toward your [usage quota](/Deploying/Usage-Quotas), and are subject to the agent's own **Token limiting** and **Request limiting**. The `(shared)` agent appears in your agent list, where you can edit it like any other agent.
 
 <Callout type="warning">
   A promptable link hands the agent's API key to every browser that opens the page. Anyone who has the link can read the key and call the agent directly through the [Agent API](/API/agent-api), the [OpenAI-compatible API](/API/openai-compatible) or the [MCP server](/API/mcp-server), including `POST /api/search`, which returns raw chunks from the source. Share promptable links only for sources you're willing to make public, and set token or request limits on the `(shared)` agent.

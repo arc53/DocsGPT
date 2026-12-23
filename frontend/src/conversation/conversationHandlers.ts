@@ -1152,28 +1152,25 @@ export function handleSendFeedback(
     });
 }
 
+/**
+ * A question on a promptable share page. The server puts the link's shared
+ * chat and the visit's earlier turns in front of it, so only their ids go out.
+ */
 export function handleFetchSharedAnswerStreaming(
   question: string,
   signal: AbortSignal,
   apiKey: string,
-  history: Array<any> = [],
+  shareLinkId: string,
+  conversationId: string | null,
   attachments: string[] = [],
   onEvent: (event: MessageEvent) => void,
 ): Promise<Answer> {
-  history = history.map((item) => {
-    return {
-      prompt: item.prompt,
-      response: item.response,
-      tool_calls: item.tool_calls,
-    };
-  });
-
   return new Promise<Answer>((resolve, reject) => {
     const payload = {
       question: question,
-      history: JSON.stringify(history),
       api_key: apiKey,
-      save_conversation: false,
+      share_link_id: shareLinkId,
+      conversation_id: conversationId,
       visibility: 'hidden',
       attachments: attachments.length > 0 ? attachments : undefined,
     };
@@ -1234,25 +1231,22 @@ export function handleFetchSharedAnswer(
   question: string,
   signal: AbortSignal,
   apiKey: string,
+  shareLinkId: string,
+  conversationId: string | null,
   attachments?: string[],
-): Promise<
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-    }
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-      title: any;
-    }
-> {
+): Promise<{
+  result: any;
+  answer: any;
+  sources: any;
+  query: string;
+  toolCalls: any;
+  conversationId: string | null;
+}> {
   const payload = {
     question: question,
     api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
     visibility: 'hidden',
     attachments:
       attachments && attachments.length > 0 ? attachments : undefined,
@@ -1275,6 +1269,7 @@ export function handleFetchSharedAnswer(
         result,
         sources: data.sources,
         toolCalls: data.tool_calls,
+        conversationId: data.conversation_id ?? null,
       };
     });
 }

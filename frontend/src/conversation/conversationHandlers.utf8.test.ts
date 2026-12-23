@@ -58,7 +58,8 @@ describe('streams split inside a multibyte character', () => {
       'hi',
       new AbortController().signal,
       'share-key',
-      [],
+      'share-1',
+      null,
       [],
       (event) => received.push(JSON.parse(event.data)),
     ).catch(failed);
