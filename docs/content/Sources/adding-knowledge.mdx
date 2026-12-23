@@ -112,7 +112,7 @@ A source also lists at most 20 whole sites, and up to 1,000 skipped addresses. A
 
 A site's `robots.txt` can ask crawlers to stay away from some of its pages. By default DocsGPT reads the file only to find the site's sitemap. Turn on **Respect robots.txt** in the website form, or later in the source's **Settings**, to leave out the pages it disallows. The form offers it for **Whole site** only; the setting applies to every whole site in the source.
 
-- It covers every address the site's sitemap lists or a crawl finds, the start page included. A disallowed page isn't fetched, and doesn't count toward the page limit. A page that redirects to a disallowed address is left out too.
+- It covers every address the site's sitemap lists or a crawl finds, the start page included. A disallowed page isn't fetched, and doesn't count toward the page limit. A page that redirects to a disallowed address, or through one, is left out too, and DocsGPT doesn't request that address.
 - A page you add by its address, with **This page** or **Add pages**, is always fetched, and so is a page you refresh with **Refresh page**. Sitemap files are always read.
 - DocsGPT follows the group for the user agent `DocsGPT`, or the `*` group if the file has none for it. The longest rule that matches an address decides, `Allow` wins over a `Disallow` of the same length, and `*` and `$` work in paths. Requests are still sent with a browser's user agent (`Mozilla/5.0`).
 - Each host has its own `robots.txt`, subdomains included. A site without one, or one that answers `401` or `403` for it, disallows nothing. DocsGPT reads the first 512 KB of the file.
