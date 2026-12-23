@@ -50,6 +50,7 @@ from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.templates.namespaces import local_zone_name
+from docsgpt.tracing.schedule import finish_headless
 from docsgpt.workspaces.principal import is_principal_id, principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -355,12 +356,20 @@ def run_agent_headless(
             elif outcome.get("waiting") is not None:
                 # Stopped to wait for a person's answer: not over, so not ``ok`` (History reads it as waiting).
                 status = tracing.STATUS_PAUSED
+            elif outcome.get("stopped"):
+                status = tracing.STATUS_CANCELLED
+            elif outcome.get("cannot_complete"):
+                # The scheduler treats this report as a failure even without an exception.
+                status = tracing.STATUS_ERROR
+            else:
+                # A recovered attempt can still have an error span.
+                status = tracing.STATUS_OK
             return outcome
         except BaseException:
             status = tracing.STATUS_ERROR
             raise
         finally:
-            tracing.flush(trace, status)
+            finish_headless(trace, status)
 
 
 def _run_agent_headless(
