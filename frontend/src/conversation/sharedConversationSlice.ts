@@ -2,6 +2,7 @@ import { envVar } from '@/env';
 import { createSlice } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
 import store from '../store';
+import { ApiError } from '../api/services/apiError';
 import { readChatRequest } from '../personRequests/chatRequest';
 import { isUuid } from '../utils/wireGuards';
 import { hydrateSegments } from './answerSegments';
@@ -157,7 +158,18 @@ export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
           state.sharedConversation.identifier,
           state.sharedConversation.conversationId,
           attachmentIds,
-        );
+        ).catch((error: unknown) => {
+          if (!(error instanceof ApiError)) throw error;
+          if (superseded()) return null;
+          dispatch(sharedConversationSlice.actions.setStatus('failed'));
+          dispatch(
+            sharedConversationSlice.actions.raiseError({
+              index: state.sharedConversation.queries.length - 1,
+              ...readStreamError(error.body ?? {}),
+            }),
+          );
+          return null;
+        });
         if (answer && !superseded()) {
           dispatch(setConversationId(answer.conversationId));
           // A title is a name, not a path: shown whole (`API / Authentication`).

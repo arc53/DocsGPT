@@ -153,6 +153,34 @@ describe('an answer streamed to a shared page', () => {
     expect(page.state().queries[0].error).toBe('Exceeding usage limit');
   });
 
+  describe.each(['share_link_not_found', 'conversation_not_found'])(
+    'refused with %s',
+    (code) => {
+      it.each([
+        [
+          'an event stream',
+          'text/event-stream; charset=utf-8',
+          `data: ${JSON.stringify({ type: 'error', error: 'Gone.', code })}\n\n`,
+        ],
+        ['JSON', 'application/json', JSON.stringify({ error: 'Gone.', code })],
+      ])('keeps the code sent as %s', async (_, type, body) => {
+        service.answerStream.mockResolvedValue(
+          new Response(body, {
+            status: 404,
+            headers: { 'Content-Type': type },
+          }),
+        );
+        const page = visit();
+        await page.ask('first');
+        expect(page.state().status).toBe('failed');
+        expect(page.state().queries[0]).toMatchObject({
+          error: 'Gone.',
+          errorCode: code,
+        });
+      });
+    },
+  );
+
   it.each<Ending>(['close', 'drop'])(
     'fails the turn as a lost connection when the stream ends early (%s)',
     async (ending) => {

@@ -42,6 +42,13 @@ const WORKSPACE_ERROR_CODES: ReadonlySet<string> = new Set([
   'workspace_not_found',
 ]);
 
+/** Refusals sent as JSON whose ``code`` the chat words in the user's language. */
+const WORDED_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'model_unavailable',
+  'conversation_not_found',
+  'share_link_not_found',
+]);
+
 /**
  * Tells the usage slice a turn ended, from its terminal stream frame: a stop
  * for the person's allowance reads the quota at once, any other end after a
@@ -114,7 +121,7 @@ async function _handlePreStreamHttpError(
           code = 'agent-limit-exceeded';
         } else if (parsed && typeof parsed === 'object') {
           // Keep the codes for refusals the chat can word and fix.
-          if (parsed.code === 'model_unavailable') code = parsed.code;
+          if (WORDED_REFUSAL_CODES.has(parsed.code)) code = parsed.code;
           else if (
             typeof parsed.error === 'string' &&
             WORKSPACE_ERROR_CODES.has(parsed.error)
@@ -1260,12 +1267,14 @@ export function handleFetchSharedAnswer(
 
   return conversationService
     .answer(payload, null, signal)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
-      }
+    .then(async (response) => {
+      // A refusal is read as the stream's is; the frame goes along as `body`.
+      await _handlePreStreamHttpError(response, (data) => {
+        const frame = JSON.parse(data);
+        throw new ApiError(response.status, frame.error, frame.code, frame);
+      });
+      if (!response.ok) throw new Error(response.statusText);
+      return response.json();
     })
     .then((data) => {
       const result = data.answer;
