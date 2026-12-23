@@ -8,10 +8,12 @@ key request names must be that agent's.
 
 from __future__ import annotations
 
+import datetime as datetime_module
 import json
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -24,6 +26,7 @@ from docsgpt.api.answer.routes.stream import StreamResource
 from docsgpt.api.answer.services.compression.types import CompressionResult
 from docsgpt.api.answer.services.stream_processor import ChatWorkspaceError, StreamProcessor
 from docsgpt.core.settings import settings
+from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
@@ -78,8 +81,8 @@ class _Visitor:
         self.history: list[dict] = []
         self.processor: StreamProcessor | None = None
 
-    def ask(self, question: str, *, fail: bool = False, answer: str | None = None, **body):
-        """Send one question; returns ``(status, conversation id, error)``."""
+    def ask(self, question: str, *, fail: bool = False, answer: str | None = None, work=None, **body):
+        """Send one question; returns ``(status, conversation id, error)``. ``work(processor)`` runs as it is answered."""
         reply = answer if answer is not None else f"re: {question}"
         visitor = self
 
@@ -88,7 +91,7 @@ class _Visitor:
             visitor.processor = processor
             agent = MagicMock()
             agent.gen.side_effect = lambda query: iter(
-                [*([{"answer": reply}] if reply else []), *([{"type": "error", "error": "node broke"}] if fail else [])]
+                [*(work(processor) or [] if work else []), *([{"answer": reply}] if reply else []), *([{"type": "error", "error": "node broke"}] if fail else [])]
             )
             agent.tool_calls = []
             agent.compression_metadata = None
@@ -305,6 +308,7 @@ class TestAFailedTurnsRetry:
             "compressed_summary": "the visit so far",
             # Either is stored at its call's end, after the other turn failed.
             **({"query_index": 0, "turn_index": 2, "turn_message_id": str(retried["id"]),
+                "history_read_at": "2099-01-01T00:00:00+00:00",
                 "timestamp": "2099-01-02T00:00:00+00:00"}
                if mid_turn else {"query_index": 1, "history_read_at": f"{began}T00:00:00+00:00",
                                  "timestamp": "2099-01-02T00:00:00+00:00"}),
@@ -388,6 +392,114 @@ class TestAFailedTurnsRetry:
         else:
             assert summary == "ok"
         assert "broken" not in [prompt for prompt, _ in _turns(visitor.history)]
+
+    def test_an_older_summary_of_a_later_turns_work_is_not_used(self, db, monkeypatch):
+        """Saved without the time its turn read the visit, so it may hold the failed question."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        visitor.ask("retried", conversation_id=conversation_id, **body)
+        retried = ConversationsRepository(db).get_messages(conversation_id)[2]
+        db.execute(text('UPDATE conversation_messages SET "timestamp" = \'2099-01-01\' WHERE id = :id'),
+                   {"id": retried["id"]})
+        self._save_points(db, conversation_id, {
+            "query_index": 0, "turn_index": 2, "turn_message_id": str(retried["id"]),
+            "compressed_summary": "the visit so far", "timestamp": "2099-01-02T00:00:00+00:00",
+        })
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert not getattr(visitor.processor, "compressed_summary", None)
+        assert _turns(visitor.history)[2:] == [("first", "re: first"), ("retried", "re: retried")]
+
+    @pytest.mark.parametrize("built_on_a_summary", [False, True])
+    @pytest.mark.parametrize("failed", ["before_the_read", "before_the_row"])
+    def test_a_turn_that_fails_before_the_retrys_row_exists_is_not_in_later_history(
+        self, db, monkeypatch, failed, built_on_a_summary
+    ):
+        """The retry reads the visit, its row is created later, and its tool work is summarized after that."""
+        visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
+        in_the_read = failed == "before_the_row"
+        # Every row update of the test's one transaction carries its time, so the clock moves around it.
+        failed_at = db.execute(text("SELECT now()")).scalar()
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return failed_at + timedelta(seconds=-10 if in_the_read else 10)
+
+        services = "docsgpt.api.answer.services.compression"
+        monkeypatch.setattr(f"{services}.orchestrator.datetime", _Clock)
+        monkeypatch.setattr(f"{PROCESSOR}.datetime", SimpleNamespace(**{**vars(datetime_module), "datetime": _Clock}))
+
+        def _set_broken(status: str) -> None:
+            db.execute(text("UPDATE conversation_messages SET status = :status, message_metadata = '{}' WHERE id = :id"),
+                       {"status": status, "id": turns[1]["id"]})
+
+        _set_broken("pending" if in_the_read else "failed")
+
+        def _summarize_tool_work(processor) -> None:
+            _set_broken("failed")
+            row = ConversationsRepository(db).get_messages(conversation_id)[2]
+            db.execute(text('UPDATE conversation_messages SET "timestamp" = :at WHERE id = :id'),
+                       {"at": failed_at + timedelta(seconds=20), "id": row["id"]})
+            agent = SimpleNamespace(
+                conversation_id=conversation_id, initial_user_id="olga", model_id="m", decoded_token={},
+                compressed_summary=getattr(processor, "compressed_summary", None),
+                history_bound=processor.history_bound, history_read_at=getattr(processor, "history_read_at", None),
+                tool_executor=SimpleNamespace(message_id=str(row["id"])),
+            )
+            call = {"id": "c1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+            assert LLMHandlerCreator.create_handler("openai")._perform_mid_execution_compression(agent, [
+                {"role": "system", "content": "s"},
+                *({"role": role, "content": turn[key]} for turn in processor.history
+                  for role, key in (("user", "prompt"), ("assistant", "response"))),
+                {"role": "user", "content": "retried"},
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "c1", "content": "found it " * 20},
+            ])[0]
+
+        llm = MagicMock(model_id="m")
+        llm.gen.side_effect = ["<summary>ok</summary>"] * built_on_a_summary + ["<summary>work done</summary>"]
+        with patch(f"{services}.orchestrator.LLMCreator.create_llm", return_value=llm), patch(
+            f"{services}.orchestrator.get_provider_from_model_id", return_value="openai"
+        ), patch(f"{services}.orchestrator.get_api_key_for_provider", return_value="k"), patch(
+            f"{services}.threshold_checker.CompressionThresholdChecker.should_compress", return_value=built_on_a_summary
+        ):
+            visitor.ask("retried", conversation_id=conversation_id, work=_summarize_tool_work, **body)
+        stored = ConversationsRepository(db).get_any(conversation_id, "olga")["compression_metadata"]
+        assert [point["compressed_summary"] for point in stored["compression_points"]] == (
+            ["ok"] * built_on_a_summary + ["work done"]
+        )
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        summary = getattr(visitor.processor, "compressed_summary", None)
+        if in_the_read:
+            assert not summary
+            assert ("first", "re: first") in _turns(visitor.history)
+        else:
+            assert summary == "work done"
+        assert ("retried", "re: retried") in _turns(visitor.history)
+        assert "broken" not in [prompt for prompt, _ in _turns(visitor.history)]
+
+    def test_a_summary_made_without_the_link_is_not_used_when_a_turn_failed(self, db, monkeypatch):
+        """Asked with the key alone, a question replays the failed turn, so a summary made then holds it."""
+        visitor, conversation_id, body, _ = self._visit_with_a_failed_turn(db, monkeypatch)
+        services = "docsgpt.api.answer.services.compression"
+        llm = MagicMock(model_id="m")
+        llm.gen.return_value = "<summary>ok</summary>"
+        with patch(f"{services}.orchestrator.LLMCreator.create_llm", return_value=llm), patch(
+            f"{services}.orchestrator.get_provider_from_model_id", return_value="openai"
+        ), patch(f"{services}.orchestrator.get_api_key_for_provider", return_value="k"), patch(
+            f"{services}.threshold_checker.CompressionThresholdChecker.should_compress", return_value=True
+        ):
+            visitor.ask("keyed", conversation_id=conversation_id, api_key=body["api_key"])
+        assert "broken" in str(llm.gen.call_args)
+        assert visitor.processor.compressed_summary == "ok"
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert not getattr(visitor.processor, "compressed_summary", None)
+        assert _turns(visitor.history)[2:] == [("first", "re: first"), ("keyed", "re: keyed")]
 
     def test_the_failed_turns_size_does_not_start_a_compression(self, db, monkeypatch):
         """Counted, a long failed question would summarize a chat that is nowhere near the limit."""

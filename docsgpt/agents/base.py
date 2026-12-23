@@ -3100,7 +3100,8 @@ class BaseAgent(ABC):
             lists the ids an attachment control withheld, which the resume
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
-            recorded), ``context_window_limit``, ``questions`` (whether the
+            recorded), ``context_window_limit``, ``history_bound``,
+            ``history_read_at``, ``questions`` (whether the
             turn offers questions), ``questions_asked``, ``script_calls``,
             ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
             own ``max_tool_rounds``, ``turn_deadline_seconds`` and
@@ -3141,6 +3142,7 @@ class BaseAgent(ABC):
             # What the turn's history held when it began, so a compression
             # after the resume covers no row answered during the pause.
             "history_bound": _int_or_none(getattr(self, "history_bound", None)),
+            "history_read_at": _epoch_text(getattr(self, "history_read_at", None)),
             # Whether the turn offers questions, and whether it asked already:
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,

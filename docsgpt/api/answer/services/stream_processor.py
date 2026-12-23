@@ -797,6 +797,9 @@ class StreamProcessor:
         # replayed with its answer); a compression during the turn covers no
         # row past it. None when the history did not come from the database.
         self.history_bound: Optional[int] = None
+        # When a visit's stored turns were read, its failed ones left out; a
+        # compression during the turn records it. None for any other chat.
+        self.history_read_at: Optional[datetime.datetime] = None
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -1155,6 +1158,9 @@ class StreamProcessor:
         """Load conversation history either from DB or request"""
         if self.conversation_id and self.initial_user_id:
             self._retire_unanswered_pause()
+            if self.share_link_id:
+                # Taken before the read: a turn that fails from here on may still be running in it.
+                self.history_read_at = datetime.datetime.now(datetime.timezone.utc)
             conversation = self.conversation_service.get_conversation(
                 self.conversation_id, self.initial_user_id
             )
@@ -3685,6 +3691,7 @@ class StreamProcessor:
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
+        agent.history_read_at = agent_config.get("history_read_at")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -4081,6 +4088,7 @@ class StreamProcessor:
         # A workflow's steps render their prompts in the same zone.
         agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
+        agent.history_read_at = getattr(self, "history_read_at", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

@@ -50,3 +50,29 @@ def test_a_new_conversation_holds_no_saved_row():
         processor._load_conversation_history()
 
     assert processor.history_bound == -1
+
+
+@pytest.mark.unit
+def test_the_turns_agent_gets_the_bound_and_the_read_time():
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock, patch
+
+    read_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    processor = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
+    processor._get_prompt_content = MagicMock(return_value="p")
+    processor.agent_config = {"agent_type": "classic", "prompt_id": "custom", "user_api_key": None}
+    processor.model_id = "m1"
+    processor.source = {}
+    processor.history_bound, processor.history_read_at = 4, read_at
+    agent = MagicMock()
+    module = "docsgpt.api.answer.services.stream_processor"
+    with patch(f"{module}.get_provider_from_model_id", return_value="openai"), patch(
+        f"{module}.get_api_key_for_provider", return_value="key"
+    ), patch("docsgpt.llm.llm_creator.LLMCreator.create_llm"), patch(
+        "docsgpt.llm.handlers.handler_creator.LLMHandlerCreator.create_handler"
+    ), patch("docsgpt.agents.agent_creator.AgentCreator.create_agent", return_value=agent), patch.object(
+        StreamProcessor, "_enabled_tool_names", return_value=set()
+    ):
+        processor.create_agent()
+
+    assert (agent.history_bound, agent.history_read_at) == (4, read_at)

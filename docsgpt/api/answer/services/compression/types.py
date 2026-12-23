@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 # Earlier versions appended a summary row to the conversation after each
 # mid-turn compression. None are written now, but stored ones remain: history
@@ -88,10 +88,11 @@ def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
     It holds the tool work of the turn it was made in. It also holds every
     turn it reaches that had not failed yet: a page that lost its stream asks
     again while the first turn still runs. A point whose history was read after
-    the failure left the turn out. When that read was is the start of the turn
-    it was made in, else the point's ``history_read_at``: its ``timestamp`` is
-    only set once the summary is written, and a turn can fail meanwhile. A
-    point that has neither is taken to hold the turn.
+    the failure left the turn out. That read is the point's
+    ``history_read_at``: its ``timestamp`` is only set once the summary is
+    written, and the row of the turn it was made in once the history is ready;
+    a turn can fail before either. A point that can't say when it read is
+    taken to hold the turn.
 
     Args:
         point: A saved compression point.
@@ -104,8 +105,10 @@ def _may_hold_failed_turn(point: Any, queries: List[Any]) -> bool:
         return False
     turn_id = str(point.get("turn_message_id") or "")
     made_in = next((q for q in queries if turn_id and isinstance(q, dict) and str(q.get("id")) == turn_id), None)
-    # A turn reads its history when it starts, whenever its summary is made.
-    read_at = _moment(made_in.get("timestamp") if made_in else point.get("history_read_at"))
+    read_at = _moment(point.get("history_read_at"))
+    if turn_id:
+        started_at = _moment(made_in.get("timestamp")) if made_in else None
+        read_at = min(read_at, started_at) if read_at and started_at else None
     reach = max((i for i in (point.get("query_index"), point.get("turn_index")) if isinstance(i, int)), default=-1)
     for index, query in enumerate(queries):
         if not _turn_failed(query):
@@ -176,9 +179,10 @@ class CompressionMetadata:
     # are replayed; the point is not stored once that row is gone.
     turn_index: Optional[int] = None
     turn_message_id: Optional[str] = None
-    # Points made before a turn: when the conversation was read for the
-    # summary, which is earlier than ``timestamp`` by the summarizing call.
-    history_read_at: Optional[datetime] = None
+    # When the history in the summary was read, with its failed turns left
+    # out; for a mid-turn point, when its turn began. Not set for a turn that
+    # replays failed turns. A resumed turn has it as ISO text.
+    history_read_at: Optional[Union[datetime, str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for DB storage."""

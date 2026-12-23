@@ -2083,6 +2083,7 @@ class LLMHandler(ABC):
                 # Stored only for a turn whose own row is saved: an edit can
                 # then drop the point, or refuse it once the row is gone.
                 persist_point=persist_point,
+                history_read_at=getattr(agent, "history_read_at", None),
             )
 
             if not result.success:

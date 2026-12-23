@@ -3,7 +3,7 @@
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from docsgpt.api.answer.services.compression.prompt_builder import (
     CompressionPromptBuilder,
@@ -57,7 +57,7 @@ class CompressionService:
         persist_query_index: Optional[int] = None,
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
-        history_read_at: Optional[datetime] = None,
+        history_read_at: Optional[Union[datetime, str]] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation history up to specified index.
@@ -74,7 +74,7 @@ class CompressionService:
             turn_index: Position of the in-flight turn whose tool work a
                 mid-turn summary holds; recorded on the point.
             turn_message_id: That turn's row id; recorded on the point.
-            history_read_at: When ``conversation`` was read; recorded on the point.
+            history_read_at: When the history in the summary was read; recorded on the point.
 
         Returns:
             CompressionMetadata with compression details
@@ -235,7 +235,7 @@ class CompressionService:
         persist_query_index: Optional[int] = None,
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
-        history_read_at: Optional[datetime] = None,
+        history_read_at: Optional[Union[datetime, str]] = None,
     ) -> CompressionMetadata:
         """
         Compress conversation and save to database.
@@ -244,7 +244,7 @@ class CompressionService:
             conversation_id: Conversation ID
             conversation: Full conversation document
             compress_up_to_index: Last query index to include
-            history_read_at: When ``conversation`` was read; recorded on the point
+            history_read_at: When the history in the summary was read; recorded on the point
 
         Returns:
             CompressionMetadata

@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 from docsgpt.api.answer.services.compression.service import CompressionService
 from docsgpt.api.answer.services.compression.threshold_checker import (
@@ -158,7 +158,7 @@ class CompressionOrchestrator:
                 user_id=user_id,
                 model_user_id=model_user_id,
                 keep_recent_tokens=history_token_limit // 2 if history_full else None,
-                history_read_at=history_read_at,
+                history_read_at=history_read_at if skip_failed_turns else None,
             )
 
         except Exception as e:
@@ -186,7 +186,7 @@ class CompressionOrchestrator:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
-        history_read_at: Optional[datetime] = None,
+        history_read_at: Optional[Union[datetime, str]] = None,
     ) -> CompressionResult:
         """
         Perform the actual compression operation.
@@ -205,8 +205,8 @@ class CompressionOrchestrator:
             turn_message_id: That turn's row id.
             persist_point: Store the point; False keeps it for the caller's
                 turn only.
-            history_read_at: When ``conversation`` was read, for a point made
-                before a turn; recorded on the point.
+            history_read_at: When the history in the summary was read, if its
+                failed turns were left out; recorded on the point.
 
         Returns:
             CompressionResult
@@ -414,6 +414,7 @@ class CompressionOrchestrator:
         turn_index: Optional[int] = None,
         turn_message_id: Optional[str] = None,
         persist_point: bool = True,
+        history_read_at: Optional[Union[datetime, str]] = None,
     ) -> CompressionResult:
         """
         Perform compression during tool execution.
@@ -434,6 +435,8 @@ class CompressionOrchestrator:
             turn_message_id: That turn's row id.
             persist_point: Store the point; False keeps it for the caller's
                 turn only.
+            history_read_at: When the turn's history was read, if its failed
+                turns were left out; recorded on the point.
 
         Returns:
             CompressionResult
@@ -465,6 +468,7 @@ class CompressionOrchestrator:
                 turn_index=turn_index,
                 turn_message_id=turn_message_id,
                 persist_point=persist_point,
+                history_read_at=history_read_at,
             )
 
         except Exception as e:
