@@ -401,9 +401,10 @@ the conversation must also be hidden, so an integration that continues conversat
 `visibility: "listed"` needs an agent whose key no promptable link uses.
 
 The same rule covers rating a conversation (`/api/feedback`) and reading its artifacts with the key. While a
-promptable link uses the key, a request also can't use a file that was sent in any other conversation: its
-attachment ID is treated as a file that isn't there. The public `GET /api/shared_conversation/<id>` now returns
-only the names of attached files, without their IDs.
+promptable link uses the key, a request also can't use a file that was sent anywhere outside that agent's
+hidden conversations: its attachment ID is treated as a file that isn't there. A file sent only in that agent's
+hidden conversations stays usable with the key, whichever of them it was sent in. The public
+`GET /api/shared_conversation/<id>` now returns only the names of attached files, without their IDs.
 
 #### Only a conversation's owner can create its share link
 
