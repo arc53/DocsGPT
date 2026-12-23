@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -75,6 +76,23 @@ def _headless(events, monkeypatch, **kwargs):
 
 @pytest.mark.unit
 class TestHeadless:
+    @pytest.mark.parametrize("stopped, expected", [(False, "ok"), (True, "cancelled")])
+    def test_run_outcome_takes_precedence_over_recovered_attempt(
+        self, monkeypatch: pytest.MonkeyPatch, flushed: list[tracing.Trace], stopped: bool, expected: str
+    ) -> None:
+        """A failed attempt remains visible even when the run returns normally."""
+        from docsgpt.agents import headless_runner as hr
+
+        def run(*args: Any, **kwargs: Any) -> dict:
+            """Return the run's outcome after a failed attempt."""
+            tracing.start_span(tracing.KIND_LLM, "chat primary").end(error=RuntimeError("unavailable"))
+            return {"error": None, "stopped": stopped}
+
+        monkeypatch.setattr(hr, "_run_agent_headless", run)
+        hr.run_agent_headless({"user_id": "u"}, "q", endpoint="schedule")
+        assert flushed[0].status == expected
+        assert flushed[0].summary()["errors"] == 1
+
     def test_scheduled_run_is_traced_with_its_run_id(self, monkeypatch, flushed):
         _headless([{"answer": "done"}], monkeypatch, endpoint="schedule", request_id="run-1")
         (trace,) = flushed

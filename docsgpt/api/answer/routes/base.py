@@ -1628,6 +1628,10 @@ class BaseAnswerResource:
                             if line.get("params"):
                                 query_metadata["error_params"] = line["params"]
                         stream_error = error_text
+                        # A non-streaming consumer can close at the first error
+                        # event, before the loop resumes to save the turn.
+                        if trace is not None:
+                            trace.outcome = tracing.STATUS_ERROR
                         guardrail_meta = line.get("guardrail")
                         if guardrail_meta:
                             # A guardrail tripped mid-stream. Tokens already on
@@ -1724,6 +1728,8 @@ class BaseAnswerResource:
                         if full
                         else "Nobody could be asked to approve this action, so it did not run."
                     )
+                    if trace is not None:
+                        trace.outcome = tracing.STATUS_ERROR
                     yield _emit({"type": "error", "error": stream_error})
 
             # Record a yielded error before any early return so the pause /
@@ -1733,20 +1739,12 @@ class BaseAnswerResource:
             # error silently — the exact shape of the bug being fixed here.
             if stream_error:
                 query_metadata.setdefault("error", stream_error)
-                # A yielded error (e.g. a failed workflow node) ends the
-                # generator normally, so no span raised; the user still saw
-                # the turn fail, and its trace should say so. A pause below
-                # overrides this, as it does for the message row.
-                trace = tracing.current_trace()
-                if trace is not None:
-                    trace.outcome = tracing.STATUS_ERROR
 
             # ---- Paused: save continuation state and end stream early ----
             if paused:
                 if journal_writer is not None:
                     journal_writer.flush()
                 continuation = getattr(agent, "_pending_continuation", None)
-                trace = tracing.current_trace()
                 if trace is not None:
                     trace.outcome = tracing.STATUS_PAUSED
 
@@ -2015,6 +2013,10 @@ class BaseAnswerResource:
                                 except Exception:
                                     logger.exception("deferring the next round of %s failed", reserved_message_id)
                             _show_finished_jobs(background_turn, tool_calls)
+                    elif trace is not None and finalize_outcome in (
+                        MessageUpdateOutcome.ALREADY_FAILED, MessageUpdateOutcome.INVALID
+                    ):
+                        trace.outcome = tracing.STATUS_ERROR
                     # The outcome used to be discarded here, which is how a
                     # finished answer could vanish silently: if the row was
                     # deleted mid-stream (retry/edit truncation) the write
@@ -2050,6 +2052,8 @@ class BaseAnswerResource:
                                 reserved_message_id,
                             )
                             superseded = False
+                        if trace is not None and trace.outcome is None:
+                            trace.outcome = tracing.STATUS_CANCELLED if superseded else tracing.STATUS_ERROR
                         if superseded:
                             logger.info(
                                 "stream superseded: message row %s was replaced "
@@ -2153,6 +2157,10 @@ class BaseAnswerResource:
             )
             turn_logged = True
 
+            # A recovered call can have failed outside the agent span. Only
+            # the normal end of the turn can declare the request successful.
+            if trace is not None and trace.outcome is None:
+                trace.outcome = tracing.STATUS_OK
             yield _emit({"type": "end"})
             # Drain the journal buffer so the terminal ``end`` event is
             # visible to any reconnecting client. Without this the
@@ -2162,6 +2170,8 @@ class BaseAnswerResource:
             if journal_writer is not None:
                 journal_writer.close()
         except GeneratorExit as stream_exit:
+            if trace is not None and trace.outcome is None:
+                trace.outcome = tracing.STATUS_CANCELLED
             logger.info(f"Stream aborted by client for question: {question[:50]}... ")
             # Drain any buffered events before the terminal one-shot
             # ``record_event`` below — keeps the journal's seq order
@@ -2392,6 +2402,8 @@ class BaseAnswerResource:
                 return
             raise
         except ContinuationNotPendingError:
+            if trace is not None:
+                trace.outcome = tracing.STATUS_ERROR
             yield _unrecorded_error()
             return
         except StreamSuperseded as e:
@@ -2446,7 +2458,6 @@ class BaseAnswerResource:
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.
             tool_calls = _turn_tool_calls(agent, tool_calls)
-            trace = tracing.current_trace()
             if trace is not None:
                 trace.outcome = tracing.STATUS_ERROR
             recovered = _recover_decision()

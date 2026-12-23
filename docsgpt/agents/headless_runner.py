@@ -353,6 +353,11 @@ def run_agent_headless(
             elif outcome.get("waiting") is not None:
                 # Stopped to wait for a person's answer: not over, so not ``ok`` (History reads it as waiting).
                 status = tracing.STATUS_PAUSED
+            elif outcome.get("stopped"):
+                status = tracing.STATUS_CANCELLED
+            else:
+                # A recovered attempt can still have an error span.
+                status = tracing.STATUS_OK
             return outcome
         except BaseException:
             status = tracing.STATUS_ERROR
