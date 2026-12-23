@@ -325,6 +325,9 @@ class BaseRemote:
     #: Those of ``undecided`` that only a redirect of an address asked for led to: the page is known by this very
     #: address, so one that matches no indexed page casts no doubt on the others.
     redirect_targets: AbstractSet[str] = frozenset()
+    #: The addresses whose fetch told where they lead (``note_where_it_led``), each with where that is: none is still
+    #: a way to a page indexed under another address than those. One that failed for now is not in it.
+    led_to: Mapping[str, AbstractSet[str]] = MappingProxyType({})
     #: The tree path of each document in ``previous``, by ``doc_key`` (set by a sync with it).
     held_paths: Mapping[str, str] = MappingProxyType({})
 

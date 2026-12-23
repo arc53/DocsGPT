@@ -21,6 +21,7 @@ from docsgpt.parser.remote.page_content import (
     final_url,
     has_userinfo,
     note_requested_url,
+    note_where_it_led,
     page_document,
     page_key,
     within_url_limits,
@@ -260,6 +261,8 @@ class SitemapLoader:
         self.disallowed: Set[str] = set()
         # The pages that answered with no text, and those dropped (``BaseRemote.undecided``).
         self.undecided: Set[str] = set()
+        # Where each page address leads, when its fetch told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
         # What the index holds of each page (``BaseRemote.previous``), and the
         # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
         self.previous: Mapping[str, Mapping[str, Any]] = {}
@@ -346,21 +349,31 @@ class SitemapLoader:
                 # The pages not fetched are not gone (the page cap above is no failure).
                 self.listing_failed = True
                 break
+            # Every address a redirect of this one led to, noted before ``check_hop`` is asked.
+            hops: List[str] = []
+
+            def _check_hop(target: str, hops: List[str] = hops) -> None:
+                hops.append(target)
+                if self.check_hop is not None:
+                    self.check_hop(target)
+
             try:
                 held = document_key(url)
                 validators = self.previous.get(held) if held else None
                 headers = conditional_headers(validators)
                 response = fetch_page(
-                    url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}),
-                    **({"check_hop": self.check_hop} if self.check_hop is not None else {}),
+                    url, timeout=30, budget=self.budget, check_hop=_check_hop,
+                    **({"headers": headers} if headers else {}),
                 )
                 if response.status_code == NOT_MODIFIED and headers is not None and held:
                     # Unchanged since its last fetch: kept as indexed, one of the site's pages all the same.
                     self.not_modified.add(held)
+                    note_where_it_led(self.led_to, url, (), loaded=True)
                     processed_urls += 1
                     continue
                 response.raise_for_status()
                 page_url = final_url(response, url)
+                note_where_it_led(self.led_to, url, [*hops, page_url])
                 if page_url != url:
                     # Redirected: stored where it landed, which must be a new
                     # page the scope takes; otherwise it is dropped like a
@@ -393,6 +406,7 @@ class SitemapLoader:
                     headers=response.headers,
                 )
                 if document is not None:
+                    note_where_it_led(self.led_to, url, [*hops, page_url], loaded=True)
                     # The worker matches the tree entry by any address that led to it.
                     note_requested_url(document, url)
                     by_key[page_key(page_url) if page_url != url else key] = document
@@ -402,12 +416,14 @@ class SitemapLoader:
                 processed_urls += 1  # Increment the counter after processing each URL
             except DisallowedRedirectError as e:
                 logger.info(f"Dropping {url}: {e}")
+                note_where_it_led(self.led_to, url, hops, e)
                 self.dropped.add(url)
                 self.disallowed.add(url)
                 self.undecided.add(url)
                 continue
             except Exception as e:
                 logger.error(f"Error processing URL {url}: {e}", exc_info=True)
+                note_where_it_led(self.led_to, url, hops, e)
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[url] = reason

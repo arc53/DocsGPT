@@ -19,6 +19,7 @@ from docsgpt.parser.remote.page_content import (
     final_url,
     merge_requested_urls,
     note_requested_url,
+    note_where_it_led,
     page_document,
     page_key,
     within_url_limits,
@@ -47,6 +48,8 @@ class WebLoader(BaseRemote):
         # failed redirected (``BaseRemote.undecided``, ``BaseRemote.redirect_targets``).
         self.undecided: Set[str] = set()
         self.redirect_targets: Set[str] = set()
+        # Where each address leads, when its fetch told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Fetch each address as one page.
@@ -106,6 +109,7 @@ class WebLoader(BaseRemote):
                 )
                 if response.status_code == NOT_MODIFIED and headers is not None and held:
                     self.not_modified.add(held)
+                    note_where_it_led(self.led_to, url, (), loaded=True)
                     continue
                 response.raise_for_status()
                 page_url = final_url(response, url)
@@ -123,6 +127,7 @@ class WebLoader(BaseRemote):
                     explicit=True,
                     headers=response.headers,
                 )
+                note_where_it_led(self.led_to, url, [*hops, page_url], loaded=document is not None)
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.
                     note_requested_url(document, url)
@@ -140,6 +145,7 @@ class WebLoader(BaseRemote):
                     self._note_targets(url, [*hops, page_url])
             except Exception as e:
                 logging.error(f"Error processing URL {url}: {e}", exc_info=True)
+                note_where_it_led(self.led_to, url, hops, e)
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[url] = reason

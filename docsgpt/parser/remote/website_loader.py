@@ -960,6 +960,8 @@ class WebsiteLoader(BaseRemote):
         # (a page entry's targets also in ``redirect_targets``).
         self.undecided: Set[str] = set()
         self.redirect_targets: Set[str] = set()
+        # Where each address asked for leads, when a fetch of it told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
         # True after a load of nothing that robots.txt wholly explains, but for
         # the pages in ``undecided``: a sync takes it at its word. ``None`` after any other.
         self.listing_complete: Optional[bool] = None
@@ -1019,7 +1021,7 @@ class WebsiteLoader(BaseRemote):
             as written, a site's page as its site would (``_move_site_page``).
         """
         self.fetch_failed, self.incomplete_scopes, self.gone, self.undecided = {}, [], set(), set()
-        self.redirect_targets = set()
+        self.redirect_targets, self.led_to = set(), {}
         self.listing_complete = None
         self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
@@ -1073,6 +1075,7 @@ class WebsiteLoader(BaseRemote):
                 self.gone.update(page_loader.gone)
                 self.undecided.update(page_loader.undecided)
                 self.redirect_targets.update(page_loader.redirect_targets)
+                self._note_led_to(page_loader.led_to)
                 self.not_modified.update(page_loader.not_modified)
                 listed_unchanged.update(page_loader.not_modified)
             else:
@@ -1094,7 +1097,7 @@ class WebsiteLoader(BaseRemote):
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
                     self.gone, previous=self.previous, not_modified=self.not_modified, robots=robots,
-                    unchanged=site_unchanged, undecided=self.undecided,
+                    unchanged=site_unchanged, undecided=self.undecided, note_led_to=self._note_led_to,
                 )
                 report = {**_entry_settings(entry), **report}
                 for pages in site_unchanged[unchanged_sites:]:
@@ -1151,6 +1154,7 @@ class WebsiteLoader(BaseRemote):
             self.gone.update(page_loader.gone)
             self.undecided.update(page_loader.undecided)
             self.redirect_targets.update(page_loader.redirect_targets)
+            self._note_led_to(page_loader.led_to)
             for doc in docs:
                 doc.extra_info.setdefault("requested_urls", [])
                 key = page_key(doc.extra_info["source"])
@@ -1207,6 +1211,11 @@ class WebsiteLoader(BaseRemote):
         }
         return dedupe_virtual_paths(documents, reserved)
 
+    def _note_led_to(self, led_to: Mapping[str, Set[str]]) -> None:
+        """Add where a page, sitemap or crawl loader found its addresses to lead to the load's ``led_to``."""
+        for url, targets in led_to.items():
+            self.led_to.setdefault(url, set()).update(targets)
+
     def _move_site_page(
         self, key: str, sites: List[UnchangedPages], keep_links: bool, fetches: FetchBudget,
     ) -> List[Document]:
@@ -1250,6 +1259,7 @@ class WebsiteLoader(BaseRemote):
                 site.report["robots_skipped"] = site.guard.skipped
             self.fetch_failed.update(loader.fetch_failed)
             self.undecided.update(loader.undecided)
+            self._note_led_to(loader.led_to)
             if loader.gone:
                 self.gone.update(loader.gone)
                 self.not_modified.discard(key)
@@ -1328,6 +1338,7 @@ class WebsiteLoader(BaseRemote):
         robots: Optional[RobotsFiles] = None,
         unchanged: Optional[List[UnchangedPages]] = None,
         undecided: Optional[Set[str]] = None,
+        note_led_to: Optional[Callable[[Mapping[str, Set[str]]], None]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -1370,6 +1381,7 @@ class WebsiteLoader(BaseRemote):
             unchanged: Collects the same pages with the entry's scope and
                 robots.txt rules, for a page that must be fetched again.
             undecided: Collects the pages that answered with no text.
+            note_led_to: Given where the addresses fetched lead (``BaseRemote.led_to``).
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
@@ -1441,6 +1453,8 @@ class WebsiteLoader(BaseRemote):
                     gone.update(loader.gone)
                 if undecided is not None:
                     undecided.update(loader.undecided)
+                if note_led_to is not None:
+                    note_led_to(loader.led_to)
                 if len(loader.disallowed) == len(urls):
                     # Every page it lists leads to a disallowed address: read whole, as with one it lists.
                     ruled_out = not loader.listing_failed
@@ -1471,6 +1485,8 @@ class WebsiteLoader(BaseRemote):
                 gone.update(loader.gone)
             if undecided is not None:
                 undecided.update(loader.undecided)
+            if note_led_to is not None:
+                note_led_to(loader.led_to)
             capped = capped or loader.limit_reached
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list, nor

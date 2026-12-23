@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import SplitResult, quote, urldefrag, urljoin, urlparse, urlsplit, urlunsplit
 
 import idna
@@ -30,7 +30,7 @@ from docsgpt.parser.file.html_parser import (
     cap_markup_bytes,
     soup_to_markdown,
 )
-from docsgpt.parser.remote.base import normalize_page_url, url_to_virtual_path
+from docsgpt.parser.remote.base import normalize_page_url, unreachable_for_now, url_to_virtual_path
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.security.safe_url import pinned_fetch_bytes
@@ -75,7 +75,11 @@ class RedirectError(requests.RequestException):
     """A redirect a fetch won't follow: no ``Location``, a loop, too many hops, or no budget left."""
 
 
-class DisallowedRedirectError(RedirectError):
+class RefusedRedirectError(RedirectError):
+    """A redirect to an address no load fetches: the address asked for leads there, and no retry will change that."""
+
+
+class DisallowedRedirectError(RefusedRedirectError):
     """A redirect to an address the site's robots.txt disallows: nothing was asked of it, and no retry will."""
 
 
@@ -259,8 +263,8 @@ def fetch_page(
     Raises:
         UnsafeUserUrlError: If the URL, or a redirect target, fails the SSRF guard.
         RedirectError: A 3xx without a ``Location``, a redirect loop, more
-            than ``MAX_REDIRECTS`` hops, a target past ``within_url_limits``,
-            or a spent budget mid-chain. Also what ``check_hop`` raises.
+            than ``MAX_REDIRECTS`` hops, a target past ``within_url_limits``
+            (``RefusedRedirectError``), or a spent budget mid-chain. Also what ``check_hop`` raises.
         CredentialsInUrlError: The URL, or a redirect target, has ``user:password@``.
         ResponseTooLargeError: If the body is too large and ``truncate`` is off.
         requests.RequestException: For network failures.
@@ -311,7 +315,7 @@ def fetch_page(
         if target in seen:
             raise RedirectError(f"{url} redirects in a loop at {target}")
         if not within_url_limits(target):
-            raise RedirectError(f"{url} redirects to an address too long or too deep to fetch")
+            raise RefusedRedirectError(f"{url} redirects to an address too long or too deep to fetch")
         if check_hop is not None:
             check_hop(target)
         if budget is not None and not budget.take():
@@ -590,6 +594,43 @@ def page_key(url: str, keep_www: bool = False) -> str:
     host = ascii_host(parts.hostname).rstrip(".") if keep_www else bare_host(parts.hostname)
     key = f"{host_with_port(parts, host)}{normalized_path(parts.path).rstrip('/')}"
     return f"{key}?{normalize_percent_encoding(parts.query)}" if parts.query else key
+
+
+def is_refused_redirect(url: str, error: Optional[BaseException]) -> bool:
+    """Whether fetching ``url`` ended at a redirect to an address no load fetches.
+
+    Disallowed by robots.txt, past ``within_url_limits``, or with credentials
+    in it. It tells where ``url`` leads, though a ``RequestException`` like a failed fetch.
+    """
+    return isinstance(error, RefusedRedirectError) or (
+        isinstance(error, CredentialsInUrlError) and not has_userinfo(url)
+    )
+
+
+def note_where_it_led(
+    led_to: Dict[str, Set[str]], url: str, hops: Iterable[str], error: Optional[BaseException] = None,
+    loaded: bool = False,
+) -> None:
+    """Record in ``led_to`` (``BaseRemote.led_to``) where an address leads, when its fetch told.
+
+    Told by a page that loaded, or by a redirect to another address that
+    answered or that no load fetches. Not told by a fetch that failed for now,
+    wherever it got to: the address it stopped at may redirect further. Nor by
+    an address that answered for itself with no page (refused, no text).
+
+    Args:
+        led_to: The record; an address fetched twice keeps both answers.
+        url: The address asked for.
+        hops: The addresses its redirects led to.
+        error: What ended the fetch, if anything did.
+        loaded: Whether a page came of it, or its page is unchanged.
+    """
+    refused = is_refused_redirect(url, error)
+    if error is not None and not refused and unreachable_for_now(error):
+        return
+    hops = set(hops)
+    if loaded or refused or any(document_key(hop) != document_key(url) for hop in hops):
+        led_to.setdefault(url, set()).update(hops)
 
 
 def note_requested_url(document: Document, requested: str) -> None:

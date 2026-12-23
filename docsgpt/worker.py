@@ -3891,7 +3891,34 @@ _REMOTE_INGEST_VERSION = 1
 FETCH_FAILURES_KEY = "fetch_failures"
 
 
-def _robots_disallowed(remote_loader: Any, leaf: Any) -> bool:
+def _page_addresses(remote_loader: Any, leaves: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """``{path: addresses}`` that still stand for each indexed page after a load.
+
+    The page's own address comes first, then the recorded ones that led to it
+    (``requested_urls``), less those the load found to lead elsewhere now
+    (``led_to``): what becomes of such an address says nothing of the page it
+    once led to. One the load got no answer for still stands for the page.
+
+    Args:
+        remote_loader: The loader, after its load.
+        leaves: The leaves to read, by path; those of no page are left out.
+    """
+    led_to = getattr(remote_loader, "led_to", None)
+    answers: Dict[str, set] = {}
+    for url, targets in (led_to.items() if isinstance(led_to, Mapping) else ()):
+        answers.setdefault(_web_page_key(url), set()).update(map(_web_page_key, targets))
+    out = {}
+    for path, leaf in leaves.items():
+        if leaf.get("url"):
+            own = _web_page_key(leaf["url"])
+            out[path] = [leaf["url"], *(
+                alias for alias in _page_aliases(leaf["url"], leaf)
+                if own in answers.get(_web_page_key(alias), (own,))
+            )]
+    return out
+
+
+def _robots_disallowed(remote_loader: Any, leaf: Any, aliases: Iterable[str]) -> bool:
     """Whether a Website load left an indexed page out because robots.txt disallows the page itself.
 
     Such a page is removed whatever else would keep it. The loader may have to
@@ -3901,13 +3928,14 @@ def _robots_disallowed(remote_loader: Any, leaf: Any) -> bool:
     Args:
         remote_loader: The loader, after its load.
         leaf: The page's leaf in the source's tree.
+        aliases: The other addresses that still stand for it (``_page_addresses``).
 
     Returns:
         False for a loader with no such rules (``disallows``), or a file with no address.
     """
     disallows = getattr(remote_loader, "disallows", None)
     url = leaf.get("url") if isinstance(leaf, dict) else None
-    return bool(url and callable(disallows) and disallows(url, _page_aliases(url, leaf)) is True)
+    return bool(url and callable(disallows) and disallows(url, aliases) is True)
 
 
 def _kept_from_nothing(
@@ -3919,7 +3947,7 @@ def _kept_from_nothing(
     address answered 404 or 410 (``gone``), robots.txt disallows it, or the
     load accounts for all it was asked for and the file is no part of that.
     The last takes a listing read whole (``listing_complete``), or a load that
-    says what became of its pages (some gone, or failed) and names no address
+    says what became of its pages (some gone, failed, or leading elsewhere now) and names no address
     that could be the file's: one that failed or gave no text (``undecided``)
     may be any page whose leaf doesn't say what led to it. An address only a
     redirect led to (``redirect_targets``) is the page's own: it keeps the file
@@ -3950,18 +3978,25 @@ def _kept_from_nothing(
     whole = getattr(remote_loader, "listing_complete", None) is True
     indexed = set(indexed)
     leaves = incremental.structure_files(tree)
-    keys = {
-        path: [_web_page_key(address) for address in [leaf["url"], *_page_aliases(leaf["url"], leaf)]]
-        for path, leaf in leaves.items() if path in indexed and leaf.get("url")
+    pages = {path: leaf for path, leaf in leaves.items() if path in indexed and leaf.get("url")}
+    addresses = _page_addresses(remote_loader, pages)
+    keys = {path: [_web_page_key(address) for address in listed] for path, listed in addresses.items()}
+    # An address that leads elsewhere now is still known by the page it led to: it could be no other's.
+    matched = {
+        _web_page_key(address)
+        for leaf in pages.values() for address in [leaf["url"], *_page_aliases(leaf["url"], leaf)]
     }
-    matched = {key for page_keys in keys.values() for key in page_keys}
-    accounted = whole or (bool(unfetched or gone) and asked_keys <= matched)
+    led_away = bool(matched - {key for page_keys in keys.values() for key in page_keys})
+    accounted = whole or (bool(unfetched or gone or led_away) and asked_keys <= matched)
     out = {}
     for path in indexed - refused - unfetched.keys() - gone:
         page_keys = keys.get(path)
         if page_keys:
             absent = accounted and not open_keys.intersection(page_keys)
-            if absent or page_keys[0] in gone_keys or _robots_disallowed(remote_loader, leaves[path]):
+            if (
+                absent or page_keys[0] in gone_keys
+                or _robots_disallowed(remote_loader, leaves[path], addresses[path][1:])
+            ):
                 continue
         elif accounted and path not in undecided and not open_keys and not (isinstance(scopes, list) and scopes):
             continue
@@ -3979,7 +4014,8 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     address answered 404 or 410 (``gone``) is not kept for its site, nor for an
     old address of its that failed; nor is a page robots.txt disallows
     (``_robots_disallowed``). An address is matched to its path through the source's tree, whose
-    page leaves keep the address they were fetched from and the ones that led there.
+    page leaves keep the address they were fetched from and the ones that led there; one of
+    the latter that leads elsewhere now matches none (``_page_addresses``).
 
     Args:
         remote_loader: The loader, after its load.
@@ -4002,10 +4038,8 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     by_address: Dict[str, str] = {}
     gone_paths = set()
     leaves = incremental.structure_files(tree)
-    for path, leaf in leaves.items():
-        if path not in indexed or not leaf.get("url"):
-            continue
-        addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+    pages = _page_addresses(remote_loader, {path: leaf for path, leaf in leaves.items() if path in indexed})
+    for path, addresses in pages.items():
         keys = [_web_page_key(address) for address in addresses]
         for page_key in keys:
             by_address.setdefault(page_key, path)
@@ -4016,12 +4050,12 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
         if path in out or keys[0] in gone:
             continue
         scope = next((scope for scope in scopes if any(scope(address) for address in addresses)), None)
-        if scope is not None and not _robots_disallowed(remote_loader, leaf):
+        if scope is not None and not _robots_disallowed(remote_loader, leaves[path], addresses[1:]):
             out[path] = getattr(scope, "reason", None) or "The site's pages could not all be listed"
     for key, reason in failed.items():
         path = by_address.get(_web_page_key(str(key)))
         # An old address failing doesn't bring back a page whose own address is gone or disallowed.
-        if path and path not in gone_paths and not _robots_disallowed(remote_loader, leaves[path]):
+        if path and path not in gone_paths and not _robots_disallowed(remote_loader, leaves[path], pages[path][1:]):
             out[path] = str(reason)
     return out
 

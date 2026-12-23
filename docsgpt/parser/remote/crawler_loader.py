@@ -15,8 +15,10 @@ from docsgpt.parser.remote.page_content import (
     header_charset,
     html_soup,
     is_html,
+    is_refused_redirect,
     link_base,
     note_requested_url,
+    note_where_it_led,
     page_document,
     page_key,
     within_url_limits,
@@ -70,7 +72,8 @@ class CrawlerLoader(BaseRemote):
         # Whether a page of the last crawl failed for a reason that may pass
         # (a timeout, a 5xx; ``unreachable_for_now``): its links were never
         # followed, so a page it leads to may still be on the site. A refused
-        # page (401, 403, an unsafe address) says what is there and doesn't count.
+        # page (401, 403, an unsafe address, a redirect to one no load fetches)
+        # says what is there and doesn't count.
         self.transient_failure = False
         # Whether the start page redirected where it may not be fetched, so the
         # last crawl had no link to follow.
@@ -85,6 +88,8 @@ class CrawlerLoader(BaseRemote):
         # The pages that answered with no text, and those that led off the site or where
         # robots.txt lets nothing be fetched (``BaseRemote.undecided``).
         self.undecided: Set[str] = set()
+        # Where each page address leads, when its fetch told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Crawl from a start page, following links the scope accepts.
@@ -165,16 +170,21 @@ class CrawlerLoader(BaseRemote):
                 break
             if keep_seed or not is_seed:
                 charged += 1
+            # Every address a redirect of this one led to, noted before ``check_hop`` is asked.
+            hops: List[str] = []
+
+            def _check_hop(target: str, hops: List[str] = hops) -> None:
+                hops.append(target)
+                if self.check_hop is not None:
+                    self.check_hop(target)
 
             try:
                 # Capped at the page size gate: the links come from the same
                 # bytes the document does.
-                response = fetch_page(
-                    current_url, timeout=30, budget=self.budget,
-                    **({"check_hop": self.check_hop} if self.check_hop is not None else {}),
-                )
+                response = fetch_page(current_url, timeout=30, budget=self.budget, check_hop=_check_hop)
                 response.raise_for_status()
                 page_url = final_url(response, current_url)
+                note_where_it_led(self.led_to, current_url, [*hops, page_url])
                 keep = keep_seed if is_seed else True
                 if page_url != current_url:
                     # Redirected: the page is where it landed, which must be
@@ -219,6 +229,7 @@ class CrawlerLoader(BaseRemote):
                         # The page is there: a sync keeps what it indexed of it (D1).
                         self.fetch_failed[page_url] = (str(e) or type(e).__name__)[:300]
                 if document is not None and keep:
+                    note_where_it_led(self.led_to, current_url, [*hops, page_url], loaded=True)
                     # The worker matches the tree entry by any address that led to it.
                     note_requested_url(document, current_url)
                     by_key[page_key(page_url)] = document
@@ -236,6 +247,7 @@ class CrawlerLoader(BaseRemote):
                 soup = html_soup(body, header_charset(content_type))
             except DisallowedRedirectError as e:
                 logging.info(f"Dropping {current_url}: {e}")
+                note_where_it_led(self.led_to, current_url, hops, e)
                 self.undecided.add(current_url)
                 if is_seed:
                     self.start_dropped = True
@@ -244,12 +256,13 @@ class CrawlerLoader(BaseRemote):
                 continue
             except Exception as e:
                 logging.error(f"Error processing URL {current_url}: {e}", exc_info=True)
+                note_where_it_led(self.led_to, current_url, hops, e)
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[current_url] = reason
                 else:
                     self.gone.add(current_url)
-                if unreachable_for_now(e):
+                if unreachable_for_now(e) and not is_refused_redirect(current_url, e):
                     self.transient_failure = True
                 continue
 
