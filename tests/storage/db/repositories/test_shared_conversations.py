@@ -146,3 +146,32 @@ class TestReassignApiKey:
         repo = _repo(pg_conn)
         assert repo.reassign_api_key(old_key="", new_key="x") == 0
         assert repo.reassign_api_key(old_key="x", new_key="") == 0
+
+
+class TestDelete:
+    def test_delete_removes_row(self, pg_conn):
+        conv = _conv(pg_conn)
+        repo = _repo(pg_conn)
+        gone = str(repo.create(conv["id"], "user-1", first_n_queries=1)["uuid"])
+        kept = str(repo.create(conv["id"], "user-1", first_n_queries=2)["uuid"])
+        assert repo.delete(gone) is True
+        assert repo.find_by_uuid(gone) is None
+        assert repo.find_by_uuid(kept) is not None
+
+    def test_delete_unknown_returns_false(self, pg_conn):
+        repo = _repo(pg_conn)
+        assert repo.delete("00000000-0000-0000-0000-000000000000") is False
+        assert repo.delete("not-a-uuid") is False
+
+
+class TestListByApiKey:
+    def test_list_by_api_key_scopes_to_user(self, pg_conn):
+        repo = _repo(pg_conn)
+        conv = _conv(pg_conn)
+        mine = repo.create(conv["id"], "user-1", is_promptable=True, api_key="k1")
+        repo.create(conv["id"], "user-2", is_promptable=True, api_key="k1")
+        repo.create(conv["id"], "user-1", is_promptable=True, api_key="k2")
+        rows = repo.list_by_api_key("k1", "user-1")
+        assert [row["id"] for row in rows] == [mine["id"]]
+        assert rows[0]["conversation_name"] == "test conv"
+        assert repo.list_by_api_key("", "user-1") == []
