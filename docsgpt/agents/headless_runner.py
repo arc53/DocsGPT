@@ -355,6 +355,9 @@ def run_agent_headless(
                 status = tracing.STATUS_PAUSED
             elif outcome.get("stopped"):
                 status = tracing.STATUS_CANCELLED
+            elif outcome.get("cannot_complete"):
+                # The scheduler treats this report as a failure even without an exception.
+                status = tracing.STATUS_ERROR
             else:
                 # A recovered attempt can still have an error span.
                 status = tracing.STATUS_OK

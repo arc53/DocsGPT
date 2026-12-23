@@ -103,6 +103,15 @@ class TestHeadless:
         # The per-source dispatcher's span wraps its retriever's own.
         assert [s.kind for s in trace.spans] == ["retrieval", "retrieval", "agent"]
 
+    def test_scheduled_run_that_cannot_complete_is_traced_as_failed(
+        self, monkeypatch: pytest.MonkeyPatch, flushed: list[tracing.Trace]
+    ) -> None:
+        """A scheduled agent can report failure without raising or emitting an error."""
+        outcome = _headless([{"answer": "CANNOT_COMPLETE: missing tool"}], monkeypatch, endpoint="schedule")
+        assert outcome["cannot_complete"] == "missing tool"
+        assert outcome["error"] is None
+        assert flushed[0].status == "error"
+
     def test_trace_can_belong_to_the_scheduling_user(self, monkeypatch, flushed):
         """A schedule on a shared agent is the scheduler's run, not the owner's."""
         _headless(

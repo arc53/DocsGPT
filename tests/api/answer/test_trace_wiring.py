@@ -179,6 +179,39 @@ class TestTraceLifecycle:
             stream.close()
         assert flushed[0].status == "error"
 
+    def test_stale_continuation_marks_only_the_resume_trace_failed(self, flask_app: Flask) -> None:
+        """Losing the claim to resume is an error for this caller."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE, ContinuationNotPendingError
+
+        agent = _agent([])
+        agent.gen_continuation.side_effect = ContinuationNotPendingError()
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            frames = _run(
+                BaseAnswerResource(),
+                agent,
+                question="",
+                _continuation={"messages": [], "tools_dict": {}, "pending_tool_calls": [], "tool_actions": []},
+            )
+        assert NOT_PENDING_CODE in frames[-1]
+        assert flushed[0].status == "error"
+
+    def test_failed_approval_request_marks_trace_error(self, flask_app: Flask) -> None:
+        """A tool that could not ask for approval leaves no pending pause."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        agent = _agent([{"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}}])
+        agent.tool_executor.asks_for_approval = True
+        with (
+            flask_app.app_context(),
+            _captured_flushes() as flushed,
+            patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=None),
+            patch("docsgpt.agents.unattended_approvals.tool_requests_full", return_value=False),
+        ):
+            frames = _run(BaseAnswerResource(), agent)
+        assert any("Nobody could be asked" in frame for frame in frames)
+        assert flushed[0].status == "error"
+
     def test_abandoned_stream_still_flushes(self, flask_app, mock_mongo_db):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
 
