@@ -1055,6 +1055,47 @@ def test_saved_answer_equals_what_streamed(node_agent, flask_app, on_item_error)
     assert any(e["type"] == "error" for e in events) is (on_item_error == "fail")
 
 
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("in_loop", [False, True])
+def test_a_structured_reply_after_other_text_reaches_the_chat_once(node_agent, flask_app, in_loop, held):
+    """The same step, inside a sequential loop and outside one: a client appends all the text it is sent."""
+    import json
+
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+    schema = {"type": "object"}
+    node_agent["reply"] = lambda prompt: "Intro" if prompt == "intro" else [
+        {"answer": part, "structured": True, "schema": schema} for part in ("{", "}")
+    ]
+    intro = _agent("intro", prompt_template="intro", stream_to_user=True)
+    step = _agent(
+        "summarize", parent="each" if in_loop else None, stream_to_user=True, json_schema=schema,
+        prompt_template="summarize", **({"retry": {"max_attempts": 2, "backoff_seconds": [0]}} if held else {}),
+    )
+    engine = _streaming_loop(ITEMS[:1], body=[intro, step])
+    if in_loop:
+        engine.graph.edges = [_edge("start", "intro"), _edge("intro", "each"), _edge("each", "end")]
+    else:
+        engine.graph.edges = [_edge("start", "intro"), _edge("intro", "summarize"), _edge("summarize", "end")]
+    agent = MagicMock()
+    agent.gen.return_value = engine.execute(engine._initial, "q")
+    with flask_app.app_context():
+        stream = list(
+            BaseAnswerResource().complete_stream(
+                question="q",
+                agent=agent,
+                conversation_id=None,
+                user_api_key=None,
+                decoded_token={"sub": "user-1"},
+                should_persist=False,
+            )
+        )
+    events = [json.loads(line[len("data: "):]) for chunk in stream for line in chunk.splitlines() if "data: {" in line]
+
+    assert "".join(e["answer"] for e in events if "answer" in e) == "Intro\n\n{}"
+    assert engine.state["results" if in_loop else "node_summarize_output"] == ([{}] if in_loop else {})
+
+
 # --- save-time validation ---------------------------------------------------
 
 

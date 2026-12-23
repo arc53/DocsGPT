@@ -203,7 +203,7 @@ Each `data:` frame is JSON with `type`:
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused for approval, a client result or clarifying questions. Each pending call includes the same `expires_at` [deadline](#when-a-pause-ends). |
-| `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active). |
+| `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active), sent once the answer is complete. When the answer also has other text, as a workflow that streams several nodes can, everything arrives as `answer` chunks instead. |
 | `research_plan`, `research_progress` | `data` | Progress of a research agent. |
 | `workflow_run` | `workflow_run_id`, `step_total` | A workflow agent started a run. `step_total` is how many steps the run takes, not counting the start and end nodes; `null` when a condition decides it. |
 | `workflow_step` | `node_id`, `node_type`, `node_title`, `status`, and `output`/`state_delta` or `error` | A workflow node is `running`, `completed` or `failed`. |

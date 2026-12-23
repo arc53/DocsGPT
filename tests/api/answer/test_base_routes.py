@@ -179,6 +179,78 @@ class TestCompleteStreamStructuredOutput:
             ]
             assert len(structured_chunks) == 1
 
+    @staticmethod
+    def _stream(flask_app, events, prior=None):
+        """Run ``events`` through the stream: what it sent, and what the non-streaming API makes of it."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        with flask_app.app_context():
+            resource = BaseAnswerResource()
+            agent = MagicMock()
+            agent.gen.return_value = iter(events)
+            agent.gen_continuation.return_value = iter(events)
+            continuation = {
+                "messages": [], "tools_dict": {}, "pending_tool_calls": [], "tool_actions": [],
+                "reserved_message_id": "msg1", "prior_turn": {"response": prior},
+            } if prior is not None else None
+            with patch.object(resource, "_persist_turn_log") as saved:
+                stream = list(
+                    resource.complete_stream(
+                        question="Q", agent=agent, conversation_id=None, user_api_key=None,
+                        decoded_token={"sub": "u"}, should_persist=False, _continuation=continuation,
+                    )
+                )
+            sent = [
+                json.loads(line[len("data: "):]) for chunk in stream for line in chunk.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert not [e for e in sent if e["type"] == "error"]
+            return sent, resource.process_response_stream(iter(stream)), saved.call_args.kwargs
+
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            [("Intro", False), ("\n\n", False), ("{", True), ("}", True)],
+            [("{", True), ("}", True), ("\n\n", False), ("Outro", False)],
+            [("{}", True), ("\n\n", False), ("[]", True)],
+            [("Intro", False), ("", True), ("{}", True), ("\n\n", False), ("Outro", False), ("[]", True)],
+        ],
+    )
+    def test_structured_text_among_other_text_is_sent_once(self, mock_mongo_db, flask_app, parts):
+        """A client appends every event's text, so the whole answer must not follow what it already has."""
+        whole = "".join(text for text, _ in parts)
+        events = [
+            {"answer": text, **({"structured": True, "schema": {"type": "object"}} if marked else {})}
+            for text, marked in parts
+        ]
+
+        sent, result, saved = self._stream(flask_app, events)
+
+        assert "".join(e["answer"] for e in sent if e["type"] in ("answer", "structured_answer")) == whole
+        assert result["answer"] == saved["response"] == whole
+        # Mixed with other text, the answer is no JSON that follows the schema.
+        assert "extra" not in result and not saved.get("extra")
+
+    @pytest.mark.parametrize("events_before", [[], [{"answer": ""}]])
+    def test_a_structured_answer_alone_still_arrives_whole(self, mock_mongo_db, flask_app, events_before):
+        schema = {"type": "object"}
+        events = [{"answer": part, "structured": True, "schema": schema} for part in ("{", "}")]
+
+        sent, result, _saved = self._stream(flask_app, [*events_before, *events])
+
+        assert [e for e in sent if e["type"] == "structured_answer"] == [
+            {"type": "structured_answer", "answer": "{}", "structured": True, "schema": schema}
+        ]
+        assert result["answer"] == "{}" and result["extra"] == {"structured": True, "schema": schema}
+
+    def test_a_structured_answer_after_a_pause_does_not_repeat_the_text_before_it(self, mock_mongo_db, flask_app):
+        sent, _result, saved = self._stream(
+            flask_app, [{"answer": "{}", "structured": True, "schema": None}], prior="Checking. "
+        )
+
+        assert "".join(e["answer"] for e in sent if e["type"] in ("answer", "structured_answer")) == "{}"
+        assert saved["response"] == "Checking. {}"
+
 
 @pytest.mark.unit
 class TestCompleteStreamMetadata:

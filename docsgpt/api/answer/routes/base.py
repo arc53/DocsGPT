@@ -1058,7 +1058,11 @@ class BaseAnswerResource:
         workflow_run_id: Optional[str] = None
         is_structured = False
         schema_info = None
+        # The structured text held back to be sent whole at the end, while it is all the answer has.
         structured_chunks = []
+        # Whether the client already has text of this answer (before a pause included). A client appends
+        # what it is sent, so structured text beside other text goes out in order, as text.
+        text_sent = bool(response_full)
         query_metadata: Dict[str, Any] = {}
         # The order text, thought and tool calls arrived in, saved under
         # ``query_metadata["segments"]`` so a reload renders the turn as it streamed.
@@ -1589,11 +1593,19 @@ class BaseAnswerResource:
                         chunk = segments.join(response_full, chunk)
                     response_full += chunk
                     segments.answer(chunk)
-                    if line.get("structured"):
+                    if line.get("structured") and not text_sent:
                         is_structured = True
                         schema_info = line.get("schema")
-                        structured_chunks.append(line["answer"])
+                        structured_chunks.append(chunk)
                     else:
+                        if chunk and structured_chunks:
+                            # Other text joins it: the answer is no longer one structured document.
+                            held = "".join(structured_chunks)
+                            structured_chunks.clear()
+                            is_structured, schema_info = False, None
+                            if held:
+                                yield _emit({"type": "answer", "answer": held})
+                        text_sent = text_sent or bool(chunk)
                         yield _emit(
                             {"type": "answer", "answer": chunk}
                         )
