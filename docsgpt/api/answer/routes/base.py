@@ -1481,6 +1481,9 @@ class BaseAnswerResource:
             For whatever cuts the answer or joins other text to it: what follows is then
             sent as text too, and the answer is not labelled structured.
 
+            A client can leave at any yield, so journal the event that follows before
+            sending this one: ``yield from [*_release_held(), _emit(event)]``.
+
             Returns:
                 The event to send, journaled already; empty when nothing was held.
             """
@@ -1616,13 +1619,10 @@ class BaseAnswerResource:
                         schema_info = line.get("schema")
                         structured_chunks.append(chunk)
                     else:
-                        if chunk and structured_chunks:
-                            # Other text joins it: the answer is no longer one structured document.
-                            yield from _release_held()
+                        # Other text joins what is held: the answer is no longer one structured document.
+                        held_events = _release_held() if chunk and structured_chunks else []
                         text_sent = text_sent or bool(chunk)
-                        yield _emit(
-                            {"type": "answer", "answer": chunk}
-                        )
+                        yield from [*held_events, _emit({"type": "answer", "answer": chunk})]
                 elif "sources" in line:
                     _mark_streaming_once()
                     truncated_sources = []
@@ -1710,23 +1710,19 @@ class BaseAnswerResource:
                             structured_chunks.clear()
                             is_structured = False
                             query_metadata["guardrail"] = guardrail_meta
-                            yield _emit(
-                                {
-                                    "type": "guardrail",
-                                    "guardrail": guardrail_meta,
-                                    "retract": True,
-                                }
-                            )
+                            first_events = [
+                                _emit({"type": "guardrail", "guardrail": guardrail_meta, "retract": True})
+                            ]
                         else:
                             # A client stops reading at the error.
-                            yield from _release_held()
-                        yield _emit({"type": "error", "error": error_text, **error_extra})
+                            first_events = _release_held()
+                        yield from [*first_events, _emit({"type": "error", "error": error_text, **error_extra})]
                     elif line.get("type") == "tool_call":
                         segments.tool_call(line.get("data"))
-                        if (line.get("data") or {}).get("status") in _PAUSING_CALL_STATUSES:
-                            # The turn waits at this call, so the text comes before its card.
-                            yield from _release_held()
-                        yield _emit({**line, "data": artifact_describer.tool_call(line.get("data"))})
+                        call_event = {**line, "data": artifact_describer.tool_call(line.get("data"))}
+                        # The turn waits at such a call, so the text comes before its card.
+                        waits = (line.get("data") or {}).get("status") in _PAUSING_CALL_STATUSES
+                        yield from [*(_release_held() if waits else []), _emit(call_event)]
                     elif line.get("type") == "notice":
                         # Non-fatal, non-terminal notice (e.g. some workflow input
                         # documents were dropped). Forwarded verbatim so the client can
@@ -2198,6 +2194,9 @@ class BaseAnswerResource:
             if trace is not None and trace.outcome is None:
                 trace.outcome = tracing.STATUS_CANCELLED
             logger.info(f"Stream aborted by client for question: {question[:50]}... ")
+            if stream_error:
+                # The error is in the journal already; the saved message keeps it too.
+                query_metadata.setdefault("error", stream_error)
             # Drain any buffered events before the terminal one-shot
             # ``record_event`` below — keeps the journal's seq order
             # contiguous (buffered events ... terminal event). ``close``
@@ -2474,14 +2473,12 @@ class BaseAnswerResource:
                     )
                 except Exception:
                     logger.exception("Failed to release resume claim after a failed resume")
-                    yield from held_events
-                    yield _unrecorded_error(error_event)
+                    yield from [*held_events, _unrecorded_error(error_event)]
                     return
                 if not claim_released:
                     # A successor may own the same message. Leave recovery to
                     # the current worker or the stale-claim cleanup.
-                    yield from held_events
-                    yield _unrecorded_error()
+                    yield from [*held_events, _unrecorded_error()]
                     return
             if recovered is None and reserved_message_id is not None:
                 # The next retry reuses this message. Mark the failure so
@@ -2532,15 +2529,14 @@ class BaseAnswerResource:
                 # A retry can claim the pause even after the failure commits.
                 # For retries and interrupted decisions, let the replay watchdog
                 # read the current message status instead of ending replay here.
-                yield from held_events
-                yield _unrecorded_error(error_event)
+                yield from [*held_events, _unrecorded_error(error_event)]
                 return
-            yield from held_events
-            yield _emit(error_event)
-            # Drain the terminal ``error`` event we just yielded so a
-            # reconnecting client sees it on snapshot.
+            # Drain the terminal ``error`` event before sending anything: a
+            # client can leave at a yield, and one that reconnects must see it.
+            last_events = [*held_events, _emit(error_event)]
             if journal_writer is not None:
                 journal_writer.close()
+            yield from last_events
             return
         finally:
             # Every exit path — normal, client abort, error — must stop the

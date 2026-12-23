@@ -265,10 +265,11 @@ class TestCompleteStreamStructuredOutput:
             assert result["answer"] == '{"a":'
             assert result["extra"]["pending_tool_calls"] == [{"call_id": "c1"}]
 
-    def _saved_stream(self, flask_app, events, *, close_at=None):
+    def _saved_stream(self, flask_app, events, *, close_at=None, close_after=None):
         """Run ``events`` as a stored turn: its frames, its journal and the text it saved.
 
-        ``events`` may hold an exception, raised there. ``close_at`` closes the stream at that event's frame.
+        ``events`` may hold an exception, raised there. ``close_at`` closes the stream at that event's frame,
+        ``close_after`` at the frame with that number.
         """
         from docsgpt.api.answer.routes import base as base_mod
 
@@ -295,14 +296,15 @@ class TestCompleteStreamStructuredOutput:
             agent.gen.side_effect = _gen
             stream = resource.complete_stream(
                 question="Q", agent=agent, conversation_id="conv1", user_api_key=None,
-                decoded_token={"sub": "u"}, should_persist=True,
+                decoded_token={"sub": "u"}, should_persist=True, request_id="r1",
             )
             for frame in stream:
                 sent += [json.loads(line[6:]) for line in frame.splitlines() if line.startswith("data: ")]
-                if close_at and sent[-1]["type"] == close_at:
+                if (close_at and sent[-1]["type"] == close_at) or len(sent) == close_after:
                     stream.close()
                     break
         saves = service.finalize_message.call_args_list
+        self.saved_metadata = saves[-1].kwargs.get("metadata") if saves else None
         return sent, journal, saves[-1].args[1] if saves else None
 
     @staticmethod
@@ -372,6 +374,48 @@ class TestCompleteStreamStructuredOutput:
 
         assert self._text_before(journal, "end") == saved == "{}"
         assert [e["type"] for e in journal if "answer" in e] == ["structured_answer"]
+
+    @pytest.mark.parametrize("cut_by", [
+        [{"answer": " plain"}, {"answer": " text"}],
+        [{"type": "error", "error": "node broke", "user_facing": True}],
+        [RuntimeError("provider down")],
+        [{"type": "tool_call", "data": {"call_id": "c1", "status": "awaiting_approval"}},
+         {"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}}],
+        [{"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}}],
+        [],
+    ], ids=["text", "yielded_error", "raised_error", "approval", "pause", "whole"])
+    def test_wherever_a_client_leaves_the_journal_has_the_saved_answer(self, mock_mongo_db, flask_app, cut_by):
+        """A reconnect replays the journal, a reload shows the saved message: neither may have more than the other."""
+        events = [{"answer": '{"a":', "structured": True, "schema": None}, *cut_by]
+        whole, _journal, _saved = self._saved_stream(flask_app, events)
+        first = next(i for i, event in enumerate(whole, 1) if "answer" in event)
+
+        for close_after in range(first, len(whole) + 1):
+            sent, journal, saved = self._saved_stream(flask_app, events, close_after=close_after)
+
+            assert sent == whole[:close_after] == journal[:close_after]
+            assert journal[-1]["type"] in ("end", "error")
+            assert "".join(e["answer"] for e in journal if "answer" in e) == saved
+            # What the held text was released for is in the journal with it.
+            assert "error" not in [e["type"] for e in whole] or "error" in [e["type"] for e in journal]
+
+    def test_a_client_that_leaves_at_the_error_leaves_it_on_the_message(self, mock_mongo_db, flask_app):
+        """A turn read as failed later (a share link's visit) is told by the saved error."""
+        for close_at in ("answer", "error"):
+            self._saved_stream(flask_app, [
+                {"answer": "{", "structured": True, "schema": None},
+                {"type": "error", "error": "node broke", "user_facing": True},
+            ], close_at=close_at)
+            assert self.saved_metadata["error"] == "node broke"
+
+    def test_a_client_that_leaves_at_a_guardrail_finds_its_error_in_the_journal(self, mock_mongo_db, flask_app):
+        _sent, journal, saved = self._saved_stream(flask_app, [
+            {"answer": "SECRET", "structured": True, "schema": None},
+            {"type": "error", "error": "Blocked.", "user_facing": True, "guardrail": {"rule": "r"}},
+        ], close_at="guardrail")
+
+        assert [e["type"] for e in journal[1:]] == ["guardrail", "error", "end"]
+        assert saved == "Blocked." and "SECRET" not in json.dumps(journal)
 
     @pytest.mark.parametrize("status", ["awaiting_approval", "awaiting_answer", "requires_client_execution"])
     def test_held_text_comes_before_the_call_the_turn_waits_on(self, mock_mongo_db, flask_app, status):
