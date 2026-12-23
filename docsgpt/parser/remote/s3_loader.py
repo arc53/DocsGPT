@@ -12,10 +12,11 @@ from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG, ListingFilter, listed_size
 from docsgpt.parser.file.base_parser import OcrRefusedError
-from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
+from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS, SUPPORTED_SOURCE_IMAGE_EXTENSIONS
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.parser.file.ocr_usage import ocr_is_off
 from docsgpt.parser.file.tesseract import LanguageWarning
-from docsgpt.parser.incremental import EMPTY, NO_TEXT, UNDECODABLE, SkippedFile
+from docsgpt.parser.incremental import EMPTY, IMAGE_OCR_OFF, NO_TEXT, UNDECODABLE, SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
@@ -51,6 +52,20 @@ def download_policy_key() -> str:
     types = sorted({entry.strip().lower() for entry in settings.INGEST_EXCLUDE_TYPES})
     policy = json.dumps([settings.INGEST_MAX_FILE_BYTES, types])
     return hashlib.sha256(policy.encode()).hexdigest()
+
+
+def is_image(key: str) -> bool:
+    """Whether an object is an image the loader reads while OCR is on, by its extension."""
+    return os.path.splitext(key)[1].lower() in SUPPORTED_SOURCE_IMAGE_EXTENSIONS
+
+
+def _reads_images() -> bool:
+    """Whether images are read now: OCR is on for the server, and for the source being loaded.
+
+    The source's switch is known only inside ``ocr_usage.ocr_turned_off``, which wraps the
+    listing, its fingerprint and the load.
+    """
+    return bool(settings.OCR_ENABLED) and not ocr_is_off()
 
 
 def _read_body(body: Any, limit: int) -> Optional[bytes]:
@@ -470,7 +485,11 @@ class S3Loader(BaseRemote):
         size = listed_size(self.listed.get(key, {}).get("Size"))
         reason = policy.skip_reason(key, size=size)
         if not reason and not (self.is_text_file(key) or self.is_supported_document(key)):
-            reason = EXCLUDED_TYPE
+            if not is_image(key):
+                reason = EXCLUDED_TYPE
+            elif not _reads_images():
+                # It has no text without OCR, so it is not downloaded.
+                reason = IMAGE_OCR_OFF
         if reason:
             # A zero-byte marker (``_SUCCESS``, ``.gitkeep``) is empty whatever its type.
             self._skip(key, EMPTY if size == 0 else reason)
@@ -577,7 +596,7 @@ class S3Loader(BaseRemote):
 
     def _process_document(self, content: bytes, key: str) -> Optional[str]:
         """
-        Process a document file (PDF, DOCX, etc.) and extract text.
+        Process a document file (PDF, DOCX, an image, etc.) and extract text.
 
         Args:
             content: File content as bytes

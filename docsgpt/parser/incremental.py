@@ -64,6 +64,9 @@ OCR_BUDGET = "ocr_budget"
 NO_PAYER = "no_payer"
 OCR_OFF = "ocr_off"
 OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
+#: ... or it is an image in an S3 bucket and OCR is off, for the server or the source. Skipped at listing, so
+#: not one of ``OCR_REASONS``: like a size or type skip, it keeps the older indexed copy.
+IMAGE_OCR_OFF = "image_ocr_off"
 #: ... or an S3 object was read whole and holds no text, or is not UTF-8 although its extension says it
 #: is text. Unlike an object skipped by size or type, nothing older of it is kept.
 NO_TEXT = "no_text"
