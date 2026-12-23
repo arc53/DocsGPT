@@ -398,7 +398,8 @@ On `/stream` and `/api/answer`, a request with an agent's API key and a `convers
 `404` and `code: "conversation_not_found"` unless the conversation belongs to that agent, as
 `/v1/chat/completions` already did with a `400`. While a [promptable share link](/Using/sharing) uses the key,
 the conversation must also be hidden, so an integration that continues conversations it created with
-`visibility: "listed"` needs an agent whose key no promptable link uses.
+`visibility: "listed"` needs an agent whose key no promptable link uses. A turn waiting on a tool decision in
+such a conversation can't be answered with the key either.
 
 The same rule covers reading a conversation's artifacts with the key, and it applies to rating one
 (`/api/feedback`) on top of the earlier rule that the conversation was started with that key. While a

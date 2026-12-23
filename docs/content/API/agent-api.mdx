@@ -370,7 +370,7 @@ Each action names a `call_id` and one of:
 
 A call that waits for approval never takes a `result`, and an action with neither a `result` nor a `decision` of `approved` or `denied` is not an answer. Either is refused with HTTP `400` and `"code": "invalid_tool_actions"`; nothing runs and the turn stays paused.
 
-A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key.
+A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key. While a [promptable share link](/Using/sharing) uses the key, neither can a conversation created with `visibility: "listed"`, so give an integration that continues such conversations an agent of its own.
 
 ### When a pause ends
 

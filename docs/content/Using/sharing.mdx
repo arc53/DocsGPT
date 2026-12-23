@@ -34,6 +34,8 @@ A promptable link doesn't reuse the agent you chatted with. DocsGPT creates a pu
 
 If you already own an agent with an API key, exactly the same prompt, source and chunk settings, and no retriever set, DocsGPT uses that agent's key instead of creating a new one. Later links with the same settings share that agent too.
 
+While a promptable link uses an agent's key, that key can continue only hidden conversations. If an integration uses the key and continues conversations it created with [`visibility: "listed"`](/API/agent-api), don't share a promptable link that uses the same agent: give the integration an agent of its own. Otherwise it can no longer continue those conversations, or answer a turn in them that is waiting on a tool decision.
+
 Each visit to the page is its own conversation. The model knows the shared messages and what was asked earlier in that visit, so follow-up questions work. Reloading the page, opening it in another tab or opening it as someone else starts a new visit, which shows only the shared messages.
 
 Each visit's questions and answers are saved as one conversation in the agent's **Logs**, not in your chat list. To read a visit from start to end, open one of its rows and select the ID beside **Conversation** ([Logs](/Using/analytics-and-logs#logs)).
