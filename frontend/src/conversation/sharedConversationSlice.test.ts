@@ -201,7 +201,12 @@ describe('a visit to a promptable share', () => {
   });
 
   it('is another conversation in another tab, and nothing is left in the browser', async () => {
-    const write = vi.spyOn(Storage.prototype, 'setItem');
+    // Each spied on itself: the test setup replaces ``localStorage`` with a
+    // plain object, which ``Storage.prototype`` knows nothing about.
+    const writes = [localStorage, sessionStorage].map((storage) =>
+      vi.spyOn(storage, 'setItem'),
+    );
+    const address = window.location.href;
     const [one, two] = [tab(), tab()];
     stream.mockImplementation(
       answering({ type: 'id', id: VISIT }, { type: 'end' }),
@@ -213,8 +218,11 @@ describe('a visit to a promptable share', () => {
     await two.ask('yours');
     expect(one.state().conversationId).toBe(VISIT);
     expect(two.state().conversationId).toBe(OTHER);
-    expect(write).not.toHaveBeenCalled();
-    write.mockRestore();
+    writes.forEach((write) => {
+      expect(write).not.toHaveBeenCalled();
+      write.mockRestore();
+    });
+    expect(window.location.href).toBe(address);
   });
 
   it('ends when another share opens, and the answer left behind changes nothing', async () => {
