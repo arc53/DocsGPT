@@ -648,6 +648,24 @@ describe('ShareConversationModal', () => {
       expect(copy).toHaveBeenCalledWith(`${window.location.origin}/share/new`);
     });
 
+    it('lists a link that lands after its settings changed', async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      mocks.shareConversation.mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      await open();
+      await act(async () => createButton().click());
+      await allowPrompting();
+      listed([readOnly('late')]);
+      await act(async () =>
+        answer(await respond({ success: true, identifier: 'late' })),
+      );
+      expect(rows()).toHaveLength(1);
+      expect(dialog().textContent).not.toContain('/share/late');
+    });
+
     it.each([
       ['admins', 'modals.shareConv.rights.teamRoleAdmins'],
       ['admins and editors', 'modals.shareConv.rights.teamRoleEditors'],

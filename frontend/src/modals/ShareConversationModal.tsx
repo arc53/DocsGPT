@@ -250,7 +250,9 @@ export const ShareConversationModal = ({
 
   // Only the newest read lands; closing the dialog drops the last one.
   const linksRequest = useRef(0);
+  const closed = useRef(false);
   const loadLinks = useCallback(async () => {
+    if (closed.current) return;
     const request = ++linksRequest.current;
     try {
       const res = await conversationService.getShareLinks(
@@ -271,8 +273,10 @@ export const ShareConversationModal = ({
   }, [conversationId, token]);
 
   useEffect(() => {
+    closed.current = false;
     void loadLinks();
     return () => {
+      closed.current = true;
       linksRequest.current += 1;
     };
   }, [loadLinks]);
@@ -333,8 +337,11 @@ export const ShareConversationModal = ({
         return res.json();
       })
       .then((data) => {
+        const made = Boolean(data.success && data.identifier);
+        // The link exists even when the dialog no longer waits for it.
+        if (made) void loadLinks();
         if (request !== requestId.current) return;
-        if (data.success && data.identifier) {
+        if (made) {
           // The same settings give back an existing link, which may have been
           // revoked while this waited.
           if (revokedIdsRef.current.includes(data.identifier)) {
@@ -343,7 +350,6 @@ export const ShareConversationModal = ({
           }
           setIdentifier(data.identifier);
           setStatus('fetched');
-          void loadLinks();
         } else {
           // A locked team's chats stay in; the app says so in its own words.
           if (data?.error === 'team_locked')
