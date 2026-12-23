@@ -22,6 +22,7 @@ from docsgpt.api.answer.services.continuation_service import (
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
 from docsgpt.api.answer.services.stream_processor import (
+    AgentUnavailableError,
     ChatWorkspaceError,
     StreamProcessor,
     UnfinishedWorkflowError,
@@ -261,6 +262,10 @@ class AnswerResource(Resource, BaseAnswerResource):
             return make_response({"error": e.message, "code": e.code}, 400)
         except AgentPausedError as e:
             # The agent's owner is deactivated: its link and key are paused. Nothing ran.
+            return make_response({"error": e.message, "code": e.code}, 403)
+        except AgentUnavailableError as e:
+            # The agent is gone or no longer lets the caller in (a link turned
+            # off or replaced). Nothing ran.
             return make_response({"error": e.message, "code": e.code}, 403)
         except ChatWorkspaceError as e:
             # A team the caller is not in, or an agent from another workspace. Nothing ran.

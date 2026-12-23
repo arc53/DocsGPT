@@ -15,6 +15,7 @@ from sqlalchemy import text
 from docsgpt.api.owner_pause import AgentPausedError
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError
 
 
 @contextmanager
@@ -64,7 +65,7 @@ class TestLinkSharedAgentNeedsTheLink:
     def test_bare_id_of_a_link_shared_agent_is_refused(self, pg_conn):
         agent = _link_shared_agent(pg_conn)
         sp = _processor()
-        with _patch_db(pg_conn), pytest.raises(Exception, match="Unauthorized"):
+        with _patch_db(pg_conn), pytest.raises(AgentUnavailableError):
             sp._get_agent_key(str(agent["id"]), "stranger")
 
     def test_presenting_the_share_token_runs_it_as_a_link_user(self, pg_conn):
@@ -78,7 +79,7 @@ class TestLinkSharedAgentNeedsTheLink:
     def test_a_wrong_share_token_is_refused(self, pg_conn):
         agent = _link_shared_agent(pg_conn)
         sp = _processor({"shared_token": "guess"})
-        with _patch_db(pg_conn), pytest.raises(Exception, match="Unauthorized"):
+        with _patch_db(pg_conn), pytest.raises(AgentUnavailableError):
             sp._get_agent_key(str(agent["id"]), "stranger")
 
     def test_a_caller_who_opened_the_link_keeps_access(self, pg_conn):
@@ -96,7 +97,7 @@ class TestLinkSharedAgentNeedsTheLink:
         UsersRepository(pg_conn).add_shared("stranger", str(agent["id"]))
         AgentsRepository(pg_conn).update(str(agent["id"]), "owner", {"shared": False})
         sp = _processor()
-        with _patch_db(pg_conn), pytest.raises(Exception, match="Unauthorized"):
+        with _patch_db(pg_conn), pytest.raises(AgentUnavailableError):
             sp._get_agent_key(str(agent["id"]), "stranger")
 
     def test_the_agents_api_key_with_its_id_runs_it(self, pg_conn):

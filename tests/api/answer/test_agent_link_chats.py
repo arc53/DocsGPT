@@ -27,6 +27,7 @@ from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.workspaces.context import WORKSPACE_HEADER
 from docsgpt.workspaces.principal import principal_id
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError
 
 
 @pytest.fixture
@@ -190,10 +191,13 @@ class TestTheAgentKeyCarriesNoLink:
         assert "tok-team" not in result
 
 
-def _post_stream(conn, caller, agent_id, workspace=None):
+def _post_stream(conn, caller, agent_id, workspace=None, extra=None, with_status=False):
     """POST ``/stream`` through the real route, processor and save path; only the model is stubbed.
 
-    Returns the SSE frames the client receives.
+    ``extra`` adds to the request body (a follow-up's ``conversation_id``).
+
+    Returns the SSE frames the client receives, with the response status
+    first when ``with_status``.
     """
     import json
 
@@ -225,7 +229,9 @@ def _post_stream(conn, caller, agent_id, workspace=None):
         "docsgpt.streaming.message_journal.db_session",
     )
     headers = {WORKSPACE_HEADER: workspace} if workspace else {}
-    body = {"question": "q", "agent_id": agent_id, "save_conversation": True, "visibility": "listed"}
+    body = {
+        "question": "q", "agent_id": agent_id, "save_conversation": True, "visibility": "listed", **(extra or {}),
+    }
     app = Flask(__name__)
     with pytest.MonkeyPatch.context() as mp:
         for target in targets:
@@ -239,11 +245,12 @@ def _post_stream(conn, caller, agent_id, workspace=None):
             raw = b"".join(
                 chunk if isinstance(chunk, bytes) else chunk.encode() for chunk in response.response
             ).decode()
-    return [
+    frames = [
         json.loads(line[len("data:"):])
         for line in raw.splitlines()
         if line.startswith("data:") and line[len("data:"):].strip().startswith("{")
     ]
+    return (response.status_code, frames) if with_status else frames
 
 
 class TestTheStreamRouteSavesEveryChat:
@@ -275,6 +282,42 @@ class TestTheStreamRouteSavesEveryChat:
         assert all(r["shared_token"] is None for r in rows)
 
 
+class TestARefusedAgentSaysSo:
+    """A chat the agent no longer lets in is told so, not "Unknown error occurred"."""
+
+    @staticmethod
+    def _refusal():
+        from docsgpt.api.answer.services.stream_processor import AGENT_UNAVAILABLE_CODE, AGENT_UNAVAILABLE_MESSAGE
+
+        return {"type": "error", "error": AGENT_UNAVAILABLE_MESSAGE, "code": AGENT_UNAVAILABLE_CODE}
+
+    def test_a_follow_up_after_the_link_is_turned_off_is_told_the_agent_is_unavailable(self, use_conn):
+        aid = _published(use_conn, "alice")
+        users = UsersRepository(use_conn)
+        users.upsert("eve")
+        users.add_shared("eve", aid)
+        frames = _post_stream(use_conn, "eve", aid)
+        cid = next(f["id"] for f in frames if f.get("type") == "id")
+
+        AgentsRepository(use_conn).update(aid, "alice", {"shared": False, "shared_token": None})
+        status, frames = _post_stream(use_conn, "eve", aid, extra={"conversation_id": cid}, with_status=True)
+
+        assert status == 403
+        assert [f for f in frames if f.get("type") == "error"] == [self._refusal()]
+        assert [r["messages"] for r in _rows(use_conn, aid)] == [1]
+
+    def test_a_stranger_and_an_unknown_agent_get_the_same_answer(self, use_conn):
+        aid = _published(use_conn, "alice")
+        refused = [
+            _post_stream(use_conn, "mallory", agent_id, with_status=True)
+            for agent_id in (aid, str(uuid.uuid4()))
+        ]
+        for status, frames in refused:
+            assert status == 403
+            assert [f for f in frames if f.get("type") == "error"] == [self._refusal()]
+        assert _rows(use_conn, aid) == []
+
+
 class TestPresentingTheLinkGrantsNothingLasting:
     """A turn's token authorizes that turn only.
 
@@ -291,21 +334,21 @@ class TestPresentingTheLinkGrantsNothingLasting:
     def test_a_turn_without_the_token_is_refused_afterwards(self, use_conn):
         aid = _published(use_conn, "alice", token="tok-present")
         _turn("eve", aid, extra={"shared_token": "tok-present"})
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _turn("eve", aid)
 
     def test_a_replaced_link_cuts_off_the_old_token(self, use_conn):
         aid = _published(use_conn, "alice", token="tok-old")
         _turn("eve", aid, extra={"shared_token": "tok-old"})
         AgentsRepository(use_conn).update(aid, "alice", {"shared_token": "tok-new"})
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _turn("eve", aid, extra={"shared_token": "tok-old"})
         assert _turn("eve", aid, extra={"shared_token": "tok-new"})
         assert not UsersRepository(use_conn).has_shared("eve", aid)
 
     def test_a_wrong_token_is_refused(self, use_conn):
         aid = _published(use_conn, "alice", token="tok-real")
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _turn("eve", aid, extra={"shared_token": "tok-guess"})
         assert not UsersRepository(use_conn).has_shared("eve", aid)
 
@@ -339,8 +382,8 @@ class TestPresentingTheLinkGrantsNothingLasting:
         aid = _published(use_conn, "alice", token="tok-old")
         assert _turn("eve", aid, extra={"shared_token": "tok-old"}, claims=claims)
         assert not UsersRepository(use_conn).has_shared("eve", aid)
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _turn("eve", aid, claims=claims)
         AgentsRepository(use_conn).update(aid, "alice", {"shared_token": "tok-new"})
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _turn("eve", aid, extra={"shared_token": "tok-old"}, claims=claims)

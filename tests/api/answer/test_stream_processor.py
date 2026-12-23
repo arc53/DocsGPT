@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from docsgpt.api.answer.services.stream_processor import get_prompt
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError, get_prompt
 
 pytestmark = pytest.mark.skip(
     reason="Uses legacy Mongo ObjectId placeholder prompt IDs; get_prompt raises "
@@ -896,7 +896,7 @@ class TestGetAgentKey:
         sp = self._make_sp()
         sp.agents_collection = MagicMock()
         sp.agents_collection.find_one.return_value = None
-        with pytest.raises(Exception, match="Agent not found"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit
@@ -910,7 +910,7 @@ class TestGetAgentKey:
             "shared_with": [],
             "key": "agent_key",
         }
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit

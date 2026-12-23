@@ -101,6 +101,29 @@ class ChatWorkspaceError(Exception):
         self.message = message
 
 
+# The code and message of a chat refused its agent (see ``AgentUnavailableError``).
+AGENT_UNAVAILABLE_CODE = "agent_unavailable"
+AGENT_UNAVAILABLE_MESSAGE = (
+    "This agent isn't available to you. Its link may have been turned off or replaced: "
+    "ask its owner for the current link."
+)
+
+
+class AgentUnavailableError(Exception):
+    """A chat refused its agent: the agent is gone, or the caller has no way in.
+
+    The caller may have reached it through a link that has since been turned
+    off or replaced. A missing agent and one the caller may not use answer
+    alike, so the refusal doesn't tell anyone whether an agent id exists.
+    """
+
+    code = AGENT_UNAVAILABLE_CODE
+    message = AGENT_UNAVAILABLE_MESSAGE
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 def item_in_chat_workspace(
     owner: Optional[str],
     team_id: Optional[str],
@@ -1676,7 +1699,7 @@ class StreamProcessor:
         Raises:
             AgentPausedError: The caller reaches the agent only from outside
                 and its owner is deactivated.
-            Exception: The agent is missing or the caller may not use it.
+            AgentUnavailableError: The agent is missing or the caller may not use it.
         """
         if not agent_id:
             return None, False
@@ -1698,7 +1721,8 @@ class StreamProcessor:
                 if agent is None:
                     agent = repo.get_by_legacy_id(str(agent_id))
                 if agent is None:
-                    raise Exception("Agent not found")
+                    logger.info("Chat refused: agent %s not found", agent_id)
+                    raise AgentUnavailableError()
                 agent_owner = agent.get("user_id")
                 is_owner = agent_owner == user_id
 
@@ -1744,7 +1768,8 @@ class StreamProcessor:
                 if is_outside and not (
                     self._holds_agent_key(agent) or self._holds_share_link(conn, agent, user_id)
                 ):
-                    raise Exception("Unauthorized access to the agent")
+                    logger.info("Chat refused: caller has no access to agent %s", agent_id)
+                    raise AgentUnavailableError()
                 # The link and the key pause while the owner is deactivated;
                 # a team grant does not.
                 if is_outside:
@@ -1773,7 +1798,7 @@ class StreamProcessor:
                 str(agent["key"]) if agent.get("key") else None,
                 not is_owner,
             )
-        except AgentPausedError:
+        except (AgentPausedError, AgentUnavailableError):
             raise
         except Exception as e:
             logger.error(f"Error in get_agent_key: {str(e)}", exc_info=True)

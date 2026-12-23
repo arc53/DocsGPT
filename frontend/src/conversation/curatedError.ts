@@ -160,6 +160,10 @@ export function curatedErrorText(
             i18next.language,
           )
         : message;
+    // The agent is gone or no longer lets the caller in (a link turned off
+    // or replaced).
+    case 'agent_unavailable':
+      return t('conversation.errors.agentUnavailable');
     // Someone else pays for this agent and can't: never their numbers.
     case 'agent_paused':
       return t('payer.notice.chat.agentPaused');

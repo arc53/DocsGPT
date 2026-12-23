@@ -44,6 +44,7 @@ from docsgpt.storage.db.repositories.team_scope import TeamScopeRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError
 
 ADMIN, LENA, BOB, CAROL = "ml-admin", "ml-lena", "ml-bob", "ml-carol"
 KINDS = ("agent", "source", "prompt", "tool")
@@ -229,7 +230,7 @@ class TestRuns:
             key, _ = StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
         assert key == "ml-agent-key"
         _leave(pg_conn, team)
-        with _patch_stream_db(pg_conn), pytest.raises(Exception, match="Unauthorized"):
+        with _patch_stream_db(pg_conn), pytest.raises(AgentUnavailableError):
             StreamProcessor({}, {"sub": BOB})._get_agent_key(str(agent["id"]), BOB)
         _rejoin(pg_conn, team)
         with _patch_stream_db(pg_conn):

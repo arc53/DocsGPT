@@ -184,6 +184,19 @@ class TestAnswerResourcePost:
         # about retryability.
         assert body["error"] != "An error occurred processing your request"
 
+    def test_an_unavailable_agent_returns_403_with_its_code(self, answer_client, mock_stream_processor):
+        from docsgpt.api.answer.services.stream_processor import (
+            AGENT_UNAVAILABLE_CODE,
+            AGENT_UNAVAILABLE_MESSAGE,
+            AgentUnavailableError,
+        )
+
+        mock_stream_processor.build_agent.side_effect = AgentUnavailableError()
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello", "agent_id": "a1"})
+        assert response.status_code == 403
+        assert response.get_json() == {"error": AGENT_UNAVAILABLE_MESSAGE, "code": AGENT_UNAVAILABLE_CODE}
+
     def test_missing_chat_model_offers_a_remedy(self, answer_client, mock_stream_processor):
         from docsgpt.llm.llm_creator import ModelNotAvailableError
 

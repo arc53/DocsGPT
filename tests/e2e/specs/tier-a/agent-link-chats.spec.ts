@@ -149,14 +149,24 @@ async function chat(
   return { conversationId: String(idFrame!.data.id), answer };
 }
 
-/** A `/stream` turn the server refuses: an error status or an error frame. */
+/** The message a chat gets when its agent no longer lets the caller in. */
+const AGENT_UNAVAILABLE = "This agent isn't available to you.";
+
+/**
+ * A `/stream` turn refused because the agent doesn't let the caller in: a 403
+ * with the `agent_unavailable` code and its message, the same whether the
+ * agent exists or not.
+ */
 async function expectRefused(who: Person, body: Record<string, unknown>): Promise<void> {
   const res = await who.api.post('/stream', {
     data: { save_conversation: true, visibility: 'listed', ...body },
   });
   const text = await res.text();
-  const refused = res.status() >= 400 || parseSseFrames(text).some((f) => f.data?.type === 'error');
-  expect(refused, text).toBe(true);
+  expect(res.status(), text).toBe(403);
+  const errors = parseSseFrames(text).filter((f) => f.data?.type === 'error');
+  expect(errors, text).toHaveLength(1);
+  expect(errors[0].data.code).toBe('agent_unavailable');
+  expect(String(errors[0].data.error)).toContain(AGENT_UNAVAILABLE);
 }
 
 async function conversations(agentId: string): Promise<ConversationRow[]> {
@@ -658,6 +668,53 @@ test.describe('tier-a · chats on an agent with a public link', () => {
         await expect(page).toHaveURL(new RegExp(`/agents/shared/${token}$`));
         await page.goto('/c/new');
       }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('in the app, a follow-up after the link is turned off says the agent is unavailable', async ({ browser }) => {
+    const owner = await person('owner');
+    const agent = await createAgent(owner, 'Public helper');
+    const token = (await setLink(owner, agent.id, true))!;
+
+    const { context, sub, token: jwt } = await newUserContext(browser);
+    const visitorApi = await playwright.request.newContext({
+      baseURL: API_URL,
+      extraHTTPHeaders: { Authorization: `Bearer ${jwt}` },
+    });
+    opened.push(visitorApi);
+    const visitor: Person = { sub, api: visitorApi };
+    try {
+      await openLink(visitor, token);
+      const earlier = await chat(visitor, { question: 'before the link went', agent_id: agent.id });
+      await setLink(owner, agent.id, false);
+
+      // Over the API, with the agent named or not.
+      await expectRefused(visitor, { question: 'api follow-up', agent_id: agent.id, conversation_id: earlier.conversationId });
+      await expectRefused(visitor, { question: 'api follow-up', conversation_id: earlier.conversationId });
+
+      // In the app: the chat still opens, and a follow-up says why it can't go on.
+      const page = await context.newPage();
+      await page.goto('/c/new');
+      await conversationLink(page, earlier.conversationId).click();
+      // Type only once the chat has loaded, or the load clears the input.
+      await expect(page.getByText('before the link went')).toBeVisible();
+      const textarea = page.locator('#message-input');
+      await expect(textarea).toBeVisible();
+      await textarea.fill('app follow-up');
+      const streamDone = page.waitForResponse(
+        (r) => r.url().includes('/stream') && r.request().method() === 'POST',
+        { timeout: 45_000 },
+      );
+      await textarea.press('Enter');
+      expect((await streamDone).status()).toBe(403);
+      await expect(page.getByText(AGENT_UNAVAILABLE)).toBeVisible();
+      await expect(page.getByText('Unknown error occurred')).toHaveCount(0);
+
+      const rows = await conversations(agent.id);
+      expectSaved(rows, [earlier.conversationId]);
+      expect((await billedTurns(agent.id)).length).toBe(1);
     } finally {
       await context.close();
     }
