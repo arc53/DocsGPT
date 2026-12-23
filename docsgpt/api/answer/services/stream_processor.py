@@ -101,6 +101,29 @@ class ChatWorkspaceError(Exception):
         self.message = message
 
 
+# The code and message of a chat refused its agent (see ``AgentUnavailableError``).
+AGENT_UNAVAILABLE_CODE = "agent_unavailable"
+AGENT_UNAVAILABLE_MESSAGE = (
+    "This agent isn't available to you. Its link may have been turned off or replaced: "
+    "ask its owner for the current link."
+)
+
+
+class AgentUnavailableError(Exception):
+    """A chat refused its agent: the agent is gone, or the caller has no way in.
+
+    The caller may have reached it through a link that has since been turned
+    off or replaced. A missing agent and one the caller may not use answer
+    alike, so the refusal doesn't tell anyone whether an agent id exists.
+    """
+
+    code = AGENT_UNAVAILABLE_CODE
+    message = AGENT_UNAVAILABLE_MESSAGE
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 def item_in_chat_workspace(
     owner: Optional[str],
     team_id: Optional[str],
@@ -773,7 +796,6 @@ class StreamProcessor:
         self.builder_preview = False
         self.retriever_config = {}
         self.is_shared_usage = False
-        self.shared_token = None
         # Set by _get_agent_key: the caller reaches the agent only through its
         # public link (not its owner, no team grant).
         self.public_link_usage = False
@@ -1660,9 +1682,27 @@ class StreamProcessor:
         self.model_user_id = owner if agent_bound or requested or team_id else None
 
     def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
-        """Get the live key after checking access, optionally recording a new use."""
+        """Get the live key after checking access, optionally recording a new use.
+
+        Args:
+            agent_id: The agent the request names, or None.
+            user_id: The caller.
+            record_use: Record the turn as the agent's latest use (its owner's or
+                a team member's).
+
+        Returns:
+            ``(key, is_shared_usage)``: the agent's key (None for a draft) and
+            whether the caller chats with someone else's agent. The agent's
+            public link token is not returned: it belongs to the agent, and a
+            chat never stores it.
+
+        Raises:
+            AgentPausedError: The caller reaches the agent only from outside
+                and its owner is deactivated.
+            AgentUnavailableError: The agent is missing or the caller may not use it.
+        """
         if not agent_id:
-            return None, False, None
+            return None, False
         try:
             with db_readonly() as conn:
                 # Lookup without user scoping — access control is done
@@ -1681,7 +1721,8 @@ class StreamProcessor:
                 if agent is None:
                     agent = repo.get_by_legacy_id(str(agent_id))
                 if agent is None:
-                    raise Exception("Agent not found")
+                    logger.info("Chat refused: agent %s not found", agent_id)
+                    raise AgentUnavailableError()
                 agent_owner = agent.get("user_id")
                 is_owner = agent_owner == user_id
 
@@ -1727,7 +1768,8 @@ class StreamProcessor:
                 if is_outside and not (
                     self._holds_agent_key(agent) or self._holds_share_link(conn, agent, user_id)
                 ):
-                    raise Exception("Unauthorized access to the agent")
+                    logger.info("Chat refused: caller has no access to agent %s", agent_id)
+                    raise AgentUnavailableError()
                 # The link and the key pause while the owner is deactivated;
                 # a team grant does not.
                 if is_outside:
@@ -1755,9 +1797,8 @@ class StreamProcessor:
             return (
                 str(agent["key"]) if agent.get("key") else None,
                 not is_owner,
-                agent.get("shared_token"),
             )
-        except AgentPausedError:
+        except (AgentPausedError, AgentUnavailableError):
             raise
         except Exception as e:
             logger.error(f"Error in get_agent_key: {str(e)}", exc_info=True)
@@ -2318,7 +2359,7 @@ class StreamProcessor:
         # Who asked, before an API key swaps the identity to the agent's owner.
         caller = self.initial_user_id
 
-        self.agent_key, self.is_shared_usage, self.shared_token = self._get_agent_key(
+        self.agent_key, self.is_shared_usage = self._get_agent_key(
             agent_id, self.initial_user_id
         )
         self.agent_id = str(agent_id) if agent_id else None

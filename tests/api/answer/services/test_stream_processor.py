@@ -63,7 +63,6 @@ class TestStreamProcessorInitialization:
         assert processor.agent_config == {}
         assert processor.retriever_config == {}
         assert processor.is_shared_usage is False
-        assert processor.shared_token is None
 
     def test_extracts_conversation_id_from_request(self):
         from docsgpt.api.answer.services.stream_processor import StreamProcessor
@@ -158,7 +157,7 @@ _WORKFLOW_AGENT_ROW = {
 def _configured(monkeypatch, data, token, *, agent_key=None, trace_source="stream", **kwargs):
     """A processor whose ``_configure_agent`` ran, with the agent lookups faked.
 
-    ``agent_key`` is what ``_get_agent_key`` answers: ``(key, shared, token)``.
+    ``agent_key`` is what ``_get_agent_key`` answers: ``(key, shared)``.
     """
     from docsgpt.api.answer.services import stream_processor as sp_module
     from docsgpt.api.answer.services.stream_processor import StreamProcessor
@@ -166,7 +165,7 @@ def _configured(monkeypatch, data, token, *, agent_key=None, trace_source="strea
     monkeypatch.setattr(sp_module, "team_of_principal", lambda _principal: None)
     monkeypatch.setattr(StreamProcessor, "_chat_workspace", lambda self, *a, **kw: None)
     monkeypatch.setattr(
-        StreamProcessor, "_get_agent_key", lambda self, *a: agent_key or (None, False, None)
+        StreamProcessor, "_get_agent_key", lambda self, *a, **kw: agent_key or (None, False)
     )
     monkeypatch.setattr(
         StreamProcessor, "_get_data_from_api_key", lambda self, *a, **kw: dict(_WORKFLOW_AGENT_ROW)
@@ -195,12 +194,12 @@ class TestBuilderPreviewFlag:
             "an agent": (
                 {"question": "q", "workflow": dict(_GRAPH), "agent_id": "agent_1"},
                 {"sub": "owner_1"},
-                {"agent_key": ("agent_key", False, None)},
+                {"agent_key": ("agent_key", False)},
             ),
             "a shared agent": (
                 {"question": "q", "workflow": dict(_GRAPH), "agent_id": "agent_1"},
                 {"sub": "visitor"},
-                {"agent_key": ("agent_key", True, "share_token")},
+                {"agent_key": ("agent_key", True)},
             ),
             "an API key": ({"question": "q", "workflow": dict(_GRAPH), "api_key": "agent_key"}, None, {}),
             "/v1": (
@@ -273,7 +272,7 @@ class TestBuilderPreviewFlag:
             monkeypatch,
             {"question": "q", "agent_id": "agent_1"},
             {"sub": "owner_1"},
-            agent_key=("agent_key", False, None),
+            agent_key=("agent_key", False),
         )
         assert "show_prompt_detail" not in built_kwargs(agent_run)
 

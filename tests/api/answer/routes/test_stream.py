@@ -24,7 +24,6 @@ def mock_stream_processor():
         processor.agent_config = {}
         processor.agent_id = _AGENT_ID
         processor.is_shared_usage = False
-        processor.shared_token = None
         processor.model_id = "gpt-4"
         processor.build_agent.return_value = MagicMock()
         MockProcessor.return_value = processor
@@ -180,6 +179,27 @@ class TestStreamResourcePost:
         payload = json.loads(resp.get_data(as_text=True).split("data: ", 1)[1])
         assert payload == {"type": "error", "error": refusal.message, "code": code}
         assert not caplog.records
+
+    def test_an_unavailable_agent_returns_403_with_its_code(self, stream_client, mock_stream_processor):
+        from docsgpt.api.answer.services.stream_processor import (
+            AGENT_UNAVAILABLE_CODE,
+            AGENT_UNAVAILABLE_MESSAGE,
+            AgentUnavailableError,
+        )
+
+        mock_stream_processor.build_agent.side_effect = AgentUnavailableError()
+        with patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.validate_request",
+            return_value=None,
+        ):
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "test", "agent_id": "a1"}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 403
+        payload = json.loads(resp.get_data(as_text=True).split("data:", 1)[1].strip())
+        assert payload == {"type": "error", "error": AGENT_UNAVAILABLE_MESSAGE, "code": AGENT_UNAVAILABLE_CODE}
 
     def test_general_exception_returns_400_stream(
         self, stream_client, mock_stream_processor

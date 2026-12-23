@@ -174,7 +174,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         attachment_ids: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         visibility: str = "hidden",
@@ -315,11 +314,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     team_id=new_team_id,
                 )
@@ -339,7 +333,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         model_id: Optional[str] = None,
         request_id: Optional[str] = None,
         visibility: str = "hidden",
@@ -406,11 +399,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     passthrough=passthrough,
                     team_id=new_team_id,

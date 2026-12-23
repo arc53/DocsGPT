@@ -1795,6 +1795,7 @@
       "update": "Aktualisieren"
     },
     "errors": {
+      "agentUnavailable": "Dieser Agent ist für dich nicht verfügbar. Sein Link wurde vielleicht deaktiviert oder ersetzt: Bitte den Eigentümer um den aktuellen Link.",
       "clientDisconnect": "Die Antwort brach ab, bevor etwas erzeugt wurde. Versuche es erneut.",
       "contextLength": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien.",
       "contextLengthKnowledge": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",

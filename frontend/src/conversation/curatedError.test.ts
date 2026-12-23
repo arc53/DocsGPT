@@ -167,6 +167,12 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('says an agent no longer lets the caller in, as after its link is turned off', () => {
+    expect(curatedErrorText(t, 'server words', 'agent_unavailable')).toBe(
+      'conversation.errors.agentUnavailable',
+    );
+  });
+
   it('words a paused agent without any numbers', () => {
     const text = curatedErrorText(t, 'This agent is paused.', 'agent_paused', {
       usage: 5,

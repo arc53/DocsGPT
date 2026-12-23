@@ -251,7 +251,7 @@ class TestRuntime:
         with patch("docsgpt.api.answer.services.stream_processor.db_readonly", _yield), patch(
             "docsgpt.api.answer.services.stream_processor.db_session", _yield
         ):
-            key, _, _ = sp._get_agent_key(str(agent["id"]), "u-run2")
+            key, _ = sp._get_agent_key(str(agent["id"]), "u-run2")
         assert key == "preset-run-key2"
 
     def test_scheduled_run_loads_the_preset(self, pg_conn):
