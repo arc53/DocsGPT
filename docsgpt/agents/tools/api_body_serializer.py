@@ -185,9 +185,10 @@ class RequestBodySerializer:
             )
             parts.append(part)
 
-        body_bytes = f"--{boundary}\r\n".encode("utf-8")
-        body_bytes += f"--{boundary}\r\n".join(parts).encode("utf-8")
-        body_bytes += f"\r\n--{boundary}--\r\n".encode("utf-8")
+        # Each part already ends with the CRLF that belongs to the next boundary, the
+        # closing one included; a second CRLF would become part of the last value.
+        body = "".join(f"--{boundary}\r\n{part}" for part in parts) + f"--{boundary}--\r\n"
+        body_bytes = body.encode("utf-8")
 
         headers = {
             "Content-Type": f"multipart/form-data; boundary={boundary}",
