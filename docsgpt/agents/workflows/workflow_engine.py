@@ -1186,7 +1186,7 @@ class WorkflowEngine:
             streamed = False
             try:
                 for event in handler(node):
-                    streamed = streamed or "answer" in event
+                    streamed = streamed or bool(str(event.get("answer") or "").strip())
                     yield event
             except Exception as exc:
                 if isinstance(exc, _LoopItemCancelled):
@@ -1539,6 +1539,22 @@ class WorkflowEngine:
         structured_response_parts: List[str] = []
         has_structured_response = False
         step_has_streamed = False
+        opening_space = ""
+
+        def send(event: Dict[str, Any]) -> Generator[Dict[str, Any], None, None]:
+            """Stream one answer event; white space before the step's first text waits for that text.
+
+            So a reply without text shows nothing, and an attempt that gave one can still be retried.
+            """
+            nonlocal step_has_streamed, opening_space
+            if not step_has_streamed:
+                opening_space += str(event["answer"])
+                if not opening_space.strip():
+                    return
+                event = {**event, "answer": opening_space}
+            yield from self._stream_answer(event, new_paragraph=not step_has_streamed)
+            step_has_streamed = True
+
         # The text after the node's last tool call: its model's final round.
         last_round_parts: List[str] = []
         node_events = node_agent.gen(formatted_prompt)
@@ -1565,8 +1581,7 @@ class WorkflowEngine:
                     if hold_stream:
                         held_events.append(event)
                     elif streams_to_user:
-                        yield from self._stream_answer(event, new_paragraph=not step_has_streamed)
-                        step_has_streamed = step_has_streamed or bool(chunk)
+                        yield from send(event)
         finally:
             # Counted however the node ends: a failed or retried attempt spent its tokens too.
             self._add_node_token_usage(node_agent, node_events)
@@ -1606,8 +1621,7 @@ class WorkflowEngine:
 
         if streams_to_user:
             for event in held_events:
-                yield from self._stream_answer(event, new_paragraph=not step_has_streamed)
-                step_has_streamed = step_has_streamed or bool(event["answer"])
+                yield from send(event)
 
         default_output_key = f"node_{node.id}_output"
         self.state[default_output_key] = output_value

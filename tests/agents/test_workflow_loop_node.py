@@ -887,6 +887,26 @@ def test_failure_after_first_chunk_fail_keeps_text_and_does_not_retry(node_agent
     assert "item 2 of 3 failed: The request timed out. Please try again." in errors[0]["error"]
 
 
+@pytest.mark.parametrize("empty", [[""], [" ", "\n"], ["", TimeoutError("timed out")]])
+def test_an_item_whose_attempt_showed_no_text_is_retried(node_agent, empty):
+    attempts = []
+
+    def reply(prompt):
+        attempts.append(prompt)
+        return empty if attempts.count("b") == 1 and prompt == "b" else prompt
+
+    node_agent["reply"] = reply
+    retry = {"max_attempts": 2, "backoff_seconds": [0]}
+    body = [_agent("summarize", parent="each", stream_to_user=True, retry=retry)]
+    engine = _streaming_loop(body=body)
+
+    events = _run(engine)
+
+    assert attempts == ["a", "b", "b", "c"]
+    assert _answers(events) == ["a", "\n\n", "b", "\n\n", "c"]
+    assert engine.state["results"] == ["a", "b", "c"]
+
+
 @pytest.mark.parametrize(
     "on_item_error, results", [("skip", ["A", "C"]), ("collect", ["A", {"error": "bad item"}, "C"])]
 )
