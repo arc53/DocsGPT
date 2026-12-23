@@ -2,16 +2,15 @@
 
 import logging
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, inputs, Namespace, Resource
 from sqlalchemy import text as _sql_text
 
 from docsgpt.api import api
-from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.api.user.resource_access import borrowed_refs, borrowed_refusal
-from docsgpt.person_requests.chat import is_request_event, outside_card
+from docsgpt.api.user.sharing.snapshot import link_conversation, public_turn, snapshot_messages
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS, AgentsRepository
@@ -471,74 +470,6 @@ class ShareConversation(Resource):
             return make_response(jsonify({"success": False}), 400)
 
 
-def _shared_tool_calls(tool_calls: Any) -> list:
-    """A message's tool calls as a share shows them: without MCP App views, which a viewer can't open."""
-    if not isinstance(tool_calls, list):
-        return []
-    return [
-        {key: value for key, value in call.items() if key != "ui"} if isinstance(call, dict) else call
-        for call in tool_calls
-    ]
-
-
-def _shared_person_request(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """``{"person_request": {status, title, deadline}}`` for a turn that stopped to ask a person, else ``{}``.
-
-    A share's reader is an outside caller: it learns that the run waits (or
-    no longer does), never who was asked, the message, the answer or the
-    request's id (CONTRACT §11.6).
-
-    Args:
-        metadata: The message's ``message_metadata``.
-
-    Returns:
-        The keys to merge into the shared query.
-    """
-    card = outside_card(metadata.get("person_request")) if isinstance(metadata, dict) else None
-    return {"person_request": card} if card is not None else {}
-
-
-def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """``{"wake": {source, count}}`` for a continuation turn, else ``{}``.
-
-    A woken turn's prompt is the background event, not something the user
-    wrote; the share says so, without the internal ids (``ref_id``,
-    ``dedupe_key``) the owner's metadata keeps.
-
-    Args:
-        metadata: The message's ``message_metadata``.
-
-    Returns:
-        The keys to merge into the shared query.
-    """
-    if not isinstance(metadata, dict):
-        return {}
-    wake = metadata.get("wake")
-    if not isinstance(wake, dict) and metadata.get("continuation") is not True:
-        return {}
-    source = wake.get("source") if isinstance(wake, dict) else None
-    wakes = metadata.get("wakes")
-    count = len(wakes) if isinstance(wakes, list) and wakes else 1
-    shared: Dict[str, Any] = {"source": str(source) if source else "event", "count": count}
-    # What a person reads about each event (label, status, detail); never the model's prompt. A request's
-    # detail is its answer and who gave it, which a share's reader never learns (CONTRACT §11.6).
-    entries = wakes if isinstance(wakes, list) and wakes else [wake] if isinstance(wake, dict) else []
-    events = [
-        {
-            key: entry[key]
-            for key in ("label", "status", "detail")
-            if isinstance(entry.get(key), str)
-            and entry[key]
-            and not (key == "detail" and is_request_event(entry, source))
-        }
-        for entry in entries
-        if isinstance(entry, dict)
-    ]
-    if any(events):
-        shared["events"] = events
-    return {"wake": shared}
-
-
 @sharing_ns.route("/shared_conversation/<string:identifier>")
 class GetPubliclySharedConversations(Resource):
     @api.doc(description="Get publicly shared conversations by identifier")
@@ -563,27 +494,17 @@ class GetPubliclySharedConversations(Resource):
                 conv_pg_id = str(shared["conversation_id"])
                 owner_user = shared.get("user_id")
 
-                conversation = conv_repo.get_owned(conv_pg_id, owner_user) if owner_user else None
+                conversation = link_conversation(conn, shared)
                 if conversation is None:
-                    # Fall back to any-user lookup in case shared row's
-                    # user_id is missing — still keyed by PG UUID.
-                    row = conn.execute(
-                        _sql_text(
-                            "SELECT * FROM conversations WHERE id = CAST(:id AS uuid)"
+                    return make_response(
+                        jsonify(
+                            {
+                                "success": False,
+                                "error": "might have broken url or the conversation does not exist",
+                            }
                         ),
-                        {"id": conv_pg_id},
-                    ).fetchone()
-                    if row is None:
-                        return make_response(
-                            jsonify(
-                                {
-                                    "success": False,
-                                    "error": "might have broken url or the conversation does not exist",
-                                }
-                            ),
-                            404,
-                        )
-                    conversation = dict(row._mapping)
+                        404,
+                    )
                 if chat_link_paused(conn, conversation):
                     # Answered like a link that doesn't exist: a locked team's chats, and its agent's answers,
                     # don't leave it.
@@ -598,34 +519,9 @@ class GetPubliclySharedConversations(Resource):
                     )
 
                 messages = conv_repo.get_messages(conv_pg_id)
-                first_n = shared.get("first_n_queries") or 0
                 conversation_queries = []
-                # ``first_n_queries`` counts stored rows, so slice before
-                # dropping the compression summaries earlier versions stored.
-                for msg in messages[:first_n]:
-                    if is_compression_summary_row(msg):
-                        continue
-                    wake = _shared_wake(msg.get("metadata"))
-                    query = {
-                        # A woken turn's prompt is the event text written for the model; the share shows the event.
-                        "prompt": "" if wake else msg.get("prompt"),
-                        "response": msg.get("response"),
-                        "thought": msg.get("thought"),
-                        "sources": msg.get("sources") or [],
-                        "tool_calls": _shared_tool_calls(msg.get("tool_calls")),
-                        # Only the order, not the rest of the private metadata.
-                        "segments": (msg.get("metadata") or {}).get("segments"),
-                        # What woke the agent, so the prompt reads as an event row.
-                        **wake,
-                        # A turn that waits for a person: only that it waits.
-                        **_shared_person_request(msg.get("metadata")),
-                        "timestamp": (
-                            msg["timestamp"].isoformat()
-                            if hasattr(msg.get("timestamp"), "isoformat")
-                            else msg.get("timestamp")
-                        ),
-                        "feedback": msg.get("feedback"),
-                    }
+                for msg in snapshot_messages(messages, shared.get("first_n_queries")):
+                    query = public_turn(msg)
                     attachments = msg.get("attachments") or []
                     if attachments:
                         attachment_details = []

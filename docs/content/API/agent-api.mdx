@@ -75,7 +75,7 @@ Common request body fields:
 | --- | --- | --- | --- | --- |
 | `question` | `string` | Yes | `/api/answer`, `/stream` | User query. |
 | `api_key` | `string` | Usually | `/api/answer`, `/stream` | Recommended for agent API use. Loads agent config from key. |
-| `conversation_id` | `string` | No | `/api/answer`, `/stream` | Continue an existing conversation. |
+| `conversation_id` | `string` | No | `/api/answer`, `/stream` | Continue an existing conversation. With an `api_key`, it must be a conversation of that key's agent, or the request is refused with HTTP `404` and `code: "conversation_not_found"`. While a [promptable share link](/Using/sharing) uses the key, it must also be a hidden one (see `visibility`). |
 | `history` | `string` (JSON-encoded array) | No | `/api/answer`, `/stream` | Used for new conversations. Format: `[{\"prompt\":\"...\",\"response\":\"...\"}]`. |
 | `model_id` | `string` | No | `/api/answer`, `/stream` | An enabled ID from `GET /api/models` for a chat without an agent. A bound agent uses its own model settings. |
 | `save_conversation` | `boolean` | No | `/api/answer`, `/stream` | Deprecated, no effect. Conversations are always persisted; use `visibility` to control sidebar listing. |

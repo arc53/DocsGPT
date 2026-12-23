@@ -13,6 +13,7 @@ from docsgpt.api.answer.services.compression.types import (
     CompressionResult,
     is_compression_summary_row,
     latest_usable_compression_point,
+    without_failed_turns,
 )
 from docsgpt.core.model_utils import (
     get_api_key_for_provider,
@@ -60,6 +61,7 @@ class CompressionOrchestrator:
         model_user_id: Optional[str] = None,
         context_window_limit: Optional[int] = None,
         history_token_limit: Optional[int] = None,
+        skip_failed_turns: bool = False,
     ) -> CompressionResult:
         """
         Check if compression is needed and perform it if so.
@@ -79,6 +81,8 @@ class CompressionOrchestrator:
             history_token_limit: The agent's history limit. Recent messages
                 past it are summarized too, keeping the newest half of it
                 word for word.
+            skip_failed_turns: Leave failed turns out of the summary and of
+                the recent queries.
 
         Returns:
             CompressionResult with summary and recent queries
@@ -94,6 +98,8 @@ class CompressionOrchestrator:
                     f"Conversation {conversation_id} not found for user {user_id}"
                 )
                 return CompressionResult.failure("Conversation not found")
+            if skip_failed_turns:
+                conversation = without_failed_turns(conversation)
 
             # Use model-owner scope so per-user BYOM context windows
             # (e.g. 8k) compute the threshold against the right limit.

@@ -392,6 +392,14 @@ key, widget or share link are kept, with their traces and artifacts, in that age
 personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
 an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
 
+#### An API key continues only its own agent's conversations
+
+On `/stream` and `/api/answer`, a request with an agent's API key and a `conversation_id` is now refused with
+`404` and `code: "conversation_not_found"` unless the conversation belongs to that agent, as
+`/v1/chat/completions` already did with a `400`. While a [promptable share link](/Using/sharing) uses the key,
+the conversation must also be hidden, so an integration that continues conversations it created with
+`visibility: "listed"` needs an agent whose key no promptable link uses.
+
 #### Check Tesseract packs before reprocessing scans
 
 If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf` on the worker

@@ -51,7 +51,17 @@ class AnswerResource(Resource, BaseAnswerResource):
             ),
             "conversation_id": fields.String(
                 required=False,
-                description="Existing conversation ID (loads history)",
+                description=(
+                    "Existing conversation ID (loads history). With an api_key, it must be a conversation of the "
+                    "key's agent"
+                ),
+            ),
+            "share_link_id": fields.String(
+                required=False,
+                description=(
+                    "The promptable share link the question is asked through, with the link's api_key. The history "
+                    "is then the link's snapshot and the conversation's stored turns; `history` is ignored"
+                ),
             ),
             "skip_pause_expires_at": fields.String(
                 required=False,

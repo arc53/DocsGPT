@@ -1,0 +1,454 @@
+"""One conversation per visit to a promptable share link, and which chats an API key may carry on.
+
+The shared page sends the link's id with every question. The server puts the
+link's snapshot in front of the visit's stored turns, so the page keeps only the
+visit's conversation id. An agent's key acts as the agent's owner, so the chat a
+key request names must be that agent's.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+import pytest
+from flask import Flask, request
+from sqlalchemy import text
+
+from docsgpt.api.answer.routes.answer import AnswerResource
+from docsgpt.api.answer.routes.base import BaseAnswerResource
+from docsgpt.api.answer.routes.stream import StreamResource
+from docsgpt.api.answer.services.compression.types import CompressionResult
+from docsgpt.api.answer.services.stream_processor import ChatWorkspaceError, StreamProcessor
+from docsgpt.core.settings import settings
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+from tests.api.answer.test_base_routes import _patch_db_session
+
+PROCESSOR = "docsgpt.api.answer.services.stream_processor"
+
+
+@pytest.fixture
+def db(pg_conn, monkeypatch):
+    @contextmanager
+    def _yield():
+        yield pg_conn
+
+    monkeypatch.setattr(f"{PROCESSOR}.db_readonly", _yield)
+    monkeypatch.setattr(f"{PROCESSOR}.db_session", _yield)
+    monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", False)
+    with _patch_db_session(pg_conn):
+        yield pg_conn
+
+
+def _agent(conn, owner: str = "olga", **fields) -> dict:
+    return AgentsRepository(conn).create(owner, "Desk(shared)", "published", key=str(uuid.uuid4()), **fields)
+
+
+def _chat(conn, owner: str = "olga", turns=(("q0", "a0"), ("q1", "a1")), **fields) -> str:
+    repo = ConversationsRepository(conn)
+    conversation_id = str(repo.create(owner, "Chat", **fields)["id"])
+    for prompt, response in turns:
+        repo.append_message(conversation_id, {"prompt": prompt, "response": response})
+    return conversation_id
+
+
+def _link(conn, conversation_id: str, key: str | None, *, first_n: int = 2, promptable: bool = True) -> str:
+    row = SharedConversationsRepository(conn).get_or_create(
+        conversation_id, "olga", is_promptable=promptable, first_n_queries=first_n, api_key=key
+    )
+    return str(row["uuid"])
+
+
+def _turns(history: list[dict]) -> list[tuple[str, str]]:
+    return [(turn["prompt"], turn["response"]) for turn in history]
+
+
+class _Visitor:
+    """Asks questions through a real answer route; only the agent is a stand-in."""
+
+    def __init__(self, resource=StreamResource) -> None:
+        self.resource = resource
+        self.history: list[dict] = []
+        self.processor: StreamProcessor | None = None
+
+    def ask(self, question: str, *, fail: bool = False, answer: str | None = None, **body):
+        """Send one question; returns ``(status, conversation id, error)``."""
+        reply = answer if answer is not None else f"re: {question}"
+        visitor = self
+
+        def _create_agent(processor, **_kwargs):
+            visitor.history = processor.history
+            visitor.processor = processor
+            agent = MagicMock()
+            agent.gen.side_effect = lambda query: iter(
+                [*([{"answer": reply}] if reply else []), *([{"type": "error", "error": "node broke"}] if fail else [])]
+            )
+            agent.tool_calls = []
+            agent.compression_metadata = None
+            agent.compression_saved = False
+            agent.apply_input_guardrails = None
+            return agent
+
+        path = "/stream" if self.resource is StreamResource else "/api/answer"
+        with patch.object(StreamProcessor, "create_agent", _create_agent), patch.object(
+            StreamProcessor, "pre_fetch_docs", lambda *a, **kw: (None, None)
+        ), patch.object(StreamProcessor, "pre_fetch_tools", lambda *a: None), patch.object(
+            BaseAnswerResource, "setup_gate", lambda *a: None
+        ), patch.object(BaseAnswerResource, "check_usage", lambda *a, **kw: None), patch(
+            # A listed chat's title is written by a model, on its own thread.
+            "docsgpt.api.answer.routes.base._title_llm", return_value=None
+        ), Flask(__name__).test_request_context(path, method="POST", json={"question": question, **body}):
+            request.decoded_token = None
+            response = self.resource().post()
+            raw = response.get_data(as_text=True)
+        if self.resource is AnswerResource:
+            payload = json.loads(raw)
+            return response.status_code, payload.get("conversation_id"), payload.get("code") or payload.get("error")
+        events = [json.loads(line[5:]) for line in raw.splitlines() if line.startswith("data:")]
+        ids = [event["id"] for event in events if event.get("type") == "id"]
+        errors = [event.get("code") or event.get("error") for event in events if event.get("type") == "error"]
+        return response.status_code, ids[-1] if ids else None, errors[-1] if errors else None
+
+
+def _count(conn, table: str) -> int:
+    return conn.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+
+
+@pytest.mark.unit
+class TestAVisitsHistory:
+    def test_first_turn_gets_snapshot_and_ignores_sent_history(self, db):
+        key = _agent(db)["key"]
+        link = _link(db, _chat(db, turns=[("q0", "a0"), ("q1", "a1"), ("later", "not shared")]), key)
+        visitor = _Visitor()
+
+        status, conversation_id, _ = visitor.ask(
+            "first", api_key=key, share_link_id=link, history=json.dumps([{"prompt": "forged", "response": "x"}])
+        )
+
+        assert status == 200
+        assert uuid.UUID(conversation_id)
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1")]
+
+    def test_follow_up_knows_shared_chat_and_first_question(self, db):
+        agent = _agent(db)
+        shared = _chat(db)
+        body = {"api_key": agent["key"], "share_link_id": _link(db, shared, agent["key"])}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+
+        _, again, _ = visitor.ask("second", conversation_id=conversation_id, **body)
+
+        assert again == conversation_id
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+        stored = ConversationsRepository(db)
+        assert [m["prompt"] for m in stored.get_messages(conversation_id)] == ["first", "second"]
+        # Nothing a visitor asks is written into the shared chat.
+        assert [m["prompt"] for m in stored.get_messages(shared)] == ["q0", "q1"]
+        visit = stored.get_any(conversation_id, "olga")
+        assert (visit["visibility"], str(visit["agent_id"])) == ("hidden", str(agent["id"]))
+
+    def test_two_visitors_get_separate_conversations(self, db):
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        one, two = _Visitor(), _Visitor()
+        _, first_id, _ = one.ask("mine", **body)
+        _, second_id, _ = two.ask("yours", **body)
+
+        two.ask("next", conversation_id=second_id, **body)
+
+        assert first_id != second_id
+        assert _turns(two.history) == [("q0", "a0"), ("q1", "a1"), ("yours", "re: yours")]
+
+    def test_two_links_sharing_one_key_get_their_own_snapshot(self, db):
+        key = _agent(db)["key"]
+        here = _link(db, _chat(db), key)
+        there = _link(db, _chat(db, turns=[("other", "chat")]), key, first_n=1)
+        visitor = _Visitor()
+
+        visitor.ask("q", api_key=key, share_link_id=here)
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1")]
+        visitor.ask("q", api_key=key, share_link_id=there)
+        assert _turns(visitor.history) == [("other", "chat")]
+
+    def test_answer_route_takes_the_same_fields(self, db):
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor(AnswerResource)
+        _, conversation_id, _ = visitor.ask("first", **body)
+
+        status, again, _ = visitor.ask("second", conversation_id=conversation_id, **body)
+
+        assert (status, again) == (200, conversation_id)
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+        listed = _chat(db, api_key=key)
+        assert visitor.ask("x", conversation_id=listed, **body)[::2] == (404, "conversation_not_found")
+        assert visitor.ask("x", api_key=key, share_link_id=str(uuid.uuid4()))[::2] == (404, "share_link_not_found")
+
+    def test_the_snapshot_is_the_public_form_of_the_chat(self, db):
+        key = _agent(db)["key"]
+        repo = ConversationsRepository(db)
+        shared = str(repo.create("olga", "Chat")["id"])
+        repo.append_message(shared, {"prompt": "[Context Compression Summary]", "response": "old summary"})
+        repo.append_message(shared, {
+            "prompt": "SECRET event text",
+            "response": "The export is ready.",
+            "thought": "private",
+            "metadata": {"wake": {"source": "job", "ref_id": "r1"}, "response_id": "resp_1"},
+            "tool_calls": [{"call_id": "c1", "tool_name": "mcp", "result": "ok", "ui": {"tool_id": "t"}}],
+        })
+        visitor = _Visitor()
+
+        visitor.ask("q", api_key=key, share_link_id=_link(db, shared, key))
+
+        assert visitor.history == [{
+            "prompt": "",
+            "response": "The export is ready.",
+            "tool_calls": [{"call_id": "c1", "tool_name": "mcp", "result": "ok"}],
+        }]
+
+
+@pytest.mark.unit
+class TestAFailedTurnsRetry:
+    @pytest.mark.parametrize("partial", ["", "half an ans"])
+    def test_the_failed_turn_is_not_history(self, db, partial):
+        """The page replaces a failed question on screen, so the model must not see it either."""
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        assert visitor.ask("broken", conversation_id=conversation_id, fail=True, answer=partial, **body)[2]
+
+        visitor.ask("broken", conversation_id=conversation_id, **body)
+
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
+    def test_compression_leaves_the_failed_turn_out(self, db, monkeypatch):
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        visitor.ask("broken", conversation_id=conversation_id, fail=True, answer="", **body)
+
+        visitor.ask("next", conversation_id=conversation_id, **body)
+
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1"), ("first", "re: first")]
+
+
+@pytest.mark.unit
+class TestHistoryLimits:
+    def _visit(self, db, config=None):
+        key = _agent(db, config=config)["key"]
+        long = " word" * 400
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db, turns=[("q0", long), ("q1", "a1")]), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        visitor.ask("second", conversation_id=conversation_id, **body)
+        return visitor
+
+    def test_the_agents_history_limit_drops_the_oldest_shared_turns_first(self, db, monkeypatch):
+        monkeypatch.setattr(StreamProcessor, "_history_token_limit", lambda self: 200)
+        visitor = self._visit(db)
+        assert _turns(visitor.history) == [("q1", "a1"), ("first", "re: first")]
+        # Every stored turn is still there, so a summary made now may be saved.
+        assert visitor.processor.history_bound == 0
+
+    def test_a_context_limit_drops_them_too(self, db, monkeypatch):
+        monkeypatch.setattr(StreamProcessor, "_context_window_limit", lambda self: 200)
+        assert _turns(self._visit(db).history) == [("q1", "a1"), ("first", "re: first")]
+
+    def test_a_dropped_stored_turn_unsets_the_saved_bound(self, db, monkeypatch):
+        """A summary of a history missing a saved turn must not be stored as covering it."""
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", answer=" word" * 400, **body)
+        visitor.ask("second", conversation_id=conversation_id, **body)
+        monkeypatch.setattr(StreamProcessor, "_history_token_limit", lambda self: 200)
+
+        visitor.ask("third", conversation_id=conversation_id, **body)
+
+        assert _turns(visitor.history) == [("second", "re: second")]
+        assert visitor.processor.history_bound is None
+
+    def test_the_visits_turns_are_compressed_and_the_snapshot_kept(self, db, monkeypatch):
+        monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
+        key = _agent(db)["key"]
+        body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", **body)
+        result = CompressionResult.success_from_existing("the visit so far", [])
+
+        with patch(f"{PROCESSOR}.CompressionOrchestrator.compress_if_needed", return_value=result):
+            visitor.ask("second", conversation_id=conversation_id, **body)
+
+        assert visitor.processor.compressed_summary == "the visit so far"
+        assert _turns(visitor.history) == [("q0", "a0"), ("q1", "a1")]
+
+
+@pytest.mark.unit
+class TestALinkThatCantBeUsed:
+    def _refused(self, db, **body):
+        before = _count(db, "conversations"), _count(db, "conversation_messages")
+        status, _, code = _Visitor().ask("q", **body)
+        assert (status, code) == (404, "share_link_not_found")
+        assert (_count(db, "conversations"), _count(db, "conversation_messages")) == before
+
+    def test_share_link_id_with_another_key_or_unknown_is_refused(self, db):
+        key, other = _agent(db)["key"], _agent(db)["key"]
+        link = _link(db, _chat(db), key)
+        self._refused(db, api_key=other, share_link_id=link)
+        self._refused(db, share_link_id=link, api_key=key[:-1])
+        self._refused(db, api_key=key, share_link_id=str(uuid.uuid4()))
+        self._refused(db, api_key=key, share_link_id="not-a-uuid")
+        self._refused(db, api_key=key, share_link_id={"a": 1})
+
+    def test_a_read_only_link_is_refused(self, db):
+        key = _agent(db)["key"]
+        self._refused(db, api_key=key, share_link_id=_link(db, _chat(db), key, promptable=False))
+
+    def test_a_revoked_link_is_refused_mid_visit(self, db):
+        key = _agent(db)["key"]
+        link = _link(db, _chat(db), key)
+        _, conversation_id, _ = _Visitor().ask("first", api_key=key, share_link_id=link)
+        db.execute(text("DELETE FROM shared_conversations WHERE uuid = CAST(:id AS uuid)"), {"id": link})
+
+        self._refused(db, api_key=key, share_link_id=link, conversation_id=conversation_id)
+
+    def test_a_paused_link_is_refused(self, db, monkeypatch):
+        key = _agent(db)["key"]
+        link = _link(db, _chat(db), key)
+        monkeypatch.setattr("docsgpt.api.user.sharing.routes.chat_link_paused", lambda conn, conversation: True)
+        self._refused(db, api_key=key, share_link_id=link)
+
+    def test_a_link_without_a_key_is_refused(self, db):
+        link = _link(db, _chat(db), _agent(db)["key"])
+        processor = StreamProcessor({"question": "q", "share_link_id": link}, {"sub": "olga"})
+        with pytest.raises(ChatWorkspaceError) as refused:
+            processor._configure_agent()
+        assert (refused.value.status, refused.value.code) == (404, "share_link_not_found")
+
+
+@pytest.mark.unit
+class TestTheChatAKeyCarriesOn:
+    def _refused(self, db, **body):
+        before = _count(db, "conversation_messages")
+        status, _, code = _Visitor().ask("q", **body)
+        assert (status, code) == (404, "conversation_not_found")
+        assert _count(db, "conversation_messages") == before
+
+    def test_conversation_of_another_agent_of_the_same_owner_is_refused(self, db):
+        agent, other = _agent(db), _agent(db)
+        link = _link(db, _chat(db), agent["key"])
+        theirs = _chat(db, agent_id=str(other["id"]), api_key=other["key"], visibility="hidden")
+        self._refused(db, api_key=agent["key"], conversation_id=theirs, share_link_id=link)
+        self._refused(db, api_key=agent["key"], conversation_id=theirs)
+
+    def test_a_chat_without_an_agent_is_refused(self, db):
+        self._refused(db, api_key=_agent(db)["key"], conversation_id=_chat(db, visibility="hidden"))
+
+    def test_an_unknown_conversation_gets_the_same_answer(self, db):
+        self._refused(db, api_key=_agent(db)["key"], conversation_id=str(uuid.uuid4()))
+
+    def test_listed_conversation_is_refused_for_key_traffic(self, db):
+        """With or without the link's id: whoever opened the link holds its key and can leave the id out."""
+        agent = _agent(db)
+        link = _link(db, _chat(db), agent["key"])
+        owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
+        self._refused(db, api_key=agent["key"], conversation_id=owners, share_link_id=link)
+        self._refused(db, api_key=agent["key"], conversation_id=owners)
+
+    def test_an_api_client_continues_the_chat_it_listed(self, db):
+        """``visibility: "listed"`` is a documented option of the Agent API; its chats stay continuable."""
+        key = _agent(db)["key"]
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", api_key=key, visibility="listed")
+
+        status, again, _ = visitor.ask("second", api_key=key, conversation_id=conversation_id, visibility="listed")
+
+        assert (status, again) == (200, conversation_id)
+        assert _turns(visitor.history) == [("first", "re: first")]
+
+    def test_widget_key_traffic_continues_its_hidden_conversation(self, db):
+        agent = _agent(db)
+        # Another link of the owner's doesn't matter to a key it doesn't carry.
+        _link(db, _chat(db), _agent(db)["key"])
+        visitor = _Visitor()
+        _, conversation_id, _ = visitor.ask("first", api_key=agent["key"])
+
+        status, again, _ = visitor.ask("second", api_key=agent["key"], conversation_id=conversation_id)
+
+        assert (status, again) == (200, conversation_id)
+        assert _turns(visitor.history) == [("first", "re: first")]
+
+    def test_a_rotated_key_continues_the_agents_chats(self, db):
+        agent = _agent(db)
+        chat = _chat(db, agent_id=str(agent["id"]), api_key="the-old-key", visibility="hidden")
+        assert _Visitor().ask("q", api_key=agent["key"], conversation_id=chat)[0] == 200
+
+    def test_widget_key_traffic_keeps_the_history_it_sends(self, db):
+        visitor = _Visitor()
+        visitor.ask("q", api_key=_agent(db)["key"], history=json.dumps([{"prompt": "p", "response": "r"}]))
+        assert _turns(visitor.history) == [("p", "r")]
+
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    def test_a_resume_by_key_is_checked_too(self, db, resource):
+        agent = _agent(db)
+        _link(db, _chat(db), agent["key"])
+        owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
+        actions = [{"call_id": "c1", "decision": "approved"}]
+        with patch(
+            "docsgpt.api.answer.services.continuation_service.ContinuationService.claim_state"
+        ) as claim:
+            status, _, code = _Visitor(resource).ask(
+                "", api_key=agent["key"], conversation_id=owners, tool_actions=actions
+            )
+        assert (status, code) == (404, "conversation_not_found")
+        claim.assert_not_called()
+
+    def test_v1_answers_with_its_own_not_found(self, db):
+        from docsgpt.api.v1.routes import v1_bp
+
+        agent = _agent(db)
+        _link(db, _chat(db), agent["key"])
+        owners = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"], visibility="listed")
+        app = Flask(__name__)
+        app.register_blueprint(v1_bp)
+
+        @contextmanager
+        def _yield():
+            yield db
+
+        with patch("docsgpt.api.v1.routes.db_readonly", _yield):
+            response = app.test_client().post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {agent['key']}"},
+                json={"messages": [{"role": "user", "content": "hi"}], "conversation_id": owners},
+            )
+
+        assert response.status_code == 400
+        assert response.json["error"]["code"] == "conversation_not_found"
+
+
+@pytest.mark.unit
+def test_logs_filtered_by_conversation_lists_the_visit(db):
+    from tests.api.user.test_logs_passthrough import _logs
+
+    key = _agent(db)["key"]
+    body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
+    visitor = _Visitor()
+    _, conversation_id, _ = visitor.ask("one", **body)
+    for question in ("two", "three"):
+        visitor.ask(question, conversation_id=conversation_id, **body)
+    _Visitor().ask("someone else", **body)
+
+    with patch("docsgpt.api.user.analytics.routes.list_runs", lambda user_id: []):
+        rows = _logs(Flask(__name__), db, "olga", {"conversation_id": conversation_id})
+
+    # One transaction gives its rows one timestamp, so their order says nothing here.
+    assert sorted(row["question"] for row in rows) == ["one", "three", "two"]
+    assert {row["conversation_id"] for row in rows} == {conversation_id}

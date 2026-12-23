@@ -18,6 +18,7 @@ from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
     is_compression_summary_row,
     latest_usable_compression_point,
+    without_failed_turns,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -89,7 +90,10 @@ class ChatWorkspaceError(Exception):
     ``workspace_not_found`` (404): the request names a team the caller is not in.
     ``workspace_mismatch`` (409): the agent lives in another workspace than the chat.
     ``conversation_not_found`` (404): the chat it continues is one the caller
-    can't read (a team chat they left with the team, or none at all).
+    can't read (a team chat they left with the team, or none at all), or one
+    the request's API key may not carry on.
+    ``share_link_not_found`` (404): the share link it names is gone, paused,
+    read-only or another key's.
     ``custom_model_personal_only`` (400): a team chat asked for the caller's
     own custom model, which runs only in Personal.
     """
@@ -720,6 +724,11 @@ def asks_team_for_approval(
     return asking_setting({"agent_type": agent_type, "config": config}) is not None
 
 class StreamProcessor:
+    #: The promptable share link a question came through, when it names one.
+    share_link_id: Optional[str] = None
+    #: That link's snapshot, read once the link is checked; it opens the turn's history.
+    _link_snapshot: Optional[List[Dict[str, Any]]] = None
+
     def __init__(
         self,
         request_data: Dict[str, Any],
@@ -749,6 +758,7 @@ class StreamProcessor:
             self.decoded_token.get("sub") if self.decoded_token is not None else None
         )
         self.conversation_id = self.data.get("conversation_id")
+        self.share_link_id = self.data.get("share_link_id") or None
         # Kept on the conversation and the turn's Logs row; prompt rendering
         # reads the raw request field.
         self.passthrough = stored_passthrough(self.data.get("passthrough"))
@@ -1126,6 +1136,8 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            if self.share_link_id:
+                conversation = without_failed_turns(conversation)
 
             self.earlier_attachments = self._with_request_earlier_attachments(
                 self._load_earlier_attachments(conversation)
@@ -1167,28 +1179,63 @@ class StreamProcessor:
                     if not is_compression_summary_row(query)
                 ]
             self.history_bound = self._history_bound(conversation)
+            self._open_with_link_snapshot()
+        elif self.share_link_id:
+            # A visit's first question: the snapshot is all there is, whatever
+            # history the request sends.
+            self.history_bound = -1
+            self.earlier_attachments = []
+            self._ensure_turn_fits()
+            self._open_with_link_snapshot()
         else:
             # A new conversation: no saved row is in this turn's history.
             self.history_bound = -1
             self.earlier_attachments = self._with_request_earlier_attachments([])
             self._ensure_turn_fits()
             sent = json.loads(self.data.get("history", "[]"))
-            # model_user_id keeps history trim aligned with the BYOM's
-            # actual context window instead of the default 128k.
-            history = limit_chat_history(
-                sent,
-                max_token_limit=self._context_window_limit(),
-                model_id=self.model_id,
-                user_id=self.model_user_id,
-            )
-            # A caller's own history has no summary to fold older turns
-            # into, so the history limit drops them.
-            history = self._within_history_limit(history)
-            if history and len(history) < len(sent):
-                # The provider's transcript behind the last response id still
-                # holds the dropped turns: chaining onto it would undo the trim.
-                history[-1] = _without_response_id(history[-1])
-            self.history = history
+            self.history = self._trimmed_history(sent)
+
+    def _trimmed_history(self, turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The newest of ``turns`` that fit the model's window and the agent's limits.
+
+        Args:
+            turns: History entries, oldest first.
+
+        Returns:
+            The kept turns, oldest first.
+        """
+        # model_user_id keeps history trim aligned with the BYOM's
+        # actual context window instead of the default 128k.
+        history = limit_chat_history(
+            turns,
+            max_token_limit=self._context_window_limit(),
+            model_id=self.model_id,
+            user_id=self.model_user_id,
+        )
+        # These turns have no summary to fold older ones into, so the
+        # history limit drops them.
+        history = self._within_history_limit(history)
+        if history and len(history) < len(turns):
+            # The provider's transcript behind the last response id still
+            # holds the dropped turns: chaining onto it would undo the trim.
+            history[-1] = _without_response_id(history[-1])
+        return history
+
+    def _open_with_link_snapshot(self) -> None:
+        """Put the share link's snapshot in front of the visit's stored turns, within the history limits.
+
+        The stored turns are compressed on their own first; the oldest turns,
+        the snapshot's, go first when both don't fit.
+        """
+        snapshot = self._link_snapshot
+        if snapshot is None:
+            return
+        stored = len(self.history)
+        self.history = self._trimmed_history([*snapshot, *self.history])
+        if len(self.history) < stored:
+            # A saved turn is missing too, so a summary made during this turn
+            # doesn't cover it and must not be stored as if it did.
+            self.history_bound = None
 
     def _history_bound(self, conversation: Dict[str, Any]) -> int:
         """The last saved row this turn's history holds whole: the summary's, or any settled one after it.
@@ -1223,6 +1270,7 @@ class StreamProcessor:
                 current_query_tokens=self._turn_token_estimate(),
                 context_window_limit=self._context_window_limit(),
                 history_token_limit=self._history_token_limit(),
+                skip_failed_turns=bool(self.share_link_id),
             )
 
             if not result.success:
@@ -1307,6 +1355,7 @@ class StreamProcessor:
                     ),
                 }
                 for query in conversation.get("queries", [])
+                if not is_compression_summary_row(query)
             ]
 
     def _load_earlier_attachments(self, conversation: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2106,7 +2155,7 @@ class StreamProcessor:
 
         The history load would refuse it later anyway; here it gets a code the
         client can act on instead of an agent access error. Key traffic reads
-        the chat as the agent's owner, so it is left to that load.
+        the chat as the agent's owner: :meth:`_refuse_other_key_conversation`.
 
         Raises:
             ChatWorkspaceError: 404 ``conversation_not_found``.
@@ -2117,6 +2166,72 @@ class StreamProcessor:
             raise ChatWorkspaceError(
                 404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
             )
+
+    def _load_share_link(self) -> None:
+        """Check the share link a question came through and read the snapshot it shows.
+
+        The link has to be one that answers questions with this request's key:
+        whatever else it is (revoked, read-only, another key's, paused with a
+        locked team), it is answered as an unknown link.
+
+        Raises:
+            ChatWorkspaceError: 404 ``share_link_not_found``.
+        """
+        if not self.share_link_id:
+            return
+        from docsgpt.api.user.sharing.routes import chat_link_paused
+        from docsgpt.api.user.sharing.snapshot import link_conversation, snapshot_history
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        key = self.data.get("api_key")
+        with db_readonly() as conn:
+            link = SharedConversationsRepository(conn).find_by_uuid(str(self.share_link_id))
+            if link and link.get("is_promptable") and key and link.get("api_key") == key:
+                conversation = link_conversation(conn, link)
+                if conversation is not None and not chat_link_paused(conn, conversation):
+                    self._link_snapshot = snapshot_history(conn, link)
+                    return
+        raise ChatWorkspaceError(
+            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+        )
+
+    def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
+        """Refuse a key request that names a chat its agent's key may not carry on.
+
+        A key acts as the agent's owner, who can read all of their own chats,
+        so the chat has to be this agent's. It also has to be hidden, as a
+        key's chats are, when the key belongs to a promptable share link:
+        everyone who opens the link gets that key, and could name a chat from
+        the owner's sidebar. Other keys may carry on a listed chat, since the
+        API lets a client list the chats it starts (``visibility: "listed"``)
+        and nothing stored tells those from the owner's.
+
+        Args:
+            owner: The user the key runs as.
+            agent_id: The key's agent.
+
+        Raises:
+            ChatWorkspaceError: 404 ``conversation_not_found``, as for a chat that doesn't exist.
+        """
+        key = self.data.get("api_key")
+        if not key or not self.conversation_id:
+            return
+        conversation = self._existing_conversation(owner)
+        if conversation is not None and (
+            conversation.get("api_key") == key
+            or (agent_id and str(conversation.get("agent_id") or "") == str(agent_id))
+        ):
+            if conversation.get("visibility") == "hidden":
+                return
+            if not self.share_link_id:
+                from docsgpt.api.user.sharing.snapshot import key_backs_promptable_link
+
+                with db_readonly() as conn:
+                    if not key_backs_promptable_link(conn, key):
+                        return
+        raise ChatWorkspaceError(
+            404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
+        )
 
     def _existing_conversation(self, identity: Optional[str]) -> Optional[Dict[str, Any]]:
         """The request's conversation as ``identity`` may read it, or None (looked up once per identity)."""
@@ -2313,6 +2428,7 @@ class StreamProcessor:
 
         Unified flow: resolve the effective API key, then extract config once.
         """
+        self._load_share_link()
         self._refuse_unreadable_conversation()
         agent_id = self._resolve_agent_id()
         # Who asked, before an API key swaps the identity to the agent's owner.
@@ -2348,6 +2464,7 @@ class StreamProcessor:
                     self._agent_data = self._agent_run_data(conn, draft_row)
             if self._agent_data.get("_id"):
                 self.agent_id = str(self._agent_data.get("_id"))
+            self._refuse_other_key_conversation(self._agent_data.get("user"), self._agent_data.get("_id"))
             # An API key runs as the agent's owner, so its chat is the agent's
             # workspace whatever the request names.
             if self.data.get("api_key"):
@@ -3220,6 +3337,10 @@ class StreamProcessor:
         if self.initial_user_id is None and key_owner:
             self.initial_user_id = key_owner
             self.decoded_token = {"sub": key_owner}
+        self._load_share_link()
+        self._refuse_other_key_conversation(
+            key_owner, (key_agent.get("id") or key_agent.get("_id")) if key_agent else None
+        )
 
         # A team chat carries on only for someone still in its team; its
         # in-chat tools stay the team's.

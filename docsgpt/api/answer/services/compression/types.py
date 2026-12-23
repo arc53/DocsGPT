@@ -62,6 +62,40 @@ def is_compression_summary_row(query: Any) -> bool:
     )
 
 
+def without_failed_turns(conversation: Dict[str, Any]) -> Dict[str, Any]:
+    """The conversation with its failed turns marked as rows no history replays or summarizes.
+
+    For a chat whose client replaces a failed question on screen but adds the
+    retry as a new turn. The rows keep their places, which compression points
+    are indexed by; only this copy is marked, the way summary rows are.
+
+    Args:
+        conversation: The conversation, with its ``queries``.
+
+    Returns:
+        A copy; ``conversation`` itself when no turn failed.
+    """
+    queries = conversation.get("queries") or []
+
+    def _failed(query: Any) -> bool:
+        if not isinstance(query, dict):
+            return False
+        # A turn that failed after some text is stored complete, with its error.
+        return query.get("status") == "failed" or bool((query.get("metadata") or {}).get("error"))
+
+    if not any(_failed(query) for query in queries):
+        return conversation
+    return {
+        **conversation,
+        "queries": [
+            {**query, "metadata": {**(query.get("metadata") or {}), COMPRESSION_SUMMARY_MARKER: True}}
+            if _failed(query)
+            else query
+            for query in queries
+        ],
+    }
+
+
 @dataclass
 class CompressionMetadata:
     """Metadata about a compression operation."""

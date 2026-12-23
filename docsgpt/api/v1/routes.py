@@ -37,6 +37,7 @@ from docsgpt.api.answer.services.continuation_service import (
 )
 from docsgpt import tracing
 from docsgpt.api.answer.services.stream_processor import (
+    ChatWorkspaceError,
     StreamProcessor,
     flush_trace_after_request,
 )
@@ -815,6 +816,9 @@ def chat_completions():
         except (InvalidToolActionsError, ResumeModelUnavailableError) as e:
             # Nothing ran and the pause still waits. Only send the public reason.
             logger.info("/v1/chat/completions tool actions refused: %s", e.message)
+            return _invalid_request(e.message, e.code)
+        except ChatWorkspaceError as e:
+            # A chat this key may not carry on. Nothing ran.
             return _invalid_request(e.message, e.code)
         except ModelNotAvailableError as e:
             public = user_facing_error(e, surface="v1")
