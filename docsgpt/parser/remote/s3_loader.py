@@ -791,6 +791,8 @@ class S3Loader(BaseRemote):
         """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
 
         One listing, which the load that follows reuses; no object is read.
+        Compute it where the load runs (inside ``ocr_usage.ocr_turned_off``):
+        it says whether that load reads images.
         ``None`` for a listing cut short: it does not show the whole prefix,
         so it may not vouch for the index nor match the last complete one.
         """
@@ -807,5 +809,8 @@ class S3Loader(BaseRemote):
         payload = json.dumps({
             "bucket": bucket, "prefix": prefix, "objects": listed,
             "policy": download_policy_key(), "max_files": settings.INGEST_MAX_FILES,
+            # Here and not in the policy key: a source from before images were read loads once and
+            # downloads only them, while the validators of its other objects still hold.
+            "images": sorted(SUPPORTED_SOURCE_IMAGE_EXTENSIONS) if _reads_images() else [],
         }, sort_keys=True)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

@@ -10,6 +10,8 @@ import pytest
 
 from docsgpt import worker
 from docsgpt.core.settings import settings
+from docsgpt.parser import incremental
+from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
@@ -25,7 +27,8 @@ from tests.worker.test_document_tracer import (  # noqa: F401
     remote_world,
 )
 from tests.worker.test_s3_removal import api  # noqa: F401
-from tests.worker.test_s3_retention import LARGE, _manifest
+from tests.worker.test_s3_conditional_sync import _keys
+from tests.worker.test_s3_retention import LARGE, _manifest, _status
 
 pytestmark = pytest.mark.unit
 SCAN = "reports/scan.pdf"
@@ -330,3 +333,149 @@ def test_failed_staged_repair_keeps_the_live_copys_warnings_until_retry(
     source.sync("s3", S3_DATA)
     assert not _source_warning(source)
     assert all(not row["parse"].get("partial") for row in source.rows().values())
+
+
+IMAGE = "scans/receipt.png"
+READ_IMAGE = "words in the picture"
+OCR_OFF = {"parsing": {"ocr": "off"}}
+
+
+@pytest.fixture
+def images(bucket: FakeBucket, monkeypatch: pytest.MonkeyPatch) -> dict[str, Exception]:
+    """A bucket of a note, a PDF and an image on a server with OCR on; ``{suffix: error}`` fails a parse."""
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    errors: dict[str, Exception] = {}
+
+    def read(reader: SimpleDirectoryReader, path: Path, **kwargs: Any) -> tuple[str, dict]:
+        """Simulate the parsers without contacting an OCR engine."""
+        if path.suffix in errors:
+            raise errors[path.suffix]
+        return (READ_IMAGE if path.suffix == ".png" else "the readable text layer"), {}
+
+    monkeypatch.setattr(SimpleDirectoryReader, "_read_file", read)
+    bucket.objects.update({"notes.md": NOTES, "report.pdf": b"%PDF text", IMAGE: b"pixels"})
+    return errors
+
+
+def _sync(world: RemoteWorld, config: dict | None = None) -> dict:
+    """Sync with the source's own config, as the API and the scheduler queue it."""
+    return worker.remote_worker(
+        world.task, S3_DATA, "tracer", OWNER, "s3", directory=world.directory,
+        operation_mode="sync", doc_id=SOURCE_ID, config=config,
+    )
+
+
+def _skips(world: RemoteWorld) -> dict[str, str]:
+    """The reason of every skip the last sync recorded."""
+    return {path: skip.reason for path, skip in incremental.stored_skipped_files(_manifest(world)).items()}
+
+
+def _image_texts(world: RemoteWorld) -> set[str]:
+    """What the index holds of the image."""
+    return {chunk["text"] for chunk in world.store().get_chunks() if chunk["metadata"].get("key") == IMAGE}
+
+
+@pytest.mark.parametrize("switch", ["server", "source"])
+def test_turning_ocr_on_makes_the_next_sync_read_the_images(
+    remote_world: RemoteWorld, bucket: FakeBucket, images: dict, monkeypatch: pytest.MonkeyPatch, switch: str,
+) -> None:
+    """Either switch: off names the image without reading it, on reads it, and then nothing is left to do."""
+    config = OCR_OFF if switch == "source" else None
+    monkeypatch.setattr(settings, "OCR_ENABLED", switch == "source")
+    worker.remote_worker(
+        remote_world.task, S3_DATA, "tracer", OWNER, "s3", directory=remote_world.directory,
+        source_id=SOURCE_ID, config=config,
+    )
+    assert IMAGE not in bucket.reads
+    assert _sync(remote_world, config)["no_changes"]
+    assert _status(remote_world) == {"files": 1, "retained": 0}
+    assert _skips(remote_world) == {IMAGE: incremental.IMAGE_OCR_OFF}
+
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    bucket.reads.clear()
+    result = _sync(remote_world)
+
+    assert bucket.reads.count(IMAGE) == 1
+    assert result["files_added"] == 1
+    assert _image_texts(remote_world) == {READ_IMAGE}
+    assert not _status(remote_world) and not _skips(remote_world)
+    bucket.reads.clear()
+    assert _sync(remote_world)["no_changes"]
+    assert not bucket.reads
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+@pytest.mark.parametrize("switch", ["server", "source"])
+def test_turning_ocr_off_keeps_the_indexed_image_as_an_older_copy(
+    remote_world: RemoteWorld, bucket: FakeBucket, images: dict, published: list,
+    monkeypatch: pytest.MonkeyPatch, switch: str, rebuild: bool,
+) -> None:
+    remote_world.ingest("s3", S3_DATA)
+    row = remote_world.rows()[f"s3://tracer-bucket/{IMAGE}"]
+    if rebuild:
+        remote_world.staged = True
+        remote_world.forget_manifest()
+    bucket.reads.clear()
+    config = OCR_OFF if switch == "source" else None
+    monkeypatch.setattr(settings, "OCR_ENABLED", switch == "source")
+
+    for run in range(2):
+        result = _sync(remote_world, config)
+
+        assert IMAGE not in bucket.reads
+        assert result["s3_skipped"] == published[-1][1]["s3_skipped"] == {"files": 1, "retained": 1}
+        assert result["skipped"] == {incremental.IMAGE_OCR_OFF: 1}
+        assert _status(remote_world) == {"files": 1, "retained": 1}
+        assert _image_texts(remote_world) == {READ_IMAGE}
+        assert remote_world.rows()[f"s3://tracer-bucket/{IMAGE}"]["version"] == row["version"]
+    assert result["no_changes"]
+
+    # On again: the image is read, and nothing of the notice is left.
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    _sync(remote_world)
+    assert bucket.reads.count(IMAGE) == 1
+    assert _image_texts(remote_world) == {READ_IMAGE}
+    assert not _status(remote_world)
+
+
+def test_an_image_deleted_from_the_bucket_drops_its_older_copy(
+    remote_world: RemoteWorld, bucket: FakeBucket, images: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A complete listing without the image removes the copy a skip had kept."""
+    remote_world.ingest("s3", S3_DATA)
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    _sync(remote_world)
+    del bucket.objects[IMAGE]
+
+    _sync(remote_world)
+
+    assert _keys(remote_world) == {"notes.md", "report.pdf"}
+    assert not _status(remote_world)
+
+
+@pytest.mark.parametrize("error", [OcrRefusedError("budget", "Usage quota reached."), RuntimeError("engine down")])
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("earlier", [incremental.IMAGE_OCR_OFF, "excluded_type"])
+def test_an_image_ocr_could_not_read_is_no_longer_said_to_be_skipped_by_type(
+    remote_world: RemoteWorld, bucket: FakeBucket, images: dict, monkeypatch: pytest.MonkeyPatch,
+    error: Exception, indexed: bool, earlier: str,
+) -> None:
+    """OCR is on now, so the earlier reason is untrue. The image is retried, and an indexed copy stays."""
+    monkeypatch.setattr(settings, "OCR_ENABLED", indexed)
+    remote_world.ingest("s3", S3_DATA)
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    _sync(remote_world)
+    repo = SourcesRepository(remote_world.pg)
+    manifest = _manifest(remote_world)
+    manifest["skipped"][0]["reason"] = earlier
+    repo.update(SOURCE_ID, OWNER, {"remote_files": manifest})
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    images[".png"] = error
+
+    _sync(remote_world)
+
+    assert not _skips(remote_world) and not _status(remote_world)
+    assert _image_texts(remote_world) == ({READ_IMAGE} if indexed else set())
+    images.clear()
+    _sync(remote_world)
+    assert _image_texts(remote_world) == {READ_IMAGE}

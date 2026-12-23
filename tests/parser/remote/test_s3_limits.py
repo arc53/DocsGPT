@@ -11,7 +11,7 @@ from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.parser.file.ocr_usage import ocr_turned_off
 from docsgpt.parser.incremental import EMPTY, IMAGE_OCR_OFF, NO_TEXT, UNDECODABLE
 from docsgpt.parser.ingest_limits import IngestTooLarge
-from docsgpt.parser.remote.s3_loader import S3Loader
+from docsgpt.parser.remote.s3_loader import S3Loader, download_policy_key
 from docsgpt.parser.schema.base import Document
 
 INPUT = {"aws_access_key_id": "k", "aws_secret_access_key": "s", "bucket": "b"}
@@ -152,6 +152,23 @@ def test_policy_is_in_the_listing_fingerprint(loader: S3Loader, monkeypatch: pyt
     assert raised and raised != before
     monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", ["text/*"])
     assert loader.sync_fingerprint(INPUT) != raised
+
+
+def test_whether_images_are_read_is_in_the_listing_fingerprint_only(
+    loader: S3Loader, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The per-object download rules stay the same, so an unchanged object that is no image is not read again."""
+    _list(loader, {"Key": "a.txt", "Size": 1, "ETag": '"e"'})
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    on, rules = loader.sync_fingerprint(INPUT), download_policy_key()
+    with ocr_turned_off(False):
+        assert loader.sync_fingerprint(INPUT) == on
+    with ocr_turned_off(True):
+        off = loader.sync_fingerprint(INPUT)
+        assert download_policy_key() == rules
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    assert on and loader.sync_fingerprint(INPUT) == off != on
+    assert download_policy_key() == rules
 
 
 def test_no_page_is_not_proof_of_an_empty_bucket(loader: S3Loader) -> None:
