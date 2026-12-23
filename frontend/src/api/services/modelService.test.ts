@@ -1,11 +1,12 @@
 import type { AvailableModel } from '../../models/types';
+import apiClient from '../client';
 import modelService from './modelService';
 
 vi.mock('i18next', () => ({
   t: (key: string, options?: { name?: string }) =>
     options?.name ? [key, options.name].join(' ') : key,
 }));
-vi.mock('../client', () => ({ default: {} }));
+vi.mock('../client', () => ({ default: { get: vi.fn() } }));
 
 const model = (overrides: Partial<AvailableModel> = {}): AvailableModel => ({
   id: 'docsgpt-local',
@@ -40,4 +41,15 @@ it('labels hosted DocsGPT, including aliases, and leaves other product names int
 
 it('never offers a disabled model, even from an older catalogue response', () => {
   expect(modelService.transformModels([model({ enabled: false })])).toEqual([]);
+});
+
+it('passes the abort signal on to the request', () => {
+  const { signal } = new AbortController();
+  void modelService.getModels('token', {}, signal);
+  expect(apiClient.get).toHaveBeenCalledWith(
+    '/api/models',
+    'token',
+    {},
+    signal,
+  );
 });

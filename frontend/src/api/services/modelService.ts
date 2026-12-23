@@ -13,7 +13,9 @@ const modelService = {
   getModels: (
     token: string | null,
     headers: Record<string, string> = {},
-  ): Promise<Response> => apiClient.get(endpoints.USER.MODELS, token, headers),
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.MODELS, token, headers, signal),
 
   transformModels: (models: AvailableModel[]): Model[] =>
     models

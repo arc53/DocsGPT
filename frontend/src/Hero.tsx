@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import modelService from './api/services/modelService';
+import { withDeadline } from './api/withDeadline';
 import DocsGPTLogo from './assets/full-logo-b.svg';
 import DocsGPTLogoWhite from './assets/full-logo-w.svg';
 import { Button } from './components/ui/button';
@@ -39,9 +40,9 @@ const MODELS_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /**
  * The model picker of the empty chat. The list is the workspace's (a team
  * offers no one's own custom models): it loads again after a sign-in or a
- * switch, and an answer from before a switch is dropped. A failed load is
- * tried again until one succeeds, sooner when the network or the tab comes
- * back.
+ * switch, and an answer from before a switch is dropped. A load that failed
+ * or timed out is tried again until one succeeds, sooner when the network or
+ * the tab comes back.
  */
 export function HeroModelSelect({
   requireChoice = false,
@@ -75,9 +76,11 @@ export function HeroModelSelect({
     const request = async () => {
       clearTimeout(retryTimer);
       try {
-        const response = await modelService.getModels(token);
-        if (!response.ok) throw new Error('Failed to load models');
-        const data = await response.json();
+        const data = await withDeadline(async (signal) => {
+          const response = await modelService.getModels(token, {}, signal);
+          if (!response.ok) throw new Error('Failed to load models');
+          return response.json();
+        });
         if (cancelled || !workspace.isCurrent()) return;
         const transformed = modelService.transformModels(data.models || []);
         // After a refusal, refresh the list without choosing a new default
