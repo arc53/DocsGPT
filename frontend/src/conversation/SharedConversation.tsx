@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import conversationService from '../api/services/conversationService';
 import MessageInput from '../components/MessageInput';
 import { Button } from '../components/ui/button';
+import { EmptyState } from '../components/ui/empty-state';
 import { selectToken } from '../preferences/preferenceSlice';
 import { AppDispatch } from '../store';
 import { formatDateTime } from '../utils/dateTimeUtils';
@@ -53,6 +54,10 @@ export const SharedConversation = () => {
   // chat: the empty chat's hero (and its clickable suggestions) is not this
   // page's.
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  // The share whose read failed: the page says so instead of drawing an
+  // empty chat. Retry bumps `attempt`, which runs the same read again.
+  const [failedFor, setFailedFor] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (queries.length) {
@@ -65,7 +70,8 @@ export const SharedConversation = () => {
   // not draw its emptied slice as a loaded chat.
   useLayoutEffect(() => {
     setLoadedFor(null);
-  }, [identifier]);
+    setFailedFor(null);
+  }, [identifier, attempt]);
 
   useEffect(() => {
     if (!identifier) return;
@@ -88,6 +94,7 @@ export const SharedConversation = () => {
           navigate('/pagenotfound');
           return null;
         }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((data) => {
@@ -104,14 +111,17 @@ export const SharedConversation = () => {
           data.api_key && dispatch(setClientApiKey(data.api_key));
         }
       })
-      .catch((error) => console.error('Failed to load the share:', error))
+      .catch((error) => {
+        console.error('Failed to load the share:', error);
+        if (!cancelled) setFailedFor(identifier);
+      })
       .finally(() => {
         if (!cancelled) setLoadedFor(identifier);
       });
     return () => {
       cancelled = true;
     };
-  }, [identifier]);
+  }, [identifier, attempt]);
 
   const handleQuestionSubmission = (question?: string) => {
     if (question && status !== 'loading') {
@@ -158,6 +168,27 @@ export const SharedConversation = () => {
     dispatch(fetchSharedAnswer({ question }));
   };
 
+  if (identifier && failedFor === identifier)
+    return (
+      <>
+        <DocumentHead
+          title={`DocsGPT | ${t('sharedConv.loadError')}`}
+          description={t('sharedConv.metaDescription')}
+          robots="noindex, nofollow"
+        />
+        <div className="bg-background flex h-full flex-col justify-center p-4">
+          <EmptyState
+            tone="destructive"
+            illustration="none"
+            titleAs="h1"
+            title={t('sharedConv.loadError')}
+            description={t('sharedConv.loadErrorHint')}
+            onRetry={() => setAttempt((count) => count + 1)}
+          />
+        </div>
+      </>
+    );
+
   return (
     <>
       <DocumentHead
@@ -174,7 +205,7 @@ export const SharedConversation = () => {
         <div className="border-b-border w-full max-w-325 border-b p-2 md:w-11/12 lg:w-10/12 xl:w-9/12 2xl:w-8/12">
           {/* Each line keeps its height while the share loads, so the chat
               below doesn't move down when the title and date arrive. */}
-          <h1 className="text-foreground min-h-10 text-4xl font-semibold">
+          <h1 className="text-foreground min-h-6 text-xl leading-tight font-semibold wrap-break-word">
             {title}
           </h1>
           <p className="text-muted-foreground text-sm">
@@ -209,13 +240,8 @@ export const SharedConversation = () => {
               />
             </div>
           ) : (
-            <Button
-              place="footer"
-              type="button"
-              onClick={() => navigate('/')}
-              className="mb-14 w-fit sm:mb-0"
-            >
-              {t('sharedConv.button')}
+            <Button place="chrome" className="mb-14 w-fit sm:mb-0" asChild>
+              <Link to="/">{t('sharedConv.button')}</Link>
             </Button>
           )}
 
