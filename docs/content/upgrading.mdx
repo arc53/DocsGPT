@@ -400,6 +400,17 @@ On `/stream` and `/api/answer`, a request with an agent's API key and a `convers
 the conversation must also be hidden, so an integration that continues conversations it created with
 `visibility: "listed"` needs an agent whose key no promptable link uses.
 
+The same rule covers rating a conversation (`/api/feedback`) and reading its artifacts with the key. While a
+promptable link uses the key, a request also can't use a file that was sent in any other conversation: its
+attachment ID is treated as a file that isn't there. The public `GET /api/shared_conversation/<id>` now returns
+only the names of attached files, without their IDs.
+
+#### Only a conversation's owner can create its share link
+
+`POST /api/share` now answers `403` with `error: "not_owner"` unless the caller owns the conversation. Before, a
+person the conversation was shared with could create a public link to it. Links they already created keep
+working, and the owner can revoke them in the [share dialog](/Using/sharing#stop-a-link).
+
 #### Check Tesseract packs before reprocessing scans
 
 If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf` on the worker
