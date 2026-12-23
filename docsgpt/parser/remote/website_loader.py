@@ -860,14 +860,22 @@ def parse_website_config(
     }
 
 
+def _entry_settings(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    """A site entry's settings, which tell its report from that of another crawl of the same address."""
+    return {
+        key: entry.get(key) for key in ("path_prefix", "include_subdomains", "discovery", "sitemap_url", "max_pages")
+    }
+
+
 class WebsiteLoader(BaseRemote):
     """Load a Website source's pages and sites into documents."""
 
     def __init__(self) -> None:
         """Start with an empty report."""
-        # What the last load did: its page count, per site how pages were
-        # found, whether the page limit cut it short and how many addresses
-        # robots.txt left out, and whether the limit left anything out at all.
+        # What the last load did: its page count, per site (its address and
+        # settings, as one address may be crawled twice) how pages were found,
+        # whether the page limit cut it short and how many addresses robots.txt
+        # left out, and whether the limit left anything out at all.
         # Read by the worker for its notice.
         self.report: Dict[str, Any] = {}
         # ``{url: reason}`` of the pages the last load could not fetch (not
@@ -990,8 +998,8 @@ class WebsiteLoader(BaseRemote):
                 pages_left = 0 if out_of_fetches else min(cap - self._page_count(seen), fetches.remaining)
                 if pages_left < 1:
                     site_reports.append({
-                        "url": entry["url"], "found_with": None, "pages": 0, "limit_reached": True,
-                        "robots_skipped": 0,
+                        **_entry_settings(entry), "url": entry["url"], "found_with": None, "pages": 0,
+                        "limit_reached": True, "robots_skipped": 0,
                     })
                     if out_of_fetches:
                         # Not read at all, so none of its pages is gone; the page cap is no failure.
@@ -1004,6 +1012,7 @@ class WebsiteLoader(BaseRemote):
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
                     self.gone, previous=self.previous, not_modified=self.not_modified, robots=robots,
                 )
+                report = {**_entry_settings(entry), **report}
                 site_reports.append(report)
             added = 0
             for doc in docs:

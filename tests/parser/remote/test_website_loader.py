@@ -1511,7 +1511,10 @@ class TestBoundedFetching:
         assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
         assert loader.report["limit_reached"] is True
         assert loader.report["sites"] == [
-            {"url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True, "robots_skipped": 0},
+            {
+                **SITE_SETTINGS, "url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True,
+                "robots_skipped": 0,
+            },
         ]
 
     def test_what_the_load_deadline_left_out_is_kept_by_a_sync(self, web):
@@ -2065,6 +2068,12 @@ class TestCapCountsUnchangedPages:
         assert docs == []
 
 
+# What a report says of a site entry that sets nothing but its address.
+SITE_SETTINGS = {
+    "path_prefix": "", "include_subdomains": False, "discovery": "auto", "sitemap_url": None, "max_pages": None,
+}
+
+
 class TestRespectRobots:
     """``respect_robots``: a site's crawl leaves out what its robots.txt disallows for DocsGPT."""
 
@@ -2107,7 +2116,8 @@ class TestRespectRobots:
         assert loader.report["sites"][0]["robots_skipped"] == 1
         # /private/a may have led to other pages: those stay, unless they are disallowed themselves.
         assert len(loader.incomplete_scopes) == 1
-        assert loader.incomplete_scopes[0]("https://x.io/c") and not loader.incomplete_scopes[0]("https://x.io/private/b")
+        scope = loader.incomplete_scopes[0]
+        assert scope("https://x.io/c") and not scope("https://x.io/private/b")
 
     @pytest.mark.parametrize("discovery", ["sitemap", "links"])
     def test_a_site_stopped_at_its_page_limit_keeps_no_page_for_a_disallowed_one(self, web, discovery):
@@ -2221,7 +2231,10 @@ class TestRespectRobots:
         assert scope("https://x.io/a") and not scope("https://y.io/a")
         assert scope.reason == "robots.txt could not be read"
         assert loader.report["sites"] == [
-            {"url": "https://x.io/", "found_with": None, "pages": 0, "limit_reached": False, "robots_skipped": 0},
+            {
+                **SITE_SETTINGS, "url": "https://x.io/", "found_with": None, "pages": 0, "limit_reached": False,
+                "robots_skipped": 0, "discovery": discovery,
+            },
         ]
 
     def test_a_postponed_site_holds_back_no_other(self, web):
@@ -2334,6 +2347,22 @@ class TestRespectRobots:
         _, docs = self._load({**self.SITE, "discovery": "links"})
 
         assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+
+    def test_two_crawls_of_one_address_are_told_apart_in_the_report(self, web):
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": page("Home", links=["/private/a", "/public/b"]),
+            "https://x.io/public/b": page("B"),
+        })
+        site = {**self.SITE, "discovery": "links"}
+
+        loader, _ = self._load(
+            {**site, "path_prefix": "/private/"}, {**site, "path_prefix": "/public/", "max_pages": 5},
+        )
+
+        assert [
+            (report["path_prefix"], report["max_pages"], report["robots_skipped"]) for report in loader.report["sites"]
+        ] == [("/private/", None, 1), ("/public/", 5, 0)]
 
     @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
     def test_switched_off_nothing_changes(self, web, discovery):

@@ -1271,6 +1271,57 @@ describe('SourceConfigModal first section, by kind', () => {
     );
   });
 
+  const loadSites = (entries: object[], sites: object[]) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, entries },
+        sync_frequency: 'weekly',
+        report: { sites },
+      }),
+    });
+  const siteRows = () =>
+    [...document.body.querySelectorAll('[data-slot="list-row"]')]
+      .map((row) => row.textContent ?? '')
+      .filter((text) => text.includes('siteSummary'));
+
+  it.each([
+    ['path_prefix', '/private/', '/public/'],
+    ['max_pages', 5, 100],
+    ['discovery', 'links', 'auto'],
+    ['include_subdomains', true, false],
+    ['sitemap_url', 'https://docs.x.io/a.xml', null],
+  ])(
+    'tells two crawls of one address apart by their %s',
+    async (field, first, second) => {
+      const site = {
+        url: 'https://docs.x.io/',
+        path_prefix: '',
+        include_subdomains: false,
+        discovery: 'auto',
+        sitemap_url: null,
+        max_pages: 100,
+      };
+      const crawls = [
+        { ...site, [field]: first },
+        { ...site, [field]: second },
+      ];
+      loadSites(
+        crawls.map((crawl) => ({ ...crawl, mode: 'site' })),
+        [
+          { ...crawls[0], robots_skipped: 1, limit_reached: false },
+          { ...crawls[1], robots_skipped: 0, limit_reached: true },
+        ],
+      );
+      await render(website());
+      const [one, two] = siteRows();
+      expect(one).toContain(`${SKIPPED}(1)`);
+      expect(one).not.toContain('limitReached');
+      expect(two).not.toContain(SKIPPED);
+      expect(two).toContain('limitReached');
+    },
+  );
+
   it.each([{ robots_skipped: 0 }, {}])(
     'says nothing of robots.txt when it skipped none (%o)',
     async (site) => {

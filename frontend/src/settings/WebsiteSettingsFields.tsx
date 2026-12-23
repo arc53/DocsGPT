@@ -30,12 +30,30 @@ import {
 } from '../upload/website';
 import { EMPTY_VALUE, formatRelative } from '../utils/dateTimeUtils';
 
-type SiteReport = {
+/**
+ * What the last sync did for one site entry, with the entry's settings: one
+ * address may be crawled twice, under different ones. A report from before it
+ * held them has only the address.
+ */
+type SiteReport = Omit<Partial<WebsiteEntry>, 'url' | 'mode'> & {
   url: string;
   limit_reached?: boolean;
   /** Addresses robots.txt left out; missing in a report from before the setting. */
   robots_skipped?: number;
 };
+
+/** Whether a report is about this entry, as it is set now. */
+function isReportOf(report: SiteReport, entry: WebsiteEntry): boolean {
+  if (report.url !== entry.url) return false;
+  if (report.discovery === undefined) return true;
+  return (
+    report.discovery === (entry.discovery ?? 'auto') &&
+    (report.path_prefix ?? '') === (entry.path_prefix ?? '') &&
+    !!report.include_subdomains === !!entry.include_subdomains &&
+    (report.sitemap_url ?? null) === (entry.sitemap_url ?? null) &&
+    (report.max_pages ?? null) === (entry.max_pages ?? null)
+  );
+}
 
 /**
  * A stable React key per item, so the same value listed twice (a config
@@ -238,7 +256,7 @@ export default function WebsiteSettingsFields({
       find: ur(`discovery.${entry.discovery ?? 'auto'}`),
       max: entry.max_pages ?? EMPTY_VALUE,
     });
-    const crawled = reports.filter((report) => report.url === entry.url);
+    const crawled = reports.filter((report) => isReportOf(report, entry));
     const robotsSkipped = Math.max(
       0,
       ...crawled.map((report) => report.robots_skipped ?? 0),
