@@ -154,14 +154,17 @@ class TestDelete:
         repo = _repo(pg_conn)
         gone = str(repo.create(conv["id"], "user-1", first_n_queries=1)["uuid"])
         kept = str(repo.create(conv["id"], "user-1", first_n_queries=2)["uuid"])
-        assert repo.delete(gone) is True
+        deleted = repo.delete(gone)
+        assert deleted is True
         assert repo.find_by_uuid(gone) is None
         assert repo.find_by_uuid(kept) is not None
 
     def test_delete_unknown_returns_false(self, pg_conn):
         repo = _repo(pg_conn)
-        assert repo.delete("00000000-0000-0000-0000-000000000000") is False
-        assert repo.delete("not-a-uuid") is False
+        unknown = repo.delete("00000000-0000-0000-0000-000000000000")
+        malformed = repo.delete("not-a-uuid")
+        assert unknown is False
+        assert malformed is False
 
 
 class TestListByApiKey:

@@ -450,7 +450,8 @@ class RobotsFilter:
             if count and len(self._skipped) < _MAX_ROBOTS_SKIPPED:
                 self._skipped.add(hash(page_key(url)))
         except ValueError:
-            pass
+            # An address that can't be parsed is not fetched either way.
+            return False
         return False
 
     def accepts(self, url: str) -> bool:
