@@ -2938,8 +2938,39 @@
       "chunksHint": "Gilt, sofern die Quelle keinen eigenen Wert festlegt.",
       "create": "Erstellen",
       "label": "Öffentliche Seite zum Teilen erstellen",
+      "links": {
+        "actions": "Link-Aktionen",
+        "agent": "Agent: {{name}}",
+        "copyLink": "Link kopieren",
+        "empty": "Noch keine Links",
+        "emptyHint": "Dieser Chat hat keine öffentliche Seite.",
+        "loadError": "Die Links konnten nicht geladen werden.",
+        "messages_one": "{{formatted}} Nachricht",
+        "messages_other": "{{formatted}} Nachrichten",
+        "promptable": "Link mit Eingabe",
+        "readOnly": "Schreibgeschützter Link",
+        "revoke": "Widerrufen",
+        "title": "Aktive Links"
+      },
       "note": "Quelldokument, persönliche Informationen und weitere Konversationen bleiben privat",
-      "option": "Benutzern weitere Eingaben erlauben"
+      "option": "Benutzern weitere Eingaben erlauben",
+      "revoke": {
+        "consequence": "Die Seite lässt sich sofort nicht mehr öffnen. Der Chat und seine anderen Links bleiben. Dies kann nicht rückgängig gemacht werden.",
+        "error": "Der Link konnte nicht widerrufen werden.",
+        "keyTitle": "Der Schlüssel des Agenten funktioniert weiter",
+        "keyWarning": "Dieser Link hat seinen Besuchern den API-Schlüssel des Agenten \"{{agent}}\" gegeben. Mit einem kopierten Schlüssel lassen sich diesem Agenten weiterhin Fragen auf deinem Konto stellen. Um ihn abzuschalten, setze den Schlüssel in den Zugriffsdetails des Agenten zurück.",
+        "openAgent": "Agent öffnen",
+        "others": "Weitere Links dieses Agenten",
+        "othersHint": "Beim Zurücksetzen des Schlüssels wechseln sie zum neuen Schlüssel und antworten weiter. Wird der Agent gelöscht, sind dort keine Fragen mehr möglich. Ein Widget oder eine Integration mit diesem Schlüssel braucht den neuen.",
+        "revokedKey": "Link widerrufen. Der Schlüssel von \"{{agent}}\" funktioniert weiter für alle, die ihn kopiert haben. Setze ihn in den Zugriffsdetails des Agenten zurück.",
+        "title": "Diesen Link widerrufen?"
+      },
+      "rights": {
+        "ownerOnly": "Nur der Eigentümer des Chats kann ihn teilen.",
+        "teamReadOnly": "Ein Chat in einem Team-Arbeitsbereich kann nur als schreibgeschützter Link geteilt werden.",
+        "teamRoleAdmins": "Nur die Admins des Teams können einen Chat aus seinem Arbeitsbereich teilen.",
+        "teamRoleEditors": "Nur die Admins und Bearbeiter des Teams können einen Chat aus seinem Arbeitsbereich teilen."
+      }
     },
     "uploadDoc": {
       "choose": "Dateien auswählen",
@@ -6463,7 +6494,9 @@
     }
   },
   "sharedConv": {
-    "button": "Mit DocsGPT starten",
+    "button": "DocsGPT testen",
+    "loadError": "Dieser Chat konnte nicht geladen werden",
+    "loadErrorHint": "Prüfe deine Verbindung und versuche es erneut.",
     "meta": "DocsGPT verwendet GenAI, bitte überprüfe kritische Informationen anhand der Quellen.",
     "metaDescription": "Geteilte Unterhaltungen mit DocsGPT",
     "subtitle": "Erstellt mit"

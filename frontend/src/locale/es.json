@@ -3047,8 +3047,40 @@
       "chunksHint": "Se usa salvo que la fuente fije el suyo.",
       "create": "Crear",
       "label": "Crear una página pública para compartir",
+      "links": {
+        "actions": "Acciones del enlace",
+        "agent": "Agente: {{name}}",
+        "copyLink": "Copiar enlace",
+        "empty": "Aún no hay enlaces",
+        "emptyHint": "Este chat no tiene ninguna página pública.",
+        "loadError": "No se pudieron cargar los enlaces.",
+        "messages_many": "{{formatted}} mensajes",
+        "messages_one": "{{formatted}} mensaje",
+        "messages_other": "{{formatted}} mensajes",
+        "promptable": "Enlace con preguntas",
+        "readOnly": "Enlace de solo lectura",
+        "revoke": "Revocar",
+        "title": "Enlaces activos"
+      },
       "note": "El documento fuente, información personal y conversaciones posteriores permanecerán privadas",
-      "option": "Permitir a los usuarios realizar más consultas"
+      "option": "Permitir a los usuarios realizar más consultas",
+      "revoke": {
+        "consequence": "La página deja de abrirse de inmediato. El chat y sus demás enlaces se conservan. No se puede deshacer.",
+        "error": "No se pudo revocar el enlace.",
+        "keyTitle": "La clave del agente sigue funcionando",
+        "keyWarning": "Este enlace dio a sus visitantes la clave de API del agente \"{{agent}}\". Con una clave copiada aún se pueden hacer preguntas a ese agente con cargo a tu cuenta. Para desactivarla, restablece la clave en los detalles de acceso del agente.",
+        "openAgent": "Abrir agente",
+        "others": "Otros enlaces de este agente",
+        "othersHint": "Al restablecer la clave, pasan a usar la nueva y siguen respondiendo. Si eliminas el agente, dejan de admitir preguntas. Un widget o una integración que use la clave necesita la nueva.",
+        "revokedKey": "Enlace revocado. La clave de \"{{agent}}\" sigue funcionando para quien la haya copiado. Restablécela en los detalles de acceso del agente.",
+        "title": "¿Revocar este enlace?"
+      },
+      "rights": {
+        "ownerOnly": "Solo el propietario del chat puede compartirlo.",
+        "teamReadOnly": "Un chat de un espacio de trabajo de equipo solo se puede compartir como enlace de solo lectura.",
+        "teamRoleAdmins": "Solo los administradores del equipo pueden compartir un chat de su espacio de trabajo.",
+        "teamRoleEditors": "Solo los administradores y editores del equipo pueden compartir un chat de su espacio de trabajo."
+      }
     },
     "uploadDoc": {
       "choose": "Seleccionar Archivos",
@@ -6721,7 +6753,9 @@
     }
   },
   "sharedConv": {
-    "button": "Comienza con DocsGPT",
+    "button": "Probar DocsGPT",
+    "loadError": "No se pudo cargar este chat",
+    "loadErrorHint": "Comprueba tu conexión e inténtalo de nuevo.",
     "meta": "DocsGPT utiliza GenAI, por favor revisa la información crítica utilizando fuentes.",
     "metaDescription": "Conversaciones compartidas con DocsGPT",
     "subtitle": "Creado con"

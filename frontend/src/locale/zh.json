@@ -2903,8 +2903,38 @@
       "chunksHint": "除非来源设置了自己的值，否则使用此值。",
       "create": "创建",
       "label": "创建用于分享的公共页面",
+      "links": {
+        "actions": "链接操作",
+        "agent": "智能体：{{name}}",
+        "copyLink": "复制链接",
+        "empty": "还没有链接",
+        "emptyHint": "此聊天没有公开页面。",
+        "loadError": "无法加载链接。",
+        "messages_other": "{{formatted}} 条消息",
+        "promptable": "可提问链接",
+        "readOnly": "只读链接",
+        "revoke": "撤销",
+        "title": "有效链接"
+      },
       "note": "源文档、个人信息和后续对话将保持私密",
-      "option": "允许用户进行更多查询。"
+      "option": "允许用户进行更多查询。",
+      "revoke": {
+        "consequence": "该页面会立即无法打开。聊天及其他链接会保留。此操作无法撤销。",
+        "error": "无法撤销此链接。",
+        "keyTitle": "智能体的密钥仍然有效",
+        "keyWarning": "此链接向访问者提供了智能体“{{agent}}”的 API 密钥。复制了密钥的人仍可用你的账户向该智能体提问。要停用密钥，请在该智能体的访问详情中重置。",
+        "openAgent": "打开智能体",
+        "others": "此智能体的其他链接",
+        "othersHint": "重置密钥后，这些链接会改用新密钥并继续回答。删除智能体后，将无法再通过它们提问。使用此密钥的小组件或集成需要换用新密钥。",
+        "revokedKey": "链接已撤销。复制了“{{agent}}”密钥的人仍可使用它。请在该智能体的访问详情中重置。",
+        "title": "撤销此链接？"
+      },
+      "rights": {
+        "ownerOnly": "只有聊天的所有者才能分享它。",
+        "teamReadOnly": "团队工作区中的聊天只能以只读链接分享。",
+        "teamRoleAdmins": "只有团队的管理员才能分享其工作区中的聊天。",
+        "teamRoleEditors": "只有团队的管理员和编辑者才能分享其工作区中的聊天。"
+      }
     },
     "uploadDoc": {
       "choose": "选择文件",
@@ -6411,7 +6441,9 @@
     }
   },
   "sharedConv": {
-    "button": "开始使用 DocsGPT",
+    "button": "试用 DocsGPT",
+    "loadError": "无法加载此聊天",
+    "loadErrorHint": "请检查网络连接，然后重试。",
     "meta": "DocsGPT 使用 GenAI，请使用资源查看关键信息。",
     "metaDescription": "使用 DocsGPT 分享的对话",
     "subtitle": "使用创建"
