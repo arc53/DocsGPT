@@ -137,22 +137,27 @@ export const SharedConversation = () => {
   const handleQuestion = ({
     question,
     isRetry = false,
+    index = queries.length - 1,
   }: {
     question: string;
     isRetry?: boolean;
+    /** The turn a retry is for: the last one, when left out. */
+    index?: number;
   }) => {
     question = question.trim();
     if (question === '') return;
 
     const filesAttached = sendableAttachments;
 
-    !isRetry &&
+    // The answer always goes to the last question. A failed one with answers
+    // after it is asked again below them, which is also its place on the server.
+    if (!isRetry || index !== queries.length - 1)
       dispatch(
         addQuery({
           prompt: question,
           attachments: filesAttached,
         }),
-      ); //dispatch only new queries
+      );
 
     dispatch(fetchSharedAnswer({ question }));
   };
@@ -215,6 +220,7 @@ export const SharedConversation = () => {
           isLoading={loadedFor !== identifier}
           // A share's reader learns only that a run waits for a person.
           personRequestMode="outside"
+          keepsPartialAnswer
         />
         <div className="flex w-full max-w-290 flex-col items-center gap-4 pb-2 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12">
           {apiKey ? (

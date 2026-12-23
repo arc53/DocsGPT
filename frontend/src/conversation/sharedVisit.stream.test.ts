@@ -212,6 +212,23 @@ describe('an answer streamed to a shared page', () => {
     expect(page.state().queries[0].errorCode).toBe('connection_lost');
   });
 
+  it('keeps the part of an answer that was aborted, with no error', async () => {
+    service.answerStream.mockImplementation(async (_body, _token, signal) =>
+      sse([frame(0, { type: 'answer', answer: 'Part' })], 'silent', signal),
+    );
+    const page = visit();
+    const asked = page.ask('first') as Promise<unknown> & { abort(): void };
+    await vi.waitFor(() =>
+      expect(page.state().queries[0].response).toBe('Part'),
+    );
+    asked.abort();
+    await asked;
+    expect(page.state().status).toBe('idle');
+    expect(page.state().queries).toEqual([
+      { prompt: 'first', response: 'Part' },
+    ]);
+  });
+
   it('fails the turn when the request never reached the server', async () => {
     service.answerStream.mockRejectedValue(new TypeError('Failed to fetch'));
     const page = visit();

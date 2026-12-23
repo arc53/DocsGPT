@@ -37,7 +37,7 @@ import {
   TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import { lastShownIndex } from './shownQueries';
-import { curatedErrorText } from './curatedError';
+import { CONNECTION_LOST, curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
@@ -94,6 +94,11 @@ type ConversationMessagesProps = {
    * the agent preview), where nothing would pick the rest up.
    */
   personRequestMode?: 'chat' | 'outside';
+  /**
+   * Keep the text a failed answer had above its error, whatever the error (a
+   * shared page, which can't read the rest back from the server).
+   */
+  keepsPartialAnswer?: boolean;
 };
 
 // The backend's code for a turn that did not fit the model's window.
@@ -155,6 +160,7 @@ export default function ConversationMessages({
   canAddToKnowledge = false,
   onKnowledgeAdded,
   personRequestMode = 'chat',
+  keepsPartialAnswer = false,
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -459,6 +465,9 @@ export default function ConversationMessages({
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
         Boolean(query.workflow_run_id && partialResponse) ||
+        // Text a guardrail took back is already gone from the query.
+        ((keepsPartialAnswer || query.errorCode === CONNECTION_LOST) &&
+          Boolean(partialResponse)) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
