@@ -78,6 +78,7 @@ export { providerLabel };
  */
 const SYNC_FAILURE_KEYS: Record<string, string> = {
   linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_page_limit: 'settings.connectors.linear.pageLimit',
   linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   wiki: 'settings.connectors.detail.syncRefusedWiki',
   gone: 'settings.sources.website.sourceGone',

@@ -4181,6 +4181,7 @@
         "limited": "Linear sync reached a limit. Older issues, older project documents or additional comments may be missing.",
         "loadFailed": "Could not load your Linear teams and projects.",
         "noMatches": "No teams or projects match your search.",
+        "pageLimit": "Linear reached the page limit. Select smaller teams or projects, or ask an administrator to raise LINEAR_MAX_PAGES.",
         "partial": "Some Linear issues, comments or project documents couldn't be read in full. Sync again to retry.",
         "projects": "Projects",
         "projectsHint": "Sync the issues of these projects.",

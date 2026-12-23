@@ -505,17 +505,18 @@ describe('source.ingest.failed', () => {
     );
   });
 
-  it('explains an incomplete Linear listing in the active language', () => {
+  it.each([
+    ['linear_incomplete', 'settings.connectors.linear.incomplete'],
+    ['linear_page_limit', 'settings.connectors.linear.pageLimit'],
+  ])('explains a Linear failure (%s) in the active language', (reason, key) => {
     const state = reducer(
       stateWithTask(makeTask({ status: 'training' })),
       ingest('source.ingest.failed', {
-        reason: 'linear_incomplete',
+        reason,
         error: 'English from the worker',
       }),
     );
-    expect(state.tasks[0].errorMessage).toBe(
-      i18n.t('settings.connectors.linear.incomplete'),
-    );
+    expect(state.tasks[0].errorMessage).toBe(i18n.t(key));
   });
 
   it('names the Linear picks a sync could not confirm access to', () => {

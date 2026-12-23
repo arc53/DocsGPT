@@ -4313,6 +4313,7 @@
         "limited": "La synchronisation de Linear a atteint une limite. Des tickets ou documents de projet plus anciens et des commentaires supplémentaires peuvent manquer.",
         "loadFailed": "Impossible de charger vos équipes et projets Linear.",
         "noMatches": "Aucune équipe ni aucun projet ne correspond à votre recherche.",
+        "pageLimit": "Linear a atteint la limite de pages. Choisissez des équipes ou des projets plus petits, ou demandez à un administrateur d’augmenter LINEAR_MAX_PAGES.",
         "partial": "Certains tickets, commentaires ou documents de projet Linear n’ont pas pu être lus en entier. Relancez la synchronisation pour réessayer.",
         "projects": "Projets",
         "projectsHint": "Synchroniser les tickets de ces projets.",

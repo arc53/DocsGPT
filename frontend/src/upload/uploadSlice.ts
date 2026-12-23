@@ -220,6 +220,7 @@ export function attachmentFailureReason(
 /** Failures the UI can explain from the worker's reason alone. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
   linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_page_limit: 'settings.connectors.linear.pageLimit',
   linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   reconnect: 'settings.connectors.detail.expired',
   vector_store_unchecked:

@@ -48,6 +48,12 @@ class IncompleteListing(LinearSyncError):
     """The records returned so far cannot establish which items belong in the index."""
 
 
+class PageLimitReached(IncompleteListing):
+    """A listing needs more pages than ``LINEAR_MAX_PAGES`` allows."""
+
+    reason = "linear_page_limit"
+
+
 class UnconfirmedPicks(LinearSyncError):
     """Picks with indexed records list empty, and the account could not be seen to reach them."""
 
@@ -68,10 +74,10 @@ class UnconfirmedPicks(LinearSyncError):
         )
 
 
-def _incomplete(tool: str, reason: str, advice: str = "Retry") -> IncompleteListing:
+def _incomplete(tool: str, reason: str) -> IncompleteListing:
     """Describe a broken listing without exposing cursor values or records."""
     return IncompleteListing(
-        f"Incomplete Linear listing ({tool}, {reason}). {advice} or choose smaller teams or projects."
+        f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects."
     )
 
 
@@ -378,7 +384,10 @@ async def pages(
         """Charge both pagination and any later recovery to this pick."""
         nonlocal remaining
         if not remaining:
-            raise _incomplete(tool, f"more results after {budget} pages", "Raise LINEAR_MAX_PAGES")
+            raise PageLimitReached(
+                f"Incomplete Linear listing ({tool}, more results after {budget} pages). "
+                "Raise LINEAR_MAX_PAGES or choose smaller teams or projects."
+            )
         remaining -= 1
         return _read_page(await session.call(tool, params), key, tool)
 

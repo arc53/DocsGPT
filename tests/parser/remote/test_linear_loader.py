@@ -235,8 +235,9 @@ class TestIssues:
 
     def test_a_repeated_cursor_is_not_the_end_of_a_listing(self) -> None:
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "hasNextPage": True, "cursor": "same"}})
-        with pytest.raises(linear.LinearSyncError, match="repeated cursor"):
+        with pytest.raises(linear.LinearSyncError, match="repeated cursor") as exc:
             _collect(session, teams=["team-1"], include_comments=False)
+        assert exc.value.reason == "linear_incomplete"
         assert len(session.called("list_issues")) == 2
 
     def test_nested_records_and_graphql_page_info_are_read(self):
@@ -356,8 +357,9 @@ class TestListingCoverage:
     def test_a_cursor_the_tool_cannot_take_is_incomplete(self) -> None:
         schemas = {**SCHEMAS, "list_issues": {"properties": {"team": {}}}}
         session = FakeLinear({"list_issues": lambda args: {"issues": [ISSUE], "nextCursor": "more"}}, schemas)
-        with pytest.raises(linear.LinearSyncError, match="cursor"):
+        with pytest.raises(linear.LinearSyncError, match="cursor") as exc:
             _collect(session, teams=["team-1"], include_comments=False)
+        assert exc.value.reason == "linear_incomplete"
         assert len(session.calls) == 1
 
     def test_a_refused_listing_fails_before_hydrating_the_other_picks(self) -> None:
@@ -417,8 +419,9 @@ class TestListingCoverage:
         loader = LinearLoader()
         selection = linear.normalize_selection({"teams": ["t"], "include_comments": False})
         if pages > 250:
-            with pytest.raises(linear.IncompleteListing, match="250 pages.*LINEAR_MAX_PAGES"):
+            with pytest.raises(linear.IncompleteListing, match="250 pages.*LINEAR_MAX_PAGES") as exc:
                 asyncio.run(loader.collect(session, selection))
+            assert exc.value.reason == "linear_page_limit"
             assert not loader.listing_complete
         else:
             docs = asyncio.run(loader.collect(session, selection))
@@ -509,6 +512,13 @@ class TestEmptyPicks:
         with pytest.raises(linear.UnconfirmedPicks) as exc:
             self._run(session, records, teams=self.TEAMS)
         assert exc.value.picks == ["Ops/Infra"]
+
+    def test_a_lookup_cut_by_the_page_limit_still_names_the_picks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 1)
+        session = self._session(list_teams=lambda args: {"teams": [{"id": "uuid-a"}], "nextCursor": "more"})
+        with pytest.raises(linear.UnconfirmedPicks) as exc:
+            self._run(session, [{"path": "OPS/OPS-1.md"}], teams=self.TEAMS)
+        assert (exc.value.reason, exc.value.picks) == ("linear_unconfirmed", ["Ops/Infra"])
 
     def test_a_team_picked_by_its_key_is_recognised(self) -> None:
         """The API takes bare values, and Linear filters by a key or a name as well as an ID."""
@@ -1040,8 +1050,9 @@ class TestNewestAcrossPicks:
             assert "Description on page 8" in docs[1].text
             assert loader.limited
         else:
-            with pytest.raises(linear.IncompleteListing):
+            with pytest.raises(linear.IncompleteListing) as exc:
                 asyncio.run(loader.collect(session, selection))
+            assert exc.value.reason == ("linear_page_limit" if recovery == "over-budget" else "linear_incomplete")
             assert not loader.listing_complete
         assert len(session.calls) == settings.LINEAR_MAX_PAGES
 

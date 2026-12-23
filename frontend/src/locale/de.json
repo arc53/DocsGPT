@@ -4160,6 +4160,7 @@
         "limited": "Bei der Linear-Synchronisierung wurde ein Limit erreicht. Ältere Issues oder Projektdokumente sowie weitere Kommentare können fehlen.",
         "loadFailed": "Deine Linear-Teams und -Projekte konnten nicht geladen werden.",
         "noMatches": "Keine Teams oder Projekte passen zu deiner Suche.",
+        "pageLimit": "Linear hat das Seitenlimit erreicht. Wähle kleinere Teams oder Projekte aus oder bitte einen Administrator, LINEAR_MAX_PAGES zu erhöhen.",
         "partial": "Einige Issues, Kommentare oder Projektdokumente in Linear konnten nicht vollständig gelesen werden. Starte die Synchronisierung erneut.",
         "projects": "Projekte",
         "projectsHint": "Die Issues dieser Projekte synchronisieren.",

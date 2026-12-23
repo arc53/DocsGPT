@@ -4313,6 +4313,7 @@
         "limited": "La sincronización de Linear alcanzó un límite. Pueden faltar incidencias o documentos de proyecto antiguos y comentarios adicionales.",
         "loadFailed": "No se pudieron cargar tus equipos y proyectos de Linear.",
         "noMatches": "Ningún equipo ni proyecto coincide con tu búsqueda.",
+        "pageLimit": "Linear alcanzó el límite de páginas. Selecciona equipos o proyectos más pequeños, o pide a un administrador que aumente LINEAR_MAX_PAGES.",
         "partial": "No se pudieron leer por completo algunas incidencias, comentarios o documentos de proyecto de Linear. Vuelve a sincronizar para intentarlo de nuevo.",
         "projects": "Proyectos",
         "projectsHint": "Sincroniza las incidencias de estos proyectos.",

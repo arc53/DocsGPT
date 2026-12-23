@@ -4117,6 +4117,7 @@
         "limited": "Linear 同步已达到上限。索引中可能缺少较早的问题或项目文档以及超出上限的评论。",
         "loadFailed": "无法加载你的 Linear 团队和项目。",
         "noMatches": "没有与搜索匹配的团队或项目。",
+        "pageLimit": "Linear 已达到页面上限。请选择规模较小的团队或项目，或让管理员调高 LINEAR_MAX_PAGES。",
         "partial": "未能完整读取部分 Linear 问题、评论或项目文档。请重新同步以重试。",
         "projects": "项目",
         "projectsHint": "同步这些项目的问题。",

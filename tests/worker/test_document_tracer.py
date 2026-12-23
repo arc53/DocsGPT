@@ -1472,7 +1472,7 @@ class TestLinearTracer:
         assert set(world.indexes) == {SOURCE_ID}
         assert (world.store().get_chunks(), world.rows(), world.tree(), repo.get_remote_files(SOURCE_ID)) == before
         assert published.kinds() == ["source.ingest.queued", "source.ingest.failed"]
-        assert published[-1][1]["reason"] == "linear_incomplete"
+        assert published[-1][1]["reason"] == ("linear_page_limit" if cause == "budget" else "linear_incomplete")
 
     @pytest.mark.parametrize("mode", ["incremental", "rebuild", "staged"])
     def test_newer_winners_evict_older_records_and_confirmed_deletions_remove_them(
@@ -1857,17 +1857,23 @@ class TestLinearTracer:
             assert not fields.get("no_changes")
             assert fields["limited"] is False
 
+    @pytest.mark.parametrize("page,reason", [
+        ({"hasNextPage": True}, "linear_incomplete"),
+        ({"nextCursor": "more"}, "linear_page_limit"),
+    ])
     def test_locked_sync_reports_the_failure_and_keeps_the_catalog_trusted(
         self, remote_world: RemoteWorld, linear_workspace: SimpleNamespace, published: Published,
+        monkeypatch: pytest.MonkeyPatch, page: dict, reason: str,
     ) -> None:
         """The task must also report a failed sync, leaving no catalog change to repair."""
         world = remote_world
         self._prepare(world, "incremental")
-        linear_workspace.session.handlers["list_documents"] = lambda args: {"documents": [], "hasNextPage": True}
+        monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 1)
+        linear_workspace.session.handlers["list_documents"] = lambda args: {"documents": [], **page}
         result = worker.sync(world.task, LINEAR_DATA, "tracer", OWNER, "linear", "daily", doc_id=SOURCE_ID,
                              directory=world.directory)
-        assert result["status"] == "error" and result["reason"] == "linear_incomplete"
-        assert published[-1][0] == "source.ingest.failed"
+        assert result["status"] == "error" and result["reason"] == reason
+        assert published[-1][0] == "source.ingest.failed" and published[-1][1]["reason"] == reason
         metadata = SourcesRepository(world.pg).get(SOURCE_ID, OWNER)["metadata"]
         assert not metadata["documents_stamped"].get("writing")
         assert metadata["sync_failures"]["count"] == 1

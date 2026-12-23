@@ -246,6 +246,11 @@ describe('ConnectorTree and FileTree headers', () => {
       'settings.connectors.linear.incomplete',
     ],
     [
+      'linear_page_limit',
+      'destructive',
+      'settings.connectors.linear.pageLimit',
+    ],
+    [
       'linear_unconfirmed',
       'destructive',
       'settings.connectors.linear.unconfirmed',

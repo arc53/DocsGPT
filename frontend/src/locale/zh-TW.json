@@ -4121,6 +4121,7 @@
         "limited": "Linear 同步已達上限。索引中可能缺少較早的議題或專案文件，以及超出上限的留言。",
         "loadFailed": "無法載入你的 Linear 團隊和專案。",
         "noMatches": "沒有符合搜尋的團隊或專案。",
+        "pageLimit": "Linear 已達頁面上限。請選擇規模較小的團隊或專案，或請管理員調高 LINEAR_MAX_PAGES。",
         "partial": "無法完整讀取部分 Linear 議題、留言或專案文件。請重新同步以再試一次。",
         "projects": "專案",
         "projectsHint": "同步這些專案的議題。",
