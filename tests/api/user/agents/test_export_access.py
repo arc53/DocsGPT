@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
@@ -16,13 +17,14 @@ from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
 from docsgpt.api.user.agents.portability import ExportAccessDenied, ExportAgent, parse_agent_yaml, serialize_agent
 from docsgpt.api.user.agents.routes import AdoptAgent
-from docsgpt.api.user.resource_access import ref_access
+from docsgpt.api.user.resource_access import ResourceAccess, ref_access, resolve
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.folders import FolderItemsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.team_item_shares import TeamItemSharesRepository
 from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -380,6 +382,31 @@ def test_an_agent_read_under_another_owner_is_never_serialized(pg_conn: Connecti
     with pytest.raises(ExportAccessDenied) as refused:
         serialize_agent(pg_conn, agent, EDITOR)
     assert refused.value.items == []
+
+
+@pytest.mark.parametrize("change", ["left", "demoted", "locked"])
+def test_a_team_change_during_the_export_refuses_the_file(app: Flask, pg_conn: Connection, change: str) -> None:
+    """The caller's access to the agent can pass just before the team stops letting them export."""
+    tid, principal = _team(pg_conn)
+    aid = str(AgentsRepository(pg_conn).create(principal, "Bot", "published")["id"])
+    could_export = []
+
+    def resolve_then_change(conn: Connection, *args: str) -> Optional[ResourceAccess]:
+        access = resolve(conn, *args)
+        could_export.append(access.can("export"))
+        if change == "left":
+            TeamMembersRepository(conn).remove_member(tid, EDITOR)
+        elif change == "demoted":
+            TeamMembersRepository(conn).set_manual_role(tid, EDITOR, "team_viewer")
+        else:
+            TeamsRepository(conn).set_outside_policy(tid, "locked")
+        return access
+
+    with patch("docsgpt.api.user.agents.export_access.resolve", resolve_then_change):
+        response = _export(app, pg_conn, EDITOR, aid)
+    assert could_export == [True]
+    _assert_refused(response)
+    assert not AgentsRepository(pg_conn).get(aid, principal)["slug"]
 
 
 @pytest.mark.parametrize("family", ["agents", "sources", "tools", "prompts", "workflows"])
