@@ -256,6 +256,8 @@ class SitemapLoader:
         # The pages left out because they redirect where ``accept`` or
         # ``check_hop`` doesn't let the site reach (one they can't tell about failed for now).
         self.dropped: Set[str] = set()
+        # The pages that answered with no text (``BaseRemote.undecided``).
+        self.undecided: Set[str] = set()
         # What the index holds of each page (``BaseRemote.previous``), and the
         # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
         self.previous: Mapping[str, Mapping[str, Any]] = {}
@@ -264,6 +266,8 @@ class SitemapLoader:
         # whole, or the fetch budget ran out before every sitemap or page was
         # fetched, so a page the load left out may still be on the site.
         self.listing_failed = False
+        # Whether the last walk left a sitemap unread for being one too many or nested too deep.
+        self.walk_capped = False
         # page_key of every page URL the current walk collected, so
         # duplicates and variants (``/a``, ``/a/``, ``/a#x``) count once.
         self._collected: Set[str] = set()
@@ -285,6 +289,7 @@ class SitemapLoader:
         visited: Set[str] = set()
         self._collected = set()
         self.listing_failed = False
+        self.walk_capped = False
         urls: List[str] = []
         # One URL past the limit tells "exactly the limit" from "more left".
         wanted = None if self.limit is None else self.limit + 1
@@ -363,6 +368,8 @@ class SitemapLoader:
                         if landed in by_key:
                             # A page already loaded: this address is another way to it.
                             note_requested_url(by_key[landed], url)
+                        else:
+                            self.undecided.add(url)
                         continue
                     if not within_url_limits(page_url) or (self.accept is not None and not self.accept(page_url)):
                         if self.rejects is not None and not self.rejects(page_url):
@@ -387,6 +394,8 @@ class SitemapLoader:
                     note_requested_url(document, url)
                     by_key[page_key(page_url) if page_url != url else key] = document
                     documents.append(document)
+                else:
+                    self.undecided.update((url, page_url))
                 processed_urls += 1  # Increment the counter after processing each URL
             except DisallowedRedirectError as e:
                 logger.info(f"Dropping {url}: {e}")
@@ -442,9 +451,11 @@ class SitemapLoader:
             logger.warning(
                 f"Not following sitemap {sitemap_url}: nesting depth exceeds {MAX_SITEMAP_DEPTH}"
             )
+            self.walk_capped = True
             return []
         if len(visited) >= MAX_SITEMAPS_PER_WALK:
             logger.warning(f"Not following sitemap {sitemap_url}: the walk read {MAX_SITEMAPS_PER_WALK} sitemaps")
+            self.walk_capped = True
             return []
         if self.budget is not None and not self.budget.take():
             logger.warning(f"Fetch budget spent; not fetching sitemap {sitemap_url}")
@@ -547,8 +558,12 @@ class SitemapLoader:
             urls.append(url)
 
         def take_child(url: str) -> None:
-            if len(children) < MAX_SITEMAPS_PER_WALK and not has_userinfo(url):
+            if has_userinfo(url):
+                return
+            if len(children) < MAX_SITEMAPS_PER_WALK:
                 children.append(url)
+            else:
+                self.walk_capped = True
 
         # The tree is gone once this returns, so it isn't held while the
         # child sitemaps are walked.

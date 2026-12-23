@@ -80,6 +80,8 @@ class CrawlerLoader(BaseRemote):
         self.fetch_failed: Dict[str, str] = {}
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
+        # The pages that answered with no text (``BaseRemote.undecided``).
+        self.undecided: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Crawl from a start page, following links the scope accepts.
@@ -182,6 +184,8 @@ class CrawlerLoader(BaseRemote):
                             if final_key in by_key:
                                 # A page already loaded: this link is another way to it.
                                 note_requested_url(by_key[final_key], current_url)
+                            else:
+                                self.undecided.add(current_url)
                             continue
                         done.add(final_key)
                         seen.add(final_key)
@@ -215,6 +219,8 @@ class CrawlerLoader(BaseRemote):
                     note_requested_url(document, current_url)
                     by_key[page_key(page_url)] = document
                     loaded_content.append(document)
+                elif keep:
+                    self.undecided.update((current_url, page_url))
                 if not html:
                     # Not a page (a PDF or image the site links to), or plain
                     # text or Markdown whose "links" are text: none to follow.

@@ -11,6 +11,7 @@ fake web (``tests/worker/test_document_tracer.py``).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken b
 SITE = "https://docs.example.com/"
 A, B = f"{SITE}a", f"{SITE}b"
 ROBOTS, SITEMAP = f"{SITE}robots.txt", f"{SITE}sitemap.xml"
+BLANK = ("text/html", "<html><body></body></html>")
 RULED_OUT = ("text/plain", "User-agent: *\nDisallow: /\n")
 REPOSITORY = "https://github.com/Acme/Handbook"
 HAND = "A note added by hand to no page at all."
@@ -191,6 +193,17 @@ class TestAnExplainedEmptyRebuild:
         remote_world.sync("website", WHOLE_SITE)
         assert len(FaissStore(SOURCE_ID, "key").get_chunks()) == 2
 
+    def test_a_page_taken_off_the_list_goes_with_one_that_is_gone(self, remote_world, fake_web, published):
+        sites = _web()
+        fake_web(sites)
+        remote_world.ingest("website", TWO_PAGES)
+        remote_world.forget_manifest()
+        del sites[A]
+
+        remote_world.sync("website", {"entries": TWO_PAGES["entries"][:1]})
+
+        _assert_empty(remote_world, published)
+
     def test_a_repository_emptied_before_a_rebuild_is_an_empty_source(self, remote_world, github_repo, published):
         github_repo["a.md"] = b"# A\n\nA file of the repository.\n"
         remote_world.ingest("github", REPOSITORY)
@@ -242,22 +255,142 @@ class TestAnUnexplainedEmptyRebuild:
 
         _assert_empty(remote_world, published)
 
-    @pytest.mark.parametrize("tree", ["{}", '{"a.md": {"type": "text/markdown"}, "b.md": {"type": "text/markdown"}}'])
-    def test_a_failed_page_no_leaf_can_be_matched_to_stops_it(self, remote_world, fake_web, tree):
-        # A tree from before leaves kept their address: which of the two pages failed can't be told.
+    @pytest.mark.parametrize("staged", [False, True])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    @pytest.mark.parametrize("answer", [
+        pytest.param(BLANK, id="no text"),
+        pytest.param(("application/pdf", "%PDF"), id="no web page"),
+        pytest.param((301, "/deep" * 100), id="leads too deep"),
+        pytest.param(requests.Timeout("read timed out"), id="failed"),
+    ])
+    def test_a_page_with_no_reason_of_its_own_stays_beside_one_that_is_gone(
+        self, remote_world, fake_web, published, answer, rebuild, staged,
+    ):
+        sites = _web()
+        fake_web(sites)
+        remote_world.ingest("website", TWO_PAGES)
+        kept = [text for text in _texts(remote_world) if "B" in text]
+        remote_world.staged = staged
+        if rebuild:
+            remote_world.forget_manifest()
+        del sites[A]
+        sites[B] = answer
+
+        remote_world.sync("website", TWO_PAGES)
+
+        assert published[-1][0] == "source.ingest.completed"
+        assert set(remote_world.rows()) == {B} and set(remote_world.tree()) == {"b.md"}
+        assert _texts(remote_world) == kept and len(kept) == 1
+        # Then gone too: removed.
+        del sites[B]
+        remote_world.sync("website", TWO_PAGES)
+        assert _texts(remote_world) == [] and remote_world.tree() == {}
+
+    @pytest.mark.parametrize("answers, limit, stays", [
+        pytest.param({A: BLANK, B: BLANK}, 100, {A, B}, id="listed pages without text"),
+        pytest.param({A: BLANK}, 1, {A, B}, id="past the page limit"),
+        pytest.param({A: (301, "/b"), B: BLANK}, 100, {A, B}, id="leads to a page without text"),
+    ])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_a_disallowed_link_explains_no_page_the_site_listed(
+        self, remote_world, fake_web, answers, limit, stays, rebuild,
+    ):
+        """The start page, read last, has only a disallowed link: the whole reason for what it leads to, no more."""
+        entry = {"url": SITE, "mode": "site"}
+        sites = _web()
+        fake_web(sites)
+        remote_world.ingest("website", {"entries": [entry], "respect_robots": True})
+        if rebuild:
+            remote_world.forget_manifest()
+        sites.update({
+            ROBOTS: ("text/plain", "User-agent: *\nDisallow: /hub\n"),
+            SITE: ("text/html", '<html><body><nav><a href="/hub">hub</a></nav></body></html>'), **answers,
+        })
+
+        remote_world.sync("website", {"entries": [{**entry, "max_pages": limit}], "respect_robots": True})
+
+        assert set(remote_world.rows()) == stays
+
+    @pytest.mark.parametrize("rebuild", [False, True])
+    def test_a_crawled_page_that_lost_its_text_stays(self, remote_world, fake_web, rebuild):
+        config = {"entries": [{"url": SITE, "mode": "site", "discovery": "links"}], "respect_robots": True}
+        sites = {SITE: page("Home", links=["/a", "/b"]), A: page("A"), B: page("B")}
+        fake_web(sites)
+        remote_world.ingest("website", config)
+        assert set(remote_world.rows()) == {SITE, A, B}
+        if rebuild:
+            remote_world.forget_manifest()
+        sites.update({
+            ROBOTS: ("text/plain", "User-agent: *\nDisallow: /b\n"), A: BLANK,
+            SITE: ("text/html", '<html><body><nav><a href="/a">a</a> <a href="/b">b</a></nav></body></html>'),
+        })
+
+        remote_world.sync("website", config)
+
+        assert set(remote_world.rows()) == {SITE, A}
+
+    @pytest.mark.parametrize("per_file", [False, True])
+    @pytest.mark.parametrize("rebuild", [False, True])
+    @pytest.mark.parametrize("content", [
+        pytest.param(b"", id="empty"), pytest.param(b"\xff\xfe\x00", id="not text"),
+        pytest.param(b"x" * 5000, id="over the size cap"),
+    ])
+    def test_a_repository_file_still_there_stays(
+        self, remote_world, github_repo, monkeypatch, content, rebuild, per_file,
+    ):
+        if per_file:
+            monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
+        monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_FILE_BYTES", 1000)
+        github_repo.update({"a.md": b"# A\n\nA file.\n", "b.md": b"# B\n\nAnother file.\n"})
+        remote_world.ingest("github", REPOSITORY)
+        if rebuild:
+            remote_world.forget_manifest()
+        github_repo.pop("a.md")
+        github_repo["b.md"] = content
+
+        remote_world.sync("github", REPOSITORY)
+
+        assert set(remote_world.tree()) == {"b.md"} and len(_texts(remote_world)) == 1
+
+    def _with_tree(self, world, tree) -> None:
+        world.pg.execute(
+            text("UPDATE sources SET directory_structure = CAST(:tree AS jsonb) WHERE id = CAST(:id AS uuid)"),
+            {"tree": json.dumps(tree), "id": SOURCE_ID},
+        )
+        world.forget_manifest()
+
+    @pytest.mark.parametrize("answer", [BLANK, requests.Timeout("read timed out")])
+    def test_a_page_no_leaf_can_be_matched_to_stops_it(self, remote_world, fake_web, answer):
         sites = _web()
         fake_web(sites)
         remote_world.ingest("website", TWO_PAGES)
         before = _texts(remote_world)
-        remote_world.pg.execute(
-            text("UPDATE sources SET directory_structure = CAST(:tree AS jsonb) WHERE id = CAST(:id AS uuid)"),
-            {"tree": tree, "id": SOURCE_ID},
-        )
-        remote_world.forget_manifest()
+        self._with_tree(remote_world, {})
         del sites[A]
-        sites[B] = requests.Timeout("read timed out")
+        sites[B] = answer
 
         with pytest.raises(DocumentParseError):
             remote_world.sync("website", TWO_PAGES)
 
         assert _texts(remote_world) == before
+
+    @pytest.mark.parametrize("answer", [BLANK, requests.Timeout("read timed out")])
+    @pytest.mark.parametrize("tree", [
+        # From before leaves kept their address, or the address that led to the page.
+        {"a.md": {}, "b.md": {}},
+        {"a.md": {"url": f"{SITE}landed-a"}, "b.md": {"url": f"{SITE}landed-b"}},
+    ])
+    def test_a_page_that_may_be_any_of_the_old_ones_keeps_them_all(self, remote_world, fake_web, tree, answer):
+        sites = _web()
+        fake_web(sites)
+        remote_world.ingest("website", TWO_PAGES)
+        before = _texts(remote_world)
+        self._with_tree(remote_world, {
+            path: {"type": "text/markdown", "size_bytes": 1, "token_count": 1, **leaf} for path, leaf in tree.items()
+        })
+        del sites[A]
+        sites[B] = answer
+
+        remote_world.sync("website", TWO_PAGES)
+
+        assert sorted(_texts(remote_world)) == sorted(before)

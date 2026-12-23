@@ -43,6 +43,8 @@ class WebLoader(BaseRemote):
         # The addresses that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
         self.not_modified: Set[str] = set()
+        # The addresses that answered, or lead to, a page with no text (``BaseRemote.undecided``).
+        self.undecided: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Fetch each address as one page.
@@ -126,6 +128,8 @@ class WebLoader(BaseRemote):
                         continue
                     by_key[key] = document
                     documents.append(document)
+                else:
+                    self.undecided.update((url, page_url))
             except Exception as e:
                 logging.error(f"Error processing URL {url}: {e}", exc_info=True)
                 reason = fetch_failure(e)

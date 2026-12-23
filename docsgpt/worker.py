@@ -3910,25 +3910,57 @@ def _robots_disallowed(remote_loader: Any, leaf: Any) -> bool:
     return bool(url and callable(disallows) and disallows(url, _page_aliases(url, leaf)) is True)
 
 
-def _kept_from_nothing(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
-    """``{path: reason}`` of the indexed files a load of nothing keeps: all but those left out for a known reason.
+def _kept_from_nothing(
+    remote_loader: Any, indexed: Iterable[str], tree: Any, unfetched: Mapping[str, str],
+) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a load of nothing keeps beside those whose fetch failed (D1).
+
+    Such a load removes a file only for a reason of the file's own: its
+    address answered 404 or 410 (``gone``), robots.txt disallows it, or the
+    load accounts for all it was asked for and the file is no part of that.
+    The last takes a listing read whole (``listing_complete``), or a load that
+    says what became of its pages (some gone, or failed) and names no address
+    that could be the file's: one that failed or gave no text (``undecided``)
+    may be any page whose leaf doesn't say what led to it.
 
     Args:
         remote_loader: The loader, after its load.
         indexed: The paths the source has indexed.
         tree: The source's ``directory_structure`` before this sync.
+        unfetched: What ``_fetch_failed_paths`` found of them.
 
     Returns:
-        The files to keep: not those OCR was refused for (kept without a
-        failure), nor the pages robots.txt disallows.
+        The files to keep, less those OCR was refused for (kept without a failure).
     """
-    refused = getattr(remote_loader, "ocr_refused", None)
-    refused = refused if isinstance(refused, dict) else {}
+    def reported(name: str) -> set:
+        value = getattr(remote_loader, name, None)
+        return {str(item) for item in value} if isinstance(value, (dict, set, frozenset, list, tuple)) else set()
+
+    refused, gone, undecided = reported("ocr_refused"), reported("gone"), reported("undecided")
+    gone_keys = {_web_page_key(address) for address in gone}
+    # Addresses only: a repository names its files by path, which is what the tree holds.
+    open_keys = {_web_page_key(key) for key in reported("fetch_failed") | undecided if "://" in key}
+    scopes = getattr(remote_loader, "incomplete_scopes", None)
+    whole = getattr(remote_loader, "listing_complete", None) is True
+    indexed = set(indexed)
     leaves = incremental.structure_files(tree)
-    return {
-        path: "The load returned nothing" for path in indexed
-        if path not in refused and not _robots_disallowed(remote_loader, leaves.get(path))
+    keys = {
+        path: [_web_page_key(address) for address in [leaf["url"], *_page_aliases(leaf["url"], leaf)]]
+        for path, leaf in leaves.items() if path in indexed and leaf.get("url")
     }
+    matched = {key for page_keys in keys.values() for key in page_keys}
+    accounted = whole or (bool(unfetched or gone) and open_keys <= matched)
+    out = {}
+    for path in indexed - refused - unfetched.keys() - gone:
+        page_keys = keys.get(path)
+        if page_keys:
+            absent = accounted and not open_keys.intersection(page_keys)
+            if absent or page_keys[0] in gone_keys or _robots_disallowed(remote_loader, leaves[path]):
+                continue
+        elif accounted and path not in undecided and not open_keys and not (isinstance(scopes, list) and scopes):
+            continue
+        out[path] = "The load returned nothing"
+    return out
 
 
 def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
@@ -4328,8 +4360,7 @@ def _kept_on_rebuild(
 
     Those whose fetch failed (with why), those the load left out because OCR
     was refused, and those found unchanged upstream without being fetched.
-    A load of nothing that reports no failure, nor any page gone, nor a
-    listing read whole (GitHub, S3: ``listing_complete``), keeps them all;
+    A load of nothing also keeps every file it gives no reason to remove (``_kept_from_nothing``);
     a listing cut short (``listing_complete`` false) keeps those it did not reach.
 
     Args:
@@ -4351,11 +4382,8 @@ def _kept_on_rebuild(
     refused = set(refused) if isinstance(refused, dict) else set()
     unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
     nothing = not loaded if documents is None else not documents
-    if (
-        nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
-        and getattr(remote_loader, "listing_complete", False) is not True
-    ):
-        unfetched = _kept_from_nothing(remote_loader, indexed, tree)
+    if nothing and indexed and not not_modified:
+        unfetched = {**_kept_from_nothing(remote_loader, indexed, tree, unfetched), **unfetched}
     if getattr(remote_loader, "listing_complete", None) is False:
         # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
         unfetched = {
@@ -4376,9 +4404,10 @@ def _kept_on_rebuild(
 def _explained_empty(remote_loader: Any, row: Mapping[str, Any], keep: Mapping[str, Any]) -> bool:
     """Whether a rebuild whose load gave nothing may publish an empty index: the load says why, page by page.
 
-    ``_kept_on_rebuild`` has already kept what the load does not explain, so
-    with nothing kept every indexed page answered 404 or 410, is disallowed by
-    the site's robots.txt, or is missing from a listing read whole.
+    ``_kept_on_rebuild`` has already kept every file the tree names that the
+    load does not explain (``_kept_from_nothing``), so with nothing kept each
+    has a reason of its own to go. Without a tree the load must leave no
+    question open at all.
 
     Args:
         remote_loader: The loader, after its load.
@@ -4387,10 +4416,10 @@ def _explained_empty(remote_loader: Any, row: Mapping[str, Any], keep: Mapping[s
 
     Returns:
         True too for a source an earlier sync emptied: it has nothing to lose.
-        False when a file is kept, when nothing explains the load, or when
-        something failed and the tree can't tell which page that was (it is
-        empty, or a leaf names no address): the rebuild then fails, and the
-        index stays as it is.
+        False when a file is kept (the rebuild then holds just those), when
+        nothing explains the load, or when something failed or gave no text
+        and the tree can't tell which page that was: the rebuild then fails,
+        and the index stays as it is.
     """
     if keep or getattr(remote_loader, "not_modified", None):
         return False
@@ -4399,8 +4428,8 @@ def _explained_empty(remote_loader: Any, row: Mapping[str, Any], keep: Mapping[s
         return True
     if _failed_any(remote_loader) or getattr(remote_loader, "incomplete_scopes", None):
         return bool(leaves) and all(leaf.get("url") for leaf in leaves.values())
-    return bool(
-        leaves or getattr(remote_loader, "gone", None) or getattr(remote_loader, "listing_complete", None) is True
+    return bool(leaves) or not getattr(remote_loader, "undecided", None) and bool(
+        getattr(remote_loader, "gone", None) or getattr(remote_loader, "listing_complete", None) is True
     )
 
 
@@ -4823,16 +4852,16 @@ def _sync_remote_changes(
         manifest = s3_sync.without_failed_validators(manifest, remote_loader)
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
-    if (
-        not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
-        and not not_modified and getattr(remote_loader, "listing_complete", False) is not True
-    ):
-        # A load of nothing that reports no failure, nor any page gone, nor a
-        # file found unchanged, nor a listing read whole (GitHub, S3), is no
-        # proof every file is gone:
-        # they are kept as failed, but for pages robots.txt disallows.
-        logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
-        unfetched = _kept_from_nothing(remote_loader, manifest, row.get("directory_structure"))
+    if not content_files and manifest and not not_modified:
+        # A load of nothing is no proof every file is gone: those it gives no
+        # reason to remove are kept as failed.
+        unexplained = _kept_from_nothing(remote_loader, manifest, row.get("directory_structure"), unfetched)
+        if unexplained:
+            logging.warning(
+                f"The {loader} load of source {source_id} returned nothing; "
+                f"keeping {len(unexplained)} indexed file(s) it does not account for"
+            )
+        unfetched = {**unexplained, **unfetched}
     listing_cut = getattr(remote_loader, "listing_complete", None) is False
     if listing_cut:
         # An S3 listing whose last page says there is more: the files it did

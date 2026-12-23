@@ -319,6 +319,9 @@ class BaseRemote:
     previous: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
     #: The ``doc_key`` of each document the last load found unchanged and did not fetch.
     not_modified: AbstractSet[str] = frozenset()
+    #: The addresses or paths the last load asked for, or found listed, that gave it neither a document nor a
+    #: reason to remove one (a page or file with no text): a load of nothing is no proof that they are gone.
+    undecided: AbstractSet[str] = frozenset()
     #: The tree path of each document in ``previous``, by ``doc_key`` (set by a sync with it).
     held_paths: Mapping[str, str] = MappingProxyType({})
 

@@ -948,8 +948,11 @@ class WebsiteLoader(BaseRemote):
         self.incomplete_scopes: List[Callable[[str], bool]] = []
         # The addresses that answered 404 or 410: gone even within such a site.
         self.gone: Set[str] = set()
-        # True after a load of nothing that robots.txt wholly explains: a sync
-        # takes it at its word. ``None`` after any other.
+        # The pages a load of nothing says nothing about (``BaseRemote.undecided``): a page entry left
+        # without an answer, whatever kept it from one, and a site's page with no text.
+        self.undecided: Set[str] = set()
+        # True after a load of nothing that robots.txt wholly explains, but for
+        # the pages in ``undecided``: a sync takes it at its word. ``None`` after any other.
         self.listing_complete: Optional[bool] = None
         # What ``disallows`` answers from: the load's robots.txt files (``None``
         # when they are not respected, or no site is listed), the pages the
@@ -1006,7 +1009,7 @@ class WebsiteLoader(BaseRemote):
             the naming, ``_named_otherwise``) is fetched whole: a page entry
             as written, a site's page as its site would (``_move_site_page``).
         """
-        self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
+        self.fetch_failed, self.incomplete_scopes, self.gone, self.undecided = {}, [], set(), set()
         self.listing_complete = None
         self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
@@ -1079,7 +1082,7 @@ class WebsiteLoader(BaseRemote):
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
                     self.gone, previous=self.previous, not_modified=self.not_modified, robots=robots,
-                    unchanged=site_unchanged,
+                    unchanged=site_unchanged, undecided=self.undecided,
                 )
                 report = {**_entry_settings(entry), **report}
                 for pages in site_unchanged[unchanged_sites:]:
@@ -1151,7 +1154,7 @@ class WebsiteLoader(BaseRemote):
             # cap or the load's deadline, or a site cut short.
             "limit_reached": bool(pages_cut or pages_late) or any(site["limit_reached"] for site in site_reports),
         }
-        if self._robots is not None:
+        if self._robots is not None or not documents:
             unchanged = {_page_key_or_none(address) for address in self.not_modified}
             self._loaded = set(seen) | unchanged
             answered = {
@@ -1161,9 +1164,15 @@ class WebsiteLoader(BaseRemote):
             self._unanswered = {
                 _page_key_or_none(entry["url"]) for entry in entries if entry["mode"] == "page"
             } - self._loaded - answered - {None}
-            if not documents and not self.not_modified and not self.incomplete_scopes and not self._unanswered:
-                # Each site that loads nothing for another reason is in ``incomplete_scopes``.
-                self.listing_complete = True
+            self.undecided.update(
+                entry["url"] for entry in entries
+                if entry["mode"] == "page" and _page_key_or_none(entry["url"]) in self._unanswered
+            )
+        if self._robots is not None and not (
+            documents or self.not_modified or self.incomplete_scopes or self._unanswered
+        ):
+            # Each site that loads nothing for another reason is in ``incomplete_scopes``.
+            self.listing_complete = True
         # A page kept unchanged keeps the path it is indexed at: a fetched page never takes it.
         fetched = {document_key(doc.extra_info["source"]) for doc in documents}
         reserved = {
@@ -1282,6 +1291,7 @@ class WebsiteLoader(BaseRemote):
         not_modified: Optional[Set[str]] = None,
         robots: Optional[RobotsFiles] = None,
         unchanged: Optional[List[UnchangedPages]] = None,
+        undecided: Optional[Set[str]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -1302,7 +1312,8 @@ class WebsiteLoader(BaseRemote):
                 fetch budget or the load's deadline ran out (not the page
                 limit), robots.txt disallows the start page of a crawl (so
                 no page can be found, allowed or not), or nothing loaded
-                at all for a reason other than robots.txt. A disallowed page
+                at all for a reason other than robots.txt, or with pages left
+                past a limit. A disallowed page
                 in a sitemap or behind a link is no such reason: what the
                 rest leads to is the site. A page of the
                 site the load left out may then still be there, unless
@@ -1320,6 +1331,7 @@ class WebsiteLoader(BaseRemote):
                 robots.txt can't be read.
             unchanged: Collects the same pages with the entry's scope and
                 robots.txt rules, for a page that must be fetched again.
+            undecided: Collects the pages that answered with no text.
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
@@ -1363,6 +1375,8 @@ class WebsiteLoader(BaseRemote):
         sitemap_unchanged = False
         # Whether robots.txt is why nothing loads: the listing is whole, and holds no page it allows.
         ruled_out = False
+        # Whether a limit left something of the site unread.
+        capped = False
         if sitemaps:
             loader = SitemapLoader(
                 limit=limit, accept=accepts, keep_links=keep_links, budget=fetches,
@@ -1383,8 +1397,11 @@ class WebsiteLoader(BaseRemote):
                 failed.update(loader.fetch_failed)
                 if gone is not None:
                     gone.update(loader.gone)
+                if undecided is not None:
+                    undecided.update(loader.undecided)
             elif guard is not None:
                 ruled_out = guard.blocked and not loader.listing_failed
+            capped = loader.limit_reached or loader.walk_capped
             incomplete = incomplete or loader.listing_failed
         crawls = not docs and not sitemap_unchanged and discovery != "sitemap" and not pasted_sitemap
         # A start page outside the scope is fetched for its links, but never one robots.txt disallows.
@@ -1406,6 +1423,9 @@ class WebsiteLoader(BaseRemote):
             failed.update(loader.fetch_failed)
             if gone is not None:
                 gone.update(loader.gone)
+            if undecided is not None:
+                undecided.update(loader.undecided)
+            capped = capped or loader.limit_reached
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list, nor
             # one it ran out of fetches or time before reaching, nor one only
@@ -1421,8 +1441,9 @@ class WebsiteLoader(BaseRemote):
             incomplete = True
         if guard is not None and (guard.unread or guard.cut_short):
             incomplete = True
-        if not docs and not sitemap_unchanged and not incomplete and not failed and not ruled_out:
-            # Nothing loaded and nothing reported why: no proof the site's pages are gone.
+        if not docs and not sitemap_unchanged and not incomplete and not failed and (not ruled_out or capped):
+            # Nothing loaded and nothing reported why, or not for the pages a limit left out:
+            # no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
             incomplete = True
         if fetch_failed is not None:
