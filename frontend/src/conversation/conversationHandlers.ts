@@ -1156,7 +1156,7 @@ export function handleSendFeedback(
  * A question on a promptable share page. The server puts the link's shared
  * chat and the visit's earlier turns in front of it, so only their ids go out.
  */
-export function handleFetchSharedAnswerStreaming(
+export async function handleFetchSharedAnswerStreaming(
   question: string,
   signal: AbortSignal,
   apiKey: string,
@@ -1164,67 +1164,73 @@ export function handleFetchSharedAnswerStreaming(
   conversationId: string | null,
   attachments: string[] = [],
   onEvent: (event: MessageEvent) => void,
-): Promise<Answer> {
-  return new Promise<Answer>((resolve, reject) => {
-    const payload = {
-      question: question,
-      api_key: apiKey,
-      share_link_id: shareLinkId,
-      conversation_id: conversationId,
-      visibility: 'hidden',
-      attachments: attachments.length > 0 ? attachments : undefined,
-    };
-    conversationService
-      .answerStream(payload, null, signal)
-      .then((response) => {
-        if (!response.body) throw Error('No response body');
+): Promise<void> {
+  const payload = {
+    question: question,
+    api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
+    visibility: 'hidden',
+    attachments: attachments.length > 0 ? attachments : undefined,
+  };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let counterrr = 0;
-        let buffer = '';
-        const processStream = ({
-          done,
-          value,
-        }: ReadableStreamReadResult<Uint8Array>) => {
-          if (done) {
-            console.log(counterrr);
-            return;
-          }
+  let ended = false;
+  const dispatch = (data: string) => {
+    try {
+      const type = JSON.parse(data)?.type;
+      if (type === 'end' || type === 'error') ended = true;
+    } catch {
+      // Not JSON: the caller decides what to do with it.
+    }
+    onEvent(new MessageEvent('message', { data }));
+  };
 
-          counterrr += 1;
+  // Cuts a stream gone silent: a dead socket never errors on its own.
+  const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS);
+  try {
+    const response: Response = await conversationService.answerStream(
+      payload,
+      null,
+      watchdog.signal,
+    );
+    watchdog.heard();
+    if (await _handlePreStreamHttpError(response, dispatch)) return;
+    if (!response.body) throw new Error('No response body');
+    try {
+      await _drainSseBody(
+        response.body,
+        watchdog.signal,
+        dispatch,
+        () => undefined,
+        undefined,
+        watchdog.heard,
+      );
+    } catch (error) {
+      // What ``dispatch`` threw is no network failure, but the turn has no
+      // terminal frame either: both end as a lost connection below.
+      console.warn('Shared answer stream failed mid-flight:', error);
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    console.error('Connection failed:', error);
+    throw error;
+  } finally {
+    watchdog.stop();
+  }
 
-          buffer += decoder.decode(value, { stream: true });
-
-          // A read can end mid-line; keep that tail for the next one.
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-
-          for (let line of lines) {
-            if (line.trim() == '') {
-              continue;
-            }
-            if (line.startsWith('data:')) {
-              line = line.substring(5);
-            }
-
-            const messageEvent: MessageEvent = new MessageEvent('message', {
-              data: line,
-            });
-
-            onEvent(messageEvent); // handle each message
-          }
-
-          reader.read().then(processStream).catch(reject);
-        };
-
-        reader.read().then(processStream).catch(reject);
-      })
-      .catch((error) => {
-        console.error('Connection failed:', error);
-        reject(error);
-      });
-  });
+  // No terminal frame. The journal replay needs the chat owner's login, which
+  // a visitor doesn't have, so the turn fails here, without the message id
+  // the main chat would follow it by.
+  if (!ended && !signal.aborted) {
+    dispatch(
+      JSON.stringify({
+        type: 'error',
+        error:
+          'Connection lost. The response could not be resumed; please try again.',
+        code: CONNECTION_LOST,
+      }),
+    );
+  }
 }
 
 export function handleFetchSharedAnswer(

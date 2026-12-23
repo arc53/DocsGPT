@@ -91,7 +91,7 @@ describe('questions on a shared page', () => {
 
   it('streams with the link and the visit, and no history of its own', async () => {
     const events: unknown[] = [];
-    void handleFetchSharedAnswerStreaming(
+    await handleFetchSharedAnswerStreaming(
       'q',
       signal,
       'key',
@@ -100,7 +100,7 @@ describe('questions on a shared page', () => {
       [],
       (event) => events.push(event.data),
     );
-    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events).toHaveLength(1);
     const payload = service.answerStream.mock.calls[0][0];
     expect(payload).toMatchObject({ question: 'q', api_key: 'key', ...ids });
     expect(payload).not.toHaveProperty('history');
