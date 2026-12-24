@@ -55,7 +55,6 @@ LEADS_ELSEWHERE = [
     pytest.param({OLD: (301, ELSEWHERE), ELSEWHERE: page("Sign in")}, id="out of scope"),
     pytest.param({OLD: (301, "/deep" * 100)}, id="too deep"),
     pytest.param({OLD: (301, "https://user:secret@docs.example.com/new")}, id="with credentials"),
-    pytest.param({OLD: (301, "/new"), NEW: _refused(NEW)}, id="refused there"),
     pytest.param({OLD: (301, "/new"), NEW: BLANK}, id="no text there"),
 ]
 # No answer to where it leads, or it leads to the page still.
@@ -66,6 +65,10 @@ NO_ANSWER = [
     pytest.param({TARGET: BLANK}, id="target without text"),
     # The address between may lead to the page as before.
     pytest.param({OLD: (301, "/new"), NEW: TIMEOUT}, id="out of reach on the way"),
+    # A site that turns visitors away for a day often sends them to a sign-in or a block page.
+    pytest.param({OLD: (301, "/new"), NEW: _refused(NEW)}, id="refused there"),
+    # The old address itself, spelled with a slash: it told nothing of where it leads.
+    pytest.param({OLD: (301, "/old/"), f"{OLD}/": _refused(f"{OLD}/")}, id="refused behind a slash"),
 ]
 
 
@@ -218,6 +221,14 @@ class TestAPageEntry:
         sites = _web()
         sync = indexed(sites, _pages(OLD), {TARGET})
         sites.update(answers)
+
+        assert sync() == {TARGET}
+
+    def test_that_answers_with_no_text_behind_a_slash_keeps_it(self, indexed):
+        """The hop is another spelling of the old address, not another page."""
+        sites = _web()
+        sync = indexed(sites, _pages(OLD), {TARGET})
+        sites.update({OLD: (301, "/old/"), f"{OLD}/": BLANK})
 
         assert sync() == {TARGET}
 

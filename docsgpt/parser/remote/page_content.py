@@ -30,7 +30,7 @@ from docsgpt.parser.file.html_parser import (
     cap_markup_bytes,
     soup_to_markdown,
 )
-from docsgpt.parser.remote.base import normalize_page_url, unreachable_for_now, url_to_virtual_path
+from docsgpt.parser.remote.base import fetch_failure, normalize_page_url, url_to_virtual_path
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.security.safe_url import pinned_fetch_bytes
@@ -607,16 +607,26 @@ def is_refused_redirect(url: str, error: Optional[BaseException]) -> bool:
     )
 
 
+def _same_page(url: str, other: str) -> bool:
+    """Whether two addresses are one page (``page_key``); one that can't be parsed is no other's."""
+    try:
+        return page_key(url) == page_key(other)
+    except ValueError:
+        return False
+
+
 def note_where_it_led(
     led_to: Dict[str, Set[str]], url: str, hops: Iterable[str], error: Optional[BaseException] = None,
     loaded: bool = False,
 ) -> None:
     """Record in ``led_to`` (``BaseRemote.led_to``) where an address leads, when its fetch told.
 
-    Told by a page that loaded, or by a redirect to another address that
-    answered or that no load fetches. Not told by a fetch that failed for now,
-    wherever it got to: the address it stopped at may redirect further. Nor by
-    an address that answered for itself with no page (refused, no text).
+    Told by a page that loaded, or by a redirect to another page that
+    answered or that no load fetches. Not told by a fetch that failed
+    (``fetch_failure``), wherever it got to: the address it stopped at may
+    redirect further, or be where a site sends whoever it turns away. Nor by
+    an address that answered for itself with no text, also through a redirect
+    to another spelling of it (``https``, ``www.``, a slash).
 
     Args:
         led_to: The record; an address fetched twice keeps both answers.
@@ -626,10 +636,10 @@ def note_where_it_led(
         loaded: Whether a page came of it, or its page is unchanged.
     """
     refused = is_refused_redirect(url, error)
-    if error is not None and not refused and unreachable_for_now(error):
+    if error is not None and not refused and fetch_failure(error):
         return
     hops = set(hops)
-    if loaded or refused or any(document_key(hop) != document_key(url) for hop in hops):
+    if loaded or refused or any(not _same_page(hop, url) for hop in hops):
         led_to.setdefault(url, set()).update(hops)
 
 
