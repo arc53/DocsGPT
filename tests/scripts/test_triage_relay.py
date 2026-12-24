@@ -862,6 +862,10 @@ class TestChangesSinceReview:
         gh = _FilesCompare("ahead", self.FILES, reviewed=reviewed)
         assert relay.changes_since_review(gh, "reviewed", "head", "main", ["docsgpt/api.py"]) is None
 
+    def test_more_pr_files_than_the_relay_reads_is_unknown(self):
+        paths = [f"f{n}.py" for n in range(relay.COMPARE_FILES_CAP)]
+        assert relay.changes_since_review(_FilesCompare("ahead", self.FILES), "reviewed", "head", "main", paths) is None
+
     def test_a_compare_at_github_file_cap_is_unknown(self):
         files = [{"filename": f"f{n}.py", "changes": 1, "patch": "+x"} for n in range(relay.COMPARE_FILES_CAP)]
         assert relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", "main", ["f1.py"]) is None

@@ -51,7 +51,8 @@ LAST_REVIEW_LIMIT = 2500
 PATCH_LIMIT = 1500
 DIFF_LIMIT = 14000
 CHANGES_LIMIT = 6000
-# GitHub's compare lists at most this many files, so a list that long may be missing some.
+# GitHub's compare lists at most this many files, and pr_facts reads as many of a PR's, so a list
+# that long may be missing some.
 COMPARE_FILES_CAP = 300
 FILES_LIMIT = 60
 
@@ -821,8 +822,8 @@ def changes_since_review(
 
     Its own are the files it changes now or changed when reviewed: a file restored since is in the
     second list only. Files only the base branch changed (merged in since) are left out. None when
-    the reviewed commit is gone or no longer behind the head, as after a force-push, or when a
-    compare is too large for GitHub to list every file.
+    the reviewed commit is gone or no longer behind the head, as after a force-push, or when any
+    of the lists is at the cap and may be missing files.
     """
     try:
         compare = gh.get(f"/compare/{reviewed_sha}...{head_sha}")
@@ -831,7 +832,7 @@ def changes_since_review(
         print(f"Compare {reviewed_sha[:7]}...{head_sha[:7]} unavailable ({error})", file=sys.stderr)
         return None
     files = compare.get("files") or []
-    if compare.get("status") != "ahead" or max(len(files), len(reviewed)) >= COMPARE_FILES_CAP:
+    if compare.get("status") != "ahead" or max(len(files), len(reviewed), len(pr_paths)) >= COMPARE_FILES_CAP:
         return None
     own = {*pr_paths, *(item["filename"] for item in reviewed)}
     changed = [item for item in files if item["filename"] in own and item.get("changes")]
@@ -1065,8 +1066,9 @@ def load_sent(path: Optional[str], mode: str) -> frozenset[str]:
 def sweep_key(key: str, sent: frozenset[str]) -> Optional[str]:
     """The key to send a review under, or None when earlier sweeps sent it or gave up on it.
 
-    triage.yml adds ``-failed`` to the key of a review whose agent run failed. The webhook answers
-    a repeated key with that failed run for a day, so each retry goes out under a key of its own.
+    triage.yml adds ``-failed`` to the key of a review whose agent run ended in failure. The webhook
+    answers a repeated key with that run for a day, so each retry goes out under a key of its own. A
+    run that only outlasted the wait keeps its key: sending it again picks up the same run.
     """
     for attempt in range(SWEEP_TRIES):
         candidate = f"{key}-retry{attempt}" if attempt else key

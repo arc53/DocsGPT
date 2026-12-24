@@ -114,15 +114,19 @@ jobs:
             && tar -xzf docsgpt-cli_linux_amd64.tar.gz docsgpt-cli)
           if [ -n "$TRIAGE_SENT_FILE" ]; then mkdir -p "$(dirname "$TRIAGE_SENT_FILE")"; fi
           failed=0
+          result="$RUNNER_TEMP/triage/result.json"
           while IFS=$'\t' read -r key file; do
             echo "Triggering $(basename "$file")"
-            if "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m \
-              < /dev/null > /dev/null; then
+            if "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m --json \
+              < /dev/null > "$result"; then
               if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key" >> "$TRIAGE_SENT_FILE"; fi
             else
               failed=1
-              # The next sweep retries it under a new key: the webhook would replay this failure.
-              if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key-failed" >> "$TRIAGE_SENT_FILE"; fi
+              # A status means the run ended, and the webhook would replay that failure, so the next
+              # sweep retries under a new key. Without one (timeout, no connection) the key stays.
+              if [ -n "$TRIAGE_SENT_FILE" ] && [ -n "$(jq -r '.status // empty' "$result")" ]; then
+                echo "$key-failed" >> "$TRIAGE_SENT_FILE"
+              fi
             fi
           done < "$RUNNER_TEMP/triage/jobs.tsv"
           if [ -s "$TRIAGE_SENT_FILE" ]; then

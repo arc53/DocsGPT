@@ -305,29 +305,31 @@ spec:
          `ready`, drop the other of the two, drop `needs-screenshot` once media is present, drop `stale`
          when the author pushed.
       3. Comment when the verdict is `changes_needed` and the list of open items differs from your last
-         review, or when it becomes `ready`. For `changes_needed`, list only what the author must do,
-         most important first, at most six items, each concrete ("Add `de`, `es`, `fr`, `jp`, `ru`, `zh`,
-         `zh-TW` keys for `settings.rrfK`", not "improve i18n"). For unresolved CodeRabbit threads, name
+         review, when it becomes `ready`, or when it is `ready` again and CI passed since:
+         `last_bot_review.ci` was `awaiting_approval` and `ci.state` is now `success`.
+         For `changes_needed`, list only what the author must do, most important first, at most six
+         items, each concrete ("Add `de`, `es`, `fr`, `jp`, `ru`, `zh`, `zh-TW` keys for
+         `settings.rrfK`", not "improve i18n"). For unresolved CodeRabbit threads, name
          the file and the gist and ask them to fix or reply on the thread. For `ready`, one line saying a
          maintainer will review. Do not comment for `not_a_fit` or `spam`.
          A re-review keeps the earlier list: an item may be new only when it is about code in
          `changed_since_review` (the PR's files changed since `last_bot_review.sha`, restored ones
-         included, with their patches), or a bug you confirmed in the diff that would block the merge. Don't raise points
-         about unchanged code that you didn't raise before, and keep an open item's wording so the
-         author sees it is the same ask. `changed_since_review` is null after a force-push or when
-         too much changed to list; then judge the whole diff.
+         included, with their patches), or a bug you confirmed in the diff that would block the merge.
+         Don't raise points about unchanged code that you didn't raise before, and keep an open item's
+         wording so the author sees it is the same ask. `changed_since_review` is null
+         after a force-push or when too much changed to list; then judge the whole diff.
          Each review is a new comment (`add_issue_comment`), so the author is notified. When an earlier
          review exists, start with "Reviewed again at <first 7 characters of pr.head_sha>:" and say in
          one line what got fixed. When nothing changed since the last review (same verdict, same open
-         items), post no comment.
+         items, and CI did not pass since as above), post no comment.
       4. Every PR comment ends with a hidden marker on its own line, filled in from the facts:
          <!-- docsgpt-triage sha=<pr.head_sha> ci=<pr.ci.state> verdict=<verdict> -->
       5. Telegram only when a maintainer has to act: the verdict is `ready` (review it), `not_a_fit` or
          `spam` (close it). Never for `changes_needed`; that is the author's move. Never when the verdict
          is the same as `last_bot_review.verdict`, since the maintainer already has that report, with
-         one exception: `ready` again when `last_bot_review.ci` was `awaiting_approval` and `ci.state`
-         is now `success`. That report only asked them to approve the runs, so say CI passed and the PR
-         is ready to review. A `trigger.manual` run always reports.
+         one exception: `ready` again now that CI passed, as in step 3. The first report only asked them
+         to approve the runs, so say CI passed and the PR is ready to review. A `trigger.manual` run
+         always reports.
 
       ## pr_author_reply
 
