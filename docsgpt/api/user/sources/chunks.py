@@ -12,7 +12,7 @@ from flask_restx import fields, Namespace, Resource
 from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
-from docsgpt.api.user.sources.access import SOURCE_BUSY, denied_response, edit_lock, load_source
+from docsgpt.api.user.sources.access import SOURCE_BUSY, denied_response, edit_lock, load_source, store_refusal
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
@@ -1184,7 +1184,7 @@ class AddChunk(Resource):
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
         refusal = _wiki_add_refusal(doc)
         if refusal is None:
-            refusal = _model_refusal(doc)
+            refusal = store_refusal(doc) or _model_refusal(doc)
         if refusal is not None:
             return refusal
         try:
@@ -1238,6 +1238,9 @@ class DeleteChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
+        refusal = store_refusal(doc)
+        if refusal is not None:
+            return refusal
         try:
             with edit_lock(str(doc["id"])):
                 remapped_ids = _resume_pending_graph_remaps(doc)
@@ -1345,7 +1348,7 @@ class UpdateChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
-        refusal = _model_refusal(doc)
+        refusal = store_refusal(doc) or _model_refusal(doc)
         if refusal is not None:
             return refusal
         try:

@@ -49,7 +49,7 @@ class PreScreenStage:
     def __init__(
         self,
         config: PreScreenConfig,
-        llm_name: str,
+        llm_name: Optional[str],
         api_key: Optional[str],
         model_id: Optional[str],
         user_api_key: Optional[str] = None,
@@ -160,7 +160,7 @@ class PreScreenStage:
         if not docs:
             return docs
         query = context.get("search_query") or context.get("query") or ""
-        if not query:
+        if not query or not self._resolve_model():
             return docs[: self.config.max_keep]
 
         batch_size = self.config.batch_size
@@ -196,7 +196,7 @@ class PreScreenStage:
 def build_prescreen_stages(
     retrievals: Dict[str, Any],
     *,
-    llm_name: str,
+    llm_name: Optional[str],
     api_key: Optional[str],
     model_id: Optional[str],
     user_api_key: Optional[str] = None,

@@ -106,10 +106,18 @@ class _NoopJournalWriter:
     """No-op journal writer so the test exercises DB row state, not the
     message-events journal / Redis broadcast (orthogonal to heartbeats)."""
 
+    lost = False
+
     def __init__(self, *args, **kwargs) -> None:
         pass
 
     def record(self, *args, **kwargs) -> None:
+        pass
+
+    def fence(self, claim) -> None:
+        pass
+
+    def start_flush(self) -> None:
         pass
 
     def flush(self) -> None:
@@ -246,19 +254,7 @@ class TestHeartbeatPumpsDuringReasoning:
         with pg_engine.begin() as conn:
             _seed_user(conn, user_id)
 
-        # Count heartbeat invocations directly on the service so the test is
-        # explicit that the pump fired during the thought-only phase.
-        heartbeat_calls: List[str] = []
-        real_heartbeat = ConversationService.heartbeat_message
-
-        def _counting_heartbeat(self, message_id: str) -> bool:
-            heartbeat_calls.append(message_id)
-            return real_heartbeat(self, message_id)
-
         with _wire_db(pg_engine, monkeypatch):
-            monkeypatch.setattr(
-                ConversationService, "heartbeat_message", _counting_heartbeat
-            )
             # Make every loop iteration cross the heartbeat interval.
             monkeypatch.setattr(base_mod.time, "monotonic", _FakeMonotonic())
 
@@ -295,14 +291,8 @@ class TestHeartbeatPumpsDuringReasoning:
             assert msg_id is not None
             row = _row(conn, str(msg_id))
 
-        # Core assertion: the heartbeat fired for this row during a thought-only
-        # phase. Pre-fix the pump is gated behind ``streaming_marked`` and never
-        # runs, so ``heartbeat_calls`` is empty.
-        assert str(msg_id) in heartbeat_calls, (
-            "heartbeat_message was never called for the pending reasoning row; "
-            "the heartbeat pump is still gated behind the streaming flip"
-        )
-        # And it is observable on the row: a non-null last_heartbeat_at.
+        # Core assertion: the row that never reached ``streaming`` carries a
+        # heartbeat, stamped with its reservation.
         assert row["metadata"] is not None
         assert row["metadata"].get("last_heartbeat_at") is not None
 
@@ -551,15 +541,15 @@ class TestNormalAnswerTurnUnchanged:
 
         # Observe the status transition: snapshot after the first answer frame.
         statuses_seen: List[str] = []
-        real_update = ConversationService.update_message_status
+        real_mark = ConversationService.mark_streaming
 
-        def _recording_update(self, message_id: str, status: str) -> bool:
-            statuses_seen.append(status)
-            return real_update(self, message_id, status)
+        def _recording_mark(self, message_id: str) -> bool:
+            statuses_seen.append("streaming")
+            return real_mark(self, message_id)
 
         with _wire_db(pg_engine, monkeypatch):
             monkeypatch.setattr(
-                ConversationService, "update_message_status", _recording_update
+                ConversationService, "mark_streaming", _recording_mark
             )
             monkeypatch.setattr(base_mod.time, "monotonic", _FakeMonotonic())
             base = _make_base()

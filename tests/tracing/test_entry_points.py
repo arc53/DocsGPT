@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -75,6 +76,23 @@ def _headless(events, monkeypatch, **kwargs):
 
 @pytest.mark.unit
 class TestHeadless:
+    @pytest.mark.parametrize("stopped, expected", [(False, "ok"), (True, "cancelled")])
+    def test_run_outcome_takes_precedence_over_recovered_attempt(
+        self, monkeypatch: pytest.MonkeyPatch, flushed: list[tracing.Trace], stopped: bool, expected: str
+    ) -> None:
+        """A failed attempt remains visible even when the run returns normally."""
+        from docsgpt.agents import headless_runner as hr
+
+        def run(*args: Any, **kwargs: Any) -> dict:
+            """Return the run's outcome after a failed attempt."""
+            tracing.start_span(tracing.KIND_LLM, "chat primary").end(error=RuntimeError("unavailable"))
+            return {"error": None, "stopped": stopped}
+
+        monkeypatch.setattr(hr, "_run_agent_headless", run)
+        hr.run_agent_headless({"user_id": "u"}, "q", endpoint="schedule")
+        assert flushed[0].status == expected
+        assert flushed[0].summary()["errors"] == 1
+
     def test_scheduled_run_is_traced_with_its_run_id(self, monkeypatch, flushed):
         _headless([{"answer": "done"}], monkeypatch, endpoint="schedule", request_id="run-1")
         (trace,) = flushed
@@ -84,6 +102,46 @@ class TestHeadless:
         assert trace.status == "ok"
         # The per-source dispatcher's span wraps its retriever's own.
         assert [s.kind for s in trace.spans] == ["retrieval", "retrieval", "agent"]
+
+    def test_scheduled_run_that_cannot_complete_is_traced_as_failed(
+        self, monkeypatch: pytest.MonkeyPatch, flushed: list[tracing.Trace]
+    ) -> None:
+        """A scheduled agent can report failure without raising or emitting an error."""
+        outcome = _headless([{"answer": "CANNOT_COMPLETE: missing tool"}], monkeypatch, endpoint="schedule")
+        assert outcome["cannot_complete"] == "missing tool"
+        assert outcome["error"] is None
+        assert flushed[0].status == "error"
+
+    def test_interrupted_schedule_flushes_only_its_pending_trace(self, flushed: list[tracing.Trace]) -> None:
+        """A failed write cannot leak the trace into the next task on the same worker."""
+        from docsgpt.tracing.schedule import finish_headless, recorded, scheduled_run
+
+        pending = tracing.start_trace(source="schedule", request_id="one")
+        other = tracing.start_trace(source="schedule", request_id="two")
+        with scheduled_run("one"):
+            finish_headless(pending, tracing.STATUS_OK)
+            finish_headless(other, tracing.STATUS_OK)
+            recorded("two", "success")
+            assert flushed == [other]
+            # This run lost its claim and has no recorded result.
+        assert flushed == [other, pending]
+        assert pending.status == "error"
+        assert other.status == "ok"
+        retry = tracing.start_trace(source="schedule", request_id="one")
+        finish_headless(retry, tracing.STATUS_OK)
+        assert retry.flushed and retry.status == "ok"
+
+    def test_schedule_exports_on_commit_before_delivery(self, flushed: list[tracing.Trace]) -> None:
+        """A slow notification or delivery cannot delay export of the committed result."""
+        from docsgpt.tracing.schedule import finish_headless, recorded, scheduled_run
+
+        trace = tracing.start_trace(source="schedule", request_id="one")
+        with scheduled_run("one"):
+            finish_headless(trace, tracing.STATUS_OK)
+            recorded("one", "failed")
+            assert flushed == [trace]
+            assert trace.status == "error"
+        assert flushed == [trace]
 
     def test_trace_can_belong_to_the_scheduling_user(self, monkeypatch, flushed):
         """A schedule on a shared agent is the scheduler's run, not the owner's."""

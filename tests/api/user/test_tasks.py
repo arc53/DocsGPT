@@ -767,7 +767,67 @@ class TestCleanupPendingToolState:
         }
 
     @pytest.mark.unit
-    def test_a_failed_retire_still_clears_the_approval(self, pg_conn):
+    def test_a_live_resumed_turn_outlives_its_deadline_until_its_heartbeat_stops(self, pg_conn):
+        """A resume that never accepts decisions (widget, API key, client tools) may stream past both the
+        ten-minute grace and the pause's deadline; the sweep retires it only once its stream is gone."""
+        from contextlib import contextmanager
+
+        from sqlalchemy import text as _text
+
+        from docsgpt.api.user.tasks import cleanup_pending_tool_state
+        from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+        from tests.api.answer.services.test_abandoned_pause_pg import USER, _paused_turn
+
+        turn = _paused_turn(pg_conn)
+        repo = PendingToolStateRepository(pg_conn)
+        assert repo.mark_resuming(turn["conversation_id"], USER)
+        pg_conn.execute(
+            _text(
+                "UPDATE pending_tool_state SET resumed_at = clock_timestamp() - interval '11 minutes', "
+                "expires_at = clock_timestamp() - interval '1 second' WHERE conversation_id = CAST(:c AS uuid)"
+            ),
+            {"c": turn["conversation_id"]},
+        )
+
+        def heartbeat(secs_ago: int) -> None:
+            pg_conn.execute(
+                _text(
+                    "UPDATE conversation_messages SET message_metadata = COALESCE(message_metadata, '{}'::jsonb) "
+                    "|| jsonb_build_object('last_heartbeat_at', "
+                    "to_jsonb(clock_timestamp() - make_interval(secs => :secs))) WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": turn["message_id"], "secs": secs_ago},
+            )
+
+        def status() -> str:
+            return pg_conn.execute(
+                _text("SELECT status FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+                {"id": turn["message_id"]},
+            ).scalar_one()
+
+        @contextmanager
+        def _fake_begin():
+            yield pg_conn
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine), patch(
+            "docsgpt.events.publisher.publish_user_event"
+        ), patch("docsgpt.background.wake.schedule_pending"), patch(
+            "docsgpt.monitors.secret_refs.exposed_values", return_value={}
+        ):
+            heartbeat(30)
+            assert cleanup_pending_tool_state.run() == {"deleted": 0, "reverted": 0}
+            assert repo.load_state_any(turn["conversation_id"], USER)["status"] == "resuming"
+            assert status() == "streaming"
+
+            heartbeat(660)
+            assert cleanup_pending_tool_state.run() == {"deleted": 1, "reverted": 1}
+        assert repo.load_state_any(turn["conversation_id"], USER) is None
+        assert status() == "complete"
+
+    @pytest.mark.unit
+    def test_failed_retirement_preserves_the_saved_turn_for_the_next_sweep(self, pg_conn):
         from contextlib import contextmanager
 
         from docsgpt.api.user.tasks import cleanup_pending_tool_state
@@ -787,12 +847,19 @@ class TestCleanupPendingToolState:
         fake_engine = MagicMock()
         fake_engine.begin = _fake_begin
         with patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine), patch(
-            "docsgpt.api.answer.services.continuation_service.retire_paused_message",
-            side_effect=RuntimeError("db blip"),
-        ), patch("docsgpt.events.publisher.publish_user_event") as publish:
-            result = cleanup_pending_tool_state.run()
+            "docsgpt.events.publisher.publish_user_event"
+        ) as publish, patch("docsgpt.background.wake.schedule_pending") as schedule:
+            with patch(
+                "docsgpt.api.answer.services.continuation_service.retire_paused_message",
+                side_effect=RuntimeError("db blip"),
+            ):
+                assert cleanup_pending_tool_state.run()["deleted"] == 0
+            assert PendingToolStateRepository(pg_conn).load_state_any(conv["id"], "u-x")
+            publish.assert_not_called()
+            schedule.assert_not_called()
+            assert cleanup_pending_tool_state.run()["deleted"] == 1
+            schedule.assert_called_once_with(str(conv["id"]))
 
-        assert result["deleted"] == 1
         publish.assert_called_once()
         assert publish.call_args.args[2]["reason"] == "expired"
 

@@ -121,9 +121,10 @@ a [remote device](/Tools/remote-device) shows whether it is online. See
 and [The Tools page](/Tools/basics#the-tools-page).
 
 <Callout type="warning">
-  A tool that requires approval fails the node, and with it the run: a
-  workflow can't pause for someone to approve a call. Turn approval off for
-  tools you use in workflow nodes. Nodes also run only the instance
+  An AI Agent node can't pause for tool approval. A call that requires it
+  fails the node and the run. To let a person decide which step runs next,
+  add an [Ask a Person](#ask-a-person-node) node. Its answer doesn't override
+  the tool's own approval setting. Nodes also run only the instance
   guardrail floor, not the parent agent's guardrails; see
   [Guardrails scope](/Agents/guardrails#scope-and-limitations).
 </Callout>
@@ -132,11 +133,15 @@ and [The Tools page](/Tools/basics#the-tools-page).
 
 - **Agent type**: **Classic** (retrieves from the node's knowledge before
   answering) or **Research** (plans and searches in several steps).
-- **Model**: the model this node calls. The builder asks for one on every
-  agent node; a node saved through the API without one runs on the agent's
-  model. A [custom model](/Models/custom-models#where-the-model-appears) set
-  here is the workflow owner's: whoever runs the workflow agent, the node calls
-  it with the owner's endpoint and key.
+- **Model** selects where the node sends its prompt, documents and tool results. The builder starts
+  with the instance default if available. Choose an enabled model for the step or select **Use the
+  run’s model** to inherit the model for each run. You can also make this choice during import.
+  If a saved model becomes unavailable, the step fails. Open the step named in the error, choose
+  a replacement and save the workflow. For [custom models](/Models/custom-models#where-the-model-appears),
+  the node uses the workflow owner's endpoint and key. **DocsGPT (hosted)** sends data to the
+  [hosted service](/Models/cloud-providers#hosted-docsgpt). A node saved through the API without a
+  model inherits the agent's model. If the instance lacks a default, **Preview** also asks for a model
+  for the run. That choice leaves the steps' settings intact.
 
 **Input and output**
 
@@ -148,7 +153,8 @@ and [The Tools page](/Tools/basics#the-tools-page).
   The result is always saved as `node_<node_id>_output` too; set this to
   something meaningful, like `summary` or `translated_text`.
 - **Stream output to user**: shows this node's answer in the chat as it's
-  written, in addition to saving it to the state. On by default.
+  written, in addition to saving it to the state. On by default. Inside a loop it
+  works only when the loop runs [one item at a time](#text-from-inside-a-loop).
 
 **Advanced settings**
 
@@ -449,6 +455,13 @@ approval before a refund goes out, or a figure only a person can give. It is
 drawn like If / Else: one row and one way out per answer, plus **No answer**,
 which the run follows when nobody answers in time.
 
+The people you ask see the request under **Activity → Now → Needs you** in
+the workflow's workspace. **Review** opens the [request panel](/Using/activity#answer-a-request)
+with the choices, an optional comment and the **Answer by** deadline. If
+you started the run in chat and are among the people asked, you can also
+answer in that chat. Other reviewers see only the request. The first answer
+counts, and the request leaves **Needs you** for everyone.
+
 - **Message**: what the person reads. It is a template, so values from the run
   are filled in: `Refund {{ agent.amount }} to {{ agent.customer }}.` **Add
   context** inserts a variable from an earlier node.
@@ -465,8 +478,8 @@ which the run follows when nobody answers in time.
   - **Whoever started the run**: in a chat, the person chatting, who sees the
     request in the chat.
   - **Team roles**: anyone with the role in the workflow's team, **Admins** or
-    **Editors and Admins**. The first answer counts.
-  - **Specific people**: members of the team you pick.
+    **Editors and Admins**.
+  - **Specific people**: members of the team you pick. Their identities stay out of [exported files](/Using/web-app#import-an-agent-from-yaml). An import that would remove named recipients asks for confirmation first.
 
   The person who started the run can answer too when they hold the role asked.
   A run nobody started in the app (a schedule, a webhook or an API key) asks
@@ -584,7 +597,9 @@ inside it connect only to each other.
   expressions read `item.name`. It can't be a reserved name such as `query`,
   `chat_history`, `input_documents` or a template namespace.
 - **Items at once**: how many items run side by side, 4 by default. A higher
-  value is lowered to `WORKFLOW_LOOP_MAX_CONCURRENCY` (4 by default).
+  value is lowered to `WORKFLOW_LOOP_MAX_CONCURRENCY` (4 by default). At 1, the
+  AI Agent nodes inside [write to the chat](#text-from-inside-a-loop) as each item
+  runs.
 - **Most items**: a longer list fails the node before any item runs. The node
   default is 50, and a higher value is lowered to `WORKFLOW_LOOP_MAX_ITEMS`
   (100 by default).
@@ -592,7 +607,7 @@ inside it connect only to each other.
   node and writes nothing; items not yet started don't run and running ones stop
   at their next node. **Leave the item out** drops it from the results. **Keep
   the error in its place** puts `{"error": "..."}` in that item's slot. An item
-  whose body is still going after 50 node steps counts as failed too.
+  that needs a 51st node visit also counts as failed.
 - **Output variable**: an extra name for the results, which are always saved as
   `node_<node_id>_output`. The results are a list in the same order as the
   items.
@@ -611,10 +626,10 @@ is the one no other inner node connects to, and there must be exactly one. An
 item ends where its path has no next node, so an If / Else inside a loop doesn't
 need its branches to reach an End node.
 
-Inside a loop, AI Agent nodes don't stream their text to the chat, since items
-run at the same time. Code nodes in a loop take turns on the run's sandbox
-session. The 50-step limit applies to each item separately, and the loop counts
-as one step of the run.
+Code nodes in a loop take turns on the run's sandbox session. Each item gets its
+own 50 node visits, including repeat visits inside the loop. The Loop node itself
+uses one visit on the outer path each time the run reaches it. The number of
+items and the number running at once have separate limits.
 
 During a run, the chat and the Preview show how many items have finished. Each
 inner step's `workflow_step` stream event carries `parent_node_id` and
@@ -629,6 +644,31 @@ In the stored graph, a node inside a loop names the loop in its `data` as
 {"id": "each_item", "type": "loop", "data": {"items": "extracted.items", "item_variable": "item", "concurrency": 4, "max_items": 50, "on_item_error": "fail", "output_variable": "results"}}
 {"id": "summarize", "type": "agent", "data": {"parent_id": "each_item", "prompt_template": "Summarize {{ item.name }}", "json_schema": {"type": "object"}}}
 ```
+
+### Text from inside a loop
+
+With **Items at once** set to 1, an AI Agent node inside the loop streams its text
+to the chat when its **Stream output to user** is on, as it does outside a loop.
+The text is saved in the answer in item order, with a paragraph break between
+items. Turn the node's switch off to keep it silent.
+
+With **Items at once** above 1, nothing inside the loop streams, since the text of
+several items would mix. The loop's own setting decides: a list with one item, or
+a `WORKFLOW_LOOP_MAX_CONCURRENCY` of 1, doesn't make such a loop stream.
+
+When an item fails after some of its text reached the chat, that text stays. If
+the loop goes on (**Leave the item out** or **Keep the error in its place**), a
+line such as *Item 2 of 3 failed: The request timed out. Please try again.*
+follows it in the answer. An item that failed before writing anything adds no
+line. With **Stop and fail the loop**, the run's error follows the text instead.
+
+For a node with a JSON schema, the paragraph breaks and this line are plain text
+beside the JSON. An answer with more than one JSON reply, or with this line, is
+sent as text and is not marked as [structured output](/API/agent-api#sse-event-types).
+
+An End node's `output_template` is still added after the streamed text, so a
+template that prints the loop's results shows them twice. Turn off **Stream output
+to user** inside the loop, or leave the template out.
 
 ---
 
@@ -670,9 +710,10 @@ error, an authentication error, a request too long for the model's context
 window, an exhausted usage quota, and a run out of time. A node also fails at
 once when:
 
-- it already streamed text to the chat, which can't be taken back. A node with
-  a JSON schema and **Invalid output** retries holds its reply until it
-  validates, so that it can be retried;
+- it already streamed text to the chat, which can't be taken back. This includes
+  a node in a loop with **Items at once** set to 1. A node with a JSON schema and
+  **Invalid output** retries holds its reply until it validates, so that it can
+  be retried;
 - the pause would end past the run's time limit, since pauses count toward it;
 - the server's `Retry-After` is longer than `WORKFLOW_RETRY_MAX_DELAY_SECONDS`
   (300 by default).
@@ -744,8 +785,38 @@ them or none.
   holds at least one node with exactly one first node. No connection crosses a
   loop's edge.
 
-A run that is still going after 50 node steps stops with an error and is recorded as failed,
-so a cycle in the graph needs an exit condition.
+### Node visits and file size
+
+The node palette shows both limits and the current number of nodes on the
+canvas. They count different things.
+
+- **A run can visit up to 50 nodes along its path.** Start, End and every
+  return to a node count. Start → 48 other nodes → End uses all 50 visits,
+  even though the step total in chat leaves out Start and End.
+  At a branch, only the path taken counts. Answering an Ask a Person step
+  resumes the same count. Each [Loop item](#loop-node) gets its own 50 visits.
+- **An agent file can contain up to 50 nodes by default.** Import and export
+  count each node once across all branches, including Notes, disconnected
+  nodes and the nodes inside loops.
+
+For example, two paths share Start, an AI Agent, If / Else and End. Each
+branch has another 46 nodes. Each run takes 50 visits and fits the limit.
+The file contains 96 nodes. To move it in one file, ask an admin to raise
+`AGENT_IMPORT_MAX_WORKFLOW_NODES` on the instances that export and import it.
+
+Before preview or publication, the builder and API flag a path that already
+needs more than 50 visits. A draft that nothing can run still saves with such a
+path. Every save is checked once the agent is published, or has an API key, a
+webhook URL, a public link or an active or paused schedule.
+
+An agent like that may hold a longer path from before saves checked it. You can
+still edit its prompts, titles and layout: the save goes through with a warning.
+A save that changes the path must bring it down to 50 visits. Until then the
+agent can't get a new webhook URL, schedule or public link.
+
+How often a cycle repeats can depend on the input. If another node is waiting
+after visit 50, the run stops with an error and its record shows a failure.
+Check the exit condition or shorten the path.
 
 ## Step details in the stream
 
@@ -812,4 +883,6 @@ link or an active or paused schedule, and one whose workflow another such agent 
 runs. A draft holding an unfinished workflow gets no webhook URL, schedule or public
 link (`400` with the broken rules) until its graph passes them. A request can send `workflow_graph` or `workflow`, not
 both. `POST /api/workflows` and `PUT /api/workflows/<id>` keep working for scripts
-that manage the graph on its own.
+that manage the graph on its own. Both apply the graph rules to every save, except
+that `PUT` accepts a path over the [visit limit](#node-visits-and-file-size) while no
+agent can run the workflow. A save that keeps such a path returns it in `warnings`.

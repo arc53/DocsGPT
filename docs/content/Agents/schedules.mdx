@@ -111,6 +111,11 @@ The **Scheduling** tool lets the model set a one-time task while you chat: "remi
 - In a regular chat without an agent, it is one of the [default chat tools](/Tools/basics#default-chat-tools) (`DEFAULT_CHAT_TOOLS`).
 - In an agent's chat, enable **Scheduling** in the agent's tool picker.
 
+A task set in a regular chat saves the model used for that turn. Changing the chat model later
+leaves the task on the saved model. If that model is unavailable when the task runs, the run
+fails. To switch models, cancel the pending task, select the new model and schedule it again.
+Tasks set in an agent's chat follow the agent's model settings when they run.
+
 The chat shows a card for each task with a **Cancel task** button. Tasks set in an agent's chat also appear under **One-time tasks** in the agent's Schedules tab; tasks set in a chat without an agent appear under **Created in chat** in **Activity → Schedules**. The tool sets one-time tasks only; for a recurring schedule, use the Schedules tab.
 
 A task set from chat pre-approves only the tools whose actions never need approval. Tool calls that need approval are refused when it runs.
@@ -187,7 +192,7 @@ A `cron` whose runs come closer together than `SCHEDULE_MIN_INTERVAL` answers `4
 | `name` | Display name. |
 | `end_at` | ISO 8601 time after which a recurring schedule stops and shows **Completed**. |
 | `tool_allowlist` | Tool ids whose approval-gated actions may run without approval. Actions that don't need approval run whether or not their tool is listed. The web app sends the tools ticked under **Tools that need approval**. Default: none. On `PUT`, leaving it out keeps the saved list. |
-| `model_id` | Model to run with instead of the agent's default. |
+| `model_id` | An enabled model the agent's owner can use. Overrides the agent default for this run. A saved ID that becomes unavailable stops the run. |
 | `token_budget` | Tokens one run may use. A run that goes over is recorded as failed with `budget_exceeded`. |
 
 ```bash

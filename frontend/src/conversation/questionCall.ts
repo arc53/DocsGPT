@@ -188,7 +188,9 @@ export function readAnswers(
 export function pendingQuestionCall(queries: Query[]): ToolCallsType | null {
   const last = queries[lastShownIndex(queries)];
   return (
-    last?.tool_calls?.find((call) => questionState(call) === 'awaiting') ?? null
+    last?.tool_calls?.find(
+      (call) => !call.local_decision && questionState(call) === 'awaiting',
+    ) ?? null
   );
 }
 
@@ -248,8 +250,8 @@ export function findQuestionCall(
 }
 
 /**
- * Answer a paused question call and resume its turn, the chat's and the
- * agent preview's way alike. A refused try's error leaves the turn (this
+ * Answer a paused question call and resume its turn in agent preview.
+ * A refused try's error leaves the turn (this
  * answer is the retry), the cards fold into their record at once
  * (`answeredCall`), then the answer goes; when the server refused it,
  * nothing ran and it still waits, so the cards come back as they were for

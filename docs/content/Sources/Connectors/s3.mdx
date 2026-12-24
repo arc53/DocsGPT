@@ -7,7 +7,7 @@ lastUpdated: 2026-12-09
 
 # Amazon S3 Connector
 
-Sync documents from an S3 bucket into Knowledge. S3 needs no server settings: each member connects with their own access key.
+Sync documents from an S3 bucket into Knowledge. Each member connects with their own access key.
 
 <Callout type="info">
 Members connect this service from **Settings > Connectors**. See [Connectors](/Sources/Connectors#amazon-s3) for how connections work.
@@ -40,6 +40,27 @@ In **Settings > Connectors**, pick **Amazon S3** and fill in:
 
 ## Sync into Knowledge
 
-Keep **Sync content now** selected and enter the **Bucket** name and an optional **Path prefix** to sync only part of it. DocsGPT reads the files it can parse under that prefix and syncs them on the schedule you choose. Choose **Just connect** to only save the account; **Sync content** on the connection's page adds a bucket later.
+Keep **Sync content now** selected and enter the **Bucket** name and an optional **Path prefix** to sync only part of it. DocsGPT reads the files it can parse under that prefix and syncs them on the schedule you choose. PNG and JPEG files are read when [OCR](/Sources/ocr) is on, both for the deployment (`OCR_ENABLED`) and in the source's **Read scanned pages and images** setting. Choose **Just connect** to only save the account; **Sync content** on the connection's page adds a bucket later.
 
-Some S3-compatible services end a bucket listing early: its last page says more objects follow but not where. A sync then keeps the files it did not reach rather than removing them, reports them as files it could not fetch, and the next sync tries them again.
+If a bucket listing ends early, DocsGPT keeps the indexed copies of files it did not reach and checks again on the next sync. A complete listing that no longer includes a file, or a read that confirms the object is gone, removes its indexed copy.
+
+## Skipped files and older copies
+
+Open the source in **Knowledge** to see which files DocsGPT skipped and why. The warning stays visible even when a sync finds no changes.
+
+- A new file that exceeds the size limit or has an excluded or unsupported type has no indexed copy.
+- With OCR off, for the deployment or for the source, PNG and JPEG files (`.png`, `.jpg`, `.jpeg`) are skipped before download and listed with that reason. Text already indexed from an image stays searchable as an older copy. Once OCR is on, the next sync reads them. Other image types are not supported.
+- TypeScript files (`.ts`) stored with the content type `video/mp2t`, and `.docx`, `.xlsx` and `.pptx` files stored as `application/zip`, are read even though `INGEST_EXCLUDE_TYPES` lists those types. Many S3 clients guess these types from the file name. To leave such files out, add the extension to the setting.
+- If a replacement is skipped for its size or type, the **older copy stays searchable**. Answers can include outdated text. **Sync now**, **Reingest** and scheduled syncs all keep that copy, even when they rebuild the index.
+- A document with no readable text, or a text file that is not valid UTF-8, is skipped too, but it keeps no older copy: DocsGPT removes the text it had indexed. It does not read the file again while nothing changes in S3.
+- Empty files (zero bytes, or a text file with only whitespace) are left out without a warning and are not listed. If a file is emptied, DocsGPT removes the text it had indexed.
+- To stop using an older copy, an editor can choose **Remove copy** next to the file and confirm. This leaves the object in S3. A later sync can index it again if it meets the size and type limits.
+
+For example, if a report grows from 40 MiB to 60 MiB under the default limit, searches still use the 40 MiB version. Reduce the report's size or raise the limit and sync again to replace it. If every file in a new source is skipped, the first ingest fails and names a skipped file.
+
+## Limits
+
+- `INGEST_MAX_FILE_BYTES` defaults to 50 MiB (52,428,800 bytes) per object. A file exactly at the limit is allowed. Set it to `0` to disable the size limit. DocsGPT checks the listed size before downloading and checks the response length and actual bytes even if the listing omitted the size.
+- `INGEST_EXCLUDE_TYPES` matches file extensions, MIME types and MIME families. DocsGPT checks extensions and listed sizes before counting files against `INGEST_MAX_FILES`. It checks the MIME type when S3 returns the object. Changing the size or type rules makes the next sync check the bucket again.
+- PNG and JPEG files are read only while OCR is on. They then count toward `INGEST_MAX_FILES`, and their text toward the source's token limit. On a paid OCR engine, each image read with OCR is billed like a scanned page.
+- The source's token limit includes retained text. A sync stops before replacing the index if the combined text exceeds the limit or DocsGPT cannot verify all the chunks it needs to keep. Check the vector store or reduce the source size and retry. On stores that clear the live index before rebuilding (Milvus, Elasticsearch and MongoDB), a full rebuild stops if it would put a retained copy at risk. Make the replacement eligible or explicitly remove the copy before retrying.

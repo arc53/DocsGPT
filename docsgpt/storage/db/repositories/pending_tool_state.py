@@ -20,12 +20,12 @@ TTL index.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional, Sequence
 
 from sqlalchemy import Connection, text
 
-from docsgpt.storage.db.base_repository import row_to_dict
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 
 PENDING_STATE_TTL_SECONDS = 30 * 60  # 1800 seconds
@@ -55,11 +55,6 @@ class PendingToolStateRepository:
         replays them to the model, and a re-sorted tools block or tool call
         misses the provider prompt cache.
         """
-        now = datetime.now(timezone.utc)
-        expires = datetime.fromtimestamp(
-            now.timestamp() + ttl_seconds, tz=timezone.utc,
-        )
-
         result = self._conn.execute(
             text(
                 """
@@ -72,7 +67,7 @@ class PendingToolStateRepository:
                      CAST(:messages AS json), CAST(:pending AS json),
                      CAST(:tools_dict AS json), CAST(:schemas AS json),
                      CAST(:agent_config AS json), CAST(:client_tools AS json),
-                     :created_at, :expires_at)
+                     statement_timestamp(), statement_timestamp() + make_interval(secs => :ttl))
                 ON CONFLICT (conversation_id, user_id) DO UPDATE SET
                     messages = EXCLUDED.messages,
                     pending_tool_calls = EXCLUDED.pending_tool_calls,
@@ -99,8 +94,7 @@ class PendingToolStateRepository:
                     json.dumps(client_tools, cls=PGNativeJSONEncoder)
                     if client_tools is not None else None
                 ),
-                "created_at": now,
-                "expires_at": expires,
+                "ttl": ttl_seconds,
             },
         )
         return row_to_dict(result.fetchone())
@@ -120,6 +114,24 @@ class PendingToolStateRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def message_pause(self, conversation_id: str, user_id: str, message_id: str) -> Optional[dict]:
+        """Read the owner's pause for this message, even between the deadline and cleanup.
+
+        This is a display snapshot only. Claiming it always checks the clock
+        again, and a later round or another message cannot borrow its cards.
+        """
+        row = self._conn.execute(
+            text("""
+                SELECT user_id, status, agent_config, pending_tool_calls, expires_at, resumed_at,
+                       expires_at <= clock_timestamp() AS expired
+                FROM pending_tool_state
+                WHERE conversation_id = CAST(:conv_id AS uuid) AND user_id = :user_id
+                  AND agent_config->>'reserved_message_id' = :message_id
+            """),
+            {"conv_id": conversation_id, "user_id": user_id, "message_id": message_id},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def load_state_any(self, conversation_id: str, user_id: str) -> Optional[dict]:
         """Load state regardless of lifecycle for conflict classification."""
         result = self._conn.execute(
@@ -135,8 +147,12 @@ class PendingToolStateRepository:
 
     def claim_state(
         self, conversation_id: str, user_id: str, call_ids: Optional[Sequence[str]] = None,
+        *, expires_at: Optional[datetime] = None,
     ) -> Optional[dict]:
         """Atomically claim one live pending continuation and return it.
+
+        A retry reuses the failed stream's message. Restore it before the
+        first heartbeat, which can run before the decision is accepted.
 
         Args:
             conversation_id: The conversation.
@@ -144,6 +160,7 @@ class PendingToolStateRepository:
             call_ids: When given, claim only a pause that waits on every one
                 of these calls, so a decision meant for an earlier pause can
                 never take (and resolve) the one waiting now.
+            expires_at: Match this round even when the provider reused call IDs.
 
         Returns:
             The claimed row, or None.
@@ -162,6 +179,9 @@ class PendingToolStateRepository:
                       )
                   )"""
             params["call_ids"] = [str(call_id) for call_id in call_ids]
+        if expires_at is not None:
+            call_filter += " AND expires_at = :expires_at"
+            params["expires_at"] = expires_at
         result = self._conn.execute(
             text(
                 f"""
@@ -177,7 +197,27 @@ class PendingToolStateRepository:
             params,
         )
         row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        if row is None:
+            return None
+        claimed = row_to_dict(row)
+        message_id = claimed["agent_config"].get("reserved_message_id")
+        if looks_like_uuid(message_id):
+            # Hold the pause lock through the message update, as retirement
+            # does. A separate statement sees a failure committed while the
+            # claim waited on that lock.
+            self._conn.execute(
+                text("""
+                    UPDATE conversation_messages
+                    SET status = 'streaming',
+                        message_metadata = message_metadata
+                            - 'resume_retryable' - 'error' - 'error_code' - 'error_params'
+                    WHERE id = CAST(:mid AS uuid) AND conversation_id = CAST(:conv AS uuid)
+                      AND user_id = :user AND status = 'failed'
+                      AND message_metadata->'resume_retryable' = 'true'::jsonb
+                """),
+                {"mid": message_id, "conv": conversation_id, "user": user_id},
+            )
+        return claimed
 
     def delete_state(
         self, conversation_id: str, user_id: str, message_id: Optional[str] = None,
@@ -208,7 +248,9 @@ class PendingToolStateRepository:
         result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
-    def abandon(self, conversation_id: str, user_id: str) -> Optional[dict]:
+    def abandon(
+        self, conversation_id: str, user_id: str, *, expires_at: datetime | None = None,
+    ) -> Optional[dict]:
         """Take a pause nobody answered off the conversation, for a new turn.
 
         Deletes the row only while it is ``pending``: a decision that already
@@ -219,6 +261,7 @@ class PendingToolStateRepository:
         Args:
             conversation_id: The conversation the new turn is in.
             user_id: The owner of the state.
+            expires_at: Only delete the round with this exact deadline.
 
         Returns:
             The deleted row with ``expired`` (whether its TTL had run out), or
@@ -231,10 +274,11 @@ class PendingToolStateRepository:
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
                   AND status = 'pending'
+                  AND (CAST(:deadline AS timestamptz) IS NULL OR expires_at = :deadline)
                 RETURNING *, (expires_at <= clock_timestamp()) AS expired
                 """
             ),
-            {"conv_id": conversation_id, "user_id": user_id},
+            {"conv_id": conversation_id, "user_id": user_id, "deadline": expires_at},
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
@@ -256,103 +300,187 @@ class PendingToolStateRepository:
         )
         return result.rowcount > 0
 
+    def accept_decisions(
+        self, state_id: str, resumed_at: str, answers: dict, approved: list[str],
+        client_results: dict[str, dict[str, str]] | None = None,
+    ) -> dict | None:
+        """Commit a screened decision before dispatch, only for this exact claim.
+
+        A claimed row can be given back until this point. From here on, a
+        failure recovers the outcome and never reopens the calls. Only this
+        terminal snapshot is updated, leaving ordered model inputs untouched.
+
+        Returns:
+            The recipient and message to notify after commit, or None if the claim was lost.
+        """
+        accepted = {"answers": answers, "approved": approved}
+        if client_results is not None:
+            accepted["client_results"] = client_results
+        result = self._conn.execute(
+            text("""
+                UPDATE pending_tool_state
+                SET agent_config = jsonb_set(agent_config::jsonb, '{accepted_calls}', CAST(:accepted AS jsonb))::json
+                WHERE id = CAST(:id AS uuid) AND status = 'resuming'
+                  AND resumed_at = CAST(:claimed AS timestamptz)
+                  AND agent_config->'accepted_calls' IS NULL
+                RETURNING user_id, conversation_id, agent_config->>'reserved_message_id' AS message_id
+            """),
+            {"id": state_id, "claimed": resumed_at, "accepted": json.dumps(accepted)},
+        )
+        row = result.fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def take_accepted(self, state_id: str, resumed_at: str) -> Optional[dict]:
+        """Take only the exiting stream's accepted claim for immediate recovery."""
+        row = self._conn.execute(
+            text("""
+                DELETE FROM pending_tool_state
+                WHERE id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed AS timestamptz)
+                  AND status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
+                RETURNING conversation_id, user_id, agent_config, pending_tool_calls, resumed_at
+            """),
+            {"id": state_id, "resumed": resumed_at},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def release_claim(
         self,
         conversation_id: str,
         user_id: str,
-        ttl_extension_seconds: int = PENDING_STATE_TTL_SECONDS,
+        claim: tuple[str, str],
     ) -> bool:
-        """Flip a ``resuming`` row back to ``pending`` so a retry can claim it.
+        """Return this worker's unaccepted claim to pending at its original deadline.
 
-        The inverse of :meth:`mark_resuming`, for the process that TOOK the
-        claim to call when its resume fails. Without it the only way back is
-        :meth:`revert_stale_resuming`, whose 600 s grace leaves the user
-        locked out of their own conversation for ten minutes after a resume
-        that errored — the paused turn stays resumable but invisible, because
-        :meth:`load_state` only sees ``pending`` rows.
+        Cleanup can revert a claim while the worker is still restoring tools.
+        A retry then owns the same row with a different claim timestamp.
 
-        Deliberately narrow: it matches on ``status = 'resuming'`` only, so it
-        can never resurrect a row another request has since deleted.
-
-        Extends ``expires_at`` like :meth:`revert_stale_resuming` does. A
-        resume claimed near the end of the TTL that fails minutes later would
-        otherwise be handed back already expired: ``load_state`` and
-        ``mark_resuming`` both gate on ``expires_at > clock_timestamp()``, and
-        flipping to ``pending`` also hides the row from
-        :meth:`revert_stale_resuming`, which matches ``resuming`` only — so
-        releasing the claim would REMOVE the rescue instead of speeding it up.
-        ``GREATEST`` so a failed resume can never shorten a healthy TTL.
+        Args:
+            conversation_id: The conversation containing the pause.
+            user_id: The owner of the pause.
+            claim: The row ID and resumed_at returned by claim_state.
 
         Returns:
-            True when a claim was released.
+            True if this worker still owned the claim and released it.
         """
         result = self._conn.execute(
             text(
                 """
                 UPDATE pending_tool_state
-                SET status = 'pending',
-                    resumed_at = NULL,
-                    expires_at = GREATEST(
-                        expires_at,
-                        clock_timestamp() + make_interval(secs => :ttl)
-                    )
+                SET status = 'pending', resumed_at = NULL
                 WHERE conversation_id = CAST(:conv_id AS uuid)
                   AND user_id = :user_id
-                  AND status = 'resuming'
+                  AND id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed_at AS timestamptz)
+                  AND status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                 """
             ),
             {
                 "conv_id": conversation_id,
                 "user_id": user_id,
-                "ttl": ttl_extension_seconds,
+                "id": claim[0],
+                "resumed_at": claim[1],
             },
         )
         return result.rowcount > 0
 
+    def holds_claim(self, state_id: str, resumed_at: str, message_id: Optional[str] = None) -> bool:
+        """Whether the pause is still resumed by the attempt with this claim, its decision accepted or not.
+
+        Waits for a cleanup or a release that is taking the row right now.
+
+        Args:
+            state_id: The claimed row's id.
+            resumed_at: The ``resumed_at`` the claim returned.
+            message_id: The message the attempt answers, to ask about that message instead: a conversation
+                has one row, so a later turn's pause can take it while nobody else has the message.
+
+        Returns:
+            False once the pause was returned, claimed again, or finished without that attempt.
+        """
+        row = self._conn.execute(
+            text("""
+                SELECT resumed_at = CAST(:resumed AS timestamptz) AND status = 'resuming' AS held,
+                       agent_config->>'reserved_message_id' AS message_id
+                FROM pending_tool_state WHERE id = CAST(:id AS uuid) FOR UPDATE
+            """),
+            {"id": state_id, "resumed": resumed_at},
+        ).fetchone()
+        if row is not None and row.held:
+            return True
+        if not looks_like_uuid(message_id) or (row is not None and row.message_id == message_id):
+            return False
+        # The row is a later turn's, or went with it, or with whoever finished this message.
+        return self._conn.execute(
+            text(
+                "SELECT 1 FROM conversation_messages "
+                "WHERE id = CAST(:id AS uuid) AND status IN ('pending', 'streaming')"
+            ),
+            {"id": message_id},
+        ).fetchone() is not None
+
     def revert_stale_resuming(
         self,
         grace_seconds: int = 600,
-        ttl_extension_seconds: int = PENDING_STATE_TTL_SECONDS,
     ) -> int:
-        """Revert ``resuming`` rows older than ``grace_seconds`` to ``pending``; bump TTL."""
+        """Return stale claims to pending without moving the original deadline.
+
+        A claim is stale once it is older than the grace and its stream's
+        heartbeat is too, the rule :meth:`lock_for_retirement` applies to an
+        accepted decision. A resume that accepts none (a widget, API-key or
+        client-tool resume) can stream longer; reverted, an expired pause would
+        be retired under it and its answer dropped. A claim with no reserved
+        message, or one never stamped, reverts on the claim age alone.
+
+        Args:
+            grace_seconds: How old the claim and the heartbeat must both be.
+
+        Returns:
+            How many claims were returned to pending.
+        """
         result = self._conn.execute(
             text(
                 """
-                UPDATE pending_tool_state
-                SET status = 'pending',
-                    resumed_at = NULL,
-                    expires_at = clock_timestamp()
-                                 + make_interval(secs => :ttl)
-                WHERE status = 'resuming'
+                UPDATE pending_tool_state p
+                SET status = 'pending', resumed_at = NULL
+                WHERE status = 'resuming' AND agent_config->'accepted_calls' IS NULL
                   AND resumed_at
                       < clock_timestamp() - make_interval(secs => :grace)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_messages m
+                      WHERE m.conversation_id = p.conversation_id
+                        AND m.id::text = p.agent_config->>'reserved_message_id'
+                        AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
+                            > clock_timestamp() - make_interval(secs => :grace)
+                  )
                 """
             ),
-            {"grace": grace_seconds, "ttl": ttl_extension_seconds},
+            {"grace": grace_seconds},
         )
         return result.rowcount
 
-    def cleanup_expired(self) -> list[dict]:
-        """Delete TTL-expired pauses; return what the caller needs to retire them.
+    def lock_for_retirement(self, grace_seconds: int = 600) -> list[dict]:
+        """Lock expired pauses and interrupted decisions for the cleanup task.
 
-        Replaces Mongo's ``expireAfterSeconds=0`` TTL index. Intended to
-        be called from a Celery beat task every 60 seconds. The deleted
-        rows are returned (with the calls that were waiting) so the caller
-        can finalize their messages and revoke the approval prompts.
-
-        Only ``pending`` rows: a ``resuming`` row is a decision running now,
-        and its own stream finalizes the message; one stuck past the grace is
-        handed back to ``pending`` with a fresh TTL by
-        :meth:`revert_stale_resuming` instead.
+        A worker with an accepted decision may keep executing past the
+        deadline. Only recover its result after both the claim and stream
+        heartbeat are stale. The caller must retire the message and delete
+        its state in the same transaction.
         """
-        # clock_timestamp() — not now() — since the latter is frozen to the
-        # start of the transaction, which would let state that has just
-        # expired survive one more cleanup tick.
-        result = self._conn.execute(
-            text(
-                "DELETE FROM pending_tool_state "
-                "WHERE expires_at < clock_timestamp() AND status = 'pending' "
-                "RETURNING conversation_id, user_id, agent_config, pending_tool_calls"
-            )
+        rows = self._conn.execute(
+            text("""
+                SELECT conversation_id, user_id, agent_config, pending_tool_calls, status, resumed_at
+                FROM pending_tool_state p
+                WHERE (status = 'pending' AND expires_at <= clock_timestamp())
+                   OR (status = 'resuming' AND agent_config->'accepted_calls' IS NOT NULL
+                       AND resumed_at < clock_timestamp() - make_interval(secs => :grace)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM conversation_messages m
+                           WHERE m.conversation_id = p.conversation_id
+                             AND m.id::text = p.agent_config->>'reserved_message_id'
+                             AND (m.message_metadata->>'last_heartbeat_at')::timestamptz
+                                 > clock_timestamp() - make_interval(secs => :grace)
+                       ))
+                FOR UPDATE SKIP LOCKED
+            """),
+            {"grace": grace_seconds},
         )
-        return [row_to_dict(r) for r in result.fetchall()]
+        return [row_to_dict(row) for row in rows]

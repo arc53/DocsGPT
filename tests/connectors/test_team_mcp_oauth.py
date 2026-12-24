@@ -205,6 +205,25 @@ class TestStartTeamSignIn:
         assert config["connection_id"] == existing
         assert (owner, actor) == (principal, "adam")
 
+    def test_a_reconnect_keeps_the_teams_transport_when_omitted(self, app, pg_conn, team):
+        tid, principal = team
+        existing = _mcp_row(pg_conn, principal, connected_by="ana")
+        UserToolsRepository(pg_conn).create(
+            principal, "mcp_tool", config=_config(transport_type="sse", headers={"X-Workspace": "alpha"}),
+            connection_id=existing, created_by="ana",
+        )
+        config = _config()
+        config.pop("transport_type")
+        body = {"config": config, "owner": "team", "connection_id": existing}
+        response, task, _, _ = _test_route(app, pg_conn, "adam", body, tid)
+        assert response.status_code == 200, response.json
+        assert task.delay.call_args.args[0]["transport_type"] == "sse"
+        config["transport_type"] = "auto"
+        response, task, _, _ = _test_route(app, pg_conn, "adam", body, tid)
+        assert response.status_code == 200, response.json
+        assert task.delay.call_args.args[0]["transport_type"] == "auto"
+        assert task.delay.call_args.args[0].get("headers") == {"X-Workspace": "alpha"}
+
     def test_a_reconnect_by_an_editor_is_refused(self, app, pg_conn, team):
         tid, principal = team
         existing = _mcp_row(pg_conn, principal, connected_by="ana")
@@ -724,12 +743,13 @@ class TestSaveTeamServer:
         tid, principal = team
         row = _mcp_row(pg_conn, principal, connected_by="adam")
         tool = UserToolsRepository(pg_conn).create(
-            principal, "mcp_tool", config=_config(), display_name="Example", custom_name="Example",
+            principal, "mcp_tool", config=_config(headers={"X-Workspace": "alpha"}), display_name="Example", custom_name="Example",
             actions=[{"name": "submit", "access": "write", "active": True, "require_approval": False}],
             connection_id=row, created_by="ana",
         )
         body = {"displayName": "Example", "config": _config(oauth_task_id="task-2"), "owner": "team",
                 "connection_id": row}
+        body["config"].pop("transport_type")
         statuses = {("task-2", "adam"): _completed(
             row, tools=[{"name": "submit", "access": "write"}], previous_connected_by="ana",
         )}
@@ -738,6 +758,8 @@ class TestSaveTeamServer:
         assert resp.json["id"] == str(tool["id"])
         tools = [t for t in UserToolsRepository(pg_conn).list_for_user(principal) if t["name"] == "mcp_tool"]
         assert len(tools) == 1
+        assert tools[0]["config"]["transport_type"] == "http"
+        assert tools[0]["config"].get("headers") == {"X-Workspace": "alpha"}
         assert [a["name"] for a in tools[0]["actions"]] == ["submit"]
         assert tools[0]["actions"][0]["require_approval"] is True
         [(actor, meta)] = _audit_events(pg_conn, "team.connection_reconnected")
@@ -1044,6 +1066,20 @@ class TestCustomServerMemberTool:
         assert row["config"]["server_url"] == URL and row["config"]["auth_type"] == "oauth"
         assert "access_token" not in str(row["config"])
         assert row["created_by"] == "eddie"
+
+    @pytest.mark.parametrize("hint", ["try_sse_transport", None])
+    def test_a_server_that_cannot_connect_passes_its_hint_on(self, app, pg_conn, team, hint):
+        from docsgpt.agents.tools.mcp_tool import MCPDiscoveryError
+
+        tid, _ = team
+        _mcp_row(pg_conn, "eddie")
+        failure = MCPDiscoveryError("secret", hint)
+        with patch("docsgpt.connectors.mcp.discover_server_actions", side_effect=failure):
+            resp = _post_member(app, pg_conn, "eddie", {"connector_key": "custom_mcp", "server_url": URL}, tid)
+        assert resp.status_code == 502
+        assert resp.json == {
+            "success": False, "message": "Could not read the service's actions", **({"hint": hint} if hint else {}),
+        }
 
     def test_the_teams_sign_in_does_not_count(self, app, pg_conn, team):
         tid, principal = team

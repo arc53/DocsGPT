@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, opts?: { name?: string; owner?: string }) =>
       [key, opts?.name, opts?.owner].filter(Boolean).join(':'),
   }),
@@ -122,6 +123,12 @@ describe('ConnectToolCallBar', () => {
     Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === text,
     )!;
+
+  it('shows the server deadline on a Connect card', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    await render({ ...call('missing'), expires_at });
+    expect(container.querySelector('time')?.dateTime).toBe(expires_at);
+  });
 
   it('shows a held Skip with Undo instead of its actions', async () => {
     await render({

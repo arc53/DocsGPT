@@ -338,6 +338,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/workspace", "GET"): _rule("sources:read", (VIEW, "source_id")),
     # One document's catalog row, by its tree path; scoped to its source like directory_structure.
     ("/api/sources/<string:source_id>/documents", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
@@ -375,6 +376,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/manage_source_files", "POST"): _rule("sources:write", (FORM, "source_id")),
     ("/api/sources/<string:source_id>", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/config", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "DELETE"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/injection_review", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "PUT"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore", "POST"): _rule(
@@ -535,6 +537,7 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/download": ("*",),
     "/api/upload_index": ("*",),
     "/api/share": ("*",),
+    "/api/share/<string:identifier>": ("*",),
     "/api/shared_agent": ("*",),
     "/api/shared_conversation/<string:identifier>": ("*",),
     "/api/webhooks/agents/<string:webhook_token>": ("*",),

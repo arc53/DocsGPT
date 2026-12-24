@@ -1,4 +1,6 @@
+import type { JobArtifact } from '../../conversation/artifactChips';
 import apiClient, { baseURL } from '../client';
+import { ApiError } from './apiError';
 
 /**
  * Background jobs, presence, Web Push subscriptions and unread marks. The
@@ -59,6 +61,12 @@ export type BackgroundJobSummary = {
   error?: string;
 };
 
+/** Saved output requested on demand by Activity, separate from chat's status polling. */
+export type BackgroundJobResult = BackgroundJobSummary & {
+  result?: string;
+  artifacts?: JobArtifact[];
+};
+
 export type PresenceReport = {
   tab_id: string;
   conversation_id: string | null;
@@ -69,8 +77,9 @@ export type PresenceReport = {
 export type PushConfig = { enabled: boolean; public_key: string | null };
 
 const okJson = async <T>(response: Response): Promise<T> => {
-  if (!response || response.ok === false) {
-    throw new Error(`HTTP ${response?.status ?? 'error'}`);
+  if (!response) throw new Error('HTTP error');
+  if (response.ok === false) {
+    throw new ApiError(response.status, `HTTP ${response.status}`);
   }
   return (await response.json()) as T;
 };
@@ -92,6 +101,17 @@ const backgroundService = {
     token: string | null,
   ): Promise<BackgroundJobSummary> =>
     okJson(await apiClient.get(BACKGROUND_PATHS.JOB(jobId), token)),
+
+  getJobResult: async (
+    jobId: string,
+    token: string | null,
+  ): Promise<BackgroundJobResult> =>
+    okJson(
+      await apiClient.get(
+        `${BACKGROUND_PATHS.JOB(jobId)}?result=stored`,
+        token,
+      ),
+    ),
 
   cancelJob: async (
     jobId: string,

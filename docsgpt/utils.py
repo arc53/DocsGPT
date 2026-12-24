@@ -299,7 +299,7 @@ def get_hash(data):
 
 
 def limit_chat_history(
-    history, max_token_limit=None, model_id="docsgpt-local", user_id=None
+    history, max_token_limit=None, model_id=None, user_id=None
 ):
     """Limit chat history to fit within token limit."""
     model_token_limit = get_token_limit(model_id, user_id=user_id)

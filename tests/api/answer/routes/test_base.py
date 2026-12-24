@@ -36,14 +36,17 @@ class TestBaseAnswerValidation:
             assert result.status_code == 400
             assert "question" in result.json["message"].lower()
 
-    def test_validate_with_conversation_id_required(self, mock_mongo_db, flask_app):
+    @pytest.mark.parametrize("confirmed_skip", [True, False])
+    def test_validate_with_conversation_id_required(self, mock_mongo_db, flask_app, confirmed_skip):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
 
         with flask_app.app_context():
             resource = BaseAnswerResource()
             data = {"question": "Test"}
+            if confirmed_skip:
+                data["skip_pause_expires_at"] = "2026-12-22T00:00:00+00:00"
 
-            result = resource.validate_request(data, require_conversation_id=True)
+            result = resource.validate_request(data, require_conversation_id=not confirmed_skip)
 
             assert result is not None
             assert result.status_code == 400

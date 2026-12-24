@@ -13,9 +13,10 @@ import string
 import tempfile
 import threading
 import traceback
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import dataclasses
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import uuid
@@ -23,10 +24,12 @@ from collections import Counter
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from sqlalchemy import Connection
 
 from docsgpt import tracing
 from docsgpt.activity.flags import mark_ingest_running
 from docsgpt.attachment_full_text import copy_full_text, store_full_text
+from docsgpt.connectors.linear import IncompleteListing, LinearSyncError, UnconfirmedPicks
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
 from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
@@ -34,6 +37,7 @@ from docsgpt.events.publisher import publish_user_event
 from docsgpt.guardrails import injection_scoring
 from docsgpt.parser.chunking_creator import ChunkerCreator
 from docsgpt.parser import incremental, sync_health, sync_schedule
+from docsgpt.parser.attachment_ocr import attachment_ocr_key, can_reuse_ocr
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
 from docsgpt.parser.connectors.listing_filter import skip_counts
@@ -45,6 +49,9 @@ from docsgpt.parser.embedding_pipeline import (
 from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError, OcrRefusedError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
+from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.parser.file.tesseract import LanguageWarning, summarize_warnings, warning_text
+from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.ingest_limits import (
     TokenBudget,
     budget_order,
@@ -62,7 +69,9 @@ from docsgpt.parser.file.image_parser import (
     VISION_CONVERTIBLE_MIME_TYPES,
     convert_image_to_png,
 )
+from docsgpt.parser.remote import s3_sync
 from docsgpt.parser.remote.github_loader import GitHubTokenRejected
+from docsgpt.parser.remote.linear_loader import LinearLoader
 from docsgpt.parser.remote.remote_creator import (
     RemoteCreator,
     normalize_remote_data,
@@ -125,6 +134,7 @@ from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
+    is_manual_chunk,
     legacy_chunk_count,
     manual_chunk_entry,
     records_from_chunks,
@@ -132,6 +142,7 @@ from docsgpt.storage.db.document_identity import (
     url_key,
     wiki_page_key,
 )
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import (
     SourceOperationalState, chunk_totals, same_model, source_model, store_totals,
@@ -545,6 +556,42 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
     return {"files_unparsed": len(paths), "unparsed_files": paths[:_UNPARSED_FILES_LISTED]}
 
 
+def _reader_language_warnings(reader: Any, paths: Optional[Dict[str, str]] = None) -> Dict[str, LanguageWarning]:
+    """Return per-file pack issues, restoring the original upload paths when available."""
+    warnings = getattr(reader, "ocr_language_warnings", None)
+    by_file = dict(warnings) if isinstance(warnings, dict) else {}
+    # A loader may keep a file's parse even when it drops page-specific metadata.
+    records = getattr(reader, "parse_records", None)
+    if isinstance(records, dict):
+        for name, record in records.items():
+            ocr = record.get("ocr") if isinstance(record, dict) else None
+            if isinstance(ocr, dict) and ocr.get("language_warning"):
+                by_file.setdefault(name, ocr["language_warning"])
+    if paths:
+        return {paths.get(name, name): value for name, value in by_file.items()}
+    return by_file
+
+
+def _connector_language_warning(failed: Dict[str, incremental.FailedFile]) -> LanguageWarning:
+    """Include unresolved files a sync didn't read, under their current names."""
+    return summarize_warnings({file.path: file.language_warning for file in failed.values() if file.language_warning})
+
+
+def _ocr_language_fields(warning: Optional[LanguageWarning]) -> Dict[str, LanguageWarning]:
+    """The same actionable pack warning for event-stream and polling clients."""
+    return {"ocr_language_warning": warning} if warning else {}
+
+
+def _source_failure_fields(error: BaseException, file_name_map: Any = None) -> Dict[str, Any]:
+    """Provide language codes and original names even if no file could be indexed."""
+    if isinstance(error, OcrLanguageError):
+        names = _normalize_file_name_map(file_name_map)
+        files = error.warning.get("files") or ([error.filename] if error.filename else [])
+        warning = {**error.warning, "files": [_get_display_name(names, path) or path for path in files]}
+        return {"reason": "ocr_language_packs", "ocr_language_warning": warning}
+    return failure_fields(error)
+
+
 def filename_metadata(name: str) -> Dict[str, str]:
     """Every reader's file callback: the file's name as ``filename``, never as ``title`` (D14).
 
@@ -557,6 +604,7 @@ def filename_metadata(name: str) -> Dict[str, str]:
 
 def _upload_documents(
     docs: List[Any], source_id: Any, structure: Any, sync_manifest: Any, file_name_map: Any,
+    previous: dict[str, str] | None = None,
 ) -> Dict[str, Any]:
     """Stamp document identity on an upload source's parsed files; returns their content hashes by key.
 
@@ -565,6 +613,7 @@ def _upload_documents(
         source_id: The source.
         structure: The source's ``directory_structure`` as this run built it.
         sync_manifest: The source's ``sync_manifest`` (or the one the upload built).
+        previous: Each file's original document path before a full rebuild.
         file_name_map: The source's ``file_name_map``.
 
     Returns:
@@ -574,7 +623,7 @@ def _upload_documents(
     sources = {
         doc.extra_info.get("source") for doc in docs if isinstance(getattr(doc, "extra_info", None), dict)
     }
-    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
+    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map, previous=previous)
     stamp_upload_documents(docs, source_id, paths, entries)
     # Each entry keeps its key, which a later reingest keeps it at.
     note_original_paths(entries, paths)
@@ -1119,7 +1168,7 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
             files[field] = open(path, "rb")
         response = requests.post(
             urljoin(_worker_api_url(), "/api/upload_index"),
-            data=file_data,
+            data={**file_data, "vector_store": settings.VECTOR_STORE},
             headers=headers,
             timeout=100,
             **({"files": files} if files else {}),
@@ -1134,7 +1183,13 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
     try:
         answer = response.json()
     except ValueError:
-        return {}
+        answer = None
+    status = answer.get("status") if isinstance(answer, dict) else None
+    if status not in ("ok", "skipped"):
+        if status is not None:
+            raise RuntimeError(f"The API could not store the index: {status}")
+        if file_data.get("store_rebuild"):
+            raise RuntimeError("The API did not confirm publication of the rebuilt index")
     return answer if isinstance(answer, dict) else {}
 
 
@@ -1184,6 +1239,27 @@ def _drop_refused_sync_vectors(reason: str, source_id: str) -> None:
 # Define the main function for ingesting and processing documents.
 
 
+def _store_refusal_on_delivery(
+    queued: dict, user: str, actor_id: str | None, store_rebuild: dict | None = None,
+) -> dict | None:
+    """Check a retried upload or direct remote job before downloads, paid work and shortcuts.
+
+    An upload with a repeatable id may have published once before a
+    redelivery. Jobs with a freshly minted id have no earlier index.
+    """
+    source_id = queued["source_id"]
+    with db_readonly() as conn:
+        row = SourcesRepository(conn).get_any(source_id, user)
+    if (row is None and store_rebuild is None) or (row is not None and source_store.can_write(row, store_rebuild)):
+        return None
+    reason = source_store.refusal_reason(row)
+    _publish_source_event(
+        user, actor_id, "source.ingest.failed", {**queued, "reason": reason, "error": _SYNC_SKIP_MESSAGES[reason]},
+        scope={"kind": "source", "id": source_id},
+    )
+    return {"status": "skipped", "reason": reason}
+
+
 def ingest_worker(
     self,
     directory,
@@ -1201,6 +1277,9 @@ def ingest_worker(
     folder_id=None,
     actor_id=None,
     sync_manifest=None,
+    *,
+    rebuild_source: dict | None = None,
+    store_rebuild: dict | None = None,
 ):
     """
     Ingest and process documents.
@@ -1233,6 +1312,9 @@ def ingest_worker(
             the new source in; the API files it in the write that stores it.
         actor_id (str|None): The uploader, when ``user`` is a team's principal:
             the new source names them as its creator, and its events reach them.
+
+        rebuild_source: A source under the reingest lock. Rebuild all its stored files from scratch.
+        store_rebuild: The chunk-setting confirmation checked by the reingest worker.
 
     Returns:
         dict: Information about the completed ingestion task, including input parameters and a "limited" flag.
@@ -1268,7 +1350,7 @@ def ingest_worker(
         "source_id": source_id_for_events,
         "operation": "upload",
     }
-    if self.request.retries == 0:
+    if rebuild_source is None and self.request.retries == 0:
         _publish_source_event(
             user,
             actor_id,
@@ -1276,7 +1358,7 @@ def ingest_worker(
             queued,
             scope={"kind": "source", "id": source_id_for_events},
         )
-    else:
+    elif rebuild_source is None:
         # The failed attempt before cleared the Activity marker.
         _mark_ingest_running(user, actor_id, queued)
     progress_user, progress_actor = _progress_recipients(user, actor_id)
@@ -1287,6 +1369,10 @@ def ingest_worker(
     # ``failed`` event rather than leaving the toast wedged on
     # 'training' until the polling fallback rescues it 30s later.
     try:
+        if rebuild_source is None and (source_id or idempotency_key):
+            refusal = _store_refusal_on_delivery(queued, user, actor_id)
+            if refusal:
+                return refusal
         for copy in copy_files or []:
             original = storage.get_file(copy["from"])
             try:
@@ -1357,14 +1443,31 @@ def ingest_worker(
                 parse_cache_user=user,
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
+            old_entries = None
+            previous_paths = None
+            if rebuild_source is not None:
+                old_entries = _structure_files(_json_object(rebuild_source.get("directory_structure")))
+                current = _structure_files(reader.scan_directory())
+                if not read_all or not current or old_entries.keys() - current.keys():
+                    raise _incomplete_rebuild(old_entries.keys() - current.keys(), recorded_original_paths(old_entries))
+                previous_paths = _previous_upload_paths(source_id_for_events, old_entries, sync_manifest, file_name_map)
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
             # Remote OCR is billed, as it is sent, to whoever added the files.
             with _ocr_billed(user, actor_id, str(source_uuid), config=config) as ocr_tally:
-                raw_docs = reader.load_data(
-                    progress_callback=_make_parse_progress_callback(
-                        self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                try:
+                    raw_docs = reader.load_data(
+                        progress_callback=_make_parse_progress_callback(
+                            self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                        )
                     )
-                )
+                except OcrLanguageError:
+                    # If no text survived, the reader raised before the check below.
+                    if previous_paths is not None:
+                        _require_complete_ocr(reader, (), previous_paths)
+                    raise
+                finally:
+                    if rebuild_source is not None:
+                        _save_source_ocr(source_id_for_events, user, ocr_tally)
 
             directory_structure = getattr(reader, "directory_structure", {})
             # A file that failed to parse is stored without its hash, so a
@@ -1375,19 +1478,28 @@ def ingest_worker(
             # (the payer is out of allowance): left out, or indexed from its
             # text layer alone, and read again by a reingest.
             ocr_left_out, ocr_kept = _ocr_refused_files(reader, raw_docs, temp_dir)
-            for rel_path in {
+            incomplete = {
                 **_reader_failures(reader, temp_dir), **_incomplete_files(raw_docs, temp_dir),
                 **ocr_left_out, **ocr_kept,
-            }:
+            }
+            if previous_paths is not None:
+                _require_complete_ocr(reader, raw_docs, previous_paths, incomplete)
+                if incomplete or not raw_docs:
+                    raise _incomplete_rebuild(incomplete, previous_paths)
+            for rel_path in incomplete:
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
             file_name_map = _normalize_file_name_map(file_name_map)
             # Who uploaded every file (the person, not a team principal); a promoted attachment's lineage.
-            note_uploads(stored_entries, actor_id or user)
+            note_uploads(stored_entries, actor_id or user, old_entries)
             _note_attachments(stored_entries, copy_files, file_path)
             # Each file's identity, keyed by the path it was uploaded under (not its stored name).
             content_hashes = _upload_documents(
                 raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
+                previous=previous_paths,
+            )
+            language_warning = summarize_warnings(
+                _reader_language_warnings(reader, recorded_original_paths(stored_entries))
             )
             if file_name_map:
                 directory_structure = _apply_display_names_to_structure(
@@ -1412,20 +1524,26 @@ def ingest_worker(
             vector_store_path = os.path.join(temp_dir, "vector_store")
             os.makedirs(vector_store_path, exist_ok=True)
 
+            staged = None
+            if rebuild_source is not None:
+                if not chunk_totals(docs)["chunk_count"]:
+                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+                begin_catalog_write(source_id_for_events)
+                staged = staged_index_id(source_id_for_events)
             heartbeat_thread, heartbeat_stop = _start_ingest_heartbeat(source_uuid)
             try:
-                embed_and_store_documents(
+                embedded = embed_and_store_documents(
                     docs, vector_store_path, source_uuid, self,
                     attempt_id=getattr(self.request, "id", None),
                     user_id=progress_user,
                     **_actor_kwargs(progress_actor),
                     progress_start=50, progress_end=100,
+                    **({"index_id": staged} if staged else {}),
                 )
             finally:
                 _stop_ingest_heartbeat(heartbeat_thread, heartbeat_stop)
-            # Defense-in-depth: chunk-progress is the authoritative
-            # record of how many chunks landed; mismatch raises so the
-            # task fails loud rather than caching a partial index.
+            # The pipeline checks its destination before reporting completion.
+            # An unfinished checkpoint must also prevent publication.
             assert_index_complete(source_uuid)
 
             self.update_state(state="PROGRESS", meta={"current": 100})
@@ -1452,21 +1570,46 @@ def ingest_worker(
 
             if folder_id:
                 file_data["folder_id"] = folder_id
-            upload_index(vector_store_path, file_data)
-            # The index is stored whole, so its documents' rows follow it now.
-            _replace_source_documents(
-                source_id_for_events,
-                records_from_chunks(
-                    docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
-                ),
-                legacy_chunk_count(docs),
+            if rebuild_source is not None:
+                file_data["operation"] = "sync"
+                if store_rebuild:
+                    file_data["store_rebuild"] = json.dumps(store_rebuild)
+                if staged:
+                    file_data["staged"] = "1"
+            refused = _upload_refusal(upload_index(vector_store_path, file_data))
+            if refused:
+                if staged:
+                    discard_staged_index(source_id_for_events)
+                raise RuntimeError(_SYNC_SKIP_MESSAGES.get(refused, "The index was not stored"))
+            documents = records_from_chunks(
+                docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
             )
-            _save_source_ocr(source_id_for_events, user, ocr_tally)
-            _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
+            if staged:
+                _publish_staged_index(
+                    source_id_for_events, staged, embedded, file_data, documents, legacy_chunk_count(docs),
+                )
+            else:
+                _replace_source_documents(source_id_for_events, documents, legacy_chunk_count(docs))
+            if rebuild_source is None:
+                _save_source_ocr(source_id_for_events, user, ocr_tally)
+            _save_ocr_skipped(
+                source_id_for_events, user, ocr_tally.refused(), actor_id, language_warning=language_warning,
+            )
+            if rebuild_source is not None:
+                if not store_rebuild:
+                    # A missing file-based index rebuilt on the same backend.
+                    with db_session() as conn:
+                        source_store.finish_rechunk(SourcesRepository(conn), rebuild_source)
+                end_catalog_write(source_id_for_events)
+                return {
+                    "status": "completed", "user": user, "source_id": source_id_for_events, "tokens": tokens,
+                    "chunks_added": file_data["chunk_count"], "chunks_deleted": 0,
+                    "index_current": _mark_sync_indexed(source_id_for_events, _sync_generation(rebuild_source)),
+                }
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
-            if getattr(reader, "failed_files", None):
+            if getattr(reader, "failed_files", None) or language_warning:
                 read_all = False
             _record_sync_manifest(source_id_for_events, user, sync_manifest if read_all else None)
             _publish_source_event(
@@ -1478,6 +1621,7 @@ def ingest_worker(
                     "filename": filename,
                     "tokens": tokens,
                     "operation": "upload",
+                    **_ocr_language_fields(language_warning),
                     # Forward-looking contract: ``limited`` is always
                     # ``False`` today but is carried on the wire so a
                     # future token-cap detection path can flip it and
@@ -1488,6 +1632,9 @@ def ingest_worker(
             )
             _maybe_enqueue_graph_extraction(cfg, source_id_for_events, user, actor_id)
     except Exception as e:
+        if rebuild_source is not None:
+            # The reingest worker owns the terminal event and retry bookkeeping.
+            raise
         logging.error(f"Error in ingest_worker: {e}", exc_info=True)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
         _publish_source_event(
@@ -1499,7 +1646,7 @@ def ingest_worker(
                 "filename": filename,
                 "operation": "upload",
                 "error": str(e)[:1024],
-                **failure_fields(e),
+                **_source_failure_fields(e, file_name_map),
             },
             scope={"kind": "source", "id": source_id_for_events},
         )
@@ -1511,12 +1658,88 @@ def ingest_worker(
         "filename": filename,
         "user": user,  # Use original user
         "limited": False,
+        **_ocr_language_fields(language_warning),
     }
 
 
 # Why a source can't be re-ingested, as its failed event says it.
+_INCOMPLETE_STORE_REBUILD = (
+    "The source is incomplete. Restore missing files or resolve read, OCR or size limits before rebuilding."
+)
+_UNRECORDED_STORE_REBUILD = "Could not record the rebuilt index. Check source settings before trying again."
 _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuild it"
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
+
+
+def _partial_record(record: Any) -> bool:
+    """Recognize incomplete parse records, including ones without the top-level flag."""
+    if not isinstance(record, dict):
+        return False
+    ocr = record.get("ocr")
+    return bool(record.get("partial")) or (
+        isinstance(ocr, dict)
+        and any(ocr.get(key) for key in ("pages_failed", "pages_refused", "refused", "language_warning"))
+    )
+
+
+def _partial_parse(doc: Any) -> bool:
+    """Check both forms of a document's OCR diagnostics, before and after chunking."""
+    return incomplete_ocr(getattr(doc, "extra_info", None) or {}) or _partial_record(getattr(doc, "parse", None))
+
+
+class _RebuildLanguageError(OcrLanguageError):
+    """A rebuild needs every requested language, even when some text was readable."""
+
+    def __str__(self) -> str:
+        """Name the files without claiming the parser returned no text."""
+        return f"OCR is incomplete for {self.filename}. {warning_text(self.warning)}"
+
+
+def _incomplete_rebuild(files: Iterable[str], paths: dict[str, str] | None = None) -> RuntimeError:
+    """The refusal of an incomplete rebuild, naming the first files an upload's editor must fix or delete.
+
+    Args:
+        files: Stored paths of the files that could not be read whole; may be empty.
+        paths: Original upload paths by stored name.
+    """
+    names = sorted((paths or {}).get(path, path) for path in files)
+    if not names:
+        return RuntimeError(_INCOMPLETE_STORE_REBUILD)
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return RuntimeError(f"{_INCOMPLETE_STORE_REBUILD} Fix or delete these files: {', '.join(names[:5])}{more}.")
+
+
+def _require_complete_ocr(
+    reader: Any, docs: Iterable[Any], paths: dict[str, str] | None = None, unread: Iterable[str] = (),
+) -> None:
+    """Check a recovery read before chunking discards file diagnostics.
+
+    Collect pack issues from both omitted files and readable documents so a
+    generic incomplete-source error cannot hide the instructions for repair.
+
+    Args:
+        reader: The directory reader or remote loader.
+        docs: Parsed documents, before chunking.
+        paths: Original upload paths by stored name.
+        unread: Stored paths already known to be incomplete, for the error.
+    """
+    records = getattr(reader, "parse_records", None)
+    by_file = _reader_language_warnings(reader)
+    partial = _refused_any(reader) or (isinstance(records, dict) and any(map(_partial_record, records.values())))
+    for doc in docs:
+        if not _partial_parse(doc):
+            continue
+        partial = True
+        meta = getattr(doc, "extra_info", None) or {}
+        issue = meta.get("ocr_language_warning") or _parse_ocr(doc).get("language_warning")
+        name = meta.get("key") or meta.get("file_path") or meta.get("source") or getattr(doc, "doc_id", None)
+        if issue and name:
+            by_file[str(name)] = issue
+    warning = summarize_warnings({(paths or {}).get(name, name): issue for name, issue in by_file.items()})
+    if warning:
+        raise _RebuildLanguageError(warning, ", ".join(warning["files"][:5]))
+    if partial:
+        raise _incomplete_rebuild(unread, paths)
 
 
 def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:
@@ -1553,12 +1776,17 @@ def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[in
         )
     _seen, written = reembed.reembed_source(store_type, str(source["id"]))
     with db_session() as conn:
-        SourcesRepository(conn).update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+        repo = SourcesRepository(conn)
+        repo.update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+        if written:
+            source_store.mark_published(repo, source, settings.VECTOR_STORE)
     logging.info("Re-embedded %d chunk(s) of source %s with %s", written, source["id"], settings.EMBEDDINGS_NAME)
     return written
 
 
-def reingest_source_worker(self, source_id, user, actor_id=None):
+def reingest_source_worker(
+    self: Any, source_id: str, user: str, actor_id: str | None = None, store_rebuild: dict | None = None,
+) -> dict:
     """
     Re-ingestion worker that handles incremental updates by:
     1. Adding chunks from newly added files
@@ -1575,12 +1803,14 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         user: User identifier
         actor_id: The user who asked for the reingest (a team editor), who
             gets its ``source.ingest.*`` events too; ``None`` for the owner.
+        store_rebuild: Confirmation from the source's chunking save for a full rebuild on the new backend.
 
     Returns:
         dict: Information about the re-ingestion task
 
     Note:
-        Reingest does its own ``vector_store.add_chunk`` work rather
+        A confirmed store change builds from the originals through the
+        upload pipeline. An incremental reingest does its own ``vector_store.add_chunk`` work rather
         than going through ``embed_and_store_documents`` so it does
         *not* emit per-percent SSE progress events — only ``queued``,
         ``completed`` (carrying ``chunks_added`` / ``chunks_deleted``),
@@ -1606,12 +1836,14 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
     # ``name`` in the failed event payload when the failure happens
     # after the source lookup. Empty string until the lookup succeeds.
     source_name = ""
+    file_name_map = {}
     # Tracks inner-block failures so a ``completed`` event reflects
     # partial-success accurately rather than masking it.
     inner_warnings: list[str] = []
     # Files a reingest could not read: reported with its warnings, but they
     # don't hold back its clean finish (they are retried by hash anyway).
     read_notes: list[str] = []
+    language_warning: LanguageWarning = {}
     # Holds the source's index lock once taken; released on every way out.
     held = ExitStack()
 
@@ -1682,9 +1914,13 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
             held.enter_context(source_index_lock(source_id))
         except SourceBusy:
             return _not_run("busy", _SYNC_SKIP_MESSAGES["busy"])
-        # Read again under the lock: the source as it is now, or gone.
-        with db_readonly() as conn:
-            source = SourcesRepository(conn).get_any(source_id, user)
+        # The id is canonical now. Materialize legacy JSON text under the
+        # settings lock so a pending rechunk is visible to every write.
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            source = repo.get_for_update(source_id, user)
+            if source and isinstance(source.get("metadata"), str) and source_store.can_write(source, store_rebuild):
+                source_store.normalize_upload_metadata(repo, source)
         if not source:
             return _not_run("gone", _SYNC_SKIP_MESSAGES["gone"])
         if not source.get("file_path"):
@@ -1692,6 +1928,33 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         if _is_wiki_config(source.get("config")):
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
+        if not source_store.can_write(source, store_rebuild):
+            reason = source_store.refusal_reason(source)
+            return _not_run(reason, _SYNC_SKIP_MESSAGES[reason])
+        state = SourceOperationalState.parse(source.get("metadata"))
+        if store_rebuild or (
+            state.rechunk_pending and VectorCreator.store_class(settings.VECTOR_STORE).index_files_missing(
+                StorageCreator.get_storage(), source_id,
+            )
+        ):
+            # A new destination may have no index to open, even after a
+            # directory change under the same name. Only a full rechunk
+            # from intact originals can recover an empty file-based index.
+            if state.manual_chunks and not store_rebuild:
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            result = ingest_worker(
+                self, "inputs", list(SUPPORTED_SOURCE_EXTENSIONS), source_name, source["file_path"], source_name, user,
+                source_id=source_id, actor_id=actor_id, file_name_map=source.get("file_name_map"),
+                sync_manifest=source.get("sync_manifest"), config=source.get("config"),
+                rebuild_source=source, store_rebuild=store_rebuild,
+            )
+            _publish_source_event(
+                user, actor_id, "source.ingest.completed",
+                {**queued, "chunks_added": result["chunks_added"], "chunks_deleted": 0, "tokens": result["tokens"]},
+                scope={"kind": "source", "id": source_id},
+            )
+            _maybe_enqueue_graph_extraction(SourceConfig.parse(source.get("config")), source_id, user, actor_id)
+            return result
         from docsgpt.scripts.reembed import ReembedError
 
         try:
@@ -1704,6 +1967,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
 
         storage = StorageCreator.get_storage()
         source_file_path = source.get("file_path", "")
+        # Full recovery above restores original paths itself, including their folders.
         file_name_map = _normalize_file_name_map(source.get("file_name_map"))
         # The generation of the stored files as a sync last left them, read
         # before the files are: a clean run marks the index current for it,
@@ -1980,7 +2244,10 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             # the source's.
                             ocr_left_out, ocr_kept = _ocr_refused_files(reader_new, raw_docs_new, temp_dir)
                             unread |= set(ocr_left_out) | set(ocr_kept)
-                            _save_ocr_skipped(str(source_id), user, ocr_tally.refused(), actor_id)
+                            language_warning = summarize_warnings(_reader_language_warnings(reader_new, original_paths))
+                            _save_ocr_skipped(
+                                str(source_id), user, ocr_tally.refused(), actor_id, language_warning=language_warning,
+                            )
                             unsynced.update(unread)
                             scanned_all = scanned_all and not unread
                             # The old chunks of an edited file go before its new ones
@@ -1993,7 +2260,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             if unread:
                                 # The completed event says so. Reported only: they are
                                 # stored without a hash, so the next reingest tries them again.
-                                read_notes.append(f"{len(unread)} edited file(s) could not be read and were left out")
+                                read_notes.append(f"{len(unread)} edited file(s) could not be read in full")
                             chunker_new = ChunkerCreator.create_chunker(
                                 cfg.chunking.strategy,
                                 chunking_strategy=cfg.chunking.strategy,
@@ -2083,7 +2350,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     # A file waiting for OCR has no hash and is read on every
                     # reingest, so a run that reads none leaves none waiting:
                     # the last was removed.
-                    _save_ocr_skipped(str(source_id), user, None, actor_id)
+                    _save_ocr_skipped(str(source_id), user, None, actor_id, language_warning={})
 
                 if undeleted:
                     inner_warnings.append(f"chunks of {len(undeleted)} files could not be deleted")
@@ -2138,10 +2405,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             },
                         )
                         if rechunk and not inner_warnings:
-                            repo.remove_metadata_key(source_id, user, "rechunk_pending")
+                            source_store.finish_rechunk(repo, source)
                         if not inner_warnings:
                             repo.remove_metadata_key(source_id, user, _REINGEST_PENDING)
                         if not inner_warnings and scanned_all:
+                            if added or deleted:
+                                source_store.mark_published(repo, source, settings.VECTOR_STORE)
                             index_current = repo.mark_sync_indexed(source_id, files_generation)
                 except Exception as e:
                     logging.error(
@@ -2155,6 +2424,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 )
 
                 completed_payload: dict = {
+                    **_ocr_language_fields(language_warning),
                     "source_id": source_id,
                     "name": source_name,
                     "filename": source_name,
@@ -2187,6 +2457,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "chunks_deleted": deleted,
                     "reembedded": reembedded or 0,
                     "index_current": index_current,
+                    **_ocr_language_fields(language_warning),
                 }
             except Exception as e:
                 logging.error(
@@ -2206,6 +2477,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 "filename": source_name,
                 "operation": "reingest",
                 "error": str(e)[:1024],
+                **_source_failure_fields(e, file_name_map),
             },
             scope={"kind": "source", "id": str(source_id)},
         )
@@ -2725,6 +2997,7 @@ def _ocr_skipped_state(
 
 def _save_ocr_skipped(
     source_id: str, owner: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+    *, language_warning: Optional[LanguageWarning] = None,
 ) -> None:
     """Write (or, for ``None``, clear) a source's ``metadata.ocr_skipped``; best effort.
 
@@ -2743,6 +3016,8 @@ def _save_ocr_skipped(
         owner: Its owner.
         state: ``{reason, files}``, or None when no file waits for OCR.
         actor_id: The person who started the ingest or sync, if any.
+        language_warning: Affected files and Tesseract packs. An empty mapping clears
+            the warning after repair. None leaves it untouched.
     """
     notice: Optional[sync_health.SourceNotice] = None
     try:
@@ -2751,7 +3026,13 @@ def _save_ocr_skipped(
             row = repo.get_for_update(str(source_id), owner)
             if row is None:
                 return
-            stored = _json_object(row.get("metadata")).get("ocr_skipped")
+            metadata = _json_object(row.get("metadata"))
+            if language_warning is not None and language_warning != (metadata.get("ocr_language_warning") or {}):
+                if language_warning:
+                    repo.set_metadata_key(str(row["id"]), owner, "ocr_language_warning", language_warning)
+                else:
+                    repo.remove_metadata_key(str(row["id"]), owner, "ocr_language_warning")
+            stored = metadata.get("ocr_skipped")
             if not state:
                 if stored is not None:
                     repo.remove_metadata_key(str(row["id"]), owner, "ocr_skipped")
@@ -2872,6 +3153,148 @@ def _loaded_file_count(docs: Iterable[Any]) -> int:
     return len(paths) + unnamed
 
 
+def _remote_coverage(remote_loader: Any) -> Dict[str, Any]:
+    """Distinguish intentional Linear caps from individual records that could only be read in part."""
+    if not isinstance(remote_loader, LinearLoader):
+        return {"limited": False}
+    failed = remote_loader.files_failed
+    return {"limited": remote_loader.limited, **({"partial": True, "files_failed": failed} if failed else {})}
+
+
+def _linear_failure_fields(error: BaseException) -> Dict[str, Any]:
+    """Why a Linear listing failed, for the UI to explain, with the picks whose access is unconfirmed."""
+    if not isinstance(error, LinearSyncError):
+        return {}
+    return {"reason": error.reason, **({"picks": error.picks} if isinstance(error, UnconfirmedPicks) else {})}
+
+
+def _linear_indexed(source_id: str, user: str, *, read_store: bool = True) -> List[Dict[str, Any]]:
+    """The metadata of what a Linear source has indexed, so the loader can tell which picks it came from.
+
+    The chunks say most: they carry each issue's team and project. Without a
+    readable index, or while the source moves to another store, the catalog
+    rows and then the file tree still give every document's path.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        read_store: Whether the configured vector store holds the source's index.
+
+    Returns:
+        One mapping per chunk or document; chunks added by hand are left out.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if read_store:
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            try:
+                chunks = [incremental._metadata_of(chunk) for chunk in incremental._list_chunks(store)]
+            finally:
+                close = getattr(store, "close", None)
+                if callable(close):
+                    close()
+            return [metadata for metadata in chunks if not is_manual_chunk(metadata)]
+        except Exception as err:  # noqa: BLE001 - the catalog answers instead
+            logging.warning(f"Could not read the index of Linear source {source_id}; using its catalog: {err}")
+    with db_readonly() as conn:
+        rows = SourceDocumentsRepository(conn).list_for_source(source_id)
+        source = SourcesRepository(conn).get_any(source_id, user) or {}
+    return rows or [{"path": path} for path in incremental.structure_files(source.get("directory_structure"))]
+
+
+def _linear_index_chunks(
+    store: Any, row: dict, indexed: Iterable[str],
+) -> Tuple[Dict[str, List[str]], List[Any]]:
+    """Read the source before applying a confirmed empty Linear selection.
+
+    A manifest can omit live chunks, and older chunks may name their file
+    only in the document's path. Never delete a hand-added chunk, even one
+    attached to a deleted issue. Stop before writing if the index contains
+    content we cannot attribute to this source's Linear selection.
+
+    Args:
+        store: The source's current vector store.
+        row: The source row read for this sync.
+        indexed: Paths recorded in the previous manifest.
+
+    Returns:
+        The chunk ids to remove by path, and the manual chunks to preserve.
+    """
+    if row.get("type") != "linear":
+        raise RuntimeError("Cannot apply a Linear deletion to a different source type.")
+    known = set(indexed) | set(incremental.structure_files(row.get("directory_structure")))
+    removed: Dict[str, List[str]] = {}
+    manual = []
+    for chunk in incremental._list_chunks(store):
+        metadata = incremental._metadata_of(chunk)
+        if metadata.get("source_id") and str(metadata["source_id"]) != str(row["id"]):
+            raise RuntimeError("The Linear index contains chunks from another source.")
+        if is_manual_chunk(metadata):
+            manual.append(chunk)
+            continue
+        path = str(metadata.get("file_path") or metadata.get("path") or "")
+        key = str(metadata.get("doc_key") or "")
+        linear_id = str(metadata.get("linear_id") or "")
+        if key:
+            belongs = key.startswith(("linear:issue:", "linear:doc:"))
+        else:
+            belongs = bool(linear_id) or path in known
+        chunk_id = incremental._chunk_id(chunk)
+        if not belongs or not chunk_id:
+            raise RuntimeError("Cannot safely identify all chunks of the empty Linear source.")
+        removed.setdefault(path or key or linear_id, []).append(chunk_id)
+    return removed, manual
+
+
+def _verify_linear_deletion(source_id: str, manual: Iterable[Any]) -> None:
+    """Check the live index after a final deletion, including a staged swap.
+
+    A successful delete count or an empty staging index alone cannot prove
+    that the source no longer serves its old issues and documents. Compare
+    text and metadata, including the manual origin, since a rebuild can
+    assign new chunk ids.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    try:
+        actual = Counter(incremental.chunk_identity(chunk) for chunk in incremental._list_chunks(store))
+        if actual != Counter(incremental.chunk_identity(chunk) for chunk in manual):
+            raise RuntimeError("The Linear index did not retain exactly the manual chunks. Retry the sync.")
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+
+
+def _empty_index(source_id: str, staged: Optional[str], directory: str) -> None:
+    """Prepare an index of nothing for the usual rebuild publication, without a blank embedding.
+
+    Build fresh files in the worker's scratch directory or clear only the
+    staging index where supported. The usual upload or swap publishes the
+    result. No previous checkpoint can resume after a clear.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    backend = settings.VECTOR_STORE
+    build = {"docs_init": []} if VectorCreator.store_class(backend).builds_index_files() else {}
+    store = VectorCreator.create_vectorstore(backend, staged or source_id, settings.EMBEDDINGS_KEY, **build)
+    try:
+        with db_session() as conn:
+            IngestChunkProgressRepository(conn).delete(source_id)
+        if not store.builds_index_files():
+            store.delete_index()
+        if store._scan_chunks():
+            raise RuntimeError("Could not clear the empty source's old chunks")
+        if store.builds_index_files():
+            store.save_local(directory, publish=False)
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+
+
 def remote_worker(
     self,
     source_data,
@@ -2889,6 +3312,7 @@ def remote_worker(
     connection_id=None,
     actor_id=None,
     folder_id=None,
+    store_rebuild=None,
 ):
     safe_user = safe_filename(user)
     full_path = os.path.join(directory, safe_user, uuid.uuid4().hex)
@@ -2937,10 +3361,17 @@ def remote_worker(
     # Wrap ``update_state`` plus the entire body so any pre-loader
     # failure (Celery backend down, OS resource issue) still emits a
     # terminal ``failed`` event rather than wedging the toast.
+    skipped = {}
     try:
+        if source_id or idempotency_key or doc_id:
+            refusal = _store_refusal_on_delivery(queued, user, actor_id, store_rebuild)
+            if refusal:
+                return refusal
         self.update_state(state="PROGRESS", meta={"current": 1})
         logging.info("Initializing remote loader with type: %s", loader)
         remote_loader = RemoteCreator.create_loader(loader)
+        if loader == "linear" and operation_mode == "sync" and doc_id:
+            remote_loader.indexed = partial(_linear_indexed, source_id_for_events, user, read_store=not store_rebuild)
         loader_input = source_data
         if connection_id:
             loader_input = _with_connection_credentials(source_data, connection_id, owner=user)
@@ -2958,7 +3389,7 @@ def remote_worker(
                 incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
                 fetch_inputs=fetch_inputs,
             )
-            if operation_mode == "sync" and doc_id else None
+            if operation_mode == "sync" and doc_id and not store_rebuild else None
         )
         # The source's fingerprint as this run found it before loading (a first ingest's too).
         fingerprinted: Dict[str, Optional[str]] = {"value": None}
@@ -2969,6 +3400,8 @@ def remote_worker(
             ``None`` for the documents when the source is unchanged since its last complete sync.
             """
             with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
+                if loader == "s3" and fetch_inputs:
+                    remote_loader.read_with = fetch_inputs["parse"]
                 try:
                     fingerprinted["value"] = _remote_fingerprint(
                         remote_loader, loader_input, source_data, fetch_inputs,
@@ -2979,6 +3412,7 @@ def remote_worker(
                             return None, tally
                         remote_loader.previous = conditional.previous
                         remote_loader.held_paths = conditional.paths
+                        remote_loader.held_skips = conditional.skipped
                     return remote_loader.load_data(loader_input), tally
                 finally:
                     if operation_mode == "sync" and doc_id:
@@ -3012,14 +3446,42 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        # Even a refused store change must explain which indexed S3 copies could not be rebuilt.
+        skipped = s3_sync.skipped_revisions(remote_loader) if loader == "s3" else {}
+        report = getattr(remote_loader, "report", None)
+        if store_rebuild:
+            _require_complete_ocr(remote_loader, raw_docs or ())
+            if (
+                not raw_docs or _failed_any(remote_loader)
+                or getattr(remote_loader, "listing_complete", None) is False
+                or getattr(remote_loader, "limit_reached", None) is True
+                or (isinstance(report, dict) and report.get("limit_reached"))
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
         if raw_docs is None:
-            return _remote_unchanged(self, user, actor_id, name_job, loader, source_id_for_events)
+            return _remote_unchanged(
+                self, user, actor_id, name_job, loader, source_id_for_events,
+                conditional.warnings if conditional else None,
+            )
+        if loader == "linear" and getattr(remote_loader, "listing_complete", None) is not True:
+            raise IncompleteListing("Incomplete Linear listing. Retry or choose smaller teams or projects.")
+        empty_linear = loader == "linear" and not raw_docs
+        # Before chunking: pages that loaded but gave no chunk are no load of nothing.
+        loaded_nothing = not raw_docs
+        language_warning = summarize_warnings(_reader_language_warnings(remote_loader))
+        if language_warning and not raw_docs and operation_mode == "upload":
+            raise OcrLanguageError(language_warning, ", ".join(language_warning["files"]))
+        if operation_mode == "upload" and skipped and not raw_docs:
+            raise DocumentParseError(
+                f"No objects could be indexed. S3 skipped {len(skipped)} file(s), including {next(iter(skipped))}. "
+                "Check that the files hold readable text, their types and INGEST_MAX_FILE_BYTES."
+            )
         # The files the load found unchanged upstream and did not fetch: kept as they are.
         not_modified = (
             conditional.paths_of(getattr(remote_loader, "not_modified", None)) if conditional is not None else set()
         )
         # Stored only by a run that read the source whole: one with failures must look again next time.
-        fingerprint = fingerprinted["value"]
+        fingerprint = None if getattr(remote_loader, "listing_changed", None) is True else fingerprinted["value"]
         check_file_count(_loaded_file_count(raw_docs))
         from docsgpt.parser.remote.remote_documents import stamp_remote_documents
 
@@ -3047,6 +3509,8 @@ def remote_worker(
             duplicate_headers=cfg.chunking.duplicate_headers,
         )
         raw_docs = chunker.chunk(documents=raw_docs)
+        if loader == "linear" and not empty_linear and not raw_docs:
+            raise DocumentParseError("No text could be extracted from the listed Linear records.")
         docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
         tokens = count_tokens_docs(docs)
         logging.info("Total tokens calculated: %d", tokens)
@@ -3143,7 +3607,7 @@ def remote_worker(
             # The settings this load extracted the files' text with, kept beside their validators.
             for group in content_files.values():
                 group["fetch_inputs"] = fetch_inputs
-        if operation_mode == "sync" and doc_id and content_files is not None:
+        if operation_mode == "sync" and doc_id and content_files is not None and not store_rebuild:
             outcome = _sync_remote_changes(
                 self,
                 user=user, actor_id=actor_id, name_job=name_job, loader=loader, source_id=source_id_for_events,
@@ -3152,15 +3616,9 @@ def remote_worker(
                 directory_structure=directory_structure, connection_id=connection_id,
                 remote_loader=remote_loader, fetched_at=fetched_at, content_hashes=content_hashes,
                 not_modified=not_modified, fingerprint=fingerprint,
+                ocr_state=ocr_tally.refused() if ocr_tally is not None else None,
             )
             if outcome is not None:
-                if outcome.get("incremental"):
-                    # As for a rebuild below: what this load counted is what
-                    # waits for OCR now, newly refused or read at last.
-                    _save_ocr_skipped(
-                        source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None,
-                        actor_id,
-                    )
                 return outcome
 
         staged = None
@@ -3182,42 +3640,73 @@ def remote_worker(
             # What the rebuild keeps from the index it replaces, read before it
             # changes: the files it could not fetch (D1) and the chunks added by hand (D23).
             with db_readonly() as conn:
-                before = SourcesRepository(conn).get_any(source_id_for_events, user)
-            carried = _carry_into_rebuild(
-                source_id_for_events, user,
-                _kept_on_rebuild(
-                    remote_loader, (before or {}).get("directory_structure"),
-                    # The files the chunks name, when one names none (no ``content_files``) too.
-                    content_files if content_files is not None else {
-                        legacy_path_key(doc.metadata) for doc in docs
-                        if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
-                    },
-                    not_modified, documents=len(docs),
-                ),
-                lambda metadata: legacy_path_key(metadata) or "",
+                repo = SourcesRepository(conn)
+                before = repo.get_any(source_id_for_events, user)
+                previous = s3_sync.previous_manifest(conn, before, remote_loader) if loader == "s3" and before else {}
+            if loader == "s3":
+                skipped = s3_sync.skipped_revisions(remote_loader, previous)
+            keep = _kept_on_rebuild(
+                remote_loader, (before or {}).get("directory_structure"),
+                # The files the chunks name, when one names none (no content_files) too.
+                content_files if content_files is not None else {
+                    legacy_path_key(doc.metadata) for doc in docs
+                    if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
+                },
+                not_modified, documents=len(docs), skipped=s3_sync.keeps_copy(skipped), previous=previous,
             )
+            # S3 removes its last files without a rebuild (``s3_sync.deletions_only``), or stops.
+            explained_empty = loaded_nothing and loader != "s3" and _explained_empty(
+                remote_loader, before or {}, keep,
+            )
+            if store_rebuild:
+                # The previous store is not available to carry retained
+                # versions. Never substitute chunks from a stale destination.
+                if keep or not chunk_totals(docs)["chunk_count"]:
+                    raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            else:
+                carried = _carry_into_rebuild(
+                    source_id_for_events, user, keep, lambda metadata: legacy_path_key(metadata) or "",
+                    empty_linear=empty_linear,
+                )
             if carried.docs:
                 tokens += carried.tokens
+                if loader == "s3":
+                    if carried.record is not None and s3_sync.keeps_copy(skipped) & carried.manifest.keys():
+                        raise RuntimeError("Cannot preserve indexed S3 copies during a rebuild in place.")
+                    check_token_count(tokens, token_limit_for(user))
                 directory_structure = incremental.structure_from_files({
                     **incremental.structure_files(directory_structure), **carried.tree,
                 })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
             # A rebuild in place keeps what it carries there meanwhile.
-            _save_source_sync_state(source_id_for_events, remote_files=carried.record)
+            if not store_rebuild:
+                pending = carried.record
+                if skipped or previous.get("skipped"):
+                    # Until the replacement is live, a failed rebuild must still name earlier retained copies.
+                    pending = s3_sync.interrupted_manifest(
+                        {**previous, **(pending or {})}, (before or {}).get("directory_structure"), skipped,
+                    )
+                    pending.pop("format", None)  # A rebuild in progress must never validate an incremental sync.
+                _save_source_sync_state(source_id_for_events, remote_files=pending)
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
-            embedded = embed_and_store_documents(
-                [*docs, *carried.docs], full_path, source_uuid, self,
-                attempt_id=getattr(self.request, "id", None),
-                user_id=progress_user,
-                actor_id=progress_actor,
-                index_id=staged,
-            )
-            assert_index_complete(source_uuid)
-            if carried.record is not None:
-                # The index holds what it carried now.
+            if (empty_linear or explained_empty) and not carried.docs:
+                _empty_index(source_id_for_events, staged, full_path)
+                embedded = 0
+            else:
+                embedded = embed_and_store_documents(
+                    [*docs, *carried.docs], full_path, source_uuid, self,
+                    attempt_id=getattr(self.request, "id", None),
+                    user_id=progress_user,
+                    actor_id=progress_actor,
+                    index_id=staged,
+                )
+                assert_index_complete(source_uuid)
+            if carried.record is not None and not empty_linear:
+                # A final Linear deletion keeps its recovery copy until the
+                # verified manifest replaces it, in case the notes did not land.
                 _save_source_sync_state(source_id_for_events, remote_files=None)
         self.update_state(state="PROGRESS", meta={"current": 100})
 
@@ -3245,7 +3734,9 @@ def remote_worker(
         elif config:
             file_data["config"] = json.dumps(config)
 
-        if operation_mode == "sync":
+        if store_rebuild:
+            file_data["store_rebuild"] = json.dumps(store_rebuild)
+        elif operation_mode == "sync":
             last_sync_now = datetime.datetime.now(datetime.timezone.utc)
             file_data["last_sync"] = last_sync_now
 
@@ -3274,12 +3765,18 @@ def remote_worker(
         # rebuild, written once an index built whole is stored otherwise.
         documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
         legacy = legacy_chunk_count([*docs, *carried.docs])
+        verify = None
+        if empty_linear and operation_mode == "sync":
+            verify = partial(_verify_linear_deletion, source_id_for_events, carried.manual or [])
         if staged:
-            promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
-            if not _publish_swapped_index(source_id_for_events, file_data):
+            if not _publish_staged_index(
+                source_id_for_events, staged, embedded, file_data, documents, legacy, verify=verify,
+            ):
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
         else:
+            if verify is not None:
+                verify()
             _replace_source_documents(source_id_for_events, documents, legacy)
         # The rebuilt index is live: the mark says which chunks added by hand it holds.
         _write_manual_mark(source_id_for_events, carried)
@@ -3288,26 +3785,33 @@ def remote_worker(
         if operation_mode != "sync":
             # A new source's row exists only now; a sync stored its totals after loading.
             _save_source_ocr(source_id_for_events, user, ocr_tally)
-        # A loader that parses files (S3) reads them all on every sync, so
-        # what this run counted is what waits for OCR.
+        if loader == "s3" and carried.records:
+            language_warning = s3_sync.language_warning(
+                _reader_language_warnings(remote_loader), ((record.path, record.parse) for record in carried.records),
+            )
         _save_ocr_skipped(
             source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
+            language_warning=language_warning,
         )
+        warnings = s3_sync.report(skipped, carried.manifest)
         if content_files is not None:
             try:
-                _save_source_sync_state(
-                    source_id_for_events,
-                    remote_files=incremental.build_manifest(
-                        "content", content_key, {**_content_manifest(content_files), **carried.manifest},
-                        fingerprint=(
-                            fingerprint
-                            if not carried.failed and not _refused_any(remote_loader)
-                            and not _failed_any(remote_loader)
-                            and getattr(remote_loader, "listing_complete", None) is not False else None
-                        ),
+                manifest = incremental.build_manifest(
+                    "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                    skipped=skipped,
+                    fingerprint=(
+                        fingerprint
+                        if not carried.failed and not _refused_any(remote_loader)
+                        and not _failed_any(remote_loader)
+                        and getattr(remote_loader, "listing_complete", None) is not False else None
                     ),
                 )
+                if loader == "s3":
+                    s3_sync.record_unread_languages(manifest, remote_loader)
+                _save_source_sync_state(source_id_for_events, remote_files=manifest)
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
+                if skipped:
+                    raise
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
         if carried.row is not None:
             # The kept files whose fetch failed count one more failed sync; the others' counts end (D1).
@@ -3326,9 +3830,10 @@ def remote_worker(
                 "loader": loader,
                 "operation": operation_mode,
                 "tokens": tokens,
-                # Forward-looking contract: see ingest_worker.
-                "limited": False,
+                **_remote_coverage(remote_loader),
+                **warnings,
                 **website_fields,
+                **_ocr_language_fields(language_warning),
                 **_task_id_field(self),
             },
             scope={"kind": "source", "id": source_id_for_events},
@@ -3339,6 +3844,13 @@ def remote_worker(
             _maybe_enqueue_graph_extraction(cfg, source_id_for_events, user, actor_id)
     except Exception as e:
         logging.error("Error in remote_worker task: %s", str(e), exc_info=True)
+        if skipped and operation_mode == "sync":
+            # A failed preflight leaves the old index live. Show the warning even then.
+            try:
+                with db_session() as conn:
+                    s3_sync.record_interruption(conn, source_id_for_events, user, skipped)
+            except Exception:
+                logging.exception("Could not save S3 skip warnings for %s", source_id_for_events)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
         _publish_source_event(
             user, actor_id,
@@ -3349,7 +3861,8 @@ def remote_worker(
                 "loader": loader,
                 "operation": operation_mode,
                 "error": str(e)[:1024],
-                **failure_fields(e),
+                **_source_failure_fields(e),
+                **_linear_failure_fields(e),
                 **_task_id_field(self),
             },
             scope={"kind": "source", "id": source_id_for_events},
@@ -3362,9 +3875,11 @@ def remote_worker(
     return {
         "id": source_id_for_events,
         "urls": source_data,
+        **_ocr_language_fields(language_warning),
         "name_job": name_job,
         "user": user,
-        "limited": False,
+        **_remote_coverage(remote_loader),
+        **warnings,
     }
 
 
@@ -3379,16 +3894,131 @@ _REMOTE_INGEST_VERSION = 1
 FETCH_FAILURES_KEY = "fetch_failures"
 
 
+def _page_addresses(remote_loader: Any, leaves: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """``{path: addresses}`` that still stand for each indexed page after a load.
+
+    The page's own address comes first, then the recorded ones that led to it
+    (``requested_urls``), less those the load found to lead elsewhere now
+    (``led_to``): what becomes of such an address says nothing of the page it
+    once led to. One the load got no answer for still stands for the page.
+
+    Args:
+        remote_loader: The loader, after its load.
+        leaves: The leaves to read, by path; those of no page are left out.
+    """
+    led_to = getattr(remote_loader, "led_to", None)
+    answers: Dict[str, set] = {}
+    for url, targets in (led_to.items() if isinstance(led_to, Mapping) else ()):
+        answers.setdefault(_web_page_key(url), set()).update(map(_web_page_key, targets))
+    out = {}
+    for path, leaf in leaves.items():
+        if leaf.get("url"):
+            own = _web_page_key(leaf["url"])
+            out[path] = [leaf["url"], *(
+                alias for alias in _page_aliases(leaf["url"], leaf)
+                if own in answers.get(_web_page_key(alias), (own,))
+            )]
+    return out
+
+
+def _robots_disallowed(remote_loader: Any, leaf: Any, aliases: Iterable[str]) -> bool:
+    """Whether a Website load left an indexed page out because robots.txt disallows the page itself.
+
+    Such a page is removed whatever else would keep it. The loader may have to
+    fetch the robots.txt of the page's host to tell, so it is asked only about
+    a page the sync is about to keep.
+
+    Args:
+        remote_loader: The loader, after its load.
+        leaf: The page's leaf in the source's tree.
+        aliases: The other addresses that still stand for it (``_page_addresses``).
+
+    Returns:
+        False for a loader with no such rules (``disallows``), or a file with no address.
+    """
+    disallows = getattr(remote_loader, "disallows", None)
+    url = leaf.get("url") if isinstance(leaf, dict) else None
+    return bool(url and callable(disallows) and disallows(url, aliases) is True)
+
+
+def _kept_from_nothing(
+    remote_loader: Any, indexed: Iterable[str], tree: Any, unfetched: Mapping[str, str],
+) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a load of nothing keeps beside those whose fetch failed (D1).
+
+    Such a load removes a file only for a reason of the file's own: its
+    address answered 404 or 410 (``gone``), robots.txt disallows it, or the
+    load accounts for all it was asked for and the file is no part of that.
+    The last takes a listing read whole (``listing_complete``), or a load that
+    says what became of its pages (some gone, failed, or leading elsewhere now) and names no address
+    that could be the file's: one that failed or gave no text (``undecided``)
+    may be any page whose leaf doesn't say what led to it. An address only a
+    redirect led to (``redirect_targets``) is the page's own: it keeps the file
+    indexed under it, and stands for no other.
+
+    Args:
+        remote_loader: The loader, after its load.
+        indexed: The paths the source has indexed.
+        tree: The source's ``directory_structure`` before this sync.
+        unfetched: What ``_fetch_failed_paths`` found of them.
+
+    Returns:
+        The files to keep, less those OCR was refused for (kept without a failure).
+    """
+    def reported(name: str) -> set:
+        value = getattr(remote_loader, name, None)
+        return {str(item) for item in value} if isinstance(value, (dict, set, frozenset, list, tuple)) else set()
+
+    refused, gone, undecided = reported("ocr_refused"), reported("gone"), reported("undecided")
+    gone_keys = {_web_page_key(address) for address in gone}
+    # Addresses only: a repository names its files by path, which is what the tree holds.
+    failed = reported("fetch_failed")
+    open_keys = {_web_page_key(key) for key in failed | undecided if "://" in key}
+    asked_keys = {
+        _web_page_key(key) for key in failed | (undecided - reported("redirect_targets")) if "://" in key
+    }
+    scopes = getattr(remote_loader, "incomplete_scopes", None)
+    whole = getattr(remote_loader, "listing_complete", None) is True
+    indexed = set(indexed)
+    leaves = incremental.structure_files(tree)
+    pages = {path: leaf for path, leaf in leaves.items() if path in indexed and leaf.get("url")}
+    addresses = _page_addresses(remote_loader, pages)
+    keys = {path: [_web_page_key(address) for address in listed] for path, listed in addresses.items()}
+    # An address that leads elsewhere now is still known by the page it led to: it could be no other's.
+    matched = {
+        _web_page_key(address)
+        for leaf in pages.values() for address in [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+    }
+    led_away = bool(matched - {key for page_keys in keys.values() for key in page_keys})
+    accounted = whole or (bool(unfetched or gone or led_away) and asked_keys <= matched)
+    out = {}
+    for path in indexed - refused - unfetched.keys() - gone:
+        page_keys = keys.get(path)
+        if page_keys:
+            absent = accounted and not open_keys.intersection(page_keys)
+            if (
+                absent or page_keys[0] in gone_keys
+                or _robots_disallowed(remote_loader, leaves[path], addresses[path][1:])
+            ):
+                continue
+        elif accounted and path not in undecided and not open_keys and not (isinstance(scopes, list) and scopes):
+            continue
+        out[path] = "The load returned nothing"
+    return out
+
+
 def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
     """``{path: reason}`` of the indexed files a remote load could not fetch.
 
     A loader reports a file it could not fetch by its path (GitHub) or a page
     by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
     whose pages it could not all list by the site's ``accepts``
-    (``incomplete_scopes``); a page whose own address answered 404 or 410
-    (``gone``) is not kept for its site, nor for an old address of its that
-    failed. An address is matched to its path through the source's tree, whose
-    page leaves keep the address they were fetched from and the ones that led there.
+    (``incomplete_scopes``; one with a ``reason`` says why); a page whose own
+    address answered 404 or 410 (``gone``) is not kept for its site, nor for an
+    old address of its that failed; nor is a page robots.txt disallows
+    (``_robots_disallowed``). An address is matched to its path through the source's tree, whose
+    page leaves keep the address they were fetched from and the ones that led there; one of
+    the latter that leads elsewhere now matches none (``_page_addresses``).
 
     Args:
         remote_loader: The loader, after its load.
@@ -3410,10 +4040,9 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     out = {str(key): str(reason) for key, reason in failed.items() if key in indexed}
     by_address: Dict[str, str] = {}
     gone_paths = set()
-    for path, leaf in incremental.structure_files(tree).items():
-        if path not in indexed or not leaf.get("url"):
-            continue
-        addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+    leaves = incremental.structure_files(tree)
+    pages = _page_addresses(remote_loader, {path: leaf for path, leaf in leaves.items() if path in indexed})
+    for path, addresses in pages.items():
         keys = [_web_page_key(address) for address in addresses]
         for page_key in keys:
             by_address.setdefault(page_key, path)
@@ -3423,12 +4052,13 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
             gone_paths.add(path)
         if path in out or keys[0] in gone:
             continue
-        if any(scope(address) for scope in scopes for address in addresses):
-            out[path] = "The site's pages could not all be listed"
+        scope = next((scope for scope in scopes if any(scope(address) for address in addresses)), None)
+        if scope is not None and not _robots_disallowed(remote_loader, leaves[path], addresses[1:]):
+            out[path] = getattr(scope, "reason", None) or "The site's pages could not all be listed"
     for key, reason in failed.items():
         path = by_address.get(_web_page_key(str(key)))
-        # An old address failing doesn't bring back a page whose own address is gone.
-        if path and path not in gone_paths:
+        # An old address failing doesn't bring back a page whose own address is gone or disallowed.
+        if path and path not in gone_paths and not _robots_disallowed(remote_loader, leaves[path], pages[path][1:]):
             out[path] = str(reason)
     return out
 
@@ -3573,6 +4203,7 @@ def _record_of(row: Dict[str, Any]) -> DocumentRecord:
 
 def _carry_into_rebuild(
     source_id: str, user: str, keep: Dict[str, Optional[str]], key: Callable[[dict], str],
+    *, empty_linear: bool = False,
 ) -> _Carried:
     """Read what a full rebuild keeps from the source's current index, before the rebuild replaces it.
 
@@ -3580,10 +4211,13 @@ def _carry_into_rebuild(
     tree entry and record, as a file-by-file sync keeps it: the rebuild
     embeds those chunks again beside the loaded ones. Every chunk added by
     hand (D23) is carried the same way. A file with no chunks left is not
-    kept. With no file to keep and no ``manual_chunks`` mark on the source,
-    the index is not read at all.
+    kept. Except on a final Linear deletion, with no file to keep and no
+    ``manual_chunks`` mark on the source, the index is not read at all.
 
-    An index that is not there, or that can never be read (index files out
+    For S3, every file to keep needs a complete, verifiable read. Otherwise
+    the sync stops before replacing the index.
+
+    For other loaders an index that is not there, or that can never be read (index files out
     of step with each other, or bytes that are no index), has nothing to
     carry, and a store that cannot list its chunks carries nothing: the
     rebuild goes on from the load alone, as before (it is what repairs such
@@ -3605,6 +4239,8 @@ def _carry_into_rebuild(
         keep: ``{path: reason}`` of the files to keep; a reason names a failed
             fetch, ``None`` a file kept for another reason.
         key: Reads a chunk's tree path from its metadata.
+        empty_linear: Verify what the final deletion will remove and carry
+            every hand-added chunk, even if its source mark is missing.
 
     Returns:
         What to carry; empty when nothing is kept.
@@ -3621,20 +4257,32 @@ def _carry_into_rebuild(
     if carried.row is None:
         return carried
     left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
-    if not keep and not left and not _json_object(carried.row.get("metadata")).get("manual_chunks"):
+    marked = _json_object(carried.row.get("metadata")).get("manual_chunks")
+    if not keep and not left and not marked and not empty_linear:
         # No file to keep, and no chunk added by hand: the chunk API marks the
         # source when it adds one. Nothing to read the index for.
         return carried
     # From here the rebuilt index holds only the hand-added chunks carried, none when nothing is.
     carried.manual = []
+    strict = bool(keep) and carried.row.get("type") == "s3"
     store = _open_index_to_carry(source_id)
-    if store is None:
+    if empty_linear:
+        found = {}
+        found_manual = []
+        if store is not None:
+            _, found_manual = _linear_index_chunks(store, carried.row, (stored or {}).get("files") or {})
+    elif store is None:
+        if strict:
+            raise RuntimeError("Cannot preserve indexed S3 files. Check the source's vector store and retry.")
         return carried
-    try:
-        found, found_manual = incremental.carried_chunks(store, keep, key)
-    except NotImplementedError as err:
-        logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
-        return carried
+    else:
+        try:
+            found, found_manual = incremental.carried_chunks(store, keep, key)
+        except NotImplementedError as err:
+            if strict:
+                raise RuntimeError("Cannot read the indexed S3 files to preserve them.") from err
+            logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
+            return carried
     by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
     manual = [_carried_chunk(c) for c in found_manual]
     if left:
@@ -3650,14 +4298,17 @@ def _carry_into_rebuild(
         left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
         seen = {incremental.chunk_identity(c) for c in left_manual}
         manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
+    if empty_linear and marked and not manual:
+        raise RuntimeError("Cannot preserve manual chunks of the empty Linear source.")
     carried.manual = manual
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
+    verified = s3_sync.verify_preserved(keep, by_path, stored, carried.row.get("directory_structure")) if strict else {}
     for path, chunks in by_path.items():
         texts = [str((c.get("text") if isinstance(c, dict) else getattr(c, "text", "")) or "") for c in chunks]
         metas = [incremental._metadata_of(c) for c in chunks]
         old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
-        tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
+        tokens = verified.get(path) or int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
         # Without its fetch validators: it was not read under this rebuild's
         # settings, so the next sync fetches it whole instead of keeping it on a 304.
         carried.manifest[path] = {**incremental.file_hashes(texts, metas), "tokens": tokens}
@@ -3746,14 +4397,13 @@ def _open_index_to_carry(source_id: str) -> Optional[Any]:
 
 def _kept_on_rebuild(
     remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
-    documents: Optional[int] = None,
+    documents: Optional[int] = None, skipped: Iterable[str] = (), previous: Optional[dict] = None,
 ) -> Dict[str, Optional[str]]:
     """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
 
     Those whose fetch failed (with why), those the load left out because OCR
     was refused, and those found unchanged upstream without being fetched.
-    A load of nothing that reports no failure, nor any page gone, nor a
-    listing read whole (GitHub, S3: ``listing_complete``), keeps them all;
+    A load of nothing also keeps every file it gives no reason to remove (``_kept_from_nothing``);
     a listing cut short (``listing_complete`` false) keeps those it did not reach.
 
     Args:
@@ -3763,34 +4413,71 @@ def _kept_on_rebuild(
         not_modified: Tree paths the load found unchanged and did not fetch.
         documents: How many chunks the load gave, those naming no file
             included; ``None`` counts ``loaded``. A load with any is no load of nothing.
+        skipped: S3 keys skipped by policy, whose older indexed copy stays (``s3_sync.keeps_copy``).
+        previous: The S3 manifest, including keys the tree cannot represent.
 
     Returns:
         ``{path: reason or None}``.
     """
-    indexed = set(incremental.structure_files(tree))
+    indexed = set(incremental.structure_files(tree)) | set((previous or {}).get("files") or {})
     loaded = set(loaded)
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = set(refused) if isinstance(refused, dict) else set()
     unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
     nothing = not loaded if documents is None else not documents
-    if (
-        nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
-        and getattr(remote_loader, "listing_complete", False) is not True
-    ):
-        unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+    if nothing and indexed and not not_modified:
+        unfetched = {**_kept_from_nothing(remote_loader, indexed, tree, unfetched), **unfetched}
     if getattr(remote_loader, "listing_complete", None) is False:
         # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
         unfetched = {
             **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
             **unfetched,
         }
-    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
+        # Only skips from this listing were reached. Older skips may still be beyond the cut.
+        for path in getattr(remote_loader, "skipped", None) or ():
+            unfetched.pop(path, None)
+    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified) | set(skipped)) & indexed}
     keep.update(unfetched)
+    if getattr(remote_loader, "listing_complete", None) is False:
+        for path in getattr(remote_loader, "gone", None) or ():
+            keep.pop(path, None)
     return {path: reason for path, reason in keep.items() if path not in loaded}
 
 
+def _explained_empty(remote_loader: Any, row: Mapping[str, Any], keep: Mapping[str, Any]) -> bool:
+    """Whether a rebuild whose load gave nothing may publish an empty index: the load says why, page by page.
+
+    ``_kept_on_rebuild`` has already kept every file the tree names that the
+    load does not explain (``_kept_from_nothing``), so with nothing kept each
+    has a reason of its own to go. Without a tree the load must leave no
+    question open at all.
+
+    Args:
+        remote_loader: The loader, after its load.
+        row: The source's row before the rebuild.
+        keep: What ``_kept_on_rebuild`` keeps.
+
+    Returns:
+        True too for a source an earlier sync emptied: it has nothing to lose.
+        False when a file is kept (the rebuild then holds just those), when
+        nothing explains the load, or when something failed or gave no text
+        and the tree can't tell which page that was: the rebuild then fails,
+        and the index stays as it is.
+    """
+    if keep or getattr(remote_loader, "not_modified", None):
+        return False
+    leaves = incremental.structure_files(row.get("directory_structure"))
+    if not leaves and row.get("chunk_count") == 0:
+        return True
+    if _failed_any(remote_loader) or getattr(remote_loader, "incomplete_scopes", None):
+        return bool(leaves) and all(leaf.get("url") for leaf in leaves.values())
+    return bool(leaves) or not getattr(remote_loader, "undecided", None) and bool(
+        getattr(remote_loader, "gone", None) or getattr(remote_loader, "listing_complete", None) is True
+    )
+
+
 def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
-    """The tree paths of the loaded documents read without every page: OCR failed for some (``pages_failed``).
+    """Tree paths requiring another read because OCR missed pages or requested languages.
 
     A path as :func:`_content_files` names it (``legacy_path_key``).
     """
@@ -3798,8 +4485,8 @@ def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
 
     out = set()
     for doc in raw_docs:
-        meta = getattr(doc, "extra_info", None) or {}
-        if meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed"):
+        if _partial_parse(doc):
+            meta = getattr(doc, "extra_info", None) or {}
             path = legacy_path_key(meta) or getattr(doc, "doc_id", None)
             if path:
                 out.add(str(path))
@@ -3871,7 +4558,9 @@ def _fetch_inputs(loader: str, source_data: Any, config: Any = None) -> Optional
         config: The source's config: with OCR turned off for it the parse settings are others.
     """
     if loader == "s3":
-        return {"parse": _parse_settings_key(config)}
+        from docsgpt.parser.remote.s3_loader import download_policy_key
+
+        return {"parse": _parse_settings_key(config), "policy": download_policy_key()}
     if loader != "website":
         return None
     try:
@@ -3897,6 +4586,8 @@ class _ConditionalSync:
         clean: Whether that sync left nothing to retry: no file whose fetch
             failed, none waiting for OCR, none half-written.
         current: The fingerprint this sync computed, once it has.
+        warnings: Policy skips and OCR issues still in force on an unchanged source.
+        skipped: What the last sync skipped, by object key (S3).
     """
 
     previous: Dict[str, Dict[str, Any]]
@@ -3904,6 +4595,8 @@ class _ConditionalSync:
     fingerprint: Optional[str]
     clean: bool
     current: Optional[str] = None
+    warnings: Optional[dict] = None
+    skipped: Mapping[str, incremental.SkippedFile] = dataclasses.field(default_factory=dict)
 
     def unchanged(self) -> bool:
         """Whether the source is as the last complete sync left it: nothing to load."""
@@ -3954,9 +4647,13 @@ def _conditional_sync(
     previous: Dict[str, Dict[str, Any]] = {}
     paths: Dict[str, str] = {}
     pending = False
+    skipped = incremental.stored_skipped_files(raw) if row.get("type") == "s3" else {}
     for path, record in manifest.items():
         if not record.get("text_sha"):
             pending = True
+            continue
+        if path in skipped:
+            # The validators describe the indexed copy, never the skipped replacement.
             continue
         fetch = record.get("fetch")
         if not isinstance(fetch, dict) or not isinstance(fetch.get("doc_key"), str):
@@ -3970,6 +4667,11 @@ def _conditional_sync(
     return _ConditionalSync(
         previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
         clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
+        warnings={
+            **s3_sync.report(skipped, manifest),
+            **_ocr_language_fields(s3_sync.stored_language_warning(metadata.get("ocr_language_warning"), manifest)),
+        },
+        skipped=skipped,
     )
 
 
@@ -4012,6 +4714,7 @@ def _remote_fingerprint(
 
 def _remote_unchanged(
     task: Any, user: str, actor_id: Optional[str], name_job: str, loader: str, source_id: str,
+    warnings: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Close a remote sync whose fingerprint matches the last one: the index is kept, nothing was loaded."""
     _mark_source_synced(source_id, user)
@@ -4022,12 +4725,12 @@ def _remote_unchanged(
         "source.ingest.completed",
         {
             "source_id": source_id, "job_name": name_job, "loader": loader, "operation": "sync",
-            "limited": False, "incremental": True, "no_changes": True, **_task_id_field(task),
+            "limited": False, "incremental": True, "no_changes": True, **(warnings or {}), **_task_id_field(task),
         },
         scope={"kind": "source", "id": source_id},
     )
     return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True,
-            "no_changes": True}
+            "no_changes": True, **(warnings or {})}
 
 
 def _discard_orphan_index(source_id: str) -> None:
@@ -4051,6 +4754,7 @@ def _discard_orphan_index(source_id: str) -> None:
 
 def _write_remote_document_changes(
     source_id: str, records: List[DocumentRecord], loaded_keys: Iterable[str], kept_paths: Iterable[str],
+    *, require_parses: bool = False,
 ) -> None:
     """Record a remote sync's file-by-file changes in the catalog, after its chunk writes and deletes (D39).
 
@@ -4066,6 +4770,7 @@ def _write_remote_document_changes(
         records: The documents whose chunks were stored or rewritten.
         loaded_keys: The key of every document this sync loaded.
         kept_paths: The tree paths of the files kept with their earlier chunks.
+        require_parses: Retry before accepting fetch validators if a file's parse could not be recorded.
     """
     kept_paths = set(kept_paths)
     try:
@@ -4081,6 +4786,9 @@ def _write_remote_document_changes(
         # rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
         request_catalog_repair(source_id)
+        if require_parses and any(record.parse for record in records):
+            # A stamp can recover chunk metadata, but not the file-level OCR result.
+            raise
 
 
 def _sync_remote_changes(
@@ -4104,6 +4812,7 @@ def _sync_remote_changes(
     content_hashes: Optional[Dict[str, str]] = None,
     not_modified: Iterable[str] = (),
     fingerprint: Optional[str] = None,
+    ocr_state: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Sync a remote source by re-embedding only the files whose text changed.
 
@@ -4141,12 +4850,21 @@ def _sync_remote_changes(
     with db_readonly() as conn:
         repo = SourcesRepository(conn)
         row = repo.get_any(source_id, user)
-        stored_manifest = repo.get_remote_files(source_id) if row is not None else None
+        if loader == "s3" and row is not None:
+            stored_manifest = s3_sync.previous_manifest(conn, row, remote_loader)
+        else:
+            stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None or not _can_edit_index_in_place(row):
         return None
     # A manifest under the legacy key is accepted; this sync stores it again under ``key``.
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
-    if manifest is None:
+    if loader == "s3" and not docs and (
+        manifest is None or s3_sync.missing_records(remote_loader, row.get("directory_structure"), manifest)
+    ):
+        manifest = s3_sync.deletions_only(stored_manifest, row.get("directory_structure"), remote_loader)
+    if manifest is None or (
+        loader == "s3" and s3_sync.missing_records(remote_loader, row.get("directory_structure"), manifest)
+    ):
         return None
 
     def path_key(metadata: dict) -> str:
@@ -4174,29 +4892,36 @@ def _sync_remote_changes(
     # removes it.
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = refused if isinstance(refused, dict) else {}
+    skipped = s3_sync.skipped_revisions(remote_loader, stored_manifest) if loader == "s3" else {}
+    retained = s3_sync.keeps_copy(skipped)
+    if loader == "s3":
+        manifest = s3_sync.without_failed_validators(manifest, remote_loader)
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
-    if (
-        not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
-        and not not_modified and getattr(remote_loader, "listing_complete", False) is not True
-    ):
-        # A load of nothing that reports no failure, nor any page gone, nor a
-        # file found unchanged, nor a listing read whole (GitHub, S3), is no
-        # proof every file is gone:
-        # they are kept as failed.
-        logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
-        unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    if not content_files and manifest and not not_modified:
+        # A load of nothing is no proof every file is gone: those it gives no
+        # reason to remove are kept as failed.
+        unexplained = _kept_from_nothing(remote_loader, manifest, row.get("directory_structure"), unfetched)
+        if unexplained:
+            logging.warning(
+                f"The {loader} load of source {source_id} returned nothing; "
+                f"keeping {len(unexplained)} indexed file(s) it does not account for"
+            )
+        unfetched = {**unexplained, **unfetched}
     listing_cut = getattr(remote_loader, "listing_complete", None) is False
     if listing_cut:
         # An S3 listing whose last page says there is more: the files it did
         # not reach are kept as failed, not removed.
+        gone = getattr(remote_loader, "gone", None) or set()
         unfetched = {
             **{
                 path: "The listing was cut short" for path in manifest
-                if path not in content_files and path not in refused and path not in not_modified
+                if path not in content_files and path not in refused and path not in not_modified and path not in gone
             },
             **unfetched,
         }
+        for path in getattr(remote_loader, "skipped", None) or ():
+            unfetched.pop(path, None)
     # A file whose fetch failed is kept with its record as it is, a pending one
     # (no hash: a sync died part way through it) included, so a later sync
     # that reads it redoes it.
@@ -4205,10 +4930,21 @@ def _sync_remote_changes(
         if path not in content_files
         and (
             (path in refused and (record.get("text_sha") or record.get("sha256")))
-            or path in unfetched or path in not_modified
+            or path in unfetched or path in not_modified or path in retained
         )
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
+    language_issues = _reader_language_warnings(remote_loader)
+    language_warning = summarize_warnings(language_issues)
+    if loader == "s3" and kept:
+        # A partial read never receives fetch validators. Most unchanged
+        # objects have them and need no catalog lookup on an incremental sync.
+        unverified = {path for path, record in kept.items() if not record.get("fetch")}
+        if unverified:
+            with db_readonly() as conn:
+                language_warning = s3_sync.language_warning(
+                    language_issues, s3_sync.retained_parses(conn, source_id, unverified),
+                )
     plan = incremental.plan_content_sync(
         manifest,
         {
@@ -4218,6 +4954,29 @@ def _sync_remote_changes(
         },
     )
     plan.removed = [path for path in plan.removed if path not in kept]
+    manual_tokens = _manual_tokens(row.get("metadata"))
+    linear_ids = None
+    linear_manual = []
+    if loader == "linear" and not docs and not kept and getattr(remote_loader, "listing_complete", None) is True:
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        except Exception:
+            if not VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
+                raise
+            # A missing pair of files or a width change requires fresh files.
+            # The rebuild reads the old text separately before replacing it.
+            return None
+        linear_ids, linear_manual = _linear_index_chunks(store, row, manifest)
+        plan.removed = sorted(set(plan.removed) | linear_ids.keys())
+        manual_tokens = sum(count_tokens_windowed(_carried_chunk(chunk)["text"]) for chunk in linear_manual)
+    if loader == "s3" and (retained & kept.keys() or listing_cut and kept):
+        # A strict read before any write. Count the live text even when the manifest is old.
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        held, manual = incremental.carried_chunks(store, manifest, key=path_key)
+        manual_tokens = sum(count_tokens_windowed(_carried_chunk(chunk)["text"]) for chunk in manual)
+        verified = s3_sync.verify_preserved(kept, held, stored_manifest, row.get("directory_structure"))
+        kept = {path: {**record, "tokens": verified[path]} for path, record in kept.items()}
     updates: Dict[str, dict] = {}
     if plan.metadata_changed and not _stamp_rewrites_in_place():
         # A store without ``metadata_rewrite`` would embed every chunk of these
@@ -4245,12 +5004,14 @@ def _sync_remote_changes(
         plan.changed += sorted(unmatched)
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
-        "content", key, {**_content_manifest(content_files), **kept},
+        "content", key, {**_content_manifest(content_files), **kept}, skipped=skipped,
         fingerprint=(
             fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) and not listing_cut
             else None
         ),
     )
+    if loader == "s3":
+        s3_sync.record_unread_languages(new_manifest, remote_loader)
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
         tokens += sum(int(record.get("tokens") or 0) for record in kept.values())
@@ -4260,8 +5021,10 @@ def _sync_remote_changes(
             **{path: old_tree[path] for path in kept if path in old_tree},
         })
     fields = {
-        "directory_structure": directory_structure, "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+        "directory_structure": directory_structure, "tokens": tokens + manual_tokens, "date": now,
     }
+    if loader == "s3" and kept:
+        check_token_count(fields["tokens"], token_limit_for(user))
     deleted = added = 0
     if plan.reembeds:
         # Before the index changes: the files about to change lose their
@@ -4271,16 +5034,21 @@ def _sync_remote_changes(
         # file is gone by the next one, that one still finds and removes them.
         for path in [*plan.changed, *plan.removed, *plan.added]:
             pending[path] = incremental.pending_content_record(pending.get(path))
-        if not _save_source_sync_state(source_id, remote_files=incremental.build_manifest("content", key, pending)):
+        pending_manifest = incremental.build_manifest("content", key, pending, skipped=skipped)
+        if loader == "s3" and stored_manifest.get("unread_ocr_languages"):
+            pending_manifest["unread_ocr_languages"] = stored_manifest["unread_ocr_languages"]
+        if not _save_source_sync_state(source_id, remote_files=pending_manifest):
             return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
         task.update_state(state="PROGRESS", meta={"current": 60, "status": "Storing changed documents"})
         if store is None:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         touched = {*plan.added, *plan.changed, *plan.removed}
-        ids = incremental.chunk_ids_by_path(store, touched, key=path_key)
+        ids = linear_ids if linear_ids is not None else incremental.chunk_ids_by_path(store, touched, key=path_key)
         deleted, undeleted = incremental.delete_chunk_ids(store, ids, key=path_key)
         if undeleted:
             raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
+        if linear_ids is not None:
+            _verify_linear_deletion(source_id, linear_manual)
         added = incremental.add_chunks(
             store,
             source_id=source_id,
@@ -4296,7 +5064,16 @@ def _sync_remote_changes(
     # rewritten in place. A rewrite that fails leaves the manifest's old
     # ``meta_sha``, so the next sync tries again.
     incremental.rewrite_chunks_metadata(store, updates)
-    if not plan.empty:
+    refresh = list(plan.metadata_changed)
+    if loader == "s3":
+        # An OCR repair can return exactly the same text and stable metadata.
+        # Refresh the parse of files actually read, without touching their vectors.
+        written = {*plan.added, *plan.changed, *plan.metadata_changed}
+        refresh.extend(
+            path for path, group in content_files.items()
+            if path not in written and any(getattr(doc, "parse", None) is not None for doc in group["docs"])
+        )
+    if not plan.empty or refresh:
         # The catalog, after the chunks: rows for the files stored or rewritten
         # (an existing source's files gain theirs here, as a metadata change).
         # A rewritten file's text was not indexed again: its row keeps its
@@ -4308,28 +5085,39 @@ def _sync_remote_changes(
                 fetched_at=datetime.datetime.fromisoformat(fetched_at),
             )
 
-        _write_remote_document_changes(
-            source_id,
-            [
-                *(dataclasses.replace(record, indexed=False) for record in _records(plan.metadata_changed)),
-                *_records([*plan.added, *plan.changed]),
-            ],
-            {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
-            kept,
-        )
-        fields.update(store_totals(store))
-    elif row.get("chunk_count") is None or row.get("byte_size") is None:
+        refreshed = [dataclasses.replace(record, indexed=False) for record in _records(refresh)]
+        if plan.empty:
+            # Only file-level parses changed. Nothing to prune, and the chunks
+            # cannot restore a lost parse. Retry on error before saving validators.
+            with db_session() as conn:
+                SourceDocumentsRepository(conn).upsert(source_id, refreshed)
+        else:
+            _write_remote_document_changes(
+                source_id,
+                [*refreshed, *_records([*plan.added, *plan.changed])],
+                {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
+                kept,
+                require_parses=loader == "s3" and bool(
+                    language_warning or _json_object(row.get("metadata")).get("ocr_language_warning")
+                ),
+            )
+            fields.update(store_totals(store))
+    if plan.empty and (row.get("chunk_count") is None or row.get("byte_size") is None):
         # Nothing changed, but the totals were never counted (or were lost): count them now.
         try:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
             fields.update(store_totals(store))
         except Exception as err:  # noqa: BLE001 - the counts are a convenience; nothing else changes
             logging.warning(f"Could not count the chunks of source {source_id}: {err}")
-    if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
+    if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields, published=not plan.empty):
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
+    if linear_manual and not _json_object(row.get("metadata")).get("manual_chunks"):
+        _write_manual_mark(source_id, _Carried(row=row, manual=[_carried_chunk(chunk) for chunk in linear_manual]))
     _record_fetch_failures(row, fetch_failed)
+    # Clients refetch the source as soon as the completion event arrives.
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id, language_warning=language_warning)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))
     website_fields = {}
@@ -4337,6 +5125,7 @@ def _sync_remote_changes(
         website_fields = _record_website_report(
             source_id, user, getattr(remote_loader, "report", None) or {}, fetched_at,
         )
+    coverage = _remote_coverage(remote_loader)
     counts = {
         "files_added": len(plan.added),
         "files_changed": len(plan.changed),
@@ -4347,6 +5136,8 @@ def _sync_remote_changes(
         **({"files_metadata_updated": len(plan.metadata_changed)} if plan.metadata_changed else {}),
         # Kept with their earlier chunks: their fetch failed (D1).
         **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
+        **s3_sync.report(skipped, kept),
+        **_ocr_language_fields(language_warning),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
@@ -4362,9 +5153,9 @@ def _sync_remote_changes(
             "loader": loader,
             "operation": "sync",
             "tokens": tokens,
-            "limited": False,
+            **coverage,
             "incremental": True,
-            **({"no_changes": True} if plan.empty else {}),
+            **({"no_changes": True} if plan.empty and not coverage.get("partial") else {}),
             **counts,
             **website_fields,
             **_task_id_field(task),
@@ -4373,7 +5164,7 @@ def _sync_remote_changes(
     )
     if not plan.empty:
         _maybe_enqueue_graph_sync(cfg, source_id, user, getattr(task.request, "id", None), actor_id)
-    return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True, **counts}
+    return {"id": source_id, "name_job": name_job, "user": user, "incremental": True, **coverage, **counts}
 
 
 def _record_website_report(source_id: str, user: str, report: dict, fetched_at: str) -> dict:
@@ -4418,6 +5209,8 @@ _SYNC_SKIP_MESSAGES = {
     "busy": "Another change to this source is still running; try again when it finishes",
     "wiki": "This source is a wiki now; it no longer syncs",
     "gone": "This source was deleted",
+    "vector_store_mismatch": "Vector store changed. Open source settings and confirm a chunking change to rebuild.",
+    "vector_store_unchecked": source_store.UNCHECKED_MESSAGE,
 }
 
 # A sync whose row couldn't be read doesn't run: the queued snapshot has no
@@ -4668,7 +5461,7 @@ def _record_sync_success(row: Mapping[str, Any], owner: str, result: Any) -> Non
 def _run_locked_sync(
     task: Any, user: str, doc_id: str, name: str, loader: str, run: Callable[[Dict[str, Any]], Dict[str, Any]],
     *, lock_wait_seconds: float = WORKER_WAIT_SECONDS, notify_skip: bool = True, actor_id: Optional[str] = None,
-    failures_final: bool = False,
+    failures_final: bool = False, store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """Run a sync on its source's row, read holding the source's index lock.
 
@@ -4741,6 +5534,8 @@ def _run_locked_sync(
             if _is_wiki_config(row.get("config")):
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
+            if not source_store.can_write(row, store_rebuild):
+                return _skipped(source_store.refusal_reason(row))
             try:
                 # Filters leave the catalog alone until the sync ends cleanly: one that raises keeps the mark.
                 begin_catalog_write(str(doc_id))
@@ -4748,6 +5543,9 @@ def _run_locked_sync(
             except Exception as error:
                 from celery.exceptions import Ignore
 
+                if isinstance(error, LinearSyncError):
+                    # The listing failed before any catalog or vector write.
+                    end_catalog_write(str(doc_id))
                 if not isinstance(error, Ignore):
                     # ``notify_skip`` is off only for a scheduled sync: with it on, a person is waiting.
                     _record_sync_failure(
@@ -4778,6 +5576,7 @@ def sync(
     lock_wait_seconds: float = WORKER_WAIT_SECONDS,
     notify_skip: bool = True,
     actor_id: Optional[str] = None,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """Re-read a remote source and rebuild its index, holding its index lock (``_run_locked_sync``).
 
@@ -4803,7 +5602,8 @@ def sync(
 
     Returns:
         ``{"status": "success"}``, ``{"status": "skipped", "reason": "wiki" | "busy" | "gone"}``
-        or ``{"status": "error", "error": ...}``.
+        or ``{"status": "error", "error": ...}``. Linear reports ``limited`` and a
+        ``partial`` status with ``files_failed`` when a selected item could not be read in full.
     """
 
     def _run(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -4829,10 +5629,16 @@ def sync(
             config=row.get("config") or None,
             connection_id=str(row["connection_id"]) if row.get("connection_id") else connection_id,
             actor_id=actor_id,
+            **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         )
         if isinstance(result, dict) and result.get("status") == "skipped":
             # The API refused the upload; remote_worker has said why.
             return {"status": "skipped", "reason": result.get("reason")}
+        if row_loader == "linear" and isinstance(result, dict):
+            return {
+                "status": "partial" if result.get("partial") else "success",
+                **{key: result[key] for key in ("limited", "partial", "files_failed") if key in result},
+            }
         return {"status": "success"}
 
     from celery.exceptions import Ignore
@@ -4842,11 +5648,15 @@ def sync(
             self, user, doc_id, name_job, loader, _run,
             lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
             # The error is returned below, not raised: Celery never retries this sync.
-            failures_final=True,
+            failures_final=True, store_rebuild=store_rebuild,
         )
     except Ignore:
         # A redelivered copy of this sync: it records no result of its own.
         raise
+    except LinearSyncError as e:
+        return {"status": "error", "reason": e.reason, "error": str(e)}
+    except OcrLanguageError as e:
+        return {"status": "error", "error": str(e), **_source_failure_fields(e)}
     except Exception as e:
         logging.error(f"Error during sync: {e}", exc_info=True)
         return {"status": "error", "error": str(e)}
@@ -5076,6 +5886,9 @@ def _queue_scheduled_sync(
     source_type = doc.get("type")
     doc_id = str(doc.get("id"))
 
+    if source_store.mismatch(doc):
+        logging.info("Skipping the scheduled sync of source %s: %s", doc_id, source_store.refusal_reason(doc))
+        return "skipped"
     if _is_wiki_config(doc.get("config")):
         # A sync would replace a wiki's pages with the remote content.
         return "skipped"
@@ -5677,7 +6490,9 @@ def _upsert_attachment_row(
             )
 
 
-def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: Any) -> Optional[Dict[str, Any]]:
+def _find_reusable_parse(
+    user: str, content_hash: Optional[str], attachment_id: Any, ocr_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """The user's earlier parsed upload of the same bytes, if any.
 
     A /v1 client re-sends every file on every turn and a user re-attaches the
@@ -5689,6 +6504,7 @@ def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: 
         content_hash: sha256 hex of the upload's bytes.
         attachment_id: This upload's handle, skipped so a retry never reuses
             its own earlier attempt.
+        ocr_key: The effective OCR parser key for the new upload.
 
     Returns:
         The earlier row (with its content), or None.
@@ -5709,10 +6525,8 @@ def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: 
         # upload gets the whole text and later reuses copy it.
         logging.info(f"Attachment parse {row.get('id')} kept no full text; parsing again")
         return None
-    if row is not None and (row.get("metadata") or {}).get("ocr_refused"):
-        # Parsed without the OCR it needs (the allowance was used up then):
-        # parse again, so it is read whole once OCR may run.
-        logging.info(f"Attachment parse {row.get('id')} was read without OCR; parsing again")
+    if row is not None and not can_reuse_ocr(row, ocr_key):
+        logging.info("Attachment %s needs a fresh OCR parse", row.get("id"))
         return None
     return row
 
@@ -5953,6 +6767,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
         )
         _parser = file_extractor.get(os.path.splitext(filename)[1].lower())
         parser_name = type(_parser).__name__ if _parser is not None else "SimpleDirectoryReader"
+        ocr_key = attachment_ocr_key(filename, _parser)
 
         fingerprint: Dict[str, Any] = {}
         reused: Dict[str, Any] = {}
@@ -5964,7 +6779,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             image_size = _check_attachment_image(local_path, filename)
             if image_size:
                 fingerprint["image"] = image_size
-            earlier = _find_reusable_parse(user, fingerprint.get("content_hash"), attachment_id)
+            earlier = _find_reusable_parse(user, fingerprint.get("content_hash"), attachment_id, ocr_key)
             if earlier is not None:
                 reused.update(earlier)
                 return Document(text=earlier.get("content") or "", extra_info={})
@@ -5999,7 +6814,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 agent_id=_attachment_agent(file_info),
             ):
                 attachment_document = storage.process_file(relative_path, _parse_local_file)
-        except (NoTextLayerError, OcrRefusedError) as exc:
+        except (NoTextLayerError, OcrRefusedError, OcrLanguageError) as exc:
             # A PDF with no text layer is still a usable attachment: models
             # that read PDFs natively, or as page images, are sent the stored
             # file rather than its text. Keep it with nothing to inline; the
@@ -6016,6 +6831,9 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             no_text_reason = str(exc)[:1024]
             if isinstance(exc, OcrRefusedError):
                 metadata = {**metadata, "ocr_refused": exc.reason}
+            elif isinstance(exc, OcrLanguageError):
+                metadata = {**metadata, "ocr_language_warning": exc.warning}
+                no_text_reason = str(OcrLanguageError(exc.warning, os.path.basename(filename)))[:1024]
         content = attachment_document.text
         # A fast-path parser may have delegated to its fallback for this file,
         # so record the engine that actually ran rather than the one selected.
@@ -6077,6 +6895,8 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                     "truncated": truncated,
                     "original_tokens": original_tokens,
                     "stored_tokens": token_count,
+                    **({"ocr_key": ocr_key} if ocr_key else {}),
+                    **({"partial": True} if incomplete_ocr(metadata) else {}),
                     **full_text,
                     **({"reason": no_text_reason} if no_text_reason else {}),
                 },
@@ -6134,6 +6954,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 # Why OCR was not run for its scanned pages (``budget``,
                 # ``no_payer``), so the chip can say it; absent when it ran.
                 **({"ocr_refused": metadata["ocr_refused"]} if metadata.get("ocr_refused") else {}),
+                **_ocr_language_fields(metadata.get("ocr_language_warning")),
             },
             scope={"kind": "attachment", "id": str(attachment_id)},
         )
@@ -6267,15 +7088,23 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
     member_paths: List[str] = []
     failed_members: List[Dict[str, str]] = []
     member_tokens = 0
+    member_warnings = {}
+    partial = False
     for member in planned:
         path = member["metadata"]["archive_path"]
         member_paths.append(path)
         outcome = outcomes.get(member["attachment_id"]) or {}
         if outcome.get("status") == "ok":
             member_tokens += int(outcome.get("token_count") or 0)
+            if outcome.get("ocr_partial"):
+                partial = True
+            if warning := outcome.get("ocr_language_warning"):
+                member_warnings[path] = warning
         else:
             failed_members.append({"archive_path": path, "reason": str(outcome.get("reason") or "")})
     filename = row.get("filename") or ""
+    ocr_key = attachment_ocr_key(filename)
+    language_warning = summarize_warnings(member_warnings)
     index_text = _archive_index_text(
         filename,
         member_paths,
@@ -6296,12 +7125,15 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
     metadata = {
         **(row.get("metadata") or {}),
         "archive": summary,
+        **_ocr_language_fields(language_warning),
         "extraction": {
             "status": "ok",
             "parser": "archive",
             "truncated": False,
             "original_tokens": index_tokens,
             "stored_tokens": index_tokens,
+            **({"ocr_key": ocr_key} if ocr_key else {}),
+            **({"partial": True} if partial else {}),
         },
     }
     repo.update(str(row["id"]), row["user_id"], {"content": index_text, "token_count": index_tokens, "metadata": metadata})
@@ -6311,6 +7143,7 @@ def _finish_archive(repo: AttachmentsRepository, row: Dict[str, Any], archive: D
         "token_count": member_tokens,
         "mime_type": "application/zip",
         "extraction_status": "ok",
+        **_ocr_language_fields(language_warning),
         "archive": {"members": len(planned), "skipped": skipped_count, "failed": len(failed_members)},
     }
 
@@ -6657,6 +7490,11 @@ def archive_member_worker(self, member_info: Dict[str, Any], user: str) -> Dict[
         outcome = {"status": "failed", "reason": _member_failure_reason(exc, member_info.get("filename"))}
     else:
         outcome = {"status": "ok", "token_count": int(result.get("token_count") or 0)}
+        metadata = result.get("metadata") or {}
+        if incomplete_ocr(metadata):
+            outcome["ocr_partial"] = True
+        if warning := metadata.get("ocr_language_warning"):
+            outcome["ocr_language_warning"] = warning
     _record_archive_member_outcome(user, member_info, outcome)
     return {"attachment_id": str(member_info["attachment_id"]), **outcome}
 
@@ -7682,6 +8520,9 @@ def _save_source_sync_state(
     failed_files: Any = _UNSET,
     fingerprint: Any = _UNSET,
     fields: Optional[Dict[str, Any]] = None,
+    published: bool = False,
+    confirmation: dict | None = None,
+    connection: Connection | None = None,
 ) -> bool:
     """Write what a sync left on a source row: its manifest, failed files, fingerprint and other fields.
 
@@ -7694,15 +8535,20 @@ def _save_source_sync_state(
         failed_files: ``{id: FailedFile}`` for ``remote_data.failed_files``; empty removes the key.
         fingerprint: ``remote_data.sync_fingerprint``; ``None`` removes it.
         fields: Other columns to write (``directory_structure``, ``tokens``, ``date``).
+        published: A swap or an incremental write has just made the worker's index live.
+        confirmation: The store change this publication is allowed to consume.
+        connection: The transaction holding the source row across a confirmed swap.
 
     Returns:
         Whether the row was there to write.
     """
-    with db_session() as conn:
+    with db_session() if connection is None else nullcontext(connection) as conn:
         repo = SourcesRepository(conn)
         row = repo.get_for_update(str(source_id))
         if row is None:
             return False
+        if published and not source_store.can_write(row, confirmation):
+            raise RuntimeError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(row)])
         updates: Dict[str, Any] = dict(fields or {})
         remote = _json_object(row.get("remote_data"))
         before = dict(remote)
@@ -7731,12 +8577,58 @@ def _save_source_sync_state(
             updates["remote_data"] = remote
         if remote_files is not _UNSET:
             updates["remote_files"] = remote_files
+            if row.get("type") == "s3" and isinstance(remote_files, dict):
+                updates.update(s3_sync.warning_fields(row, remote_files))
         if updates:
             repo.update(str(row["id"]), row.get("user_id"), updates)
+        if published:
+            source_store.mark_published(repo, row, settings.VECTOR_STORE, confirmation=confirmation)
         return True
 
 
-def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
+def _publish_staged_index(
+    source_id: str, staged: str, expected: int, file_data: dict, documents: List[DocumentRecord], legacy: int,
+    *, verify: Callable[[], None] | None = None,
+) -> bool:
+    """Promote a completed index and record the publication for uploads, remotes and connectors.
+
+    A confirmed store change can be superseded after the upload callback.
+    Serialize just the swap and publication with settings saves on this row.
+    The store's own catalog transaction would need the same row, so for a
+    switch the catalog follows publication, as it does for a file upload.
+    A failed swap leaves both the previous marker and its catalog intact.
+    When provided, ``verify`` checks the live contents after the swap and
+    before recording the new totals.
+
+    Returns:
+        Whether the model and totals were recorded. A store change must record them or fail.
+    """
+    if not file_data.get("store_rebuild"):
+        promote_staged_index(source_id, staged, expected, documents=documents, legacy=legacy)
+        if verify is not None:
+            verify()
+        return _publish_swapped_index(source_id, file_data)
+
+    confirmation = json.loads(file_data["store_rebuild"])
+    with db_session() as conn:
+        row = SourcesRepository(conn).get_for_update(source_id)
+        allowed = row is not None and source_store.can_write(row, confirmation)
+        if allowed:
+            promote_staged_index(source_id, staged, expected)
+            if verify is not None:
+                verify()
+            if not _publish_swapped_index(source_id, file_data, connection=conn):
+                raise RuntimeError(_UNRECORDED_STORE_REBUILD)
+    if not allowed:
+        discard_staged_index(source_id)
+        raise RuntimeError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(row)])
+    _replace_source_documents(source_id, documents, legacy)
+    return True
+
+
+def _publish_swapped_index(
+    source_id: str, file_data: Dict[str, Any], *, connection: Connection | None = None,
+) -> bool:
     """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
 
     A staged sync's upload leaves them out (``staged``): written before the
@@ -7750,6 +8642,7 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
     Args:
         source_id: The source.
         file_data: The form its upload sent.
+        connection: The transaction holding the row for a confirmed switch.
 
     Returns:
         Whether the row was written.
@@ -7763,11 +8656,17 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
         if file_data.get(total) is not None:
             fields[total] = file_data[total]
     try:
-        _save_source_sync_state(source_id, fields=fields)
+        # A confirmed rebuild kept the old selection's fingerprint through
+        # the swap. Retire it atomically with the old store's marker, even
+        # if the subsequent write of the new manifest fails.
+        confirmation = json.loads(file_data["store_rebuild"]) if file_data.get("store_rebuild") else None
+        return _save_source_sync_state(
+            source_id, fields=fields, published=True, fingerprint=None if confirmation else _UNSET,
+            confirmation=confirmation, connection=connection,
+        )
     except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
         logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
         return False
-    return True
 
 
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
@@ -7785,7 +8684,7 @@ def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     Returns:
         Whether the index may be edited file by file.
     """
-    return same_model(source_model(row), settings.EMBEDDINGS_NAME)
+    return source_store.mismatch(row) is None and same_model(source_model(row), settings.EMBEDDINGS_NAME)
 
 
 def _lists_selection(loader: Any) -> bool:
@@ -7898,7 +8797,7 @@ def _parse_ocr(doc: Any) -> Dict[str, Any]:
 
 
 def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Dict[str, Tuple[str, str]]:
-    """``{path: (kind, error)}`` for files indexed without every page: OCR left some out (``ocr_pages_failed``).
+    """Files indexed without every OCR page or language, as ``{path: (kind, error)}``.
 
     They count as passing failures, so a later sync reads them again. ``docs``
     may be parsed documents or their chunks (read through their parse record).
@@ -7906,11 +8805,14 @@ def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Di
     out: Dict[str, Tuple[str, str]] = {}
     for doc in docs:
         meta = getattr(doc, "extra_info", None) or {}
-        missing = meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed")
+        ocr = _parse_ocr(doc)
+        missing = meta.get("ocr_pages_failed") or ocr.get("pages_failed")
+        warning = meta.get("ocr_language_warning") or ocr.get("language_warning")
         source = meta.get("source")
-        if missing and source:
+        if (missing or warning) and source:
             path = os.path.relpath(source, start=base_dir) if base_dir and os.path.isabs(source) else str(source)
-            out[path] = (incremental.TRANSIENT, f"{missing} page(s) could not be OCR'd")
+            reason = warning_text(warning) if warning else f"{missing} page(s) could not be OCR'd"
+            out[path] = (incremental.TRANSIENT, reason)
     return out
 
 
@@ -8002,6 +8904,7 @@ def _connector_failed_files(
     previous: Dict[str, "incremental.FailedFile"],
     left_out: Iterable[str] = (),
     config: Any = None,
+    language_warnings: Optional[Dict[str, LanguageWarning]] = None,
 ) -> Dict[str, "incremental.FailedFile"]:
     """The files a full connector ingest left out: not downloaded, or not parsed.
 
@@ -8018,6 +8921,7 @@ def _connector_failed_files(
         left_out: Ids left out on purpose (over the token limit): they may
             never have been downloaded, and are not failures.
         config: The source's config, for the parse settings the failures are recorded under.
+        language_warnings: Tesseract pack issues by path, retained for later incremental syncs.
 
     Returns:
         ``{id: FailedFile}``.
@@ -8054,6 +8958,7 @@ def _connector_failed_files(
     # A full ingest tried every listed file.
     return incremental.record_failures(
         previous, entries, failures, listing, parse_key=_parse_settings_key(config),
+        language_warnings=language_warnings,
     )
 
 
@@ -8529,10 +9434,12 @@ def _sync_connector_changes(
                 limit=token_limit,
             ), actor_id)
         ocr_state = _ocr_skipped_state(plan.skipped)
-        if plan.skipped != skipped or ocr_state is not None:
+        if plan.skipped != skipped or ocr_state is not None or remaining != failed:
             # Also when nothing changed while files still wait: in a new quota
             # period the owner is told again (the writer tells once a period).
-            _save_ocr_skipped(source_id, user, ocr_state, actor_id)
+            _save_ocr_skipped(
+                source_id, user, ocr_state, actor_id, language_warning=_connector_language_warning(remaining),
+            )
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.
@@ -8972,6 +9879,7 @@ def _apply_connector_plan(
     )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
+        language_warnings=_reader_language_warnings(reading.reader if reading is not None else None),
     )
 
     files = incremental.structure_files(_json_object(row.get("directory_structure")))
@@ -9016,6 +9924,7 @@ def _apply_connector_plan(
         remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
+        published=True,
         fields={
             "directory_structure": incremental.structure_from_files(files),
             "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
@@ -9030,7 +9939,8 @@ def _apply_connector_plan(
     )
     _save_ingest_limit(source_id, user, limit_state, actor_id)
     ocr_state = _ocr_skipped_state(new_skipped)
-    _save_ocr_skipped(source_id, user, ocr_state, actor_id)
+    language_warning = _connector_language_warning(new_failed)
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id, language_warning=language_warning)
 
     # A file whose listed facts alone changed (or predate the facts) is a metadata update, not a move.
     refreshed = sum(1 for record, entry in plan.moved if incremental.facts_only(record, entry))
@@ -9066,6 +9976,7 @@ def _apply_connector_plan(
             **_listing_skipped(listing),
             **_limit_fields(limit_state),
             **_ocr_skipped_fields(ocr_state),
+            **_ocr_language_fields(language_warning),
         },
         scope={"kind": "source", "id": source_id},
     )
@@ -9083,6 +9994,7 @@ def _apply_connector_plan(
         **_listing_skipped(listing),
         **_limit_fields(limit_state),
         **_ocr_skipped_fields(ocr_state),
+        **_ocr_language_fields(language_warning),
     }
 
 
@@ -9118,6 +10030,8 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
             {"id": str(source_id)},
         ).fetchone()
         source = dict(row._mapping) if row else None
+        if source and source_store.mismatch(source):
+            return {"status": "skipped", "reason": source_store.refusal_reason(source)}
         connection = (
             ConnectorSessionsRepository(conn).get(str(source["connection_id"]))
             if source and source.get("connection_id")
@@ -9208,6 +10122,7 @@ def ingest_connector(
     folder_id: Optional[str] = None,
     retry_failed: bool = False,
     lock_wait_seconds: float = WORKER_WAIT_SECONDS,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """
     Ingestion for internal knowledge bases (GoogleDrive, etc.).
@@ -9283,12 +10198,12 @@ def ingest_connector(
             selection.get("file_ids", file_ids), selection.get("folder_ids", folder_ids),
             selection.get("recursive", recursive), retriever, operation_mode, doc_id,
             row.get("sync_frequency") or sync_frequency, row.get("config") or None, idempotency_key, source_id,
-            connection_id, actor_id=actor_id, retry_failed=retry_failed,
+            connection_id, actor_id=actor_id, retry_failed=retry_failed, store_rebuild=store_rebuild,
         )
 
     return _run_locked_sync(
         self, user, doc_id, job_name, source_type, _run,
-        lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
+        lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id, store_rebuild=store_rebuild,
     )
 
 
@@ -9312,6 +10227,7 @@ def _ingest_connector(
     actor_id: Optional[str] = None,
     folder_id: Optional[str] = None,
     retry_failed: bool = False,
+    store_rebuild: dict | None = None,
 ) -> Dict[str, Any]:
     """The body of ``ingest_connector`` (same arguments); a sync runs it holding the source's index lock."""
     # Source id resolution mirrors ``ingest_worker`` / ``remote_worker``:
@@ -9353,6 +10269,10 @@ def _ingest_connector(
     self.update_state(state="PROGRESS", meta={"current": 1})
 
     try:
+        if operation_mode == "upload" and (source_id or idempotency_key):
+            refusal = _store_refusal_on_delivery(queued, user, actor_id)
+            if refusal:
+                return refusal
         with tempfile.TemporaryDirectory() as temp_dir:
             # Step 1: Initialize the appropriate loader
             self.update_state(
@@ -9396,7 +10316,9 @@ def _ingest_connector(
                 if listing is not None and (listing.complete or listing.entries)
                 else None
             )
-            if operation_mode == "sync" and doc_id:
+            if store_rebuild and listing is not None and (not listing.complete or not listing.entries):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
+            if operation_mode == "sync" and doc_id and not store_rebuild:
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -9463,6 +10385,8 @@ def _ingest_connector(
                             # Spent whether or not the rebuild goes on to finish; a
                             # new source's row exists only after its upload.
                             _save_source_ocr(source_id_for_events, user, ocr_tally)
+                if store_rebuild:
+                    _require_complete_ocr(reading.reader, reading.raw_docs)
                 try:
                     selection_fingerprint = remote_loader.sync_fingerprint(api_source_config)
                 except ConnectorAuthError:
@@ -9489,6 +10413,10 @@ def _ingest_connector(
             )
             if download_info.get("error"):
                 raise ConnectorDownloadError(f"Could not download from {source_type}: {download_info['error']}")
+            if store_rebuild and (
+                files_failed or folders_failed or not files_downloaded or download_info.get("empty_result")
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             if (files_failed or folders_failed) and not files_downloaded:
                 raise ConnectorDownloadError(
                     f"None of the selected files could be downloaded from {source_type} "
@@ -9576,6 +10504,8 @@ def _ingest_connector(
                             # Spent whether or not the rebuild goes on to finish; a
                             # new source's row exists only after its upload.
                             _save_source_ocr(source_id_for_events, user, ocr_tally)
+                if store_rebuild:
+                    _require_complete_ocr(reader, raw_docs)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
@@ -9691,6 +10621,11 @@ def _ingest_connector(
             failed_files = _connector_failed_files(
                 listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
                 previous_failed, left_out=not_indexed, config=config,
+                language_warnings=_reader_language_warnings(reader),
+            )
+            language_warning = (
+                _connector_language_warning(failed_files) if listing is not None
+                else summarize_warnings(_reader_language_warnings(reader))
             )
             indexed_anyway = {listed_by_path[p].id for p in partly if p in listed_by_path}
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
@@ -9715,6 +10650,12 @@ def _ingest_connector(
                 },
                 listing.by_id() if listing is not None else {},
             ))
+            if store_rebuild and (
+                unparsed or partly or failed_files or skipped_files or passed_over
+                or ocr_left_out_paths or ocr_kept_paths or over_paths or not chunk_totals(docs)["chunk_count"]
+                or (listing is not None and set(listed_by_path) - set(chunks_by_path))
+            ):
+                raise RuntimeError(_INCOMPLETE_STORE_REBUILD)
             # A last guard: the budget above keeps a connector that lists from reaching it.
             check_token_count(tokens, token_limit if budget is not None else None)
 
@@ -9742,7 +10683,7 @@ def _ingest_connector(
             carry_record: Optional[Dict[str, Any]] = None
             hand_tokens = 0
             carried = _Carried()
-            if operation_mode == "sync":
+            if operation_mode == "sync" and not store_rebuild:
                 carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
                 hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
                 # The index is rebuilt now: until it is stored again, neither a
@@ -9842,7 +10783,9 @@ def _ingest_connector(
 
             file_data["last_sync"] = datetime.datetime.now(datetime.timezone.utc)
 
-            if operation_mode == "sync":
+            if store_rebuild:
+                file_data["store_rebuild"] = json.dumps(store_rebuild)
+            elif operation_mode == "sync":
                 try:
                     with db_session() as conn:
                         repo = SourcesRepository(conn)
@@ -9871,12 +10814,10 @@ def _ingest_connector(
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
             recorded = True
             if staged:
-                # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
-                promote_staged_index(
-                    source_id_for_events, staged, embedded, documents=document_records,
-                    legacy=legacy_chunk_count([*docs, *hand_added]),
+                recorded = _publish_staged_index(
+                    source_id_for_events, staged, embedded, file_data, document_records,
+                    legacy_chunk_count([*docs, *hand_added]),
                 )
-                recorded = _publish_swapped_index(source_id_for_events, file_data)
             else:
                 # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
                 _replace_source_documents(
@@ -9892,7 +10833,9 @@ def _ingest_connector(
             if listing is not None:
                 # Partial while files are left out as over the limit; cleared when everything fits.
                 _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
-            _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
+            _save_ocr_skipped(
+                source_id_for_events, user, ocr_state, actor_id, language_warning=language_warning,
+            )
             try:
                 # Neither manifest nor fingerprint for an index the row doesn't describe: the next sync rebuilds.
                 if recorded:
@@ -9926,6 +10869,7 @@ def _ingest_connector(
                     **skipped,
                     **_limit_fields(limit_state),
                     **_ocr_skipped_fields(ocr_state),
+                    **_ocr_language_fields(language_warning),
                 },
                 scope={"kind": "source", "id": source_id_for_events},
             )
@@ -9950,6 +10894,7 @@ def _ingest_connector(
                 **skipped,
                 **_limit_fields(limit_state),
                 **_ocr_skipped_fields(ocr_state),
+                **_ocr_language_fields(language_warning),
             }
     except Exception as e:
         logging.error(f"Error during remote ingestion: {e}", exc_info=True)
@@ -9965,7 +10910,7 @@ def _ingest_connector(
                 "operation": operation_mode,
                 **_task_id_field(self),
                 "error": _CONNECTOR_RECONNECT_MESSAGE if auth_rejected else str(e)[:1024],
-                **({"reason": CONNECTOR_RECONNECT_REASON} if auth_rejected else failure_fields(e)),
+                **({"reason": CONNECTOR_RECONNECT_REASON} if auth_rejected else _source_failure_fields(e)),
             },
             scope={"kind": "source", "id": source_id_for_events},
         )
@@ -10099,8 +11044,9 @@ def mcp_oauth(
             return {"success": True, "tools": tools, "tools_count": len(tools)}
         except Exception as e:
             error_msg = f"OAuth failed: {str(e)}"
+            hint = mcp_tool.connection_hint
             logging.error("MCP OAuth discovery failed: %s", error_msg, exc_info=True)
-            publish_oauth("mcp.oauth.failed", {"error": error_msg[:1024]})
+            publish_oauth("mcp.oauth.failed", {"error": error_msg[:1024], **({"hint": hint} if hint else {})})
             return {"success": False, "error": error_msg}
         finally:
             loop.close()
@@ -11626,6 +12572,8 @@ def website_pages_worker(
         )
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
+            if source_store.mismatch(source):
+                raise ValueError(_SYNC_SKIP_MESSAGES[source_store.refusal_reason(source)])
             # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
             begin_catalog_write(source_id)
             if operation == "remove":
@@ -12919,7 +13867,7 @@ def stamp_source_documents(
     Returns:
         ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
         chunk and document counts), ``repaired`` (rows only), ``dry_run``, ``skipped`` (with a
-        ``reason``: ``store_reembeds``, ``not_found``, ``busy``) or
+        ``reason``: ``store_reembeds``, ``vector_store_mismatch``, ``not_found``, ``busy``) or
         ``failed`` (with the ``error``; the source is marked so the beat tries
         the others first).
     """
@@ -12936,9 +13884,13 @@ def stamp_source_documents(
             with db_readonly() as conn:
                 sources = SourcesRepository(conn)
                 row = sources.get_by_id(str(source_id))
-                remote_files = sources.get_remote_files(str(source_id)) if row else None
-            if row is None:
-                return {**report, "status": "skipped", "reason": "not_found"}
+                if row is None:
+                    return {**report, "status": "skipped", "reason": "not_found"}
+                # A failed rebuild can leave a write mark on the previous
+                # store's catalog. An empty destination would prune every row.
+                if source_store.mismatch(row, connection=conn):
+                    return {**report, "status": "skipped", "reason": "vector_store_mismatch"}
+                remote_files = sources.get_remote_files(str(source_id))
             if not rewrites and not _repair_requested(row):
                 # Repaired by another run while this one waited.
                 return {**report, "status": "skipped", "reason": "store_reembeds"}
@@ -12960,8 +13912,8 @@ def stamp_source_documents(
 def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
     """Run the stamp pass on the sources it has not finished, never-visited ones first (the beat's tick).
 
-    A source busy with a sync is left for a later tick without waiting, and
-    does not count toward ``limit``: the pass goes on down the queue (at most
+    Sources published elsewhere go to the back of the queue. Neither they nor
+    sources busy with a sync count toward ``limit``. The pass goes on down the queue (at most
     ``STAMP_CANDIDATES_PER_SOURCE`` times ``limit`` sources deep), so sources
     that keep being busy at its head can't hold back the ones behind them.
 
@@ -12982,10 +13934,16 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
     candidates = limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1
     with db_readonly() as conn:
         sources = SourcesRepository(conn)
+        baseline = source_store.baseline(conn)
         if rewrites:
-            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS)
+            ids = sources.list_to_stamp(
+                DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS,
+                store=settings.VECTOR_STORE, baseline=baseline,
+            )
         else:
-            ids = sources.list_documents_repairs(candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS)
+            ids = sources.list_documents_repairs(
+                candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS, store=settings.VECTOR_STORE, baseline=baseline,
+            )
     if not rewrites and not ids:
         return {"sources": [], "skipped": "store_reembeds"}
     reports: List[Dict[str, Any]] = []
@@ -12995,7 +13953,7 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
             break
         report = stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0)
         reports.append(report)
-        if report.get("reason") != "busy":
+        if report.get("reason") not in {"busy", "vector_store_mismatch"}:
             worked += 1
     statuses = Counter(report["status"] for report in reports)
     return {

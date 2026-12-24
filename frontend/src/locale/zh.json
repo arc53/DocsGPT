@@ -213,6 +213,7 @@
     "now": {
       "allMonitors": "所有监控",
       "answer": "回答",
+      "answerBy": "请在 {{time}} 前回答",
       "apiRequests_one": "{{formatted}} 个请求",
       "apiRequests_other": "{{formatted}} 个请求",
       "approval": "批准",
@@ -243,7 +244,6 @@
         "timeout": "超时",
         "tool_not_allowed": "工具未被允许"
       },
-      "expires": "{{time}}过期",
       "feedsSources_one": "供 {{formatted}} 个来源使用",
       "feedsSources_other": "供 {{formatted}} 个来源使用",
       "filter": "显示",
@@ -355,8 +355,21 @@
     "deleteFailed": "无法删除该智能体，请重试。",
     "description": "发现并创建结合指令、额外知识和任意技能组合的DocsGPT自定义版本",
     "edit": "编辑",
+    "exportAccessRequired": "你需要对智能体及其使用的所有项目拥有编辑者或更高权限。请申请缺少的编辑权限，或请有权限的同事导出智能体。",
     "exportAgent": "导出为 YAML",
     "exportAgentFailed": "导出智能体失败",
+    "exportBlocked": {
+      "access": "你需要以下项目的编辑者权限：{{items}}。请申请权限，或请拥有权限的同事导出智能体。",
+      "named": {
+        "folder": "文件夹“{{name}}”",
+        "model": "模型“{{name}}”",
+        "prompt": "提示词“{{name}}”",
+        "source": "来源“{{name}}”",
+        "tool": "工具“{{name}}”"
+      },
+      "private": "以下项目只有所有者可以导出：{{items}}。它们的访问权限无法共享。请让所有者导出智能体，或先将它们从智能体中移除。",
+      "teamLocked": "已锁定团队的项目无法导出：{{items}}。需要该团队先解除锁定，或将它们从智能体中移除。"
+    },
     "filters": {
       "all": "全部",
       "byMe": "我的",
@@ -617,9 +630,12 @@
         "sources": "知识库"
       },
       "modelsPopup": {
+        "defaultRequired": "请为此智能体选择默认模型。",
         "noOptionsMessage": "没有可用的模型",
         "searchPlaceholder": "搜索模型...",
-        "title": "选择模型"
+        "title": "选择模型",
+        "unavailable": "已保存的模型不可用。请选择其他模型或移除不可用的模型。",
+        "unavailableLabel": "不可用的模型"
       },
       "placeholders": {
         "agentName": "智能体名称",
@@ -687,9 +703,12 @@
         "removeLabel": "移除 {{name}}",
         "title": "部分工具、来源或提示词未在运行",
         "unnamed": {
+          "folder": "文件夹 {{id}}",
+          "model": "模型 {{id}}",
           "prompt": "提示词 {{id}}",
           "source": "来源 {{id}}",
-          "tool": "工具 {{id}}"
+          "tool": "工具 {{id}}",
+          "workflow": "工作流 {{id}}"
         }
       },
       "sections": {
@@ -1221,6 +1240,7 @@
         "loadFailedTitle": "无法加载工作流",
         "logicNodes": "逻辑与数据",
         "loopConcurrency": "同时处理项数",
+        "loopConcurrencyHint": "设为 1 时，循环内的 AI 智能体步骤会在每一项运行时将内容写入聊天。",
         "loopHint": "为列表中的每一项运行节点",
         "loopIntro": "循环内的节点会针对工作流状态中某个列表的每一项各运行一次。每一项都在各自的状态副本上运行，循环按列表顺序为每一项保存一个结果。",
         "loopItemVariable": "项变量",
@@ -1246,6 +1266,7 @@
         "modeSimple": "简单",
         "modelNoStructuredOutput": "所选模型不支持结构化输出。",
         "modelPlaceholder": "选择模型",
+        "modelUnavailable": "已保存的模型不可用。请为此步骤选择其他模型。",
         "newWorkflow": "新建工作流",
         "nodeActions": "节点操作",
         "nodeId": "节点 ID",
@@ -1317,6 +1338,15 @@
         "native": "原生"
       },
       "fitView": "适应视图",
+      "limits": {
+        "file": "文件中所有分支的节点数 · {{nodes}} / {{limit}}",
+        "fileMax": "工作流文件中所有分支的节点总数不能超过 {{limit}} 个。",
+        "fileOver": "此工作流的所有分支共有 {{nodes}} 个节点。智能体文件最多允许 {{limit}} 个节点。请删除部分节点或联系管理员提高文件的节点上限。",
+        "loopOver": "“{{loop}}”中的单个项目可能需要访问节点 {{visits}} 次。请缩短路径，使访问次数不超过 {{limit}} 次。",
+        "pathOver": "有一条路径可能需要访问节点 {{visits}} 次。请缩短路径，使访问次数不超过 {{limit}} 次，包括开始、结束和重复访问。",
+        "savedOver": "已保存，但有一条路径超出访问次数上限",
+        "visits": "每条路径和每个循环项最多可访问节点 {{limit}} 次。开始、结束和重复访问均计入次数。"
+      },
       "mobileBlocker": {
         "body": "工作流构建器需要更宽的屏幕。请使用电脑，或将平板电脑横屏。",
         "title": "请在更大的屏幕上打开"
@@ -1459,6 +1489,7 @@
         "conditionNeedsElse": "条件“{{name}}”必须有 Else 分支",
         "conditionTwoOutgoing": "条件“{{name}}”必须至少有 2 个传出连接",
         "conditionUnknownBranch": "条件“{{name}}”有来自未知分支“{{handle}}”的连接",
+        "duplicateIds": "节点 ID 不能重复，连线 ID 也不能重复。",
         "edgeSource": "连线引用了不存在的源节点",
         "edgeTarget": "连线引用了不存在的目标节点",
         "endIncoming": "结束节点“{{name}}”必须有传入连接",
@@ -1511,11 +1542,13 @@
   "auth": {
     "account": "账户",
     "accountDisabled": "您的账户已被禁用。请联系管理员。",
+    "configLoadError": "无法加载登录设置。",
     "notAuthorized": "您的账户无权访问此工作区。请使用其他账户登录或联系管理员。",
     "signInToContinue": "登录以继续使用 DocsGPT",
     "signInWith": "使用 {{provider}} 登录",
     "signInWithSSO": "使用 SSO 登录",
-    "signOut": "退出登录"
+    "signOut": "退出登录",
+    "unavailable": "暂时无法登录。请稍后重试。"
   },
   "backgroundJobs": {
     "card": {
@@ -1581,6 +1614,13 @@
       "notNow": "暂不",
       "promptBody": "你离开期间后台工作完成时，会收到浏览器通知。",
       "promptTitle": "完成后通知你？"
+    },
+    "result": {
+      "back": "返回任务结果",
+      "empty": "此任务没有输出。",
+      "loadError": "无法加载任务结果",
+      "notFound": "此任务已不可用。",
+      "title": "任务结果"
     },
     "wake": {
       "approval": "已收到审批结果",
@@ -1743,17 +1783,24 @@
       "update": "更新"
     },
     "errors": {
+      "agentUnavailable": "你无法使用此智能体。它的链接可能已被关闭或替换，请向所有者索取当前链接。",
       "clientDisconnect": "回复在生成任何内容之前就中断了。请重试。",
       "contextLength": "此消息及其附件太大，超出了模型的上下文窗口。请发送更少或更小的文件。",
       "contextLengthKnowledge": "此消息及其附件太大，超出了模型的上下文窗口。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "contextLengthSized": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件。",
       "contextLengthSizedKnowledge": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
+      "conversationNotFound": "此聊天不存在，或您已无权访问。",
+      "modelUnavailable": "尚未选择可用的模型。请选择可用的模型，或联系管理员检查智能体和默认模型的设置。",
       "noAnswer": "模型一直在推理却没有开始回答，因此已停止。请重试，或选择其他模型。",
       "requestCheckFailed": "无法检查此聊天是否在等待某人的回答，因此未做任何更改。请重试。",
       "requestOpen": "此聊天正在等待某人的回答。请求被回答或取消后，才能编辑之前的消息。",
+      "resumeModelUnavailable": "原模型不可用。请稍后重试，或使用其他模型开始新对话。",
       "serverError": "请稍后再试。给您带来不便，敬请谅解。",
+      "shareLinkNotFound": "此链接在这里已失效。请重新加载页面后重试。",
       "stopped": "你在回复写出任何内容之前停止了它。请重试以获取回复。",
-      "timeLimit": "已停止：达到时间限制。当前进度已保存。"
+      "timeLimit": "已停止：达到时间限制。当前进度已保存。",
+      "workflowLoopModelUnavailable": "循环“{{loop}}”中的第 {{item}} 项（共 {{total}} 项）处理失败。步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。",
+      "workflowModelUnavailable": "步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。"
     },
     "exportMarkdown": "导出为 Markdown",
     "failedTitle": "无法生成回复",
@@ -1791,6 +1838,15 @@
         "loading": "正在加载应用…",
         "ready": "可交互"
       }
+    },
+    "models": {
+      "choose": "请选择模型以发送消息。",
+      "hostedAlias": "{{name}}（DocsGPT 托管版）",
+      "hostedDocsGPT": "DocsGPT（托管版）",
+      "loadFailed": "无法加载模型。",
+      "loadFailedDefault": "无法加载模型。消息将发送给默认模型。",
+      "loadFailedSaved": "无法加载模型。消息将发送给 {{model}}。",
+      "none": "没有可用的模型。请联系管理员配置模型。"
     },
     "openFile": "打开文件",
     "opensInNewTab": "在新标签页中打开",
@@ -1956,7 +2012,11 @@
       "reconnectGeneric": "此工具的账号需要你重新登录。",
       "secretRefLabel": "“{{label}}”（{{ref}}）",
       "secretRefs": "批准后，运行时会填入 {{refs}} 的签名密钥。助手永远看不到它。",
+      "sendAnyway": "仍然发送",
       "skip": "跳过",
+      "skipChanged": "待处理的请求已更改。你的消息“{{question}}”未发送。",
+      "skipTitle": "跳过待处理的请求？",
+      "skipWarning": "发送此消息将跳过此对话中所有待处理的工具调用和问题，之后将无法再回应这些请求。",
       "state": {
         "approval": "需要批准",
         "approved": "已批准",
@@ -2090,6 +2150,7 @@
         "missing": {
           "agentType": "智能体类型",
           "contextLimit": "有效的上下文上限",
+          "defaultModel": "默认模型",
           "description": "描述",
           "guardrails": "设置好的防护栏检查",
           "jsonSchema": "有效的JSON响应架构",
@@ -2710,7 +2771,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API 密钥（留空则跳过此模型）",
+      "approversOmitted": "文件中不包含指定的审批人。请求将发送给团队管理员，在个人工作区中则发送给你。导入后可以重新指定审批人。",
       "cancel": "取消",
+      "chooseModel": "选择模型",
+      "confirmChanges": "我确认对“{{name}}”进行这些更改。",
       "continueToAgent": "前往智能体",
       "description": "上传智能体 YAML 文件。来源和工具会与你的账号进行匹配；缺少的项目可在下一步中映射或创建。新智能体以草稿形式导入；重新导入会更新匹配的智能体，并保留其当前状态。",
       "dropzoneText": "点击上传或拖放 .yaml 文件",
@@ -2719,32 +2783,57 @@
       "folderMissing": "{{name}}：你没有同名文件夹",
       "import": "导入",
       "importError": "导入失败",
+      "inheritModel": "使用本次运行的模型",
       "invalidFileType": "仅支持 .yaml 或 .yml 文件",
       "leaveUnattached": "暂不关联",
+      "liveUpdate": "此智能体已发布，更改会立即生效。",
       "matched": "已匹配",
       "missing": "缺失",
       "modelCustom": "{{name}}：自定义模型",
+      "modelKeyAlternative": "也可以在上方输入 API 密钥，从文件中添加“{{name}}”。",
       "modelLeftOff": "{{name}}：还不是团队的模型，将被省略",
+      "modelReviewRequired": "工作流仍需指定模型。请重新检查文件，并选择替代模型或默认模型。",
       "models": "模型",
       "planWarningsTitle": "导入前请检查：",
       "readError": "无法读取此智能体文件",
+      "removalKinds": {
+        "approver": "指定的审批人",
+        "default_model": "默认模型",
+        "folder": "知识库文件夹",
+        "model": "模型",
+        "prompt": "提示词",
+        "source": "来源",
+        "tool": "工具",
+        "workflow": "工作流"
+      },
+      "removals": "导入将从智能体中移除以下项目。确认前请检查下方的匹配结果。",
+      "resolveModels": "请为每个缺失的模型选择替代模型或默认模型。",
       "review": "检查",
+      "reviewChanged": "目标或拟进行的更改与上次检查时不同。请在导入前重新检查文件。",
+      "reviewChanges": "检查对“{{name}}”的更改",
+      "reviewMappings": "导入前请检查新的匹配结果。",
       "secretPlaceholder": "{{field}}（留空则跳过此工具）",
+      "slugCollision": "文件中的智能体 ID 与“{{name}}”的 ID 不同，只有短名称相同。",
+      "sourceAmbiguous": "有多个同名来源。请选择用于“{{name}}”的来源。",
       "sourceFor": "用于 {{name}} 的来源",
       "sourceMatched": "{{name}}：使用你现有的来源",
       "sourceMissing": "{{name}}：未找到",
       "sources": "来源",
+      "stepModel": "“{{name}}”使用的模型",
       "title": "从 YAML 导入智能体",
       "toolBuiltin": "{{type}}：内置",
       "toolCreate": "{{name}}：将被创建",
       "toolReuse": "{{name}}：复用你现有的工具",
       "toolUnavailable": "{{type}}：此实例不可用，将被跳过",
       "tools": "工具",
+      "useFileModel": "使用文件中的“{{name}}”",
+      "useInstanceDefault": "使用实例默认模型",
       "warningsTitle": "智能体已作为草稿导入。以下项目需要你处理：",
       "warningsTitlePublished": "你已发布的智能体已更新。以下项目需要你处理：",
       "willCreate": "将创建一个新智能体。",
       "willUpdate": "将更新一个现有智能体（按 {{matchedBy}} 匹配）。",
       "workflowCreate": "包含一个有 {{nodes}} 个节点的工作流，将为你自动创建。",
+      "workflowDefaultModel": "工作流运行时的默认模型",
       "workflowDelete": "不包含工作流。该智能体现有的工作流（{{nodes}} 个节点）及其运行历史和产物将被永久删除。",
       "workflowUpdate": "包含一个有 {{nodes}} 个节点的工作流，你现有的工作流将被更新。"
     },
@@ -2817,8 +2906,38 @@
       "chunksHint": "除非来源设置了自己的值，否则使用此值。",
       "create": "创建",
       "label": "创建用于分享的公共页面",
+      "links": {
+        "actions": "链接操作",
+        "agent": "智能体：{{name}}",
+        "copyLink": "复制链接",
+        "empty": "还没有链接",
+        "emptyHint": "此聊天没有公开页面。",
+        "loadError": "无法加载链接。",
+        "messages_other": "{{formatted}} 条消息",
+        "promptable": "可提问链接",
+        "readOnly": "只读链接",
+        "revoke": "撤销",
+        "title": "有效链接"
+      },
       "note": "源文档、个人信息和后续对话将保持私密",
-      "option": "允许用户进行更多查询。"
+      "option": "允许用户进行更多查询。",
+      "revoke": {
+        "consequence": "该页面会立即无法打开。聊天及其他链接会保留。此操作无法撤销。",
+        "error": "无法撤销此链接。",
+        "keyTitle": "智能体的密钥仍然有效",
+        "keyWarning": "此链接向访问者提供了智能体“{{agent}}”的 API 密钥。复制了密钥的人仍可用你的账户向该智能体提问。要停用密钥，请在该智能体的访问详情中重置。",
+        "openAgent": "打开智能体",
+        "others": "此智能体的其他链接",
+        "othersHint": "重置密钥后，这些链接会改用新密钥并继续回答。删除智能体后，将无法再通过它们提问。使用此密钥的小组件或集成需要换用新密钥。",
+        "revokedKey": "链接已撤销。复制了“{{agent}}”密钥的人仍可使用它。请在该智能体的访问详情中重置。",
+        "title": "撤销此链接？"
+      },
+      "rights": {
+        "ownerOnly": "只有聊天的所有者才能分享它。",
+        "teamReadOnly": "团队工作区中的聊天只能以只读链接分享。",
+        "teamRoleAdmins": "只有团队的管理员才能分享其工作区中的聊天。",
+        "teamRoleEditors": "只有团队的管理员和编辑者才能分享其工作区中的聊天。"
+      }
     },
     "uploadDoc": {
       "choose": "选择文件",
@@ -2947,6 +3066,8 @@
         "pathPrefixPlaceholder": "/（整个网站）",
         "removeAddress": "移除 {{address}}",
         "removePage": "移除此地址",
+        "respectRobots": "遵守 robots.txt",
+        "respectRobotsHint": "跳过网站的 robots.txt 要求爬虫不要访问的页面。以“此页面”方式添加的页面始终会获取。",
         "siteUrl": "网站地址",
         "sitemapUrl": "站点地图 URL",
         "sitemapUrlHint": "留空则使用 robots.txt 中列出的站点地图。",
@@ -3091,6 +3212,18 @@
     "sharedTitle": "与您共享",
     "waitingMeta": "{{workspace}} · {{source}}",
     "waitingMore_other": "活动中还有 {{formatted}} 条"
+  },
+  "ocrLanguageWarning": {
+    "failed": "无法从 {{files}} 中提取文本。",
+    "incomplete": "{{files}} 的 OCR 结果不完整。",
+    "label": "OCR 结果不完整",
+    "originalKept": "无法从 {{files}} 中提取文本。原文件仍保留在附件中。",
+    "repair": "请联系管理员，在工作节点上安装或修复 Tesseract 和这些语言包。如果使用 Docker，请设置 INSTALL_TESSERACT=true，在 TESSERACT_LANGS 中指定所需语言，然后重新构建镜像。",
+    "retryAttachment": "然后重新添加附件。",
+    "retrySource": "然后重新导入或同步此数据源。",
+    "retryUpload": "然后重新上传。",
+    "unavailable": "Tesseract 无法加载 {{languages}}。",
+    "unverified": "无法验证 Tesseract 是否支持 {{languages}}。"
   },
   "pageNotFound": {
     "goHome": "返回首页",
@@ -3910,6 +4043,7 @@
         "noTools": "此连接还没有工具。",
         "paused": "同步已暂停",
         "refreshFailed": "无法刷新工具。",
+        "refreshFailedSseHint": "如果这是旧版 SSE 服务器，请选择“{{reconnect}}”，并将“{{field}}”设为“{{option}}”。",
         "refreshTools": "刷新工具",
         "refreshed": "工具已刷新：新增 {{added}} 个，移除 {{removed}} 个。",
         "remove": "移除",
@@ -3924,6 +4058,8 @@
         "syncRefusedInvalid": "找不到此来源。",
         "syncRefusedNotSyncable": "此来源无法同步。",
         "syncRefusedReconnect": "所有者需要重新连接此来源的账户，才能进行同步。",
+        "syncRefusedVectorStore": "向量存储已更改。请打开来源设置，查看重建说明。",
+        "syncRefusedVectorStoreUnchecked": "无法检查此来源使用的向量存储。请稍后重试。",
         "syncRefusedWiki": "此来源现在是 Wiki：直接在此编辑，不再同步。",
         "syncStarting": "正在开始同步…",
         "toolOff": "关闭",
@@ -4013,13 +4149,18 @@
         "includeCommentsDescription": "将每个问题的评论一并加入。",
         "includeDocuments": "包含项目文档",
         "includeDocumentsDescription": "同步所选项目的 Linear 文档。",
+        "incomplete": "DocsGPT 无法确认应将哪些 Linear 项目编入索引。索引未更改。请重试或选择规模较小的团队或项目。",
+        "limited": "Linear 同步已达到上限。索引中可能缺少较早的问题或项目文档以及超出上限的评论。",
         "loadFailed": "无法加载你的 Linear 团队和项目。",
         "noMatches": "没有与搜索匹配的团队或项目。",
+        "pageLimit": "Linear 已达到页面上限。请选择规模较小的团队或项目，或让管理员调高 LINEAR_MAX_PAGES。",
+        "partial": "未能完整读取部分 Linear 问题、评论或项目文档。请重新同步以重试。",
         "projects": "项目",
         "projectsHint": "同步这些项目的问题。",
         "search": "搜索团队和项目",
         "teams": "团队",
-        "teamsHint": "同步这些团队的问题。"
+        "teamsHint": "同步这些团队的问题。",
+        "unconfirmed": "Linear 未返回 {{picks}} 的任何内容，DocsGPT 也无法确认已连接账户的访问权限。索引未更改。请在 Linear 中检查访问权限，然后重新同步。如果团队或项目已在 Linear 中删除，请移除此来源，并在重新添加时不选择该团队或项目。"
       },
       "loadFailed": "无法加载连接器。",
       "noMatches": "没有与搜索匹配的连接器。",
@@ -4261,6 +4402,7 @@
         "baseUrlScheme": "Base URL 必须以 http:// 或 https:// 开头",
         "contextWindowRange": "上下文窗口必须在 1,000 至 10,000,000 之间",
         "displayNameRequired": "显示名称必填",
+        "hostedDisabled": "DocsGPT 托管版已停用。请选择其他端点或联系管理员。",
         "modelIdRequired": "模型 ID 必填",
         "saveFailed": "保存自定义模型失败",
         "testFailed": "连接测试失败"
@@ -4315,8 +4457,8 @@
         },
         "delete": {
           "fellBack": "请检查以下项目的模型：{{names}}",
-          "mayBeUsed": "使用它的团队智能体将改用默认模型，设置为该模型的工作流步骤会停止，直到有人选择其他模型。此操作无法撤销。",
-          "usedBy": "{{names}} 正在使用。智能体将改用默认模型；设置为该模型的工作流步骤会停止，直到有人选择其他模型。此操作无法撤销。"
+          "mayBeUsed": "将此模型设为默认模型的智能体和使用此模型的工作流步骤将停止运行，直到你选择其他模型。删除后无法恢复。",
+          "usedBy": "{{names}} 正在使用此模型。将此模型设为默认模型的智能体和使用此模型的工作流步骤将停止运行，直到你选择其他模型。删除后无法恢复。"
         },
         "emptyAdmin": "还没有为团队添加任何模型。添加一个后，团队里的每个人都能使用。",
         "emptyMember": "还没有为团队添加任何模型。团队管理员可以添加一个。",
@@ -4768,6 +4910,7 @@
       "deleteDirectoryConsequence": "其中的所有内容也会一并删除。此操作无法撤销。",
       "deleteFileConsequence": "其分块也会一并删除。此操作无法撤销。",
       "deleteItemFailed": "无法删除“{{name}}”。",
+      "deleteLastFiles": "请至少保留一个文件，以便重建此来源。",
       "deleteSource": "删除来源",
       "deleteUsedBy_one": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",
       "deleteUsedBy_other": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",
@@ -5161,7 +5304,7 @@
             "hybrid": "混合"
           },
           "showLinks": "链接到原始文件",
-          "showLinksHint": "引用和智能体会获得每个文档的原始链接：网页、代码仓库中的文件、问题，或其同步来源服务中的文件。打开链接可能仍需在那里拥有访问权限。",
+          "showLinksHint": "在引用中显示原始文档的链接，并将链接提供给智能体。更改仅适用于新的回答和搜索。打开链接可能仍需访问权限。",
           "similarityThreshold": "相似度阈值",
           "similarityThresholdHint": "丢弃检索器相似度得分低于此值（0–1）的文本块。按检索器的得分过滤，而不是按相关度模型。",
           "similarityThresholdMaybeIgnored": "此处仅在得分为余弦相似度时生效，因此可能不起作用。清空该字段即可移除。",
@@ -5172,6 +5315,25 @@
         "title": "高级设置"
       },
       "retryFailedFiles": "立即重试",
+      "s3Skipped": {
+        "changed": "此副本已更改。请关闭此对话框并重新检查文件。",
+        "confirm": "移除“{{name}}”的已索引副本？",
+        "consequence": "此操作将从 DocsGPT 中移除副本。对象会保留在 S3 中，满足大小和类型要求后可重新编入索引。",
+        "excludedType": "文件类型已被排除或不受支持。",
+        "imageOcrOff": "图片文件。OCR 已关闭，因此未读取。",
+        "label": "已跳过的文件",
+        "loadFailed": "无法加载已跳过的文件。",
+        "noText": "文件中没有可读取的文本。",
+        "notIndexed": "没有已索引的副本。",
+        "remove": "移除副本",
+        "removeFailed": "无法移除已索引的副本。请重试。",
+        "removeNamed": "移除“{{name}}”的已索引副本",
+        "retained": "仍可搜索旧副本。",
+        "searchable": "旧副本的内容可能已过时。在移除或替换之前，仍可搜索这些副本。",
+        "summary_other": "DocsGPT 跳过了 {{files}} 个 S3 文件。",
+        "tooLarge": "超过 {{limit}} 的大小限制。",
+        "undecodable": "文件不是有效的 UTF-8 文本。"
+      },
       "searchChunks": "搜索文本块",
       "searchPlaceholder": "搜索知识…",
       "sections": {
@@ -5195,6 +5357,16 @@
         "partial": "部分索引：已索引 {{total}} 个文件中的 {{indexed}} 个，上限 {{limit}} 个令牌。",
         "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。",
         "partlyIndexed": "部分已索引"
+      },
+      "storeChange": {
+        "confirm": "设置已保存。要立即在 {{configured}} 中重建整个索引吗？",
+        "guide": "手动重建说明",
+        "instructions": "在来源设置中更改一项分块设置，保存并确认“重新索引”。常规的重新索引可能会跳过未更改的文件。",
+        "omitManual": "我同意在重建索引时不包含手动添加的分块。",
+        "paused": "同步已暂停。此来源的索引建在 {{indexed}} 中，DocsGPT 现在使用 {{configured}}。",
+        "risks": "OCR 和生成嵌入向量可能会产生费用。请先备份手动编辑的内容和保留的 S3 内容，它们可能仅存在于 {{indexed}} 中。",
+        "unchecked": "同步已暂停。DocsGPT 无法检查此来源的索引位于哪个向量存储中。",
+        "uncheckedHelp": "请稍后重新加载页面。如果此消息仍然存在，请让管理员检查数据库连接。"
       },
       "subtitle": "DocsGPT 可以搜索和引用的内容：上传的文件、网站、Wiki，以及从连接同步的内容。",
       "syncConfirmation": "同步“{{sourceName}}”？",
@@ -5250,7 +5422,8 @@
         "empty": "此查询未检索到任何文本块。",
         "emptyWithThreshold": "没有文本块的得分达到相似度阈值（{{threshold}}）。降低阈值可查看接近的结果。",
         "errors": {
-          "failed": "检索测试失败，请重试。"
+          "failed": "检索测试失败，请重试。",
+          "modelUnavailable": "请为 LLM 筛选选择可用的模型，关闭筛选，或联系管理员设置默认模型。"
         },
         "filter": {
           "afterSearch": "在此向量存储上，筛选在搜索之后进行，因此返回的文本块可能会更少。",
@@ -5361,8 +5534,11 @@
         "removeLast": "这是此来源获取的最后一项。请改为删除此来源。",
         "removeTitle": "移除“{{name}}”？",
         "removing": "正在移除页面…",
+        "respectRobotsHint": "跳过网站的 robots.txt 要求爬虫不要访问的页面。从下次同步开始，robots.txt 不允许的页面会从此来源中移除。上方标为“页面”的地址始终会获取。",
         "restore": "恢复",
         "restoreAddress": "恢复 {{address}}",
+        "robotsSkipped_one": "robots.txt 跳过了 {{count}} 个",
+        "robotsSkipped_other": "robots.txt 跳过了 {{count}} 个",
         "saveFailed": "无法保存设置。",
         "siteLimit_one": "一个来源最多可从 {{count}} 个网站获取内容。",
         "siteLimit_other": "一个来源最多可从 {{count}} 个网站获取内容。",
@@ -6141,9 +6317,11 @@
         "password": "密码",
         "placeholders": {
           "apiKey": "你的 API 密钥",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "你的令牌",
           "oauthScopes": "OAuth 范围（以逗号分隔）",
           "password": "你的密码",
+          "savedHeader": "留空以保留已保存的请求头",
           "username": "你的用户名"
         },
         "reconnectServer": "重新连接服务器",
@@ -6158,6 +6336,7 @@
         "sharedByEditor": "由 {{owner}} 共享 · 你是编辑者",
         "sharedCredentialsNotice": "已保存的凭据不会显示。你输入的内容将为所有使用此工具的人替换它们。",
         "sharedOAuthOwnerOnly": "只有所有者可以更改此服务器的连接或重新连接其登录。你仍然可以重命名它并编辑其操作。",
+        "sseHint": "如果这是旧版 SSE 服务器，请打开“{{section}}”，将“{{field}}”设为“{{option}}”，然后重试。",
         "team": {
           "eachPerson": "每个人用自己的账号登录",
           "eachPersonHint": "使用此服务器的每个人都用自己的账号登录。你需要先在“个人”中自己登录此服务器。",
@@ -6170,6 +6349,13 @@
         "test": "测试",
         "testBeforeSave": "保存前先测试连接。",
         "timeout": "超时（秒）",
+        "transport": "传输方式",
+        "transportHint": "自动模式会先尝试 Streamable HTTP。如果无法连接到旧版 SSE 服务器，请选择 SSE。",
+        "transports": {
+          "auto": "自动",
+          "http": "Streamable HTTP",
+          "sse": "SSE（旧版）"
+        },
         "username": "用户名"
       },
       "method": "方法",
@@ -6258,7 +6444,9 @@
     }
   },
   "sharedConv": {
-    "button": "开始使用 DocsGPT",
+    "button": "试用 DocsGPT",
+    "loadError": "无法加载此聊天",
+    "loadErrorHint": "请检查网络连接，然后重试。",
     "meta": "DocsGPT 使用 GenAI，请使用资源查看关键信息。",
     "metaDescription": "使用 DocsGPT 分享的对话",
     "subtitle": "使用创建"

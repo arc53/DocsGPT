@@ -11,9 +11,11 @@ from typing import Optional
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
+from docsgpt import tracing
 from docsgpt.api.user.scheduler_worker import execute_scheduled_run_body
+from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.schedule_runs import (
     ScheduleRunsRepository,
 )
@@ -144,6 +146,27 @@ class TestExecuteScheduledRunBody:
         assert row["error_type"] == "agent_error"
         assert sched["consecutive_failure_count"] == 1
         assert "schedule.run.failed" in {e[0] for e in stub_events}
+
+    def test_an_unavailable_model_fails_the_run_without_naming_its_id(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        """The person who set the schedule may not own the agent, so its custom model's id stays out."""
+        from docsgpt.error import user_facing_error
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        model_id = "7f3c1f0e-1111-4222-8333-444455556666"
+        refusal = ModelNotAvailableError(model_id, "Select an enabled model.")
+        with pg_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", side_effect=refusal):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-m")
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["error_type"] == "agent_error"
+        assert row["error"] == user_facing_error(refusal).message
+        assert "schedule.run.failed" in {e[0] for e in stub_events}
+        assert model_id not in repr(stub_events)
 
     def test_an_allowance_refusal_before_start_skips_the_run_as_a_payer_pause(
         self, pg_engine, patched_engine, stub_events,
@@ -1546,6 +1569,20 @@ def _fake_llm_class():
 class TestWorkflowRunTokens:
     """A workflow's node agents own their LLMs; the run row and the budget see their sum."""
 
+    @pytest.mark.parametrize("budget, expected", [(2650, "ok"), (2649, "error")])
+    def test_trace_uses_the_schedulers_token_total(
+        self, patched_engine: Engine, stub_events: list, monkeypatch: pytest.MonkeyPatch, budget: int, expected: str
+    ) -> None:
+        """Account for all nodes and flag only a total strictly above the budget."""
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        with patch("docsgpt.tracing.sink._write") as write:
+            result, row, _ = self._execute(patched_engine, monkeypatch, token_budget=budget)
+        assert result["status"] == row["status"] == ("failed" if expected == "error" else "success")
+        write.assert_called_once()
+        trace = write.call_args.args[0]
+        assert trace.request_id == str(row["id"])
+        assert trace.status == expected
+
     def _pending_workflow_run(self, conn, token_budget):
         from docsgpt.storage.db.repositories.workflow_edges import WorkflowEdgesRepository
         from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
@@ -1710,6 +1747,49 @@ class TestWaitingForAPerson:
         completed = [payload for event, payload, _ in stub_events if event == "schedule.run.completed"]
         assert len(completed) == 1 and completed[0]["waiting"] is True
 
+    def test_deleted_run_is_terminal_even_when_the_tool_outcome_was_saved(
+        self, patched_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A saved tool outcome cannot be delivered after the schedule is gone."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+        from docsgpt.tracing.schedule import finish_headless, saved_for_retry, scheduled_run
+
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        run_id = str(uuid.uuid4())
+        trace = tracing.start_trace(source="schedule", request_id=run_id)
+        with patch("docsgpt.tracing.sink._write") as write, scheduled_run(run_id):
+            finish_headless(trace, tracing.STATUS_OK)
+            saved_for_retry(run_id)
+            assert finish_resumed_scheduled_run(run_id, {"answer": "done"}) is None
+        write.assert_called_once_with(trace)
+        assert trace.status == "error"
+
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_a_missing_or_timed_out_run_cannot_be_traced_as_waiting(
+        self, patched_engine: Engine, stub_events: list, monkeypatch: pytest.MonkeyPatch, missing: bool
+    ) -> None:
+        """A deletion or timeout can win the race with a pending approval."""
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        with patched_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn)
+
+        def wait(*args: object, **kwargs: object) -> dict:
+            """Simulate the row changing while the agent runs."""
+            with patched_engine.begin() as conn:
+                if missing:
+                    conn.execute(text("DELETE FROM schedule_runs WHERE id = :id"), {"id": run["id"]})
+                else:
+                    ScheduleRunsRepository(conn).update(str(run["id"]), {"status": "timeout"})
+            return dict(self._WAITING)
+
+        with (
+            patch("docsgpt.agents.headless_runner._run_agent_headless", side_effect=wait),
+            patch("docsgpt.tracing.sink._write") as write,
+        ):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        write.assert_called_once()
+        assert write.call_args.args[0].status == "error"
+
     def test_the_rest_lands_on_the_same_run_row(self, pg_engine, patched_engine, stub_events):
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 
@@ -1728,24 +1808,44 @@ class TestWaitingForAPerson:
         completed = [payload for event, payload, _ in stub_events if event == "schedule.run.completed"]
         assert [event.get("waiting", False) for event in completed] == [True, False]
 
-    def test_the_rest_is_judged_on_the_tokens_under_the_rows_lock(self, pg_engine, patched_engine, stub_events):
+    def test_the_rest_is_judged_on_the_tokens_under_the_rows_lock(
+        self, patched_engine: Engine, stub_events: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both the stored run and its trace include a concurrent first segment's tokens."""
         # The rest read its row before the first segment's write landed: the budget is judged on what the row
         # holds under its lock, so the first segment's tokens count.
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+        from docsgpt.tracing.schedule import finish_headless, scheduled_run
 
-        with pg_engine.begin() as conn:
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        with patched_engine.begin() as conn:
             schedule, run, _ = _make_pending_run(conn)
             conn.execute(
                 text("UPDATE schedules SET token_budget = 16 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
             )
             before = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
-        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+        with (
+            patch("docsgpt.agents.headless_runner._run_agent_headless", return_value=dict(self._WAITING)),
+            patch("docsgpt.tracing.sink._write") as write,
+        ):
             execute_scheduled_run_body(str(run["id"]), "celery-w")
+        write.assert_called_once()
+        assert write.call_args.args[0].status == "paused"
         rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
-        with patch.object(ScheduleRunsRepository, "get_internal", return_value=before):
+        trace = tracing.start_trace(source="schedule", request_id=str(run["id"]))
+        with (
+            patch.object(ScheduleRunsRepository, "get_internal", return_value=before),
+            patch("docsgpt.tracing.sink._write") as write,
+            scheduled_run(str(run["id"])),
+        ):
+            finish_headless(trace, tracing.STATUS_OK)
+            assert trace.finished and not trace.flushed
+            end = trace.end_perf_ns
             result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        write.assert_called_once_with(trace)
+        assert trace.status == "error" and trace.end_perf_ns == end
         assert result["status"] == "failed" and result["error_type"] == "budget_exceeded"
-        with pg_engine.connect() as conn:
+        with patched_engine.connect() as conn:
             row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
         assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
         assert row["error"] == "used 20 tokens exceeds budget 16"

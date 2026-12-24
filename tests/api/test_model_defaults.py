@@ -15,7 +15,7 @@ from docsgpt.storage.db import model_defaults
 URL = "/api/admin/defaults/models"
 
 
-def _model(model_id, source="builtin", enabled=True):
+def _model(model_id, source="builtin", enabled=True, hidden=False):
     return SimpleNamespace(
         id=model_id,
         display_name=model_id.upper(),
@@ -23,6 +23,7 @@ def _model(model_id, source="builtin", enabled=True):
         display_provider=None,
         source=source,
         enabled=enabled,
+        hidden=hidden,
     )
 
 
@@ -39,7 +40,10 @@ def _registry():
     return SimpleNamespace(
         get_model=get_model,
         model_exists=lambda model_id, user_id=None: get_model(model_id, user_id) is not None,
-        get_enabled_models=lambda user_id=None: BUILTINS + ([ADMIN_CUSTOM] if user_id else []),
+        get_enabled_models=lambda user_id=None: (
+            [m for m in BUILTINS if not m.hidden] + ([ADMIN_CUSTOM] if user_id else [])
+        ),
+        get_hidden_models=lambda: [m for m in BUILTINS if m.hidden],
         default_model_id="gpt-default",
     )
 
@@ -160,6 +164,20 @@ class TestAdminModelDefaults:
                 assert client.get(URL).json["fallback_model_id"] is None
         finally:
             BUILTINS.pop()
+
+    def test_a_hidden_model_is_listed_only_while_it_is_in_use(self, client, db, monkeypatch):
+        monkeypatch.setattr(f"{__name__}.BUILTINS", BUILTINS + [_model("gpt-old", hidden=True)])
+        with _admin():
+            assert "gpt-old" not in [m["id"] for m in client.get(URL).json["models"]]
+            model_defaults.save_task_model(db, "gpt-old")
+            body = client.get(URL).json
+            assert body["task_model_id"] == "gpt-old" and body["task_model_unavailable"] is False
+            assert "gpt-old" in [m["id"] for m in body["models"]]
+            model_defaults.save_task_model(db, None)
+            monkeypatch.setattr(settings, "TASK_MODEL_ID", "gpt-old")
+            body = client.get(URL).json
+        assert body["fallback_model_id"] == "gpt-old"
+        assert "gpt-old" in [m["id"] for m in body["models"]]
 
     @pytest.mark.parametrize(
         "body",

@@ -8,6 +8,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Any, Callable, Iterable, Iterator
 
+from docsgpt import tracing
 from docsgpt.core.run_budget import RunDeadlineExceeded, remaining_seconds
 
 
@@ -170,8 +171,10 @@ def timed_stream(
             if callable(close):
                 close()
 
+    # The copied context carries the run budget and request memo. Span stacks
+    # are per thread, so also bind the caller's parent once for the whole read.
     context = copy_context()
-    reader = Thread(target=context.run, args=(produce,), name="llm-stream-reader", daemon=True)
+    reader = Thread(target=context.run, args=(tracing.wrap(produce),), name="llm-stream-reader", daemon=True)
     reader.start()
     timeout = first_token
     started = monotonic()

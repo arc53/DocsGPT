@@ -315,6 +315,25 @@ class TestArchiveMembers:
         assert repo.expand_archives([row], "u") == [row]
         assert repo.expand_archives([], "u") == []
 
+    def test_a_zips_family_is_the_same_from_every_file_of_it(self, pg_conn):
+        repo = _repo(pg_conn)
+        parent, first, second = self._archive(repo)
+        other, *_ = self._archive(repo)
+        loose = repo.create("u", "loose.txt", "/l", content="loose")
+        empty = repo.create("u", "empty.zip", "/z2", metadata={"archive": {"status": "processing"}})
+        family = {parent["id"], first["id"], second["id"]}
+
+        assert repo.archive_families([parent, first, second, loose, empty]) == {
+            parent["id"]: family,
+            first["id"]: family,
+            second["id"]: family,
+            loose["id"]: {loose["id"]},
+            empty["id"]: {empty["id"]},
+        }
+        assert repo.archive_families([second]) == {second["id"]: family}
+        assert not repo.archive_families([other])[other["id"]] & family
+        assert repo.archive_families([]) == {}
+
 
 class TestGetForUpdate:
     """A zip's member tasks serialize their bookkeeping on the zip's row."""

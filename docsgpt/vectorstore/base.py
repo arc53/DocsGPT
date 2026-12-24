@@ -632,6 +632,11 @@ class BaseVectorStore(ABC):
         return bool(cls.index_file_fields)
 
     @classmethod
+    def index_files_missing(cls, storage: Any, source_id: str) -> bool:
+        """Whether all the source's index files are absent. Stores writing directly have none to lose."""
+        return False
+
+    @classmethod
     def index_files(cls, directory: str) -> Dict[str, str]:
         """The files of an index built in ``directory``, by upload field; none for a store that writes in place.
 
@@ -976,6 +981,14 @@ class BaseVectorStore(ABC):
         return self._chunk_ids_where(
             lambda metadata: None if is_manual_chunk(metadata) else metadata.get("source"), paths,
         )
+
+    def count_chunks(self) -> int:
+        """Count this index's stored rows, raising if the store cannot be read."""
+        return len(self._scan_chunks())
+
+    def has_expected_rows(self, texts: List[str]) -> bool:
+        """Check the destination itself, accounting for stores that split long texts across rows."""
+        return self.count_chunks() == self.rows_for(texts)
 
     def rows_for(self, texts: List[str]) -> int:
         """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.

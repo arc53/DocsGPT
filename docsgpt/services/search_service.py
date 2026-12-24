@@ -13,11 +13,11 @@ from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
-from docsgpt.connectors.attribution import ConnectorLabelCache, chunk_link
+from docsgpt.connectors.attribution import ConnectorLabelCache, chunk_link, web_link
 from docsgpt.core.settings import settings
 from docsgpt.retriever.fanout import fetch_per_source
 from docsgpt.retriever.filters import FILTERED_SEARCH, store_capabilities
-from docsgpt.retriever.labels import display_title
+from docsgpt.retriever.labels import display_title, source_label
 from docsgpt.retriever.name_lookup import lead_with_name_hits, search_named_documents
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.session import db_readonly
@@ -211,7 +211,7 @@ def _search_sources(
         return []
 
     results: List[Dict[str, Any]] = []
-    # ``(result, source_id, metadata)`` of each hit whose chunk has a link.
+    # Hits with a link or a title that is itself an address.
     linked: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
     # Blank ids build no store but still count here, so the per-source budget
     # matches what the serial implementation handed each real source.
@@ -249,17 +249,15 @@ def _search_sources(
 
                 # The document's title, whole; else its file name, else "Untitled".
                 title = display_title(metadata)
-                source = (metadata or {}).get("source", source_id)
-
                 result = {
                     "text": page_content,
                     "title": title,
-                    "source": source,
+                    "source": source_label(metadata, source_id),
                 }
                 results.append(result)
                 if origins is not None:
                     origins.append(source_id)
-                if chunk_link(metadata) is not None:
+                if chunk_link(metadata) or web_link(title):
                     linked.append((result, source_id, metadata))
 
             if len(results) >= chunks:
@@ -449,11 +447,11 @@ def _apply_links(linked: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> No
     synced file's in its service, a web page's address); while it is off, or
     for a source that could not be looked up, it carries none, and a
     ``source`` that is the document's address becomes its path, else its
-    title. One lookup covers every source with such a hit; none is made
-    without one.
+    title. A title that is itself an address becomes the file name.
+    One lookup covers every source with such a hit.
 
     Args:
-        linked: ``(hit, source_id, chunk metadata)`` of the hits whose chunk has a link (``chunk_link``).
+        linked: ``(hit, source_id, chunk metadata)`` of the hits with an address.
     """
     if not linked:
         return
@@ -461,7 +459,7 @@ def _apply_links(linked: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> No
     links.prefetch([source_id for _, source_id, _ in linked])
     for result, source_id, metadata in linked:
         labels = links.for_source(source_id, metadata)
-        for key in ("url", "source"):
+        for key in ("url", "source", "title"):
             if labels.get(key):
                 result[key] = labels[key]
 

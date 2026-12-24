@@ -530,6 +530,7 @@ export default function Now() {
       key={item.id}
       data-request-id={item.request_id}
       selected={requestId === item.request_id}
+      wrap
       leading={<RequestTile />}
       title={item.title || t('personRequests.request')}
       description={meta(
@@ -554,60 +555,45 @@ export default function Now() {
     />
   );
 
-  const approvalRow = (item: ApprovalItem) => (
-    <ListRow
-      key={item.id}
-      leading={<RequestTile />}
-      title={approvalTitle(t, item.tools, i18n.language)}
-      description={meta(
-        item.title,
-        item.agent_name,
-        item.expires_at &&
-          t('activity.now.expires', {
-            ...NO_ESCAPE,
-            time: formatRelative(item.expires_at, { future: true }),
-          }),
-      )}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="neutral" className="hidden sm:inline-flex">
-            {t('activity.now.approval')}
-          </Badge>
-          {outlineButton(t('activity.now.review'), () =>
-            navigate(`/c/${item.conversation_id}`),
-          )}
-        </div>
-      }
-    />
-  );
-
-  // A chat paused on the assistant's questions: answered in the chat.
-  const questionRow = (item: QuestionItem) => (
-    <ListRow
-      key={item.id}
-      leading={<KindIcon icon={MessageCircleQuestion} tone="warning" />}
-      title={t('activity.now.waitingForAnswer')}
-      description={meta(
-        item.title,
-        item.agent_name,
-        item.expires_at &&
-          t('activity.now.expires', {
-            ...NO_ESCAPE,
-            time: formatRelative(item.expires_at, { future: true }),
-          }),
-      )}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="neutral" className="hidden sm:inline-flex">
-            {t('activity.now.question')}
-          </Badge>
-          {outlineButton(t('activity.now.answer'), () =>
-            navigate(`/c/${item.conversation_id}`),
-          )}
-        </div>
-      }
-    />
-  );
+  // Chat turns share a deadline across their calls and are answered in the chat.
+  const chatRow = (item: ApprovalItem | QuestionItem) => {
+    const approval = item.kind === 'approval';
+    const time = requestTime(item.expires_at, i18n.language, 'deadline');
+    return (
+      <ListRow
+        key={item.id}
+        wrap
+        leading={
+          approval ? (
+            <RequestTile />
+          ) : (
+            <KindIcon icon={MessageCircleQuestion} tone="warning" />
+          )
+        }
+        title={
+          approval
+            ? approvalTitle(t, item.tools, i18n.language)
+            : t('activity.now.waitingForAnswer')
+        }
+        description={meta(
+          item.title,
+          item.agent_name,
+          time && t('activity.now.answerBy', { ...NO_ESCAPE, time }),
+        )}
+        trailing={
+          <div className="flex shrink-0 items-center gap-2">
+            <Badge variant="neutral" className="hidden sm:inline-flex">
+              {t(approval ? 'activity.now.approval' : 'activity.now.question')}
+            </Badge>
+            {outlineButton(
+              t(approval ? 'activity.now.review' : 'activity.now.answer'),
+              () => navigate(`/c/${item.conversation_id}`),
+            )}
+          </div>
+        }
+      />
+    );
+  };
 
   const pausedRow = (item: PausedScheduleItem) => (
     <ListRow
@@ -865,11 +851,9 @@ export default function Now() {
                 {snapshot.needs_you.map((item) =>
                   item.kind === 'request'
                     ? requestRow(item)
-                    : item.kind === 'approval'
-                      ? approvalRow(item)
-                      : item.kind === 'question'
-                        ? questionRow(item)
-                        : pausedRow(item),
+                    : item.kind === 'schedule_paused'
+                      ? pausedRow(item)
+                      : chatRow(item),
                 )}
                 <ReconnectRows
                   connections={reconnects}
