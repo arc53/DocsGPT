@@ -60,6 +60,13 @@ def _display_url(url: str, secrets: Optional[Iterable[str]] = None) -> str:
     return urlunsplit((parsed.scheme, netloc, path, "", ""))
 
 
+def _http_scalar(value: Any) -> Any:
+    """Use JSON spelling for booleans and text for numeric HTTP fields."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value) if isinstance(value, (int, float)) else value
+
+
 class APITool(Tool):
     """
     API Tool
@@ -115,7 +122,8 @@ class APITool(Tool):
         _VALID_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
         request_url = url
-        request_headers = headers.copy() if headers else {}
+        request_headers = {name: _http_scalar(value) for name, value in (headers or {}).items()}
+        query_params = {name: _http_scalar(value) for name, value in (query_params or {}).items()}
         response = None
         # One timeout for the connect, each read, and the request as a whole.
         timeout = settings.API_TOOL_TIMEOUT_SECONDS

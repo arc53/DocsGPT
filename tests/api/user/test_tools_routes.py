@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from flask import Flask
+from sqlalchemy.engine import Connection
 
 
 @pytest.fixture
@@ -1664,6 +1665,57 @@ class TestCreateToolHappy:
 
 
 class TestUpdateToolHappy:
+    @pytest.mark.parametrize(
+        ("kind", "before", "text", "status", "expected"),
+        [
+            ("boolean", True, "false", 200, False),
+            ("boolean", True, "1", 400, True),
+            ("number", 3, "1.25", 200, 1.25),
+            ("number", 3, "true", 400, 3),
+            ("number", 3, "1e400", 400, 3),
+            ("number", 3, "1e-400", 400, 3),
+            ("number", 3, "0.1234567890123456789", 400, 3),
+            ("number", 3, "1.20e1", 200, 12),
+            ("number", 3, "0.125", 200, 0.125),
+            ("array", [1], '[{"id":0.1234567890123456789}]', 400, [1]),
+            ("integer", 2, "7", 200, 7),
+            ("integer", 2, "1.5", 400, 2),
+            ("integer", 2, "abc", 400, 2),
+            ("array", [1], "[2,3]", 200, [2, 3]),
+            ("object", {"id": 1}, '{"id":2}', 200, {"id": 2}),
+            ("array", [1], "2,3", 400, [1]),
+            ("object", {"id": 1}, "[]", 400, {"id": 1}),
+            ("array", [1], "", 200, ""),
+            ("object", "legacy", "legacy", 200, "legacy"),
+            ("object", "", '{"id":2}', 200, {"id": 2}),
+            ("array", "", "not JSON", 400, ""),
+        ],
+    )
+    def test_typed_body_values_from_text_clients(
+        self, app: Flask, pg_conn: Connection, kind: str, before: object, text: str, status: int, expected: object
+    ) -> None:
+        """A text-only editor cannot replace a structured value with an accidental string."""
+        from flask import request
+
+        from docsgpt.api.user.tools.routes import UpdateTool
+        from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+        def config(value: object) -> dict:
+            field = {"type": kind, "value": value, "filled_by_llm": False}
+            return {"actions": {"write": {"body": {"properties": {"payload": field}}}}}
+
+        user = "legacy-editor"
+        tool = _seed_tool(pg_conn, user=user, name="api_tool", config=config(before))
+        tool_id = str(tool["id"])
+        with _patch_tools_db(pg_conn), app.test_request_context(
+            "/api/update_tool", method="POST", json={"id": tool_id, "config": config(text)}
+        ):
+            request.decoded_token = {"sub": user}
+            response = UpdateTool().post()
+        assert response.status_code == status
+        saved = UserToolsRepository(pg_conn).get(tool_id, user)["config"]
+        assert saved["actions"]["write"]["body"]["properties"]["payload"]["value"] == expected
+
     def test_returns_404_not_found(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateTool
 

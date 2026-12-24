@@ -6636,9 +6636,14 @@
       "parameterAlreadyExists": "Ya hay un parámetro con este nombre en esta sección.",
       "parameterField": "{{section}}, {{field}} de {{name}}",
       "parameterTypes": {
+        "array": "Arreglo",
+        "boolean": "Booleano",
         "integer": "Entero",
+        "number": "Número",
+        "object": "Objeto",
         "string": "Cadena"
       },
+      "parameterValueInvalid": "Introduce un valor JSON válido para {{name}} ({{type}}).",
       "parameters": "Parámetros",
       "propertyName": "Nueva clave de propiedad",
       "queryParameters": "Parámetros de Consulta",

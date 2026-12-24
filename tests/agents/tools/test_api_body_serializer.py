@@ -109,6 +109,48 @@ class TestSerializeJson:
 
 @pytest.mark.unit
 class TestSerializeFormUrlencoded:
+    @pytest.mark.parametrize("media", ["application/json", "application/json; charset=UTF-8"])
+    def test_json_array_is_a_single_form_field(self, media: str) -> None:
+        """Only ordinary form arrays repeat the key."""
+        body, _ = RequestBodySerializer.serialize(
+            {"items": ["one", False], "tags": ["a", "b"]},
+            ContentType.FORM_URLENCODED,
+            {"items": {"contentType": media}},
+        )
+        assert parse_qs(body) == {"items": ['["one",false]'], "tags": ["a", "b"]}
+
+    def test_nested_form_values_retain_their_json_representation(self) -> None:
+        """Nested containers have no portable explode representation."""
+        data = {"options": {"nested": {"a": False}}, "items": [{"id": 1}]}
+        body, _ = RequestBodySerializer.serialize(data, ContentType.FORM_URLENCODED)
+        assert {k: json.loads(v[0]) for k, v in parse_qs(body).items()} == data
+
+    @pytest.mark.parametrize("reverse", [True, False])
+    def test_rejects_exploded_keys_that_collide_with_a_sibling(self, reverse: bool) -> None:
+        """An object may not supply a second value for a fixed form field."""
+        fields = {"options": {"enabled": True}, "enabled": False}
+        if reverse:
+            fields = dict(reversed(fields.items()))
+        with pytest.raises(ValueError, match="conflicting form fields"):
+            RequestBodySerializer.serialize(fields, ContentType.FORM_URLENCODED)
+
+    def test_rejects_collisions_across_objects_but_allows_repeated_array_entries(self) -> None:
+        """Reject ambiguous ownership, preserving a single array's repeated key."""
+        with pytest.raises(ValueError, match="conflicting form fields"):
+            RequestBodySerializer.serialize({"a": {"x": 1}, "b": {"x": 2}}, ContentType.FORM_URLENCODED)
+        data, _ = RequestBodySerializer.serialize({"a": [1, 2], "b": {"x": 2}}, ContentType.FORM_URLENCODED)
+        assert parse_qs(data) == {"a": ["1", "2"], "x": ["2"]}
+
+    def test_booleans_use_json_spelling_for_form_fields(self) -> None:
+        """Encode native booleans consistently in scalar, list and object fields."""
+        data, _ = RequestBodySerializer.serialize(
+            {"off": False, "flags": [True, False], "filter": {"live": True}, "literal": "False"},
+            ContentType.FORM_URLENCODED,
+            {"filter": {"style": "deepObject", "explode": True}},
+        )
+        assert parse_qs(data) == {
+            "off": ["false"], "flags": ["true", "false"], "filter[live]": ["true"], "literal": ["False"]
+        }
 
     def test_basic_form(self):
         body, headers = RequestBodySerializer.serialize(
@@ -267,6 +309,26 @@ class TestSerializeTextPlain:
 @pytest.mark.unit
 class TestSerializeXml:
 
+    @pytest.mark.parametrize("media", [ContentType.FORM_URLENCODED, ContentType.MULTIPART_FORM_DATA])
+    def test_xml_with_charset_uses_the_xml_encoder(self, media: str) -> None:
+        """Media parameters belong in the part header, not the encoder selection."""
+        xml_type = "application/xml; charset=utf-8"
+        data, _ = RequestBodySerializer.serialize(
+            {"meta": {"enabled": False}}, media, {"meta": {"contentType": xml_type}}
+        )
+        if media == ContentType.MULTIPART_FORM_DATA:
+            assert f"Content-Type: {xml_type}".encode() in data
+            xml = data.decode()
+        else:
+            xml, = parse_qs(data)["meta"]
+        assert "<root><enabled>false</enabled></root>" in xml
+
+    @pytest.mark.parametrize("name", ["bad key", "bad<tag", "start/end", "1invalid"])
+    def test_xml_declines_invalid_nested_names(self, name: str) -> None:
+        """An object key must be a single XML name."""
+        with pytest.raises(ValueError, match="XML"):
+            RequestBodySerializer.serialize({"records": [{name: "data"}]}, ContentType.XML)
+
     def test_basic_xml(self):
         body, headers = RequestBodySerializer.serialize(
             {"name": "Alice"}, ContentType.XML
@@ -329,6 +391,25 @@ class TestSerializeOctetStream:
 
 @pytest.mark.unit
 class TestSerializeMultipartFormData:
+    def test_default_object_part_is_json(self) -> None:
+        """A saved native object requires a JSON part even without encoding rules."""
+        data, _ = RequestBodySerializer.serialize({"options": {"enabled": False}}, ContentType.MULTIPART_FORM_DATA)
+        assert b'Content-Type: application/json\r\n\r\n{"enabled":false}\r\n' in data
+
+    @pytest.mark.parametrize("media_type", ["application/json", "application/json; charset=utf-8"])
+    def test_array_is_valid_json_in_a_json_part(self, media_type: str) -> None:
+        """Native arrays with strings and booleans require JSON encoding."""
+        values = ["one", False, {"count": 2}]
+        data, _ = RequestBodySerializer.serialize(
+            {"items": values}, ContentType.MULTIPART_FORM_DATA, {"items": {"contentType": media_type}}
+        )
+        assert json.loads(data.split(b"\r\n\r\n")[1].split(b"\r\n")[0]) == values
+
+    def test_native_boolean_parts_have_lowercase_tokens(self) -> None:
+        """Keep boolean wire values consistent across form encoders."""
+        data, _ = RequestBodySerializer.serialize({"off": False, "on": True}, ContentType.MULTIPART_FORM_DATA)
+        assert b'name="off"\r\n\r\nfalse\r\n' in data
+        assert b'name="on"\r\n\r\ntrue\r\n' in data
 
     def test_basic_multipart(self):
         body, headers = RequestBodySerializer.serialize(

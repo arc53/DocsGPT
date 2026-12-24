@@ -4,8 +4,10 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import uuid
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -304,6 +306,10 @@ _MOVE_THROUGH_MCP_SAVE = (
     "This server signs in through a connection: change its address or sign-in by saving the "
     "server again (/api/mcp_server/save)"
 )
+
+
+class InvalidBodyValue(ValueError):
+    """A text-only editor submitted an invalid replacement for a typed value."""
 
 
 class CredentialsRequired(Exception):
@@ -658,6 +664,17 @@ def _api_tool_param_state(section: str, spec: dict, *, stored: bool) -> tuple:
     return llm_fills(spec), marker
 
 
+def _same_fixed_value(left: Any, right: Any) -> bool:
+    """Compare JSON values without treating booleans as numbers, even in nested defaults."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_fixed_value(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_fixed_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> bool:
     """Whether an api_tool save changes a fixed value of an existing action.
 
@@ -690,7 +707,9 @@ def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> b
         after = {(s, p): _api_tool_param_state(s, d, stored=False) for s, p, d in iter_parameters(action)}
         for key in before.keys() | after.keys():
             if key in before and key in after:
-                if before[key] != after[key]:
+                was_model, old_value = before[key]
+                now_model, new_value = after[key]
+                if was_model != now_model or not _same_fixed_value(old_value, new_value):
                     return True
             elif (before.get(key) or after.get(key))[1] is not None:
                 return True
@@ -820,12 +839,63 @@ def check_api_tool_fixed_values(
         AccessDenied: 403 when someone without owner rights (:func:`holds_owner_rights`) changes a fixed
             value (see :func:`_api_tool_fixed_values_changed`).
     """
-    if not holds_owner_rights(ra) and _api_tool_fixed_values_changed(new_config or {}, existing_config or {}):
+    # Compare the same native values that both update routes will save.
+    owner = holds_owner_rights(ra)
+    try:
+        _restore_typed_values(new_config or {}, existing_config or {})
+    except InvalidBodyValue:
+        if not owner:
+            raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY) from None
+        raise
+    if not owner and _api_tool_fixed_values_changed(new_config or {}, existing_config or {}):
         raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY)
 
 
+def _exact_float(text: str) -> float:
+    """Accept a decimal only if serializing the parsed number preserves its value."""
+    number = float(text)
+    if not math.isfinite(number) or Decimal(text) != Decimal(str(number)):
+        raise ValueError("Number cannot round-trip through JSON")
+    return number
+
+
+def _restore_typed_values(config: dict, existing: dict) -> None:
+    """Keep native body values intact when an older client edits them as text.
+
+    Decode changed text even after a prior save cleared the value.
+    Leave untouched legacy strings, explicit clears and type changes alone.
+    """
+    types = {"array": (list,), "object": (dict,), "boolean": (bool,), "number": (int, float), "integer": (int,)}
+    old_actions = existing.get("actions") or {}
+    actions = config.get("actions")
+    if not isinstance(actions, dict):
+        return
+    for name, action in actions.items():
+        old = old_actions.get(name) if isinstance(old_actions, dict) else None
+        if not isinstance(action, dict) or not isinstance(old, dict):
+            continue
+        prior = {key: field for section, key, field in iter_parameters(old) if section == "body"}
+        for section, key, field in iter_parameters(action):
+            value = field.get("value")
+            if section != "body" or not isinstance(value, str) or not value:
+                continue
+            before = prior.get(key, {})
+            kind = field.get("type")
+            if not isinstance(kind, str) or kind not in types or before.get("type") != kind:
+                continue
+            if before.get("value") == value:
+                continue
+            try:
+                parsed = json.loads(value, parse_float=_exact_float, parse_constant=_exact_float)
+            except (ValueError, InvalidOperation, RecursionError) as exc:
+                raise InvalidBodyValue(f"Expected a JSON {kind} for {key}") from exc
+            if type(parsed) not in types[kind]:
+                raise InvalidBodyValue(f"Expected a JSON {kind} for {key}")
+            field["value"] = parsed
+
+
 def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: dict) -> dict:
-    """Validate-free merge of an incoming config with the stored one, as the owner.
+    """Merge an incoming config with the stored one, as the owner.
 
     Handles the three secret stores: ``config_requirements`` secrets
     (``encrypted_credentials``), api_tool header/query values, and the MCP
@@ -905,6 +975,17 @@ def _locked_row(conn: Connection, tool_doc: dict, owner_id: str) -> Optional[dic
     and a diff against that read would leave out (or invent) a change.
     """
     return UserToolsRepository(conn).get(str(tool_doc["id"]), owner_id, for_update=True)
+
+
+def _load_for_edit(conn: Connection, ra: ResourceAccess, data: dict) -> Optional[dict]:
+    """Normalize and authorize API config edits against the row held until the write.
+
+    Avoid locking unrelated tool types during external credential validation.
+    """
+    tool = _load_owned_row(conn, ra)
+    if tool and tool.get("name") == "api_tool" and "config" in data:
+        return _locked_row(conn, tool, ra.owner_id)
+    return tool
 
 
 def _validate_postgres_edit(user: str, data: dict) -> None:
@@ -1964,7 +2045,7 @@ class UpdateTool(Resource):
                     update_data[key] = data[key]
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "use")
-                tool_doc = _load_owned_row(conn, ra)
+                tool_doc = _load_for_edit(conn, ra, data)
                 if not tool_doc:
                     return make_response(
                         jsonify({"success": False, "message": "Tool not found"}), 404,
@@ -2077,7 +2158,7 @@ class UpdateTool(Resource):
             return denied_response(err)
         except FolderError as err:
             return err.response()
-        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection, InvalidBodyValue) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(f"Error updating tool: {err}", exc_info=True)
@@ -2132,7 +2213,7 @@ class UpdateToolConfig(Resource):
             with db_session() as conn:
                 repo = UserToolsRepository(conn)
                 ra = require(conn, "tool", data["id"], user, "edit_credentials")
-                tool_doc = _load_owned_row(conn, ra)
+                tool_doc = _load_for_edit(conn, ra, data)
                 if not tool_doc:
                     return make_response(jsonify({"success": False}), 404)
                 check_token_tool_untouched(decoded_token, tool_doc, ra.owner_id)
@@ -2204,7 +2285,7 @@ class UpdateToolConfig(Resource):
                     record_tool_event(conn, TOOL_CONFIG_CHANGED, actor=user, tool=current, fields=changed)
         except AccessDenied as err:
             return denied_response(err)
-        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection, InvalidBodyValue) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(

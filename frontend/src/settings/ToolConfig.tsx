@@ -20,7 +20,12 @@ import { EmptyState } from '../components/ui/empty-state';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { SectionHeader } from '../components/ui/section-header';
-import { ApiParameters, BuiltInParameters, needsValue } from './ToolParameters';
+import {
+  ApiParameters,
+  bodyValue,
+  BuiltInParameters,
+  needsValue,
+} from './ToolParameters';
 import AddActionModal from '../modals/AddActionModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import type { ActionPermission } from '../connectors/types';
@@ -194,7 +199,41 @@ export default function ToolConfig({
   };
 
   const buildConfigToSave = () => {
-    if (tool.name === 'api_tool') return tool.config;
+    if (tool.name === 'api_tool') {
+      // Locked values must round-trip exactly, including legacy JSON text.
+      if (!canFixValues) return tool.config;
+      const config = structuredClone((tool as APIToolType).config);
+      const saved = (initialState.config as APIToolType['config'])?.actions;
+      for (const [key, action] of Object.entries(config.actions ?? {})) {
+        for (const [name, field] of Object.entries(
+          action.body?.properties ?? {},
+        )) {
+          // An unrelated edit must not convert or reject a saved legacy value.
+          const prior = saved?.[key]?.body?.properties?.[name];
+          if (
+            tool.id &&
+            prior &&
+            prior.type === field.type &&
+            typeof prior.value === 'string' &&
+            areObjectsEqual(prior.value, field.value)
+          )
+            continue;
+          const value = bodyValue(field);
+          if (value === undefined) {
+            setSaveError(
+              t('settings.tools.parameterValueInvalid', {
+                name: `${action.name} / ${name}`,
+                type: t(`settings.tools.parameterTypes.${field.type}`),
+                interpolation: { escapeValue: false },
+              }),
+            );
+            return null;
+          }
+          field.value = value;
+        }
+      }
+      return config;
+    }
     const config: { [key: string]: any } = {};
     if (tool.name === 'mcp_tool' && configValues.transport_type) {
       config.transport_type = configValues.transport_type;
@@ -267,6 +306,7 @@ export default function ToolConfig({
   const handleSaveChanges = async () => {
     if (!validateConfig()) return;
     const configToSave = buildConfigToSave();
+    if (!configToSave) return;
 
     setSaving(true);
     setSaveError('');
@@ -590,6 +630,10 @@ export default function ToolConfig({
                 return;
               }
               const configToSave = buildConfigToSave();
+              if (!configToSave) {
+                setShowUnsavedModal(false);
+                return;
+              }
               setSaving(true);
               setSaveError('');
 

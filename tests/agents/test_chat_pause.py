@@ -82,6 +82,22 @@ def test_missing_or_client_tool_cannot_receive_server_approval(executor: ToolExe
     assert resume.refusal(executor, {"0": {"client_side": True}}, call) == UNAVAILABLE
 
 
+def test_approval_cannot_cross_api_wire_versions(executor: ToolExecutor, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A boolean path can address a different destination after upgrading or rolling back."""
+    action = {
+        "name": "create_issue", "method": "POST", "url": "https://example.test/{live}",
+        "query_params": {"properties": {"live": {"type": "boolean"}}},
+    }
+    tools = {"0": {"id": TOOL_ID, "name": "api_tool", "config": {"actions": {"create_issue": action}}}}
+    call = _pending("api_tool")
+    call["arguments"] = {"live": False}
+    _, resume = _pause(executor, tools, call)
+    assert resume.refusal(executor, tools, call) is None
+    monkeypatch.setattr(chat_pause, "API_REQUEST_VERSION", 1, raising=False)
+    assert resume.refusal(executor, tools, call) == CHANGED
+    assert ("0", "create_issue") in resume.fresh
+
+
 def test_api_action_name_must_agree_with_its_key(executor: ToolExecutor) -> None:
     """An action stored under another name cannot inherit the original approval."""
     action = {"name": "create_issue", "method": "POST", "url": "https://example.test/issues"}

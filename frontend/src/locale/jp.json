@@ -6337,9 +6337,14 @@
       "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",
       "parameterField": "{{section}}、{{name}} の{{field}}",
       "parameterTypes": {
+        "array": "配列",
+        "boolean": "真偽値",
         "integer": "整数",
+        "number": "数値",
+        "object": "オブジェクト",
         "string": "文字列"
       },
+      "parameterValueInvalid": "{{name}} に有効な JSON 値（{{type}}）を入力してください。",
       "parameters": "パラメーター",
       "propertyName": "新しいプロパティキー",
       "queryParameters": "クエリパラメータ",

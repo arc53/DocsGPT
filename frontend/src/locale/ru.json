@@ -6887,9 +6887,14 @@
       "parameterAlreadyExists": "В этом разделе уже есть параметр с таким именем.",
       "parameterField": "{{section}}, {{field}} для {{name}}",
       "parameterTypes": {
+        "array": "Массив",
+        "boolean": "Логическое значение",
         "integer": "Целое число",
+        "number": "Число",
+        "object": "Объект",
         "string": "Строка"
       },
+      "parameterValueInvalid": "Введите допустимое значение JSON для {{name}} ({{type}}).",
       "parameters": "Параметры",
       "propertyName": "Новый ключ свойства",
       "queryParameters": "Параметры запроса",

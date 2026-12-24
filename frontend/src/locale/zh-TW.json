@@ -6337,9 +6337,14 @@
       "parameterAlreadyExists": "此區段已有同名參數。",
       "parameterField": "{{section}}，{{name}} 的{{field}}",
       "parameterTypes": {
+        "array": "陣列",
+        "boolean": "布林值",
         "integer": "整數",
+        "number": "數值",
+        "object": "物件",
         "string": "字串"
       },
+      "parameterValueInvalid": "請為 {{name}} 輸入有效的 JSON 值（{{type}}）。",
       "parameters": "參數",
       "propertyName": "新屬性鍵",
       "queryParameters": "查詢參數",

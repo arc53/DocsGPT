@@ -26,6 +26,10 @@ from docsgpt.storage.db.session import db_readonly
 
 logger = logging.getLogger(__name__)
 
+# Bump when an unchanged API action and arguments can produce a different
+# HTTP request. Other tools keep their existing approvals.
+API_REQUEST_VERSION = 2
+
 CHANGED = "The tool, account or arguments changed. Nothing ran. Request fresh approval before trying again."
 UNAVAILABLE = "Access to this tool or action could not be verified. Nothing ran."
 
@@ -148,6 +152,11 @@ def _binding(executor: Any, tool: dict, pending: Mapping, *, implicit_mcp: dict 
     operation = {k: v for k, v in action.items() if k not in ("description", "active", "require_approval")}
     arguments = resolve_arguments(action, pending["arguments"], pins)
     data = [call, identity, config, operation, account, arguments, bool(pending.get("connection_required"))]
+    if tool["name"] == "api_tool":
+        # A pre-binding pause cannot establish which serializer made the card.
+        if executor is None:
+            return None
+        data.append(API_REQUEST_VERSION)
     encoded = json.dumps(data, sort_keys=True, cls=PGNativeJSONEncoder, allow_nan=False).encode()
     key = resolve_jwt_secret_key(settings.JWT_SECRET_KEY, settings.DEPLOYMENT_TYPE)
     return hmac.new(key.encode(), b"docsgpt:chat-approval:v1\0" + encoded, "sha256").hexdigest()

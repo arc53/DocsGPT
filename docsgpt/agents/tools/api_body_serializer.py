@@ -1,11 +1,23 @@
 import base64
 import json
 import logging
+import re
 from enum import Enum
 from typing import Any, Dict, Optional, Union
 from urllib.parse import quote, urlencode
+from xml.etree import ElementTree
 
 logger = logging.getLogger(__name__)
+
+
+def _media_type(content_type: str) -> str:
+    """Select the encoder independently of media type parameters."""
+    return content_type.partition(";")[0].strip().lower()
+
+
+def _form_text(value: Any) -> str:
+    """Use lowercase form tokens for booleans without changing literal strings."""
+    return json.dumps(value) if isinstance(value, bool) else str(value)
 
 
 class ContentType(str, Enum):
@@ -46,7 +58,7 @@ class RequestBodySerializer:
             return None, {}
 
         try:
-            content_type_lower = content_type.lower().split(";")[0].strip()
+            content_type_lower = _media_type(content_type)
 
             if content_type_lower == ContentType.JSON:
                 return RequestBodySerializer._serialize_json(body_data)
@@ -100,6 +112,7 @@ class RequestBodySerializer:
         """Serialize body as application/x-www-form-urlencoded per RFC1866/RFC3986."""
         encoding_rules = encoding_rules or {}
         params = []
+        field_owners: Dict[str, str] = {}
 
         for key, value in body_data.items():
             if value is None:
@@ -114,10 +127,13 @@ class RequestBodySerializer:
                 value, style, explode, content_type, key
             )
 
-            if isinstance(serialized_value, list):
-                params.extend(serialized_value)
-            else:
-                params.append((key, serialized_value))
+            # Exploded objects can shadow a fixed sibling. Repeated names are
+            # valid for an array, but must all come from the same parameter.
+            pairs = serialized_value if isinstance(serialized_value, list) else [(key, serialized_value)]
+            for name, item in pairs:
+                if field_owners.setdefault(name, key) != key:
+                    raise ValueError("Cannot encode conflicting form fields")
+                params.append((name, item))
 
         # Values are raw here; urlencode does the single percent-encoding
         # pass (space becomes +), matching what servers decode once.
@@ -134,27 +150,36 @@ class RequestBodySerializer:
         Returns a raw (unencoded) string, or a list of raw (name, value)
         pairs for exploded dicts/lists; the caller percent-encodes once.
         """
-        if isinstance(value, dict):
-            if content_type == "application/json":
+        if isinstance(value, (dict, list, tuple)):
+            if _media_type(content_type) == ContentType.JSON:
                 return json.dumps(value, separators=(",", ":"))
-            elif content_type == "application/xml":
+            # OpenAPI does not define how to explode nested containers. Keep
+            # their original single JSON field instead of sending Python repr.
+            children = value.values() if isinstance(value, dict) else value
+            if _media_type(content_type) != ContentType.XML and any(
+                isinstance(v, (dict, list, tuple)) for v in children
+            ):
+                return json.dumps(value, separators=(",", ":"))
+
+        if isinstance(value, dict):
+            if _media_type(content_type) == ContentType.XML:
                 return RequestBodySerializer._dict_to_xml(value)
             else:
                 if style == "deepObject" and explode:
-                    return [(f"{key}[{k}]", str(v)) for k, v in value.items()]
+                    return [(f"{key}[{k}]", _form_text(v)) for k, v in value.items()]
                 elif explode:
-                    return [(str(k), str(v)) for k, v in value.items()]
+                    return [(str(k), _form_text(v)) for k, v in value.items()]
                 else:
-                    return ",".join(f"{k},{v}" for k, v in value.items())
+                    return ",".join(f"{k},{_form_text(v)}" for k, v in value.items())
 
         elif isinstance(value, (list, tuple)):
             if explode:
-                return [(key, str(item)) for item in value]
+                return [(key, _form_text(item)) for item in value]
             else:
-                return ",".join(str(v) for v in value)
+                return ",".join(_form_text(v) for v in value)
 
         else:
-            return str(value)
+            return _form_text(value)
 
     @staticmethod
     def _serialize_multipart_form_data(
@@ -177,7 +202,10 @@ class RequestBodySerializer:
                 continue
 
             rule = encoding_rules.get(key, {})
-            content_type = rule.get("contentType", "text/plain")
+            # OpenAPI multipart defaults object parts to JSON. Native values
+            # carry their type even for older actions without a field schema.
+            default_type = "application/json" if isinstance(value, dict) else "text/plain"
+            content_type = rule.get("contentType", default_type)
             headers_rule = rule.get("headers", {})
 
             part = RequestBodySerializer._create_multipart_part(
@@ -216,20 +244,18 @@ class RequestBodySerializer:
                 value_encoded = value.decode("utf-8", errors="replace")
             headers.append(f"Content-Type: {content_type}")
             headers.append("Content-Transfer-Encoding: base64")
-        elif isinstance(value, dict):
-            if content_type == "application/json":
-                value_encoded = json.dumps(value, separators=(",", ":"))
-            elif content_type == "application/xml":
+        elif isinstance(value, (dict, list)):
+            if isinstance(value, dict) and _media_type(content_type) == ContentType.XML:
                 value_encoded = RequestBodySerializer._dict_to_xml(value)
             else:
-                value_encoded = str(value)
+                value_encoded = json.dumps(value, separators=(",", ":"))
             headers.append(f"Content-Type: {content_type}")
         elif isinstance(value, str) and content_type != "text/plain":
             try:
-                if content_type == "application/json":
+                if _media_type(content_type) == ContentType.JSON:
                     json.loads(value)
                     value_encoded = value
-                elif content_type == "application/xml":
+                elif _media_type(content_type) == ContentType.XML:
                     value_encoded = value
                 else:
                     value_encoded = str(value)
@@ -237,7 +263,7 @@ class RequestBodySerializer:
                 value_encoded = str(value)
             headers.append(f"Content-Type: {content_type}")
         else:
-            value_encoded = str(value)
+            value_encoded = _form_text(value)
             if content_type != "text/plain":
                 headers.append(f"Content-Type: {content_type}")
 
@@ -294,21 +320,31 @@ class RequestBodySerializer:
         Convert dict to simple XML format.
         """
 
-        def build_xml(obj: Any, name: str) -> str:
-            if isinstance(obj, dict):
-                inner = "".join(build_xml(v, k) for k, v in obj.items())
-                return f"<{name}>{inner}</{name}>"
-            elif isinstance(obj, (list, tuple)):
-                items = "".join(
-                    build_xml(item, f"{name[:-1] if name.endswith('s') else name}")
-                    for item in obj
-                )
-                return items
-            else:
-                return f"<{name}>{RequestBodySerializer._escape_xml(str(obj))}</{name}>"
+        def element(name: str) -> ElementTree.Element:
+            # ElementTree escapes text but treats tag names as trusted markup.
+            if not isinstance(name, str) or not re.fullmatch(r"[^\W\d][\w.-]*", name):
+                raise ValueError("Invalid XML element name")
+            return ElementTree.Element(name)
 
-        root = build_xml(data, root_name)
-        return f'<?xml version="1.0" encoding="UTF-8"?>{root}'
+        def append(parent: ElementTree.Element, name: str, value: Any) -> None:
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    append(parent, name[:-1] if len(name) > 1 and name.endswith("s") else name, item)
+                return
+            child = element(name)
+            parent.append(child)
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    append(child, key, item)
+            else:
+                child.text = _form_text(value)
+                if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", child.text):
+                    raise ValueError("Invalid XML character")
+
+        root = element(root_name)
+        for key, value in data.items():
+            append(root, key, value)
+        return '<?xml version="1.0" encoding="UTF-8"?>' + ElementTree.tostring(root, encoding="unicode")
 
     @staticmethod
     def _escape_xml(value: str) -> str:

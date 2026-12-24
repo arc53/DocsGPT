@@ -191,13 +191,18 @@ export type LogData = {
 
 export type ParameterGroupType = {
   type: 'object';
+  required?: string[];
   properties: {
     [key: string]: {
-      type: 'string' | 'integer';
+      type: 'string' | 'integer' | 'number' | 'boolean' | 'array' | 'object';
       description: string;
-      value: string | number;
+      value: string | number | boolean | unknown[] | Record<string, unknown>;
       filled_by_llm: boolean;
-      required?: boolean;
+      // A list names required children of an object, not the object itself.
+      required?: boolean | string[];
+      items?: Record<string, unknown>;
+      properties?: Record<string, unknown>;
+      additionalProperties?: boolean | Record<string, unknown>;
       // A credential the imported spec requires. `required` follows the
       // "Filled by" switch; this keeps what the spec asked for.
       spec_required?: boolean;
@@ -336,6 +341,7 @@ export type APIActionType = {
     | 'application/octet-stream';
   body_encoding_rules?: {
     [key: string]: {
+      contentType?: string;
       style?: 'form' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject';
       explode?: boolean;
     };
