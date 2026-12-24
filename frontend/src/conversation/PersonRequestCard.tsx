@@ -515,6 +515,9 @@ function RequestRecord({
       : FAILED_ENDS.has(reason)
         ? reason
         : 'resume_failed';
+  const modelUnavailable =
+    reason === 'resume_failed' &&
+    view.run_ended?.error_code === 'model_unavailable';
   return (
     <div
       ref={ref}
@@ -548,7 +551,9 @@ function RequestRecord({
         {failure && (
           <Alert variant="destructive" role="status" className="mt-1.5">
             <AlertDescription>
-              {t(`conversation.personRequest.runEnded.${failure}`)}
+              {modelUnavailable
+                ? t('conversation.errors.modelUnavailable')
+                : t(`conversation.personRequest.runEnded.${failure}`)}
             </AlertDescription>
           </Alert>
         )}

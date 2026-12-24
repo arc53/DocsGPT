@@ -23,7 +23,9 @@ import { getConversations } from '../preferences/preferenceApi';
 import {
   receiveConversations,
   renameConversation,
+  selectChatModelId,
   setSelectedAgent,
+  setSelectedModel,
 } from '../preferences/preferenceSlice';
 import type { RootState } from '../store';
 import {
@@ -52,6 +54,7 @@ import {
   type ErrorParams,
   readStreamError,
   setErrorDetail,
+  type StreamError,
 } from './curatedError';
 import {
   handleFetchAnswer,
@@ -68,6 +71,7 @@ import {
   Query,
   ResearchStep,
   Status,
+  TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import {
   answeredCall,
@@ -91,10 +95,6 @@ import {
   WorkflowStepEvent,
 } from './workflowProgress';
 
-// Maps a server message dict into the client ``Query`` shape. Only
-// terminal ``complete`` rows expose ``response``; non-terminal rows
-// would carry the WAL placeholder text, which must never render.
-// ``failed`` rows surface as ``error`` so they pick up Retry.
 // The API stores feedback lowercase ('like' / 'dislike') so analytics can
 // count it; the thumbs compare against the uppercase FEEDBACK union.
 function toClientFeedback(value: unknown): FEEDBACK | undefined {
@@ -127,6 +127,20 @@ export function readStoredError(
   }
   const stored = readStreamError({ error, code, params });
   return { ...stored, message: stored.message || FAILED_FALLBACK };
+}
+
+// Timeouts and workflows can save the work completed before an error.
+// A terminated producer may instead have left its reservation placeholder.
+function keepsFailedAnswer(
+  code: string | undefined,
+  workflowRunId: string | undefined,
+  response: unknown,
+): boolean {
+  if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
+  return (
+    code === 'time_limit' ||
+    (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
+  );
 }
 
 export function mapServerQueryToClient(raw: any): Query {
@@ -164,18 +178,6 @@ export function mapServerQueryToClient(raw: any): Query {
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
-  if (
-    isTerminalComplete ||
-    (isFailed && metadata.error_code === 'time_limit')
-  ) {
-    query.response = raw?.response ?? '';
-    // The order the parts streamed in, saved with the message.
-    query.segments = hydrateSegments(
-      raw?.segments ?? metadata.segments,
-      query.response,
-      query.thought,
-    );
-  }
   if (isFailed) {
     const stored = readStoredError(
       metadata.error,
@@ -184,6 +186,19 @@ export function mapServerQueryToClient(raw: any): Query {
     );
     query.error = stored.message;
     setErrorDetail(query, stored.code, stored.params);
+  }
+  if (
+    isTerminalComplete ||
+    (isFailed &&
+      keepsFailedAnswer(query.errorCode, query.workflow_run_id, raw?.response))
+  ) {
+    query.response = raw?.response ?? '';
+    // The order the parts streamed in, saved with the message.
+    query.segments = hydrateSegments(
+      raw?.segments ?? metadata.segments,
+      query.response,
+      query.thought,
+    );
   }
   return query;
 }
@@ -534,7 +549,7 @@ async function answerQuestion(
   let currentConversationId = state.conversation.conversationId;
   const modelId =
     state.preference.selectedAgent?.default_model_id ||
-    state.preference.selectedModel?.id;
+    selectChatModelId(state);
 
   // Reuse the key on the target Query when present (retry path),
   // else mint and persist so a later retry can re-send it.
@@ -551,6 +566,33 @@ async function answerQuestion(
       }),
     );
   }
+
+  // HTTP and streamed refusals belong to the same turn. A late response
+  // must not displace a newer choice or a different chat's answer.
+  const failTurn = (error: StreamError) => {
+    const current = getState() as RootState;
+    const { conversation } = current;
+    if (
+      signal.aborted ||
+      conversation.conversationId !== currentConversationId ||
+      conversation.queries[targetIndexForKey]?.idempotencyKey !== idempotencyKey
+    )
+      return;
+    dispatch(conversationSlice.actions.setStatus('failed'));
+    dispatch(
+      conversationSlice.actions.raiseError({
+        conversationId: currentConversationId,
+        index: targetIndexForKey,
+        ...error,
+      }),
+    );
+    if (
+      error.code === 'model_unavailable' &&
+      !state.preference.selectedAgent &&
+      selectChatModelId(current) === modelId
+    )
+      dispatch(setSelectedModel(null));
+  };
 
   let rejectedSkip: string | undefined;
   if (state.preference) {
@@ -893,14 +935,7 @@ async function answerQuestion(
             ) {
               rejectedSkip = readStreamError(data).message;
             } else if (data.type === 'error') {
-              dispatch(conversationSlice.actions.setStatus('failed'));
-              dispatch(
-                conversationSlice.actions.raiseError({
-                  conversationId: currentConversationId,
-                  index: targetIndex,
-                  ...readStreamError(data),
-                }),
-              );
+              failTurn(readStreamError(data));
             } else if (data.type === 'structured_answer') {
               dispatch(
                 updateStreamingQuery({
@@ -949,9 +984,11 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
       ).catch((error: unknown) => {
-        if (!(error instanceof ApiError) || error.code !== NOT_PENDING_CODE)
-          throw error;
-        rejectedSkip = error.message;
+        if (!(error instanceof ApiError)) throw error;
+        if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
+        else if (error.code === 'model_unavailable')
+          failTurn({ message: error.message || error.code, code: error.code });
+        else throw error;
       });
       if (answer) {
         // A title is a name, not a path: shown whole (`API / Authentication`).
@@ -2108,7 +2145,6 @@ export const conversationSlice = createSlice({
         query.tool_calls = tail.tool_calls;
       }
       if (status === 'failed') {
-        // Surface as error so the placeholder text never renders.
         const stored = readStoredError(
           tail?.error,
           tail?.error_code,
@@ -2116,12 +2152,16 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (stored.code !== 'time_limit') {
+        if (
+          !keepsFailedAnswer(
+            stored.code,
+            tail?.workflow_run_id ?? query.workflow_run_id,
+            tail?.response,
+          )
+        ) {
           delete query.response;
           return;
         }
-        // A failed time-limit tail still carries the saved answer's details.
-        // Apply them below, preserving already streamed text if it is absent.
       }
       // /tail returns reconstructed partials mid-stream so a second tab
       // can render the in-flight bubble; spinner is driven by status.

@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from flask.testing import FlaskClient
 
 
 @pytest.fixture
@@ -99,6 +100,18 @@ class TestConfigRoute:
         data = json.loads(response.data)
         assert data["web_default_pages"] == 120
         assert data["web_max_pages"] == 800
+
+    @pytest.mark.unit
+    def test_workflow_file_override_does_not_raise_the_execution_limit(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The builder gets the actual file allowance and the fixed visit limit separately."""
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        data = client.get("/api/config").get_json()
+        assert data["workflow_max_visits"] == 50
+        assert data["agent_import_max_workflow_nodes"] == 200
 
     @pytest.mark.unit
     def test_exposes_the_upload_file_cap(self, client):

@@ -64,6 +64,7 @@ from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.error import CONTEXT_LENGTH_EXCEEDED, bounded_error_text, user_facing_error
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
@@ -815,6 +816,9 @@ def chat_completions():
             # Nothing ran and the pause still waits. Only send the public reason.
             logger.info("/v1/chat/completions tool actions refused: %s", e.message)
             return _invalid_request(e.message, e.code)
+        except ModelNotAvailableError as e:
+            public = user_facing_error(e, surface="v1")
+            return _invalid_request(public.message, public.code)
         except ContextOverflowError as e:
             logger.info(f"/v1/chat/completions request does not fit the model: {e}")
             return _context_length_response(e)

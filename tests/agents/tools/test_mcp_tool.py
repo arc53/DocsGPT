@@ -391,14 +391,16 @@ class TestCreateTransport:
         transport = tool._create_transport()
         assert transport is not None
 
-    def test_auto_detects_sse(self):
+    def test_auto_starts_with_http_even_on_sse_path(self):
         tool = _make_tool({
             "server_url": "https://mcp.example.com/sse",
             "transport_type": "auto",
             "auth_type": "none",
         })
         transport = tool._create_transport()
-        assert transport is not None
+        from fastmcp.client.transports import StreamableHttpTransport
+
+        assert isinstance(transport, StreamableHttpTransport)
 
     def test_auto_defaults_to_http(self):
         tool = _make_tool({
@@ -853,10 +855,13 @@ class TestExecuteAction:
             "Ticket 401 could not be found",
             "Record 401 is unavailable",
             "Error 1401: invalid ticket",
+            "HTTP 401",
+            "HTTP/1.1 401 Unauthorized",
+            "Request failed with status code 401",
         ],
     )
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_non_auth_error_containing_401_does_not_retry(self, mock_run, mcp_config, error_message):
+    def test_exception_text_containing_401_does_not_retry(self, mock_run, mcp_config, error_message):
         from docsgpt.agents.tools.mcp_tool import MCPTool
 
         tool = _make_tool(mcp_config)
@@ -876,35 +881,6 @@ class TestExecuteAction:
 
             mock_run.assert_called_once()
             mock_setup.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "error_message",
-        [
-            "HTTP 401",
-            "HTTP/1.1 401 Unauthorized",
-            "Request failed with status code 401",
-        ],
-    )
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_http_401_errors_trigger_auth_recovery(
-        self, mock_run, mcp_config, error_message
-    ):
-        from docsgpt.agents.tools.mcp_tool import MCPTool
-
-        tool = _make_tool(mcp_config)
-        tool._client = MagicMock()
-
-        mock_run.side_effect = [
-            Exception(error_message),
-            {"status": "retry_successful"},
-        ]
-
-        with patch.object(MCPTool, "_setup_client") as mock_setup:
-            result = tool.execute_action("read_ticket")
-
-            assert result == {"status": "retry_successful"}
-            assert mock_run.call_count == 2
-            mock_setup.assert_called_once()
 
     def test_transport_http_401_with_generic_rpc_error_triggers_recovery(
         self, monkeypatch, mcp_config
@@ -1292,13 +1268,13 @@ class TestExecuteAction:
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
     def test_auth_error_retries_for_non_oauth(self, mock_run, mcp_config):
-        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.agents.tools.mcp_tool import MCPTool, _ToolCallUnauthorized
 
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
 
         mock_run.side_effect = [
-            Exception("401 Unauthorized"),
+            _ToolCallUnauthorized("401 Unauthorized"),
             {"key": "retry_ok"},
         ]
 
@@ -1308,12 +1284,14 @@ class TestExecuteAction:
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
     def test_auth_error_raises_for_oauth(self, mock_run):
+        from docsgpt.agents.tools.mcp_tool import _ToolCallUnauthorized
+
         tool = _make_tool({
             "server_url": "https://mcp.example.com",
             "auth_type": "oauth",
         })
         tool._client = MagicMock()
-        mock_run.side_effect = Exception("401 Unauthorized")
+        mock_run.side_effect = _ToolCallUnauthorized("401 Unauthorized")
 
         with pytest.raises(Exception, match="OAuth session expired"):
             tool.execute_action("act")
@@ -1396,38 +1374,23 @@ class TestTestConnection:
     def test_regular_connection_success(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            None,  # ping
-            [{"name": "t1", "description": "d1"}],  # list_tools
-        ]
+        mock_run.return_value = [{"name": "t1", "description": "d1"}]
 
         result = tool.test_connection()
         assert result["success"] is True
         assert result["tools_count"] == 1
+        mock_run.assert_called_once_with("test_connection")
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_regular_connection_ping_fails_tools_work(self, mock_run, mcp_config):
+    def test_regular_connection_failure_does_not_retry(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),  # ping
-            [{"name": "t1", "description": "d1"}],  # list_tools
-        ]
-
-        result = tool.test_connection()
-        assert result["success"] is True
-
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_regular_connection_both_fail(self, mock_run, mcp_config):
-        tool = _make_tool(mcp_config)
-        tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),
-            Exception("tools failed"),
-        ]
+        mock_run.side_effect = Exception("negotiation failed")
 
         result = tool.test_connection()
         assert result["success"] is False
+        assert "negotiation failed" in result["message"]
+        mock_run.assert_called_once_with("test_connection")
 
     def test_client_init_failure(self):
         from docsgpt.agents.tools.mcp_tool import MCPTool
@@ -2943,30 +2906,22 @@ class TestTestConnectionExtended:
         result = tool.test_connection()
         assert result["success"] is False
 
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_no_tools_and_no_ping_fails(self, mock_run, mcp_config):
-        tool = _make_tool(mcp_config)
-        tool._client = MagicMock()
-        # ping succeeds but discover_tools returns empty
-        mock_run.side_effect = [
-            None,  # ping ok
-        ]
-        with patch.object(tool, "discover_tools", return_value=[]):
-            result = tool.test_connection()
-            # ping_ok is True but tools is empty, should still succeed
-            assert result["success"] is True
+    @pytest.mark.parametrize("ping_ok", [True, False])
+    def test_empty_listing_checks_ping_in_the_same_session(self, mcp_config, ping_ok):
+        from unittest.mock import AsyncMock
 
-    @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
-    def test_ping_fails_no_tools_fails(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [
-            Exception("ping failed"),
-        ]
-        with patch.object(tool, "discover_tools", return_value=[]):
-            result = tool.test_connection()
-            assert result["success"] is False
+        tool._client.list_tools = AsyncMock(return_value=[])
+        tool._client.ping = AsyncMock(side_effect=None if ping_ok else Exception("ping failed"))
+
+        result = tool.test_connection()
+        assert result["success"] is ping_ok
+        assert result["tools_count"] == 0
+        if not ping_ok:
             assert "ping failed" in result["message"]
+        tool._client.__aenter__.assert_awaited_once()
+        tool._client.ping.assert_awaited_once()
 
     def test_oauth_connection_with_valid_tokens(self):
         from docsgpt.agents.tools.mcp_tool import MCPTool
@@ -3084,7 +3039,7 @@ class TestExecuteActionExtended:
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
     def test_execute_auth_retry_second_attempt_fails(self, mock_run):
-        from docsgpt.agents.tools.mcp_tool import MCPTool
+        from docsgpt.agents.tools.mcp_tool import MCPTool, _ToolCallUnauthorized
 
         tool = _make_tool({
             "server_url": "https://mcp.example.com",
@@ -3093,7 +3048,7 @@ class TestExecuteActionExtended:
         })
         tool._client = MagicMock()
 
-        mock_run.side_effect = Exception("401 Unauthorized")
+        mock_run.side_effect = _ToolCallUnauthorized("401 Unauthorized")
 
         with patch.object(MCPTool, "_setup_client"):
             with pytest.raises(Exception, match="failed after re-auth attempt"):
@@ -3134,29 +3089,24 @@ class TestRegularConnectionExtended:
     def test_regular_connection_message_format(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [None]  # ping ok
-        with patch.object(tool, "discover_tools", return_value=[
-            {"name": "single_tool", "description": "only one"},
-        ]):
-            result = tool.test_connection()
-            assert result["success"] is True
-            assert "1 tool" in result["message"]
-            # Singular form for 1 tool
-            assert "tools" not in result["message"]
+        mock_run.return_value = [{"name": "single_tool", "description": "only one"}]
+        result = tool.test_connection()
+        assert result["success"] is True
+        assert "1 tool" in result["message"]
+        assert "tools" not in result["message"]
 
     @patch("docsgpt.agents.tools.mcp_tool.MCPTool._run_async_operation")
     def test_regular_connection_multiple_tools(self, mock_run, mcp_config):
         tool = _make_tool(mcp_config)
         tool._client = MagicMock()
-        mock_run.side_effect = [None]  # ping ok
-        with patch.object(tool,"discover_tools",return_value=[
+        mock_run.return_value = [
             {"name": "t1", "description": "d1"},
             {"name": "t2", "description": "d2"},
-        ]):
-            result = tool.test_connection()
-            assert result["success"] is True
-            assert "2 tools" in result["message"]
-            assert len(result["tools"]) == 2
+        ]
+        result = tool.test_connection()
+        assert result["success"] is True
+        assert "2 tools" in result["message"]
+        assert len(result["tools"]) == 2
 
 
 # =====================================================================
@@ -3526,26 +3476,16 @@ class TestMCPToolGaps:
         result = tool._run_in_new_loop("test_op")
         assert result == "result"
 
-    def test_execute_action_auth_error_retry(self, mcp_config):
-        """Cover lines 346-347: auth error detection in execute_action."""
+    def test_execute_action_does_not_retry_local_failure(self, mcp_config):
+        """Formatting the result fails after execution and cannot replay the call."""
         tool = _make_tool(mcp_config)
-        tool.available_tools = [{"name": "test_action"}]
-        tool.auth_type = "bearer"
+        tool._client = MagicMock()
+        tool._run_async_operation = MagicMock()
+        tool._format_result = MagicMock(side_effect=ValueError("Browser session expired"))
 
-        call_count = 0
-
-        def mock_run_async(operation, action_name, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                raise Exception("401 unauthorized")
-            return MagicMock(content=[MagicMock(text="success")])
-
-        tool._run_async_operation = mock_run_async
-        tool._setup_client = MagicMock()
-
-        result = tool.execute_action("test_action")
-        assert "success" in str(result)
+        with pytest.raises(ValueError, match="Browser session expired"):
+            tool.execute_action("test_action")
+        tool._run_async_operation.assert_called_once()
 
     def test_test_connection_invalid_url(self, mcp_config):
         """Cover lines 416-417: test_connection with invalid URL."""
@@ -3617,7 +3557,7 @@ class TestMCPToolRunAsyncOperation:
 class TestMCPToolExecuteActionAuth:
 
     def test_execute_action_oauth_auth_error(self, mcp_config):
-        """Cover lines 346-347: OAuth auth error raises specific message."""
+        """An unverified auth-like error does not become a demand to sign in."""
         mcp_config["auth_type"] = "oauth"
         tool = _make_tool(mcp_config)
 
@@ -3627,7 +3567,7 @@ class TestMCPToolExecuteActionAuth:
         tool._run_async_operation = bad_run
         tool._client = MagicMock()
 
-        with pytest.raises(Exception, match="OAuth session expired"):
+        with pytest.raises(Exception, match="Failed to execute action 'test_action': 401 Unauthorized"):
             tool.execute_action("test_action")
 
 

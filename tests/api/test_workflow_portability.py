@@ -10,10 +10,13 @@ idempotent re-import as a new graph version of the same workflow.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import default_tool_id
+from docsgpt.api.user.agents.import_review import ImportRefused
 from docsgpt.api.user.agents.portability import (
     AgentImportError,
+    ExportAccessDenied,
     agent_to_yaml,
     apply_import,
     parse_agent_yaml,
@@ -30,6 +33,7 @@ from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflow_edges import WorkflowEdgesRepository
 from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from tests.api.test_agent_portability import _apply_confirmed
 
 
 pytestmark = pytest.mark.integration
@@ -237,12 +241,16 @@ def test_import_into_fresh_user_creates_workflow(pg_conn):
 
 
 def test_plan_reports_workflow_block(pg_conn):
+    from docsgpt.core.settings import settings
+
     user = "u_wf_plan"
     agent, wf = _seed_workflow_agent(pg_conn, user)
     doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
 
     plan = plan_import(pg_conn, user, doc)
-    assert plan["workflow"] == {"nodes": 3, "edges": 2, "action": "update"}
+    assert plan["workflow"] == {
+        "nodes": 3, "edges": 2, "action": "update", "file_node_limit": settings.AGENT_IMPORT_MAX_WORKFLOW_NODES,
+    }
 
     other_plan = plan_import(pg_conn, "someone_else", doc)
     assert other_plan["workflow"]["action"] == "create"
@@ -475,10 +483,32 @@ def test_import_with_null_workflow_keeps_published_but_clears_draft(pg_conn):
     # workflow row — there is no workflow-list API independent of agents, so
     # an unlinked row would be unreachable forever.
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert updated["workflow_id"] is None
     assert WorkflowsRepository(pg_conn).get(str(wf["id"]), user) is None
+
+
+def test_deleting_a_dormant_workflow_needs_its_own_confirmation(pg_conn):
+    """A draft converted to classic can still own a graph with run history."""
+    user = "u_dormant_workflow"
+    agent, workflow = _seed_workflow_agent(pg_conn, user)
+    AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
+    doc["spec"].pop("workflow")
+    doc["spec"].update(agent_type="classic", tools=[])
+    _apply_confirmed(pg_conn, user, doc)
+
+    doc["spec"].update(agent_type="workflow", workflow=None)
+    review = plan_import(pg_conn, user, doc)["review"]
+    assert review["deletes_workflow"] and not review["removals"]
+    graphs = WorkflowsRepository(pg_conn)
+    with pytest.raises(ImportRefused) as refused:
+        apply_import(pg_conn, user, doc, {"review_token": review["token"]})
+    assert refused.value.body["error"] == "import_confirmation_required"
+    assert graphs.get(str(workflow["id"]), user) is not None
+    apply_import(pg_conn, user, doc, {"confirm_removals": review["token"]})
+    assert graphs.get(str(workflow["id"]), user) is None
 
 
 def test_null_workflow_keeps_row_still_referenced_by_another_agent(pg_conn):
@@ -492,7 +522,7 @@ def test_null_workflow_keeps_row_still_referenced_by_another_agent(pg_conn):
     doc["spec"]["workflow"] = None
 
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert updated["workflow_id"] is None
     # Still referenced — must not be deleted.
@@ -579,13 +609,13 @@ def test_null_workflow_deletion_is_warned_about(pg_conn):
     doc["spec"]["workflow"] = None
     AgentsRepository(pg_conn).update(str(agent["id"]), user, {"status": "draft"})
 
-    result = apply_import(pg_conn, user, doc)
+    result = _apply_confirmed(pg_conn, user, doc)
     assert WorkflowsRepository(pg_conn).get(str(wf["id"]), user) is None
     assert any("was deleted" in w and "run history" in w for w in result["warnings"])
 
 
-def test_duplicate_source_names_warn_and_dedupe(pg_conn):
-    """Two sources sharing a name collapse onto the oldest — say so."""
+def test_duplicate_source_names_keep_distinct_keys_and_an_old_file_needs_review(pg_conn: Connection) -> None:
+    """Re-import retains exact references, and a legacy file can resolve both sources explicitly."""
     user = "u_wf_dup_src"
     repo = SourcesRepository(pg_conn)
     older = repo.create("KB", user_id=user, type="file")
@@ -614,14 +644,80 @@ def test_duplicate_source_names_warn_and_dedupe(pg_conn):
     doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
     assert [s["name"] for s in doc["spec"]["sources"]] == ["KB", "KB"]
 
-    result = apply_import(pg_conn, user, doc)
-    assert any("share the name 'KB'" in w for w in result["warnings"])
+    assert [s["key"] for s in doc["spec"]["sources"]] == ["source-0", "source-1"]
+    node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    assert node["config"]["sources"] == ["source-0", "source-1"]
+    assert not apply_import(pg_conn, user, doc)["warnings"]
+    graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), user))
+    agent_node = next(n for n in graph_nodes if n["node_type"] == "agent")
+    assert agent_node["config"]["sources"] == [str(older["id"]), str(newer["id"])]
+
+    for entry in doc["spec"]["sources"]:
+        del entry["key"]
+    node["config"]["sources"] = ["KB", "KB"]
+    # A legacy file that still identifies both sources can keep the exact pair on this step.
+    assert not plan_import(pg_conn, user, doc)["review"]["removals"]
+    for entry in doc["spec"]["sources"]:
+        del entry["ref"]
+    plan = plan_import(pg_conn, user, doc)
+    assert [s["key"] for s in plan["sources"]] == ["source-0", "source-1"]
+    assert plan["review"]["removals"] == [
+        {"kind": "source", "count": 2, "step_id": "agent-1", "step_title": "Answer"},
+    ]
+    mapping = {"sources": {"source-0": str(newer["id"]), "source-1": str(older["id"])}}
+    assert not plan_import(pg_conn, user, doc, mapping)["review"]["removals"]
+    assert not apply_import(pg_conn, user, doc, mapping)["warnings"]
+    graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(agent["workflow_id"]), user))
+    agent_node = next(n for n in graph_nodes if n["node_type"] == "agent")
+    assert agent_node["config"]["sources"] == [str(newer["id"]), str(older["id"])]
+
+    result = _apply_confirmed(pg_conn, user, doc)
+    assert all(any(key in warning for warning in result["warnings"]) for key in ("source-0", "source-1"))
 
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     graph_nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(updated["workflow_id"]), user))
     agent_node = [n for n in graph_nodes if n["node_type"] == "agent"][0]
-    # Collapsed onto the oldest match, and not stored twice.
-    assert agent_node["config"]["sources"] == [str(older["id"])]
+    assert agent_node["config"]["sources"] == []
+
+
+def test_keyed_workflow_sources_map_independently_in_another_workspace(pg_conn: Connection) -> None:
+    """A step uses only its chosen source, even when both have the same name."""
+    repo = SourcesRepository(pg_conn)
+    agent, _ = _seed_workflow_agent(pg_conn, "author")
+    doc = serialize_agent(pg_conn, agent, "author")
+    doc["spec"]["sources"] = [{"name": "Handbook", "key": key} for key in ("first", "second")]
+    step = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    step["config"] = {"config": {"sources": ["second", "first"]}}
+    ids = [str(repo.create("Handbook", user_id="reader")["id"]) for _ in range(2)]
+    plan = plan_import(pg_conn, "reader", doc)
+    assert [src["target_id"] for src in plan["sources"]] == [None, None]
+    picks = {"sources": {"second": ids[1]}}
+    result = apply_import(pg_conn, "reader", doc, picks)
+    assert any("first" in w for w in result["warnings"])
+    assert not any("second" in w for w in result["warnings"])
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "reader")
+    nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(created["workflow_id"]), "reader"))
+    imported = next(n for n in nodes if n["node_type"] == "agent")
+    assert imported["config"]["config"]["sources"] == [ids[1]]
+
+
+def test_ambiguous_legacy_step_cannot_gain_extra_sources(pg_conn: Connection) -> None:
+    """One occurrence of a duplicated name cannot identify which entry this step used."""
+    agent, _ = _seed_workflow_agent(pg_conn, "author")
+    doc = serialize_agent(pg_conn, agent, "author")
+    doc["spec"]["sources"] = [{"name": "Handbook"}, {"name": "Handbook"}]
+    step = next(n for n in doc["spec"]["workflow"]["nodes"] if n["type"] == "agent")
+    step["config"]["sources"] = ["Handbook"]
+    targets = [str(SourcesRepository(pg_conn).create("Handbook", user_id="reader")["id"]) for _ in range(2)]
+    picks = {"sources": {"source-0": targets[0], "source-1": targets[1]}}
+    plan = plan_import(pg_conn, "reader", doc, picks)
+    assert any("agent-1" in w and "Handbook" in w for w in plan["warnings"])
+    result = apply_import(pg_conn, "reader", doc, picks)
+    assert result["warnings"] == plan["warnings"]
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "reader")
+    nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(created["workflow_id"]), "reader"))
+    assert next(n for n in nodes if n["node_type"] == "agent")["config"]["sources"] == []
+    assert step["config"]["sources"] == ["Handbook"]
 
 
 def test_retry_defaults_travel_with_the_workflow(pg_conn):
@@ -665,6 +761,9 @@ def test_export_leaves_out_the_people_an_ask_person_step_names(pg_conn):
     node = export["spec"]["workflow"]["nodes"][0]
     assert node["config"]["config"]["ask"] == {"mode": "roles", "role": "admin", "people": []}
     assert "lena-sub" not in agent_to_yaml(export)
+    assert node["approvers_omitted"] is True
+    assert plan_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
+    assert apply_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
 
 
 def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn):
@@ -680,6 +779,9 @@ def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn)
         "mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "1d",
     }
     assert "lena-sub" not in agent_to_yaml(export)
+    assert export["spec"]["approvers_omitted"] is True
+    assert plan_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
+    assert apply_import(pg_conn, "new_owner", export)["approvers_omitted"] is True
 
 
 def _ask_doc(ask: dict, **metadata) -> dict:
@@ -730,7 +832,7 @@ def test_an_ask_person_step_imported_into_personal_asks_whoever_started_the_run(
     assert _stored_ask(pg_conn, user, created["agent_id"])["people"] == []
 
     published, _ = _seed_workflow_agent(pg_conn, user)
-    updated = apply_import(pg_conn, user, _ask_doc(dict(ask), id=str(published["id"])))
+    updated = _apply_confirmed(pg_conn, user, _ask_doc(dict(ask), id=str(published["id"])))
     assert updated["action"] == "updated"
     assert _stored_ask(pg_conn, user, str(published["id"]))["mode"] == "starter"
 
@@ -777,14 +879,17 @@ def test_export_keeps_a_preset_by_name(pg_conn):
     assert "prompts" not in spec
 
 
-def test_export_turns_a_prompt_the_owner_cant_read_into_the_default(pg_conn):
+def test_export_refuses_a_prompt_the_owner_cant_edit(pg_conn):
     user = "u_wf_prompt_foreign"
     foreign = PromptsRepository(pg_conn).create("someone_else", "Theirs", "secret text")
     agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id=str(foreign["id"]))
-    spec = serialize_agent(pg_conn, agent, user)["spec"]
-    node = next(n for n in spec["workflow"]["nodes"] if n["id"] == "agent-1")
-    assert node["config"]["prompt_id"] == "default"
-    assert "secret text" not in agent_to_yaml(spec)
+    with pytest.raises(ExportAccessDenied) as refused:
+        serialize_agent(pg_conn, agent, user)
+    # The owner sees which reference blocks the file, not what it is called or says.
+    assert refused.value.items == [
+        {"type": "prompt", "id": str(foreign["id"]), "name": None, "reason": "access"},
+    ]
+    assert "secret text" not in str(refused.value) and "Theirs" not in str(refused.value)
 
 
 def test_round_trip_reuses_the_steps_prompt(pg_conn):

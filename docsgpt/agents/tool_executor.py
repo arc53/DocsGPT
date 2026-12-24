@@ -976,6 +976,7 @@ class ToolExecutor:
         # Personal. Agent-bound runs ignore it (the agent's tools apply).
         self.workspace_team_id: Optional[str] = None
         self.conversation_id: Optional[str] = None
+        self.model_id: Optional[str] = None
         # Set by the workflow engine for agent nodes so run-scoped tools
         # (artifact_generator / code_executor) address artifacts by the
         # workflow run rather than a conversation.
@@ -3378,6 +3379,7 @@ class ToolExecutor:
                 # falls back to ``origin_conversation_id`` as the schedule's
                 # conversation home.
                 tool_config["agent_id"] = str(self.agent_id) if self.agent_id else None
+                tool_config["model_id"] = self.model_id
                 # The chat's team: an agentless team chat makes no schedules.
                 tool_config["team_id"] = self.workspace_team_id
                 if self.external_caller:

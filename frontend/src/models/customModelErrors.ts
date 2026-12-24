@@ -13,6 +13,7 @@ export const CUSTOM_MODEL_ERROR_KEYS: Readonly<Record<string, string>> = {
   custom_model_admin_required: `${TEAM_ERRORS}.adminRequired`,
   custom_model_personal_only: `${TEAM_ERRORS}.personalOnly`,
   custom_model_team_only: `${TEAM_ERRORS}.teamOnly`,
+  hosted_docsgpt_disabled: 'settings.customModels.errors.hostedDisabled',
   model_admin_required: `${TEAM_ERRORS}.modelAdminRequired`,
   model_already_in_team: `${TEAM_ERRORS}.alreadyInTeam`,
   model_not_found: `${TEAM_ERRORS}.notFound`,

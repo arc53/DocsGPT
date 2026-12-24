@@ -36,7 +36,8 @@ from docsgpt.api.v1 import v1_bp  # noqa: E402
 from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
-from docsgpt.storage.db import request_memo  # noqa: E402
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS  # noqa: E402
+from docsgpt.storage.db import request_memo, source_store  # noqa: E402
 from docsgpt.storage.db.bootstrap import (  # noqa: E402
     ensure_database_ready,
     ensure_vector_schema,
@@ -72,6 +73,11 @@ ensure_database_ready(
     migrate=settings.AUTO_MIGRATE,
     logger=logging.getLogger("docsgpt.app"),
 )
+
+# Unmarked sources predate per-index publication markers. All API and
+# worker processes agree on the first configured backend after upgrade.
+if settings.POSTGRES_URI:
+    source_store.record_baseline()
 
 # Which embedding model this installation uses is a property of its index, not of
 # the release. Resolve it before the vector schema hook below, which sizes the
@@ -113,11 +119,8 @@ warn_unknown_checks_enabled()
 
 from docsgpt.core.model_registry import check_model_setup  # noqa: E402
 
-# The API and the Celery worker both import this module, so this runs at the
-# start of each. It logs an ERROR when LLM_PROVIDER names a provider but chats
-# would still go to the hosted DocsGPT API (a missing key, an unknown provider),
-# and a WARNING when LLM_NAME is ignored or no model is registered. It never
-# stops the app from booting; ``docsgpt doctor`` reports the same findings.
+# Both API and worker log a missing default at startup. Explicit alternatives
+# remain available and the operator can diagnose the same problem with docsgpt doctor.
 check_model_setup()
 
 app = Flask(__name__)
@@ -325,6 +328,9 @@ def get_config():
         # The Website source form's page limit: its default and the cap.
         "web_default_pages": int(settings.WEB_DEFAULT_PAGES),
         "web_max_pages": int(settings.WEB_MAX_PAGES),
+        # A run follows one path. An agent file carries every branch.
+        "workflow_max_visits": WORKFLOW_MAX_VISITS,
+        "agent_import_max_workflow_nodes": int(settings.AGENT_IMPORT_MAX_WORKFLOW_NODES),
         # The upload dialog refuses a file, or an audio file, over the cap
         # the server enforces.
         "upload_max_file_bytes": upload_max_file_bytes,

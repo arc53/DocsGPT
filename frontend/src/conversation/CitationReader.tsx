@@ -32,7 +32,12 @@ import { wikiLinkTarget } from '../components/wikiViewerUtils';
 import { selectSourceDocs, selectToken } from '../preferences/preferenceSlice';
 import { SEARCH_LENGTH, knowledgeLink } from '../settings/knowledgeLink';
 import { formatDateOnly } from '../utils/dateTimeUtils';
-import { type AnswerSource, sourceExcerpt, sourceHref } from './chatCompanion';
+import {
+  type AnswerSource,
+  isWebAddress,
+  sourceExcerpt,
+  sourceHref,
+} from './chatCompanion';
 import SourceRelevance from './SourceRelevance';
 
 type Chunk = {
@@ -203,16 +208,18 @@ export default function CitationReader({
     ready?.source?.kind ??
     (listed?.type === 'wiki' ? 'wiki' : listed?.config?.kind);
   const metadata = ready?.chunk.metadata ?? {};
-  // The document's path in its source, else the stored `source` older
-  // chunks carry. The answer's own names the cited document, not another's.
-  const path =
-    typeof metadata.path === 'string' && metadata.path
-      ? metadata.path
-      : typeof metadata.source === 'string'
-        ? metadata.source
-        : otherDocument
-          ? undefined
-          : source.source;
+  // A live chunk can still carry its web address when the answer omitted
+  // links. Keep that address out of the file row as well.
+  const path = [
+    metadata.path,
+    metadata.source,
+    otherDocument ? undefined : source.source,
+  ].find(
+    (value): value is string =>
+      typeof value === 'string' &&
+      !!value.trim() &&
+      !isWebAddress(value.trim()),
+  );
   // A passage found only by the answer's excerpt is today's text, not the
   // one the answer read: its facts come from today's chunk first.
   const changed = !otherDocument && ready?.matched === 'excerpt';

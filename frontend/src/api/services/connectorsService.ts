@@ -1,4 +1,8 @@
-import type { ConnectionOwner, ReconnectResult } from '../../connectors/types';
+import type {
+  ConnectionOwner,
+  McpTransport,
+  ReconnectResult,
+} from '../../connectors/types';
 import type { SourceConfig } from '../../models/misc';
 import { workspaceHeader } from '../../workspace/requestWorkspace';
 import apiClient, { throttledApiClient } from '../client';
@@ -47,7 +51,7 @@ export type MemberToolBody = {
   /** `custom_mcp`: the server each person signs in to (OAuth). */
   server_url?: string;
   /** `custom_mcp`: `auto` (the default), `http` or `sse`. */
-  transport_type?: 'auto' | 'http' | 'sse';
+  transport_type?: McpTransport;
   /** `custom_mcp`: the tool's name; the server's host when left out. */
   displayName?: string;
   permissions?: Record<string, 'always' | 'ask' | 'off'>;

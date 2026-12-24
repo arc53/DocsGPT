@@ -16,6 +16,7 @@ import reducer, {
   renameConversation,
   setConversationsHead,
   setConversationsLoading,
+  modelsLoadFailed,
   prefListenerMiddleware,
   receiveConversations,
   selectAnalyticsEnabled,
@@ -395,6 +396,249 @@ describe('model pick across a workspace switch', () => {
     source,
   });
 
+  it('leaves a clean profile unselected without a usable default', () => {
+    const store = storeWithListener();
+    store.dispatch(setAvailableModels([model('alternative', 'builtin')], null));
+    expect(store.getState().preference.selectedModel).toBeNull();
+    store.dispatch(
+      setAvailableModels([model('alternative', 'builtin')], 'gone'),
+    );
+    expect(store.getState().preference.selectedModel).toBeNull();
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it('uses the specified default without persisting it as a choice', () => {
+    const store = storeWithListener();
+    const models = [
+      model('alternative', 'builtin'),
+      model('default', 'builtin'),
+    ];
+    store.dispatch(setAvailableModels(models, 'default'));
+    expect(store.getState().preference.selectedModel?.id).toBe('default');
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+    store.dispatch(setAvailableModels(models, null));
+    expect(store.getState().preference.selectedModel).toBeNull();
+    store.dispatch(setAvailableModels(models, 'alternative'));
+    expect(store.getState().preference.selectedModel?.id).toBe('alternative');
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it('refreshes a saved model’s label and capabilities from the catalogue', () => {
+    const store = storeWithListener();
+    const current = model('alternative', 'builtin');
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({
+        ...current,
+        display_name: 'stale',
+        supports_tools: false,
+      }),
+    );
+    store.dispatch(
+      setAvailableModels([model('default', 'builtin'), current], 'default'),
+    );
+    expect(store.getState().preference.selectedModel).toEqual(current);
+    expect(JSON.parse(localStorage.getItem('DocsGPTSelectedModel')!)).toEqual(
+      current,
+    );
+  });
+
+  it.each([{ listed: [] }, { listed: [model('different', 'builtin')] }])(
+    'clears a disabled or removed choice from memory and storage, even after an empty response (%#)',
+    ({ listed }) => {
+      const store = storeWithListener();
+      store.dispatch(setSelectedModel(model('docsgpt-local', 'builtin')));
+      store.dispatch(setAvailableModels(listed));
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+    },
+  );
+
+  it('drops a stale stored id without substituting an unrelated default', () => {
+    const store = storeWithListener();
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ id: 'docsgpt-local' }),
+    );
+    store.dispatch(
+      setAvailableModels([model('default', 'builtin')], 'default'),
+    );
+    expect(store.getState().preference.selectedModel).toBeNull();
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
+  it.each(['user', 'team', 'builtin'] as const)(
+    'requires a deliberate choice after a selected %s model disappears, across refreshes and reloads',
+    (source) => {
+      const hosted = model('docsgpt-local', 'builtin');
+      const chosen = model('chosen', source);
+      const store = storeWithListener();
+      store.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      store.dispatch(setSelectedModel(chosen));
+
+      // Disabling a model refreshes Settings, then opening chat loads the
+      // catalogue again. Neither response authorizes a different model.
+      store.dispatch(setAvailableModels([hosted], hosted.id));
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+      store.dispatch(setAvailableModels([hosted], hosted.id));
+      expect(store.getState().preference.selectedModel).toBeNull();
+
+      const reloaded = storeWithListener();
+      reloaded.dispatch(setSelectedModel(null));
+      reloaded.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      expect(reloaded.getState().preference.selectedModel).toBeNull();
+      expect(reloaded.getState().preference.availableModels).toEqual([
+        hosted,
+        chosen,
+      ]);
+      reloaded.dispatch(setSelectedModel(chosen));
+      const reopened = storeWithListener();
+      reopened.dispatch(setAvailableModels([hosted, chosen], hosted.id));
+      expect(reopened.getState().preference.selectedModel).toEqual(chosen);
+    },
+  );
+
+  describe('while the model list cannot be loaded', () => {
+    const save = (id: string) =>
+      localStorage.setItem(
+        'DocsGPTSelectedModel',
+        JSON.stringify({ id, display_name: 'Saved model' }),
+      );
+    const fallback = (store: ReturnType<typeof storeWithListener>) =>
+      store.getState().preference.modelFallback;
+
+    it('names the saved choice, and leaves the default to the server without one', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toEqual({ modelId: null, name: null });
+      save('chosen');
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toEqual({
+        modelId: 'chosen',
+        name: 'Saved model',
+      });
+      // The list settles it.
+      const chosen = model('chosen', 'builtin');
+      store.dispatch(setAvailableModels([chosen], null));
+      expect(fallback(store)).toBeNull();
+      expect(store.getState().preference.selectedModel).toEqual(chosen);
+    });
+
+    it('names nothing while the user has to pick a model', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed({ requireChoice: true }));
+      expect(fallback(store)).toBeNull();
+      // A known list with nothing selected is a pick still to make.
+      store.dispatch(setAvailableModels([model('other', 'builtin')], null));
+      store.dispatch(modelsLoadFailed());
+      expect(fallback(store)).toBeNull();
+      localStorage.setItem('DocsGPTModelSelectionRequired', 'true');
+      const reloaded = storeWithListener();
+      reloaded.dispatch(modelsLoadFailed());
+      expect(fallback(reloaded)).toBeNull();
+    });
+
+    it('drops the destination on a workspace switch', () => {
+      const store = storeWithListener();
+      store.dispatch(modelsLoadFailed());
+      store.dispatch(switchWorkspace('t1'));
+      expect(fallback(store)).toBeNull();
+    });
+  });
+
+  it('keeps a stale saved id from inheriting the default after an empty catalogue and a reload', () => {
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ id: 'removed' }),
+    );
+    storeWithListener().dispatch(setAvailableModels([], null));
+    const reloaded = storeWithListener();
+    const hosted = model('docsgpt-local', 'builtin');
+    reloaded.dispatch(setAvailableModels([hosted], hosted.id));
+    expect(reloaded.getState().preference.selectedModel).toBeNull();
+    reloaded.dispatch(setSelectedModel(hosted));
+    expect(JSON.parse(localStorage.getItem('DocsGPTSelectedModel')!)).toEqual(
+      hosted,
+    );
+  });
+
+  it.each(['not json', 'null', '{}', '{"id":42}'])(
+    'discards malformed model storage %s',
+    (value) => {
+      localStorage.setItem('DocsGPTSelectedModel', value);
+      const store = storeWithListener();
+      store.dispatch(
+        setAvailableModels([model('alternative', 'builtin')], null),
+      );
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+    },
+  );
+
+  it('restores a saved built-in only when the destination catalogue arrives after a switch at startup', async () => {
+    const alternative = model('alternative', 'builtin');
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ ...alternative, display_name: 'Outdated name' }),
+    );
+    // A reload on Agents creates the app store without loading chat models.
+    const { default: store } = await import('../store');
+    expect(selectSelectedModel(store.getState())).toBeNull();
+    store.dispatch(switchWorkspace('team-b'));
+    expect(selectSelectedModel(store.getState())).toBeNull();
+    expect(selectAvailableModels(store.getState())).toEqual([]);
+
+    const hosted = model('docsgpt-local', 'builtin');
+    store.dispatch(setAvailableModels([hosted, alternative], hosted.id));
+    expect(selectSelectedModel(store.getState())).toEqual(alternative);
+    expect(JSON.parse(localStorage.getItem('DocsGPTSelectedModel')!)).toEqual(
+      alternative,
+    );
+  });
+
+  it('can validate a legacy saved id as a built-in after multiple switches before loading', () => {
+    localStorage.setItem(
+      'DocsGPTSelectedModel',
+      JSON.stringify({ id: 'alternative' }),
+    );
+    const store = storeWithListener();
+    store.dispatch(switchWorkspace('team-a'));
+    store.dispatch(switchWorkspace('team-b'));
+    const alternative = model('alternative', 'builtin');
+    store.dispatch(setAvailableModels([alternative], null));
+    expect(store.getState().preference.selectedModel).toEqual(alternative);
+  });
+
+  it.each(['user', 'team', 'builtin', 'legacy'] as const)(
+    'never restores a pending %s choice as a custom model in another workspace',
+    (source) => {
+      localStorage.setItem(
+        'DocsGPTSelectedModel',
+        JSON.stringify(
+          model('custom', source === 'legacy' ? undefined : source),
+        ),
+      );
+      const store = storeWithListener();
+      store.dispatch(switchWorkspace('team-b'));
+      const hosted = model('docsgpt-local', 'builtin');
+      store.dispatch(
+        setAvailableModels([hosted, model('custom', 'team')], hosted.id),
+      );
+      expect(store.getState().preference.selectedModel).toBeNull();
+      expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+    },
+  );
+
+  it('still follows the destination default after a switch on a clean profile', () => {
+    const store = storeWithListener();
+    store.dispatch(switchWorkspace('team-b'));
+    const hosted = model('docsgpt-local', 'builtin');
+    store.dispatch(setAvailableModels([hosted], hosted.id));
+    expect(store.getState().preference.selectedModel).toEqual(hosted);
+    expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+  });
+
   it("drops a custom model the new workspace can't use, here and in storage", () => {
     for (const source of ['user', 'team'] as const) {
       const store = storeWithListener();
@@ -405,6 +649,9 @@ describe('model pick across a workspace switch', () => {
       expect(selectSelectedModel(state)).toBeNull();
       expect(selectAvailableModels(state)).toEqual([]);
       expect(localStorage.getItem('DocsGPTSelectedModel')).toBeNull();
+      const hosted = model('docsgpt-local', 'builtin');
+      store.dispatch(setAvailableModels([hosted], hosted.id));
+      expect(store.getState().preference.selectedModel).toBeNull();
     }
   });
 

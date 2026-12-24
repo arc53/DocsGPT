@@ -171,7 +171,7 @@ class TestEndToEndAgentPickerToLLMSchema:
         tm = ToolManager(config={})
         tool = tm.load_tool(
             "scheduler",
-            tool_config={"agent_id": agent_id, "conversation_id": None},
+            tool_config={"agent_id": agent_id, "conversation_id": None, "model_id": "turn-model"},
             user_id=user_id,
         )
         out = tool.execute_action(
@@ -184,4 +184,5 @@ class TestEndToEndAgentPickerToLLMSchema:
         assert row is not None
         assert row["trigger_type"] == "once"
         assert row["status"] == "active"
+        assert row["model_id"] is None  # The agent's model can change before the task runs.
         assert row["created_via"] == "chat"

@@ -72,7 +72,9 @@ from docsgpt.core.json_schema_utils import (
 from docsgpt.activity.flags import stream_cancelled
 from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.error import sanitize_api_error, user_facing_error
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
 from docsgpt.templates.template_engine import (
     LIMIT_INTEGER,
@@ -171,6 +173,11 @@ _INVALID_OUTPUT_FEEDBACK = (
 
 class WorkflowLoopError(ValueError):
     """A loop node is misconfigured or one of its items failed; the message is safe to show."""
+
+    def __init__(self, message: str, *, model_params: Optional[Dict[str, Any]] = None) -> None:
+        """Keep a failed model step's location for translated chat errors."""
+        super().__init__(message)
+        self.model_params = model_params
 
 
 class WorkflowDecisionError(ValueError):
@@ -317,15 +324,40 @@ class _LoopItemFailed(Exception):
     ``prompt_id`` names the saved prompt it describes, if any.
     """
 
-    def __init__(self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None):
+    def __init__(
+        self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None,
+        *, model_step: Optional[str] = None,
+    ) -> None:
+        """Pass the public failure and any step-specific details to the loop."""
         super().__init__(message)
         self.message = message
         self.detail = detail
         self.prompt_id = prompt_id
+        self.model_step = model_step
 
 
 class _LoopItemCancelled(Exception):
     """A loop item stopped between nodes because another item failed the loop."""
+
+
+def _step_error_text(node: WorkflowNode, error: Exception) -> str:
+    """Describe a failed step or attempt without exposing a private model ID.
+
+    Args:
+        node: The step that failed.
+        error: The underlying failure.
+
+    Returns:
+        The text to save with the run.
+    """
+    if isinstance(error, ModelNotAvailableError):
+        return (
+            f'The model for step "{node.title or node.type.value}" is unavailable. '
+            "Open the step in the workflow builder, choose another model and save the workflow."
+        )
+    if isinstance(error, SoftTimeLimitExceeded):
+        return _TIMED_OUT_STEP
+    return str(error)
 
 
 def _is_ai_decision(node: WorkflowNode) -> bool:
@@ -416,7 +448,7 @@ def _fit_text(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class WorkflowEngine:
-    MAX_EXECUTION_STEPS = 50
+    MAX_EXECUTION_STEPS = WORKFLOW_MAX_VISITS
 
     def __init__(
         self,
@@ -751,7 +783,7 @@ class WorkflowEngine:
             except Exception as e:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
-                log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
+                log_entry["error"] = _step_error_text(node, e)
                 # A prompt that failed to render: ``error`` is the short reason
                 # any reader of the run gets, the detail is kept for its author,
                 # with the saved prompt it describes, if any, so a reader also
@@ -787,22 +819,28 @@ class WorkflowEngine:
                         WorkflowPromptError,
                     ),
                 )
-                user_friendly_error = (
-                    f"{node.title or node.type.value}: {e}"
-                    if is_config_error
-                    else sanitize_api_error(e)
-                )
-                # A turn too big for the model's window gets the curated
-                # message, with the code and sizes the client words it from.
                 curated: Dict[str, Any] = {}
-                if not is_config_error and is_context_length_error(e):
+                model_step = None
+                if isinstance(e, ModelNotAvailableError):
+                    # Digits in a model UUID can look like an HTTP status to the sanitizer.
+                    user_friendly_error = log_entry["error"]
+                    model_step = node.title or node.type.value
+                    curated = {"code": "workflow_model_unavailable", "params": {"step": model_step}}
+                elif isinstance(e, WorkflowLoopError) and e.model_params:
+                    user_friendly_error = str(e)
+                    curated = {"code": "workflow_model_unavailable", "params": e.model_params}
+                elif is_config_error:
+                    user_friendly_error = f"{node.title or node.type.value}: {e}"
+                elif is_context_length_error(e):
                     public = user_facing_error(e)
                     user_friendly_error = public.message
                     curated = {"code": public.code}
                     if public.params:
                         curated["params"] = public.params
-                if isinstance(e, SoftTimeLimitExceeded):
+                elif isinstance(e, SoftTimeLimitExceeded):
                     user_friendly_error = _TIMED_OUT_STEP
+                else:
+                    user_friendly_error = sanitize_api_error(e)
                 # The builder's Preview gets a failed prompt's detail instead of
                 # the short reason; it names the step itself, so no title prefix.
                 shown_error = (
@@ -822,7 +860,9 @@ class WorkflowEngine:
                     # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
                     raise
                 if self._loop_item is not None:
-                    raise _LoopItemFailed(user_friendly_error, detail=prompt_detail, prompt_id=prompt_id) from e
+                    raise _LoopItemFailed(
+                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step
+                    ) from e
                 yield {
                     "type": "error",
                     "error": shown_error,
@@ -853,8 +893,8 @@ class WorkflowEngine:
                 # Like any failure in a loop body, this goes to the loop, which
                 # applies ``on_item_error``; the run's error event is not yielded.
                 raise _LoopItemFailed(
-                    f"The loop body stopped after {self.MAX_EXECUTION_STEPS} steps without finishing. "
-                    "A cycle in the body, such as a condition that keeps routing back, is the usual cause."
+                    f"This Loop item stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Shorten the path inside the Loop or check for a condition that keeps routing back."
                 )
             # A loop that never converges would otherwise be finalized as a
             # completed run with a truncated (often empty) answer.
@@ -862,9 +902,9 @@ class WorkflowEngine:
             yield {
                 "type": "error",
                 "error": (
-                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} steps without "
-                    "reaching an end node. A loop in the graph, such as a condition that "
-                    "keeps routing back, is the usual cause."
+                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Start, End and repeat visits count. Shorten the path or check for a condition "
+                    "that keeps routing back."
                 ),
                 "user_facing": True,
             }
@@ -1119,7 +1159,7 @@ class WorkflowEngine:
                 if isinstance(exc, _LoopItemCancelled):
                     raise
                 reason = classify_failure(exc, node.type.value)
-                self._record_attempt(started_at, ExecutionStatus.FAILED, str(exc), reason)
+                self._record_attempt(started_at, ExecutionStatus.FAILED, _step_error_text(node, exc), reason)
                 delay = self._retry_delay(exc, reason, streamed)
                 if delay is None:
                     raise
@@ -2668,8 +2708,11 @@ class WorkflowEngine:
             # Name the item that failed, not one the failure only stopped.
             causes = [i for i, message in failures.items() if message != _ITEM_STOPPED_MESSAGE]
             index = min(causes or failures)
+            model_step = (item_logs[index] or {}).get("model_step")
             raise WorkflowLoopError(
-                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}'
+                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}',
+                model_params={"step": model_step, "loop": title, "item": index + 1, "total": len(items)}
+                if model_step else None,
             )
         if config.on_item_error == "skip":
             output: List[Any] = [result for index, result in enumerate(results) if index not in failures]
@@ -2713,6 +2756,7 @@ class WorkflowEngine:
             status, error, result = ExecutionStatus.COMPLETED, None, None
             error_detail: Optional[str] = None
             error_prompt_id: Optional[str] = None
+            model_step: Optional[str] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
@@ -2724,6 +2768,7 @@ class WorkflowEngine:
             except _LoopItemFailed as exc:
                 status, error = ExecutionStatus.FAILED, exc.message
                 error_detail, error_prompt_id = exc.detail, exc.prompt_id
+                model_step = exc.model_step
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2751,6 +2796,8 @@ class WorkflowEngine:
                     log["error_detail"] = error_detail
                     if error_prompt_id is not None:
                         log["error_prompt_id"] = error_prompt_id
+                if model_step is not None:
+                    log["model_step"] = model_step
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))
@@ -3380,6 +3427,8 @@ class WorkflowEngine:
                 chat_history=[],
                 prompt="",
                 chunks=int(node_config.chunks) if node_config.chunks else 6,
+                model_id=node_config.model_id or self.agent.model_id,
+                model_user_id=self._node_model_user_id(node_config),
                 decoded_token=self.agent.decoded_token,
             )
             docs = retriever.search(query)

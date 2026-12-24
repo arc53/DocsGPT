@@ -2,13 +2,15 @@
 
 import threading
 import time
+from collections.abc import Iterator
 from unittest.mock import Mock
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
 
-from docsgpt.core.run_budget import RunDeadlineExceeded, run_budget
+from docsgpt import tracing
 from docsgpt.core.model_settings import ModelCapabilities
+from docsgpt.core.run_budget import RunDeadlineExceeded, remaining_seconds, run_budget
 from docsgpt.llm.base import BaseLLM
 from docsgpt.llm.deadlines import StreamStalledError
 
@@ -23,6 +25,32 @@ class StubLLM(BaseLLM):
 
 def stream(llm, body):
     return llm._stream_with_fallback(body, "_raw_gen_stream", [], model="m", messages=[])
+
+
+def test_reader_keeps_run_budget_and_request_memo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A traced tool's provider sees the hard cutoff and reuses the caller's cached read."""
+    from docsgpt.core.settings import settings
+    from docsgpt.storage.db import request_memo
+
+    monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+    trace = tracing.start_trace(source="stream", capture_otel_context=False)
+    load = Mock(return_value={"id": "a"})
+
+    def body() -> Iterator[dict]:
+        """Read the same row from the provider thread."""
+        with tracing.span(tracing.KIND_LLM, "chat"):
+            assert remaining_seconds() is not None
+            yield request_memo.memoized("agents", "a", load)
+
+    token = request_memo.start()
+    try:
+        row = request_memo.memoized("agents", "a", load)
+        with tracing.activate(trace), run_budget(600, hard=900), tracing.span(tracing.KIND_TOOL, "tool") as tool:
+            assert list(stream(StubLLM(), body)) == [row]
+    finally:
+        request_memo.end(token)
+    load.assert_called_once_with()
+    assert trace.spans[-1].parent_id == tool.id
 
 
 def test_soft_limit_never_falls_back():

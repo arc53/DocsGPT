@@ -44,7 +44,7 @@ There are four ways an account becomes an admin:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `OIDC_ADMIN_GROUPS` | — | Comma-separated IdP groups whose members are granted the global `admin` role. Re-checked at every login and silent renewal. Unset = no OIDC admin mapping. |
+| `OIDC_ADMIN_GROUPS` | — | Comma-separated IdP groups whose members receive the global `admin` role. An explicit list updates the grant. Unset disables the mapping. |
 | `LOCAL_MODE_ADMIN` | `false` | Grants admin in no-auth mode only (`AUTH_TYPE=None`). |
 
 <Callout type="warning">
@@ -82,14 +82,16 @@ For a `docsgpt up` stack, replace `--env-file .env -f deployment/docker-compose-
 
 ### Admin via OIDC groups
 
-When `OIDC_ADMIN_GROUPS` is set, group membership is mapped to the admin role at every sign-in *and* every [silent renewal](/Deploying/OIDC-SSO#silent-session-renewal) — so removing a user from the admin group revokes their admin at the next renewal, just like the [sign-in allowlist](/Deploying/OIDC-SSO#restricting-sign-in-by-group). It is independent of `OIDC_ALLOWED_GROUPS` (which controls *whether* a user may sign in at all). Leaving `OIDC_ADMIN_GROUPS` unset never mass-revokes admin.
+With `OIDC_ADMIN_GROUPS` set, DocsGPT checks group membership at sign-in and [silent renewal](/Deploying/OIDC-SSO#silent-session-renewal) whenever the provider supplies it. A matching group grants admin to an eligible user. An explicit list with no matching group, including `[]`, removes the group-derived grant. Manual admin grants survive group changes.
+
+The [sign-in allowlist](/Deploying/OIDC-SSO#restricting-sign-in-by-group) controls access separately. Even a manual admin must meet it. Removing the `OIDC_ADMIN_GROUPS` setting stops the mapping and leaves existing grants in place.
 
 ```dotenv
 OIDC_ADMIN_GROUPS=platform-admins
 # OIDC_GROUPS_CLAIM=groups   # only if your IdP uses a different claim name
 ```
 
-If your IdP only exposes groups via the userinfo endpoint, DocsGPT backfills them from there during reconciliation, the same as the allowlist.
+If an ID token omits groups, DocsGPT tries UserInfo. If membership is still unknown, the admin grant stays as it was. A provider that omits the field when someone leaves their last group can therefore leave them with admin access. Configure it to send `[]` in that case. To stop access immediately, deactivate the account under **Admin → Users**.
 
 ## Admin dashboard
 
@@ -106,7 +108,7 @@ Admins get a dashboard backed by a REST surface under `/api/admin` (every endpoi
 | `GET` | `/api/admin/users/<id>` | Drill into a single user, with their user id and the email on file. |
 | `PATCH` | `/api/admin/users/<id>` | Activate / deactivate a user (deactivation revokes their sessions). |
 | `POST` | `/api/admin/users/<id>/role` | Grant the admin role (a manual grant; idempotent). |
-| `DELETE` | `/api/admin/users/<id>/role` | Revoke the manual admin grant. Refuses with `409` to remove the last admin. It removes only a manual grant: for an admin who holds the role through `OIDC_ADMIN_GROUPS` it returns `200 {"revoked": false}` and they stay admin. Remove them from the group at the IdP instead; it takes effect at their next sign-in or renewal. |
+| `DELETE` | `/api/admin/users/<id>/role` | Revoke a manual admin grant. Returns `409` for the last admin and `200 {"revoked": false}` for a group-derived grant. For that grant, remove the user from the group at the IdP and confirm the provider returns an updated list at sign-in or renewal. |
 | `POST` | `/api/admin/users/<id>/revoke-sessions` | Force-logout a user and revoke all of their personal access tokens. |
 | `GET` | `/api/admin/users/<id>/tokens` | List a user's [personal access tokens](/API/personal-access-tokens), revoked ones included. |
 | `DELETE` | `/api/admin/tokens/<id>` | Revoke any user's personal access token. |
@@ -317,9 +319,9 @@ Admin, team, token and data-plane actions are appended to the `auth_events` tabl
 
 | Event | Category | Recorded when |
 | --- | --- | --- |
-| `oidc_login` | `identity` | A user signs in. |
-| `oidc_login_denied` | `identity` | A sign-in is rejected; `metadata.reason` is `not_authorized` (group allowlist) or `account_disabled`. |
-| `oidc_refresh` | `identity` | A session is silently renewed. |
+| `oidc_login` | `identity` | A user signs in. `metadata.groups_overage=true` flags [Entra overage](/Deploying/OIDC-SSO#entra-id-access). |
+| `oidc_login_denied` | `identity` | A sign-in or group check failed. Check `metadata.reason`, for example `account_disabled` or `not_authorized`, and `metadata.via=refresh` for an allowlist denial during renewal. |
+| `oidc_refresh` | `identity` | A session renewed. [OIDC audit metadata](/Deploying/OIDC-SSO#login-auditing) distinguishes reuse of a verified group decision from Entra overage. |
 | `backchannel_logout` | `identity` | The IdP revokes sessions via back-channel logout. |
 | `scim_created` / `scim_deactivated` / `scim_reactivated` | `identity` | SCIM lifecycle changes. |
 | `pat_created` / `pat_revoked` / `pat_regenerated` | `identity` | Personal access token lifecycle. |

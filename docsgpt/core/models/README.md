@@ -30,9 +30,10 @@ per-model only when needed:
 Restart the app. The new model appears in `/api/models`.
 
 > The model `id` is what gets stored in agent / workflow records. Once
-> users start picking the model, **don't rename it** — agent and
-> workflow rows reference it as a free-form string and silently fall
-> back to the system default if the id disappears.
+> users start picking the model, **keep its ID stable**. Removing or
+> renaming it leaves saved agent defaults and workflow steps unusable
+> until their owners choose another enabled model. To retire one without
+> breaking them, [hide it](#retire-a-model) first.
 
 ## Add an OpenAI-compatible provider (zero Python)
 
@@ -128,12 +129,44 @@ models:                                # required
   - id: <string, required>             # unique registry key; persisted in agent records
     display_name: <string>             # default: id
     description: <string>              # default: ""
-    enabled: bool                      # default true; false hides from /api/models
+    enabled: bool                      # default true; false refuses the model everywhere, saved uses included
+    hidden: bool                       # default false; true stops offering the model, saved uses still run
     base_url: <string>                 # optional custom endpoint for this model
     upstream_model_id: <string>        # default: id; the name actually sent to the provider
     kind: <string>                     # chat (default) or ocr; always ocr in a `provider: ocr` file
     # All `defaults:` fields above can be overridden here per-model.
 ```
+
+### Retire a model
+
+`enabled: false` refuses a model everywhere: an agent or workflow that
+saved it fails until its owner picks another. `hidden: true` retires it
+gradually. The model leaves every picker, and agents, workflows, sources
+and requests that already name it keep running:
+
+```yaml
+  - id: gpt-5.4-mini
+    display_name: GPT-5.4 Mini
+    hidden: true
+```
+
+- `enabled: false` wins when both are set.
+- An automatic default is never a hidden model. `LLM_NAME`,
+  `FALLBACK_LLM_NAME` and `TASK_MODEL_ID` can still name one. A hidden
+  model named as the default is offered as usual, because chats start on it:
+  name another default to retire it.
+- Hiding every model of `LLM_PROVIDER` leaves no default. Set `LLM_NAME`
+  too, or agents and workflow runs without a model of their own stop.
+- A person who had picked the model in chat is asked to choose another.
+- The agent and workflow editors show a saved hidden model by its name, and
+  an imported file can name one.
+- `/api/models` leaves it out of `models` and returns it in
+  `hidden_models`, for clients that show a saved choice. Hiding a model is
+  not access control: a request can still name it.
+
+An entry replaces the built-in one with the same `id`, so a
+`MODELS_CONFIG_DIR` file that hides a built-in model has to repeat its other
+fields too.
 
 ### Reasoning effort, and one model at multiple efforts
 

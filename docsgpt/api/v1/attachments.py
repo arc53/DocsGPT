@@ -39,6 +39,7 @@ from werkzeug.datastructures import FileStorage
 from docsgpt.api.v1.translator import InlineFile
 from docsgpt.core.settings import settings
 from docsgpt.error import bounded_error_text
+from docsgpt.parser.attachment_ocr import attachment_ocr_key, can_reuse_ocr
 from docsgpt.parser.file.constants import is_attachment_archive
 from docsgpt.upload_limits import UnsupportedUploadTypeError
 from docsgpt.utils import safe_filename
@@ -281,8 +282,7 @@ def start_inline_files(
         except Exception as exc:
             logger.warning("Could not look up an earlier parse of %s: %s", inline.filename, bounded_error_text(exc))
             row = None
-        if row and row.get("id") and not (row.get("metadata") or {}).get("ocr_refused"):
-            # (A row read without the OCR it needs is parsed again: OCR may run by now.)
+        if row and row.get("id") and can_reuse_ocr(row, attachment_ocr_key(inline.filename)):
             ingest.converted[inline.content_hash] = str(row["id"])
             continue
         try:

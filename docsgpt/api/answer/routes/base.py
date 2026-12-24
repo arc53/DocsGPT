@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from flask import jsonify, make_response, Response
 from flask_restx import Namespace
@@ -30,17 +30,13 @@ from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
 from docsgpt.connectors.attribution import client_sources
-from docsgpt.core.model_utils import (
-    get_api_key_for_provider,
-    get_default_model_id,
-    get_provider_from_model_id,
-)
-
+from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record as decision_record
 from docsgpt.error import bounded_error_text, sanitize_api_error, user_facing_error
 from docsgpt.llm.deadlines import interruptible
-from docsgpt.llm.llm_creator import LLMCreator
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.quotas.agent_limits import agent_limit_exceeded
 from docsgpt.quotas.http import agent_limit_response, quota_exceeded_response
 from docsgpt.quotas.payer import agent_payer_and_team, billed_to, published_access_payer
@@ -65,6 +61,9 @@ from docsgpt.streaming.message_journal import (
     record_event,
 )
 from docsgpt.utils import check_required_fields
+
+if TYPE_CHECKING:
+    from docsgpt.llm.base import BaseLLM
 
 logger = logging.getLogger(__name__)
 
@@ -635,6 +634,42 @@ def _native_image_names(agent: Any) -> List[str]:
         return []
     return names
 
+
+def _title_llm(
+    visibility: str,
+    model_id: Optional[str],
+    model_user_id: Optional[str],
+    user_api_key: Optional[str],
+    decoded_token: Dict[str, Any],
+    agent_id: Optional[str],
+) -> Optional["BaseLLM"]:
+    """Build the optional title client without jeopardizing an answer or pause.
+
+    A hidden chat keeps the question prefix. A listed chat uses the same
+    fallback when its title model was disabled or removed, including while
+    the answer was streaming. Never send the conversation to a substitute.
+    """
+    title_model_id = settings.TITLE_MODEL_ID or model_id
+    if visibility != "listed" or not title_model_id:
+        return None
+    try:
+        llm = LLMCreator.create_llm(
+            None,
+            api_key=None,
+            user_api_key=user_api_key,
+            decoded_token=decoded_token,
+            model_id=title_model_id,
+            agent_id=agent_id,
+            model_user_id=model_user_id,
+            stateless=True,
+        )
+    except (ModelNotAvailableError, CredentialScopeError):
+        logger.warning("Skipping conversation title because its model is unavailable")
+        return None
+    llm._token_usage_source = "title"
+    return llm
+
+
 class BaseAnswerResource:
     """Shared base class for answer endpoints"""
 
@@ -936,7 +971,6 @@ class BaseAnswerResource:
         attachment_ids: Optional[List[str]] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         model_id: Optional[str] = None,
         model_user_id: Optional[str] = None,
         _continuation: Optional[Dict] = None,
@@ -964,7 +998,6 @@ class BaseAnswerResource:
             attachment_ids: List of attachment IDs
             agent_id: ID of agent used
             is_shared_usage: Flag for shared agent usage
-            shared_token: Token for shared agent
             model_id: Model ID used for the request
             retrieved_docs: Pre-fetched documents for sources (optional)
             request_id: The request's id, minted by the route before the
@@ -1100,7 +1133,6 @@ class BaseAnswerResource:
                     api_key=user_api_key,
                     agent_id=agent_id,
                     is_shared_usage=is_shared_usage,
-                    shared_token=shared_token,
                     visibility=visibility,
                     model_id=model_id or self.default_model_id,
                     request_id=request_id,
@@ -1628,6 +1660,10 @@ class BaseAnswerResource:
                             if line.get("params"):
                                 query_metadata["error_params"] = line["params"]
                         stream_error = error_text
+                        # A non-streaming consumer can close at the first error
+                        # event, before the loop resumes to save the turn.
+                        if trace is not None:
+                            trace.outcome = tracing.STATUS_ERROR
                         guardrail_meta = line.get("guardrail")
                         if guardrail_meta:
                             # A guardrail tripped mid-stream. Tokens already on
@@ -1677,6 +1713,8 @@ class BaseAnswerResource:
                         # arrives later as a new message.
                         if isinstance(line.get("request"), dict):
                             query_metadata["person_request"] = line["request"]
+                            if trace is not None and trace.outcome is None:
+                                trace.outcome = tracing.STATUS_PAUSED
                         yield _emit(line)
                     else:
                         yield _emit(line)
@@ -1713,6 +1751,8 @@ class BaseAnswerResource:
                 )
                 if waiting_request is not None:
                     query_metadata["person_request"] = waiting_request
+                    if trace is not None and trace.outcome is None:
+                        trace.outcome = tracing.STATUS_PAUSED
                     yield _emit({"type": "person_request", "request": waiting_request})
                 else:
                     from docsgpt.agents import unattended_approvals
@@ -1724,6 +1764,8 @@ class BaseAnswerResource:
                         if full
                         else "Nobody could be asked to approve this action, so it did not run."
                     )
+                    if trace is not None:
+                        trace.outcome = tracing.STATUS_ERROR
                     yield _emit({"type": "error", "error": stream_error})
 
             # Record a yielded error before any early return so the pause /
@@ -1733,20 +1775,12 @@ class BaseAnswerResource:
             # error silently — the exact shape of the bug being fixed here.
             if stream_error:
                 query_metadata.setdefault("error", stream_error)
-                # A yielded error (e.g. a failed workflow node) ends the
-                # generator normally, so no span raised; the user still saw
-                # the turn fail, and its trace should say so. A pause below
-                # overrides this, as it does for the message row.
-                trace = tracing.current_trace()
-                if trace is not None:
-                    trace.outcome = tracing.STATUS_ERROR
 
             # ---- Paused: save continuation state and end stream early ----
             if paused:
                 if journal_writer is not None:
                     journal_writer.flush()
                 continuation = getattr(agent, "_pending_continuation", None)
-                trace = tracing.current_trace()
                 if trace is not None:
                     trace.outcome = tracing.STATUS_PAUSED
 
@@ -1816,31 +1850,8 @@ class BaseAnswerResource:
                     # First-turn pause needs a conversation row to attach to.
                     if not conversation_id and should_persist:
                         try:
-                            provider = (
-                                get_provider_from_model_id(
-                                    model_id,
-                                    user_id=model_user_id
-                                    or (
-                                        decoded_token.get("sub")
-                                        if decoded_token
-                                        else None
-                                    ),
-                                )
-                                if model_id
-                                else settings.LLM_PROVIDER
-                            )
-                            sys_api_key = get_api_key_for_provider(
-                                provider or settings.LLM_PROVIDER
-                            )
-                            llm = LLMCreator.create_llm(
-                                provider or settings.LLM_PROVIDER,
-                                api_key=sys_api_key,
-                                user_api_key=user_api_key,
-                                decoded_token=decoded_token,
-                                model_id=model_id,
-                                agent_id=agent_id,
-                                model_user_id=model_user_id,
-                                stateless=True,
+                            llm = _title_llm(
+                                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
                             )
                             conversation_id = (
                                 self.conversation_service.save_conversation(
@@ -1856,7 +1867,6 @@ class BaseAnswerResource:
                                     api_key=user_api_key,
                                     agent_id=agent_id,
                                     is_shared_usage=is_shared_usage,
-                                    shared_token=shared_token,
                                     visibility=visibility,
                                     **team_kwargs,
                                 )
@@ -1925,35 +1935,9 @@ class BaseAnswerResource:
                     journal_writer.close()
                 return
 
-            # Hidden API conversations keep the deterministic fallback title.
-            # Do not put an extra (potentially high-reasoning) LLM request on
-            # their response critical path.
-            llm = None
-            if visibility == "listed":
-                title_model_id = settings.TITLE_MODEL_ID or model_id
-                provider = (
-                    get_provider_from_model_id(
-                        title_model_id,
-                        user_id=model_user_id
-                        or (decoded_token.get("sub") if decoded_token else None),
-                    )
-                    if title_model_id
-                    else settings.LLM_PROVIDER
-                )
-                system_api_key = get_api_key_for_provider(
-                    provider or settings.LLM_PROVIDER
-                )
-                llm = LLMCreator.create_llm(
-                    provider or settings.LLM_PROVIDER,
-                    api_key=system_api_key,
-                    user_api_key=user_api_key,
-                    decoded_token=decoded_token,
-                    model_id=title_model_id,
-                    agent_id=agent_id,
-                    model_user_id=model_user_id,
-                    stateless=True,
-                )
-                llm._token_usage_source = "title"
+            llm = _title_llm(
+                visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+            )
 
             # The error was recorded above so the failure stays greppable, but
             # it only *fails* the turn when nothing was produced. An error
@@ -2015,6 +1999,10 @@ class BaseAnswerResource:
                                 except Exception:
                                     logger.exception("deferring the next round of %s failed", reserved_message_id)
                             _show_finished_jobs(background_turn, tool_calls)
+                    elif trace is not None and finalize_outcome in (
+                        MessageUpdateOutcome.ALREADY_FAILED, MessageUpdateOutcome.INVALID
+                    ):
+                        trace.outcome = tracing.STATUS_ERROR
                     # The outcome used to be discarded here, which is how a
                     # finished answer could vanish silently: if the row was
                     # deleted mid-stream (retry/edit truncation) the write
@@ -2050,6 +2038,8 @@ class BaseAnswerResource:
                                 reserved_message_id,
                             )
                             superseded = False
+                        if trace is not None and trace.outcome in (None, tracing.STATUS_PAUSED):
+                            trace.outcome = tracing.STATUS_CANCELLED if superseded else tracing.STATUS_ERROR
                         if superseded:
                             logger.info(
                                 "stream superseded: message row %s was replaced "
@@ -2099,7 +2089,6 @@ class BaseAnswerResource:
                         api_key=user_api_key,
                         agent_id=agent_id,
                         is_shared_usage=is_shared_usage,
-                        shared_token=shared_token,
                         attachment_ids=attachment_ids,
                         metadata=query_metadata if query_metadata else None,
                         visibility=visibility,
@@ -2153,6 +2142,10 @@ class BaseAnswerResource:
             )
             turn_logged = True
 
+            # A recovered call can have failed outside the agent span. Only
+            # the normal end of the turn can declare the request successful.
+            if trace is not None and trace.outcome is None:
+                trace.outcome = tracing.STATUS_OK
             yield _emit({"type": "end"})
             # Drain the journal buffer so the terminal ``end`` event is
             # visible to any reconnecting client. Without this the
@@ -2162,6 +2155,8 @@ class BaseAnswerResource:
             if journal_writer is not None:
                 journal_writer.close()
         except GeneratorExit as stream_exit:
+            if trace is not None and trace.outcome is None:
+                trace.outcome = tracing.STATUS_CANCELLED
             logger.info(f"Stream aborted by client for question: {question[:50]}... ")
             # Drain any buffered events before the terminal one-shot
             # ``record_event`` below — keeps the journal's seq order
@@ -2190,36 +2185,9 @@ class BaseAnswerResource:
             finalized_complete = recovered is True
             if recovered is None and should_persist and response_full:
                 try:
-                    llm = None
-                    if visibility == "listed":
-                        title_model_id = settings.TITLE_MODEL_ID or model_id
-                        provider = (
-                            get_provider_from_model_id(
-                                title_model_id,
-                                user_id=model_user_id
-                                or (
-                                    decoded_token.get("sub")
-                                    if decoded_token
-                                    else None
-                                ),
-                            )
-                            if title_model_id
-                            else settings.LLM_PROVIDER
-                        )
-                        sys_api_key = get_api_key_for_provider(
-                            provider or settings.LLM_PROVIDER
-                        )
-                        llm = LLMCreator.create_llm(
-                            provider or settings.LLM_PROVIDER,
-                            api_key=sys_api_key,
-                            user_api_key=user_api_key,
-                            decoded_token=decoded_token,
-                            model_id=title_model_id,
-                            agent_id=agent_id,
-                            model_user_id=model_user_id,
-                            stateless=True,
-                        )
-                        llm._token_usage_source = "title"
+                    llm = _title_llm(
+                        visibility, model_id, model_user_id, user_api_key, decoded_token, agent_id,
+                    )
                     if reserved_message_id is not None:
                         outcome = self.conversation_service.finalize_message(
                             reserved_message_id,
@@ -2265,7 +2233,6 @@ class BaseAnswerResource:
                             api_key=user_api_key,
                             agent_id=agent_id,
                             is_shared_usage=is_shared_usage,
-                            shared_token=shared_token,
                             attachment_ids=attachment_ids,
                             metadata=query_metadata if query_metadata else None,
                             visibility=visibility,
@@ -2392,6 +2359,8 @@ class BaseAnswerResource:
                 return
             raise
         except ContinuationNotPendingError:
+            if trace is not None:
+                trace.outcome = tracing.STATUS_ERROR
             yield _unrecorded_error()
             return
         except StreamSuperseded as e:
@@ -2446,7 +2415,6 @@ class BaseAnswerResource:
             # A turn cut short (a limit's stop among them) never reports its
             # calls; the saved message keeps those that ran.
             tool_calls = _turn_tool_calls(agent, tool_calls)
-            trace = tracing.current_trace()
             if trace is not None:
                 trace.outcome = tracing.STATUS_ERROR
             recovered = _recover_decision()

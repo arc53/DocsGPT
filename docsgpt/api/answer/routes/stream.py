@@ -6,6 +6,7 @@ from flask import jsonify, make_response, request, Response
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.api import api
 
 from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
@@ -22,6 +23,7 @@ from docsgpt.api.answer.services.continuation_service import (
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
 from docsgpt.api.answer.services.stream_processor import (
+    AgentUnavailableError,
     ChatWorkspaceError,
     StreamProcessor,
     UnfinishedWorkflowError,
@@ -320,7 +322,6 @@ class StreamResource(Resource, BaseAnswerResource):
                         attachment_ids=data.get("attachments", []),
                         agent_id=processor.agent_id,
                         is_shared_usage=processor.is_shared_usage,
-                        shared_token=processor.shared_token,
                         model_id=processor.model_id,
                         model_user_id=processor.model_user_id,
                         request_id=processor.request_id,
@@ -334,10 +335,9 @@ class StreamResource(Resource, BaseAnswerResource):
         except UsageRefused as refused:
             # A limit used up, found before setup reached a model.
             return refused.response
-        except ContextOverflowError as e:
-            # Caught ahead of ``ValueError`` (its base class): a turn too big
-            # for the window is not a malformed body.
-            logger.info("/stream - turn does not fit the context window: %s", bounded_error_text(e))
+        except (ContextOverflowError, ModelNotAvailableError) as e:
+            # Setup failed before a provider call. Return a curated reason and remedy.
+            logger.info("/stream - cannot start the turn: %s", bounded_error_text(e))
             return Response(
                 self.curated_error_stream_generate(e),
                 status=400,
@@ -352,6 +352,14 @@ class StreamResource(Resource, BaseAnswerResource):
             )
         except AgentPausedError as e:
             # The agent's owner is deactivated: its link and key are paused. Nothing ran.
+            return Response(
+                self.error_stream_generate(e.message, code=e.code),
+                status=403,
+                mimetype="text/event-stream",
+            )
+        except AgentUnavailableError as e:
+            # The agent is gone or no longer lets the caller in (a link turned
+            # off or replaced). Nothing ran.
             return Response(
                 self.error_stream_generate(e.message, code=e.code),
                 status=403,
