@@ -201,6 +201,15 @@ class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
 
 
+class WorkflowStepBlockedError(ValueError):
+    """A guardrail blocked an agent step; the message is the block message, shown as written."""
+
+    def __init__(self, message: str, guardrail: Optional[Dict[str, Any]]) -> None:
+        """Keep what blocked it: chats and unattended runs then drop the text sent before the block."""
+        super().__init__(message)
+        self.guardrail = guardrail
+
+
 # What a failed step says about its prompt to chat, the widget, shared links and API callers: one fixed
 # sentence per kind of failure, never the error's own text, which can quote a value of the run.
 _PROMPT_ERROR_PUBLIC = {
@@ -335,7 +344,7 @@ class _LoopItemFailed(Exception):
 
     def __init__(
         self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None,
-        *, model_step: Optional[str] = None,
+        *, model_step: Optional[str] = None, guardrail: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Pass the public failure and any step-specific details to the loop."""
         super().__init__(message)
@@ -343,6 +352,7 @@ class _LoopItemFailed(Exception):
         self.detail = detail
         self.prompt_id = prompt_id
         self.model_step = model_step
+        self.guardrail = guardrail
 
 
 class _LoopItemCancelled(Exception):
@@ -854,7 +864,10 @@ class WorkflowEngine:
                 )
                 curated: Dict[str, Any] = {}
                 model_step = None
-                if isinstance(e, ModelNotAvailableError):
+                if isinstance(e, WorkflowStepBlockedError):
+                    user_friendly_error = str(e)
+                    curated = {"guardrail": e.guardrail}
+                elif isinstance(e, ModelNotAvailableError):
                     # Digits in a model UUID can look like an HTTP status to the sanitizer.
                     user_friendly_error = log_entry["error"]
                     model_step = node.title or node.type.value
@@ -894,7 +907,8 @@ class WorkflowEngine:
                     raise
                 if self._loop_item is not None:
                     raise _LoopItemFailed(
-                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step
+                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step,
+                        guardrail=curated.get("guardrail"),
                     ) from e
                 yield {
                     "type": "error",
@@ -1492,6 +1506,7 @@ class WorkflowEngine:
             run_executor = getattr(self.agent, "tool_executor", None)
             node_executor.message_id = getattr(run_executor, "message_id", None)
             self._inherit_caller_policy(node_executor, run_executor)
+            node_agent.bind_guardrail_message_id(node_executor.message_id)
         # Run-scope the node agent's tools so artifact_generator / code_executor
         # address artifacts by this workflow run: a short ref (A1) created by one
         # node resolves for edit_artifact in a later node within the same run. Only
@@ -1571,6 +1586,9 @@ class WorkflowEngine:
                     raise WorkflowToolPauseError(
                         tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
+                # A guardrail's block, the one error a step's agent yields.
+                if event.get("type") == "error":
+                    raise WorkflowStepBlockedError(str(event.get("error")), event.get("guardrail"))
                 if event.get("type") == "tool_call":
                     last_round_parts = []
                 if "answer" in event:
@@ -1587,6 +1605,7 @@ class WorkflowEngine:
         finally:
             # Counted however the node ends: a failed or retried attempt spent its tokens too.
             self._add_node_token_usage(node_agent, node_events)
+            node_agent.flush_guardrail_audit()
 
         self._last_node_tool_calls = self._summarize_tool_calls(node_agent)
         full_response = "".join(full_response_parts).strip()
@@ -2766,6 +2785,9 @@ class WorkflowEngine:
             # Name the item that failed, not one the failure only stopped.
             causes = [i for i, message in failures.items() if message != _ITEM_STOPPED_MESSAGE]
             index = min(causes or failures)
+            guardrail = (item_logs[index] or {}).get("guardrail")
+            if guardrail:
+                raise WorkflowStepBlockedError(failures[index], guardrail)
             model_step = (item_logs[index] or {}).get("model_step")
             raise WorkflowLoopError(
                 f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}',
@@ -2820,6 +2842,7 @@ class WorkflowEngine:
             error_detail: Optional[str] = None
             error_prompt_id: Optional[str] = None
             model_step: Optional[str] = None
+            guardrail: Optional[Dict[str, Any]] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
@@ -2831,7 +2854,7 @@ class WorkflowEngine:
             except _LoopItemFailed as exc:
                 status, error = ExecutionStatus.FAILED, exc.message
                 error_detail, error_prompt_id = exc.detail, exc.prompt_id
-                model_step = exc.model_step
+                model_step, guardrail = exc.model_step, exc.guardrail
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2861,6 +2884,8 @@ class WorkflowEngine:
                         log["error_prompt_id"] = error_prompt_id
                 if model_step is not None:
                     log["model_step"] = model_step
+                if guardrail is not None:
+                    log["guardrail"] = guardrail
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))

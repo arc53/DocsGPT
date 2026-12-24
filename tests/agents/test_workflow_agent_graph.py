@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.agents.stand_ins import StandInNodeAgent
 
 
 def _make_agent(*, workflow_id=None, workflow=None, workflow_owner=None,
@@ -410,7 +411,7 @@ class TestAgentNodeApprovalPause:
         # An ephemeral node agent whose LLM handler yields the pause signal and ends,
         # emitting no "answer". Previously the engine dropped it and the node completed
         # with empty output (or raised a confusing "Structured output was expected").
-        class _PendingAgent:
+        class _PendingAgent(StandInNodeAgent):
             attachments = None
 
             def gen(self, prompt):
@@ -450,7 +451,7 @@ class TestAgentNodeApprovalPause:
         )
         from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 
-        class _PendingAgent:
+        class _PendingAgent(StandInNodeAgent):
             attachments = None
 
             def gen(self, prompt):

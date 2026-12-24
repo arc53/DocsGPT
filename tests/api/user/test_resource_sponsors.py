@@ -35,6 +35,7 @@ from docsgpt.storage.db.repositories.team_resource_grants import (
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from tests.agents.stand_ins import StandInNodeAgent
 
 OWNER, EDITOR, VIEWER, OTHER = "sp-owner", "sp-editor", "sp-viewer", "sp-other"
 
@@ -781,7 +782,7 @@ class TestWorkflows:
         from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowGraph, WorkflowNode
         from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 
-        class _Base:
+        class _Base(StandInNodeAgent):
             # Stands in for BaseAgent: the executor is built for the token's user.
             def __init__(self, decoded_token=None, **_kwargs):
                 sub = (decoded_token or {}).get("sub")

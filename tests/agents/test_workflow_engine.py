@@ -13,9 +13,10 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
+from tests.agents.stand_ins import StandInNodeAgent
 
 
-class StubNodeAgent:
+class StubNodeAgent(StandInNodeAgent):
     def __init__(self, events):
         self.events = events
 

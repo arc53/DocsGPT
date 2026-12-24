@@ -16,9 +16,10 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, _failed_item_line
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
+from tests.agents.stand_ins import StandInNodeAgent
 
 
-class PromptAgent:
+class PromptAgent(StandInNodeAgent):
     """A node agent whose answer is ``reply(prompt)``; raising fails the node.
 
     Any other iterable plays its entries in turn: a text is one chunk, a dict is an event as is, an exception is raised.

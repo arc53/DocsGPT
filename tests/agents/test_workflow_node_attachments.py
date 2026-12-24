@@ -25,6 +25,7 @@ from docsgpt.agents.workflows.schemas import (
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+from tests.agents.stand_ins import StandInNodeAgent
 
 RUN_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -486,7 +487,7 @@ class _StubLLM:
         return self._supported_types
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     """Captures the factory kwargs and yields a fixed answer (no LLM call)."""
 
     def __init__(self, *, supported_types=None, **kwargs):

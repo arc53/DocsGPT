@@ -24,6 +24,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.settings import settings
+from tests.agents.stand_ins import StandInNodeAgent
 
 LIMIT = 4096
 
@@ -32,7 +33,7 @@ def _size(event: Dict[str, Any]) -> int:
     return len(json.dumps(event, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     def __init__(self, answer: str, **kwargs):
         self._answer = answer
         self.tool_executor = None

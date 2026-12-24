@@ -25,6 +25,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from tests.agents.stand_ins import StandInNodeAgent
 
 
 # ---------------------------------------------------------------------------
@@ -32,7 +33,7 @@ from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 # ---------------------------------------------------------------------------
 
 
-class StubNodeAgent:
+class StubNodeAgent(StandInNodeAgent):
     """Minimal agent stub that yields pre-defined events."""
 
     def __init__(self, events):

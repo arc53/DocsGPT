@@ -30,6 +30,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+from tests.agents.stand_ins import StandInNodeAgent
 
 RUN_ID = "22222222-2222-2222-2222-222222222222"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -544,7 +545,7 @@ def test_a_code_node_reads_documents_from_state_json(monkeypatch, parse_queue):
 # ---------------------------------------------------------------------------
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.tool_executor = None

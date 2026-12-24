@@ -20,11 +20,12 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from tests.agents.stand_ins import StandInNodeAgent
 
 TOOL_CALL = {"type": "tool_call", "data": {"tool_name": "brave_search", "status": "completed"}}
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     """A node agent that streams canned events, and may have reported through the tool."""
 
     def __init__(self, events: List[Dict[str, Any]], reported: Optional[str] = None):

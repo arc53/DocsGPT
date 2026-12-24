@@ -31,6 +31,7 @@ from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, Model
 from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 from docsgpt.core.settings import settings
 from docsgpt.llm.llm_creator import ModelNotAvailableError
+from tests.agents.stand_ins import StandInNodeAgent
 
 OWNER = "owner-1"
 CALLER = "caller-1"
@@ -92,7 +93,7 @@ def built_agents(monkeypatch):
     real_create = WorkflowNodeAgentFactory.create.__func__
     agents = []
 
-    class _Reply:
+    class _Reply(StandInNodeAgent):
         def __init__(self, agent):
             self.llm = agent.llm
             self.tool_executor = None

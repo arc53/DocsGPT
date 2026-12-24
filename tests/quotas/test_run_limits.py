@@ -32,6 +32,7 @@ from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesReposito
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.workspaces.principal import principal_id
+from tests.agents.stand_ins import StandInNodeAgent
 
 MESSAGES = [{"role": "user", "content": "hi"}]
 
@@ -311,7 +312,7 @@ class TestAWorkflowStep:
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _p: "k")
         _limit(db, tokens=100)
 
-        class _NodeAgent:
+        class _NodeAgent(StandInNodeAgent):
             def __init__(self):
                 self.llm = _StubLLM(tokens=150)
                 self.tool_executor = SimpleNamespace(cannot_complete=None)

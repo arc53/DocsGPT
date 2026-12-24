@@ -14,6 +14,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     context_window_limit_of,
 )
+from tests.agents.stand_ins import StandInNodeAgent
 
 
 @pytest.mark.unit
@@ -598,7 +599,7 @@ class TestWorkflowNodes:
 
         built = []
 
-        class _NodeAgent:
+        class _NodeAgent(StandInNodeAgent):
             tool_executor = SimpleNamespace()
 
             def gen(self, _prompt):

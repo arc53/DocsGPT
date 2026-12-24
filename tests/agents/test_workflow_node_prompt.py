@@ -26,6 +26,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, WorkflowPromptError
+from tests.agents.stand_ins import StandInNodeAgent
 
 pytestmark = pytest.mark.unit
 
@@ -55,7 +56,7 @@ class _Executor:
         return set(self.names)
 
 
-class _NodeAgent:
+class _NodeAgent(StandInNodeAgent):
     """Stands in for a node agent: keeps what the engine hands it."""
 
     def __init__(self, kwargs: Dict[str, Any], tool_names: Optional[set]):

@@ -25,12 +25,13 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from tests.agents.stand_ins import StandInNodeAgent
 
 
 pytestmark = pytest.mark.fresh_db
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     """Node-agent stub carrying a real ToolExecutor and an LLM-free gen()."""
 
     def __init__(self, events: list) -> None:
