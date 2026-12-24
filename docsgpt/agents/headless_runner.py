@@ -683,6 +683,7 @@ def _run_agent_headless(
     # Not ``agent.request_id``: that one reaches the token-usage rows.
     if message_id or request_id:
         agent.started_by = str(message_id or request_id)
+    agent.bind_guardrail_message_id(message_id)
 
     answer_full = ""
     thought = ""

@@ -30,7 +30,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 RUN_ID = "22222222-2222-2222-2222-222222222222"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -144,7 +144,7 @@ def no_redis(monkeypatch):
 
 def _engine(input_ids: List[str] = ()) -> WorkflowEngine:
     graph = WorkflowGraph(workflow=Workflow(name="Lines"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

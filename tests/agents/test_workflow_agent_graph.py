@@ -7,12 +7,11 @@ against the ephemeral ``pg_conn`` fixture. Agent construction is bypassed via
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 def _make_agent(*, workflow_id=None, workflow=None, workflow_owner=None,
@@ -422,7 +421,7 @@ class TestAgentNodeApprovalPause:
         )
 
         graph = WorkflowGraph(workflow=Workflow(name="Approval Pause"), nodes=[], edges=[])
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k",
             chat_history=[], user="u", decoded_token={"sub": "u"},
         )
@@ -488,7 +487,7 @@ class TestAgentNodeApprovalPause:
             WorkflowEdge(id="e2", workflow_id="wf-1", source="agent_1", target="end"),
         ]
         graph = WorkflowGraph(workflow=Workflow(name="Refunds"), nodes=nodes, edges=edges)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k",
             chat_history=[], user="u", decoded_token={"sub": "u"}, retrieved_docs=None,
         )

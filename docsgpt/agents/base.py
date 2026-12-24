@@ -2485,7 +2485,8 @@ class BaseAgent(ABC):
         screened here, before the tool formats it, records it for the sources
         and numbers it. The rest of a tool's result (the graph's entities and
         relationships, the notes) is screened by the executor
-        (``ToolExecutor._guardrail_tool_result``).
+        (``ToolExecutor._guardrail_tool_result``). A workflow's engine screens the
+        documents a step finds with it too, before any template prints them.
 
         Args:
             docs: The hits.

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from types import SimpleNamespace
 from typing import Any, Dict
 
 import pytest
@@ -25,7 +24,7 @@ from docsgpt.agents.workflows.schemas import (
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 RUN_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -91,7 +90,7 @@ def _artifact(run_id, mime, *, filename="doc", size=10, version=1, storage_path=
 
 def _engine(monkeypatch, run_id: str = RUN_ID) -> WorkflowEngine:
     graph = WorkflowGraph(workflow=Workflow(name="Attach Test"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

@@ -703,6 +703,24 @@ def title_withheld(doc: Dict[str, Any]) -> bool:
     return "title" in set(doc.get(WITHHELD_FIELDS_KEY) or ())
 
 
+def without_withheld_fields(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """The document without the labels a retrieval control withheld (:data:`WITHHELD_FIELDS_KEY`).
+
+    For a document a workflow step's template prints: a template can read any
+    key. A withheld title or path takes the file's other names along.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        dict: ``doc`` itself when nothing is withheld, else a copy without the withheld labels.
+    """
+    withheld = set(doc.get(WITHHELD_FIELDS_KEY) or ())
+    if withheld & {"title", "path"}:
+        withheld |= {"path", "filename", "source"}
+    return {key: value for key, value in doc.items() if key not in withheld} if withheld else doc
+
+
 def prompt_title(doc: Dict[str, Any]) -> str:
     """The name the model sees for a retrieved document: its screened title (else file name), else ``"Untitled"``.
 

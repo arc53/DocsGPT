@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
+from docsgpt.agents.attachment_budget import _attachment_id
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.guardrails.config import (
@@ -868,7 +869,8 @@ class WorkflowAgent(BaseAgent):
         the *runner* (the uploader), not the workflow owner.
 
         Returns the bridged references and a list of user-facing notices for
-        attachments that were dropped (oversize / unreadable / unstorable).
+        attachments that were dropped (withheld by an attachment control /
+        oversize / unreadable / unstorable).
         ``QuotaExceeded`` is NOT swallowed: it propagates to the caller so the run
         fails cleanly instead of running with silently-missing documents.
         """
@@ -896,12 +898,18 @@ class WorkflowAgent(BaseAgent):
                 f"Only the first {_MAX_INPUT_DOCUMENTS} input document(s) were used; "
                 f"{over} additional attachment(s) were dropped."
             )
+        # Before any step has a file: a step may send its bytes, which no control reads.
+        blocked = self._withheld_attachment_ids(self.attachments) or ()
+        withheld = self._withheld_family(blocked, self.attachments, [])
         refs: List[Dict[str, Any]] = []
         for attachment in self.attachments[:_MAX_INPUT_DOCUMENTS]:
             upload_path = attachment.get("upload_path") or attachment.get("path")
             if not upload_path:
                 continue
             filename = attachment.get("filename") or "attachment"
+            if _attachment_id(attachment) in withheld:
+                dropped.append(f'Document "{filename}" was withheld by a content policy.')
+                continue
             mime_type = attachment.get("mime_type") or "application/octet-stream"
             # Reject oversize attachments via the authoritative ``size`` column
             # BEFORE buffering the bytes into worker memory (a memory-DoS guard);

@@ -21,7 +21,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, add_token_usage
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 class _MeteredLLM:
@@ -79,8 +79,8 @@ def _agent_node(node_id: str, **config: Any) -> WorkflowNode:
     return _node(node_id, NodeType.AGENT, **config)
 
 
-def _run_agent() -> SimpleNamespace:
-    return SimpleNamespace(
+def _run_agent() -> StandInRunAgent:
+    return StandInRunAgent(
         endpoint="schedule",
         llm_name="openai",
         model_id="gpt-4o-mini",

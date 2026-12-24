@@ -74,6 +74,7 @@ from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
 from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.error import sanitize_api_error, user_facing_error
+from docsgpt.guardrails.runtime import step_config
 from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
 from docsgpt.templates.template_engine import (
@@ -1434,11 +1435,9 @@ class WorkflowEngine:
 
         node_prompt = _with_notes(raw_system_prompt)
 
-        # No ``agent_config`` here, deliberately: per-agent guardrails are not
-        # wired through workflows yet, so a node runs the instance floor (which
-        # ``resolve_config(None)`` still applies) but none of the parent
-        # agent's own controls. Passing it would need an aggregate output guard
-        # in WorkflowAgent to be meaningful.
+        # No ``agent_config`` here, deliberately: a node would take the agent's
+        # tool rounds, deadline and search limits with it. The agent's
+        # guardrails that apply in a node are set below (``step_config``).
         factory_kwargs = {
             "agent_type": node_config.agent_type,
             "endpoint": self.agent.endpoint,
@@ -1496,6 +1495,10 @@ class WorkflowEngine:
 
         node_agent = WorkflowNodeAgentFactory.create(**factory_kwargs)
         self._share_run_request_id(node_agent)
+        # Set before anything reads it: the first read builds the node's checks.
+        # Only when the run has any: step_config adds the instance floor, which GUARDRAILS_ENABLED=false turns off.
+        if self.agent.guardrails_config.enabled:
+            node_agent.guardrails_config = step_config(self.agent.guardrails_config)
         # Attribute this node's tool calls to the run's message and, crucially,
         # namespace their durability journal keys by it: node executors are built
         # without a message_id, so providers that reuse deterministic call ids
@@ -3363,9 +3366,10 @@ class WorkflowEngine:
             if not isinstance(text, str):
                 continue
 
-            filename = doc.get("filename") or doc.get("title") or doc.get("source")
-            if isinstance(filename, str) and filename.strip():
-                docs_together_parts.append(f"{filename}\n{text}")
+            # The title first, as in a chat's prompt: a control that blocks reads it, not the file name beside it.
+            name = doc.get("title") or doc.get("filename") or doc.get("source")
+            if isinstance(name, str) and name.strip():
+                docs_together_parts.append(f"{name}\n{text}")
             else:
                 docs_together_parts.append(text)
 
@@ -3522,6 +3526,7 @@ class WorkflowEngine:
             list: Retrieved documents, empty when there was nothing to fetch.
         """
         from docsgpt.retriever.base import SearchOutcome, search_outcome_of
+        from docsgpt.retriever.labels import without_withheld_fields
         from docsgpt.retriever.retriever_creator import RetrieverCreator
         from docsgpt.retriever.stages.relevance import apply_relevance
 
@@ -3563,6 +3568,9 @@ class WorkflowEngine:
                     or getattr(self.agent, "request_id", None),
                 )
             if docs:
+                # Screened here, so whatever prints them (the message, the system
+                # prompt, a later step) has the withheld or redacted text.
+                docs = [without_withheld_fields(doc) for doc in self.agent._screen_tool_hits(docs)]
                 # The parent copy still backs ``{{ source.* }}`` template
                 # resolution; the return value is what reaches the node agent.
                 if self._loop_item is not None:

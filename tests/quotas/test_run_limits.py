@@ -32,7 +32,7 @@ from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesReposito
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.workspaces.principal import principal_id
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 MESSAGES = [{"role": "user", "content": "hi"}]
 
@@ -338,7 +338,7 @@ class TestAWorkflowStep:
             WorkflowEdge(id=f"e{i}", workflow_id="wf", source=a.id, target=b.id)
             for i, (a, b) in enumerate(zip(nodes, nodes[1:]))
         ]
-        run_agent = SimpleNamespace(
+        run_agent = StandInRunAgent(
             endpoint="schedule", llm_name="openai", model_id="m", api_key="k", chat_history=[],
             decoded_token={"sub": "dana"}, cannot_complete=None, llm=_StubLLM(),
         )

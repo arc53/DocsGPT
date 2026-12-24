@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from types import SimpleNamespace
 from typing import Dict, Optional
 from unittest.mock import MagicMock
 
@@ -31,7 +30,7 @@ from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, Model
 from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 from docsgpt.core.settings import settings
 from docsgpt.llm.llm_creator import ModelNotAvailableError
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 OWNER = "owner-1"
 CALLER = "caller-1"
@@ -113,7 +112,7 @@ def built_agents(monkeypatch):
 def _engine(*, parent_model_id: str = "gpt-4o-mini", parent_model_user_id: Optional[str] = None) -> WorkflowEngine:
     """A shared workflow agent of ``OWNER``, run by ``CALLER``."""
     graph = WorkflowGraph(workflow=Workflow(name="Shared"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id=parent_model_id,

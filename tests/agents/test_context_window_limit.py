@@ -14,7 +14,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     context_window_limit_of,
 )
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 @pytest.mark.unit
@@ -610,7 +610,7 @@ class TestWorkflowNodes:
             staticmethod(lambda agent_type, **kw: built.append(kw) or _NodeAgent()),
         )
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _name: None)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": "alice"}, user="alice", _resolve_owner_id=lambda: "alice",
             tool_executor=SimpleNamespace(), context_window_limit=limit,

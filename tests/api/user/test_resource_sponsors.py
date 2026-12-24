@@ -35,7 +35,7 @@ from docsgpt.storage.db.repositories.team_resource_grants import (
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 OWNER, EDITOR, VIEWER, OTHER = "sp-owner", "sp-editor", "sp-viewer", "sp-other"
 
@@ -800,7 +800,7 @@ class TestWorkflows:
 
         monkeypatch.setattr(WorkflowNodeAgentFactory, "create", staticmethod(_create))
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _name: None)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": caller}, user=caller, workflow_owner=OWNER,
             _resolve_owner_id=lambda: OWNER, workflow_row=WorkflowsRepository(pg_conn).get_by_id(wid),

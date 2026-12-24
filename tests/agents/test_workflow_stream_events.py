@@ -24,7 +24,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.settings import settings
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 LIMIT = 4096
 
@@ -67,7 +67,7 @@ def _engine(*middle: WorkflowNode, end_config: Dict[str, Any] = None) -> Workflo
         for i, (a, b) in enumerate(zip(nodes, nodes[1:]))
     ]
     graph = WorkflowGraph(workflow=Workflow(name="Stream"), nodes=nodes, edges=edges)
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

@@ -1,6 +1,5 @@
 """Tests for new agent types (agentic, research) in the workflow builder."""
 
-from types import SimpleNamespace
 from typing import Any, Dict
 
 from unittest.mock import MagicMock
@@ -25,7 +24,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +44,7 @@ class StubNodeAgent(StandInNodeAgent):
 
 def create_engine() -> WorkflowEngine:
     graph = WorkflowGraph(workflow=Workflow(name="Test"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

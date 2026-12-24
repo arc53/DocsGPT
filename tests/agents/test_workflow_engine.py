@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 import pytest
@@ -13,7 +12,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
-from tests.agents.stand_ins import StandInNodeAgent
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 class StubNodeAgent(StandInNodeAgent):
@@ -26,7 +25,7 @@ class StubNodeAgent(StandInNodeAgent):
 
 def create_engine() -> WorkflowEngine:
     graph = WorkflowGraph(workflow=Workflow(name="Engine Test"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",
