@@ -264,12 +264,15 @@ class TestLiveContinuation:
             status = conn.execute(text("SELECT status FROM conversation_wakes WHERE dedupe_key = 'k1'")).scalar()
         assert status == "failed"
 
-    def test_a_failed_save_takes_the_row_out_and_keeps_the_results(self, bg_db, conversation, quiet, monkeypatch):
+    @pytest.mark.parametrize("error_type", [None, "stream_error"])
+    def test_a_failed_save_takes_the_row_out_and_keeps_the_results(
+        self, bg_db, conversation, quiet, monkeypatch, error_type
+    ):
         monkeypatch.setattr(
             live_turn.LiveTurn, "finish", lambda self, *a, **kw: live_turn.MessageUpdateOutcome.INVALID
         )
         conversation_id, _ = conversation
-        seen = _install(monkeypatch, lambda message_id, live: _outcome("Lost."))
+        seen = _install(monkeypatch, lambda message_id, live: _outcome("Lost.", error_type=error_type))
         _queue(conversation_id)
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "failed"
         assert _row(bg_db, seen["message_id"]) is None

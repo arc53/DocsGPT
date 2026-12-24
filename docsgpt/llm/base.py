@@ -13,6 +13,7 @@ from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.llm.deadlines import (
     StreamLengthNoAnswerError,
     StreamNoAnswerError,
+    StreamStalledError,
     carries_answer,
     is_thought,
     timed_stream,
@@ -22,6 +23,10 @@ from docsgpt.quotas.payer import current_run_billing
 from docsgpt.usage import gen_token_usage, stream_token_usage
 
 logger = logging.getLogger(__name__)
+
+
+class ProviderStreamError(RuntimeError):
+    """A provider reported a failed stream, even though the transport stayed connected."""
 
 
 class StreamDeadlines(NamedTuple):
@@ -45,6 +50,10 @@ class StreamDeadlines(NamedTuple):
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
 STREAM_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
+
+# After output, SDK error frames and stream stalls also interrupt a reply.
+# This broader set must not enable same-primary transport retries.
+STREAM_INTERRUPTION_ERRORS = STREAM_TRANSPORT_ERRORS + (StreamStalledError, ProviderStreamError, openai.APIError)
 
 # Private gen kwarg: the output tokens a caller wants room for, mapped to
 # ``max_tokens`` through the model that answers, the fallback included

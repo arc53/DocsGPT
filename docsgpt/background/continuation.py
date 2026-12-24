@@ -33,7 +33,7 @@ import json
 import logging
 import uuid
 from contextlib import nullcontext
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import Connection, text
 
@@ -185,14 +185,13 @@ def _settle(wakes: List[Dict[str, Any]], status: str, *, message_id: Optional[st
                 jobs_repo.set_followup(job_id, message_id)
 
 
-def _release(wakes: List[Dict[str, Any]]) -> None:
-    """Hand claimed wakes and their job results back, for a later turn or the user's next message."""
-    with db_session() as conn:
-        ConversationWakesRepository(conn).release([w["id"] for w in wakes])
-        jobs_repo = BackgroundJobsRepository(conn)
-        for event in wakes:
-            if is_final_job_event(event):
-                jobs_repo.release_delivery(str(event["ref_id"]), "resumed")
+def _release(conn: Connection, wakes: List[Dict[str, Any]]) -> None:
+    """Return inputs only when the interrupted message commits and counts towards the turn cap."""
+    ConversationWakesRepository(conn).release([w["id"] for w in wakes])
+    jobs_repo = BackgroundJobsRepository(conn)
+    for event in wakes:
+        if is_final_job_event(event):
+            jobs_repo.release_delivery(str(event["ref_id"]), "resumed")
 
 
 def _agent_config(conn: Connection, conversation: Dict[str, Any], model_id: Optional[str]) -> Optional[dict]:
@@ -441,24 +440,41 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         return {"state": "suppressed", "events": len(wakes)}
 
     failure = turn_failure(outcome, stopped=stopped)
-    if failure:
-        # A failed message is excluded from replay. Hand back its inputs before
-        # the message can become durable, even if the worker exits just after saving.
-        if outcome["error_type"] == "stream_error":
-            _release(wakes)
-        else:
-            _settle(wakes, "failed", job_state="pending", error=failure["error"])
+    # A fresh turn cannot deduplicate calls from the failed turn's journal.
+    # Only replay events automatically if no tool or workflow step ran.
+    retry = (
+        failure.get("error_code") == "stream_error"
+        and not outcome.get("tool_calls")
+        and not outcome.get("steps_completed")
+        and not outcome.get("budget_deferred")
+    )
+    if failure and not retry:
+        _settle(wakes, "failed", job_state="pending", error=failure["error"])
+
+    def release_inputs(conn: Connection) -> None:
+        _release(conn, wakes)
+
+    on_saved = release_inputs if retry else None
+    save_error = "the continuation's message could not be saved"
     if live is None:
-        message_id = str(_append(conversation, wakes, outcome, message_id=message_id, failure=failure)["id"])
+        try:
+            row = _append(conversation, wakes, outcome, message_id=message_id, failure=failure, on_saved=on_saved)
+        except Exception:
+            if not retry:
+                raise
+            logger.exception("continuation %s: appending its interrupted message failed", message_id)
+            _settle(wakes, "failed", job_state="pending", error=save_error)
+            return {"state": "failed"}
+        message_id = str(row["id"])
     else:
         metadata = {**_responses_metadata(outcome), **_wake_metadata(wakes)}
-        saved = live.finish(outcome, metadata=metadata, stopped=stopped)
+        saved = live.finish(outcome, metadata=metadata, stopped=stopped, on_saved=on_saved)
         if saved is not MessageUpdateOutcome.UPDATED:
             if saved is not MessageUpdateOutcome.NOT_FOUND:
                 # The save failed: take the half-written row out (the reconciler fails it if this can't).
                 live.discard()
-            if not failure:
-                _settle(wakes, "failed", job_state="pending", error="the continuation's message could not be saved")
+            if not failure or retry:
+                _settle(wakes, "failed", job_state="pending", error=save_error)
             return {"state": "superseded_by_user" if saved is MessageUpdateOutcome.NOT_FOUND else "failed"}
     _link_turn(message_id, outcome)
     if not failure:
@@ -763,6 +779,7 @@ def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
 def _append(
     conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str,
     failure: Dict[str, Any],
+    on_saved: Optional[Callable[[Connection], None]] = None,
 ) -> Dict[str, Any]:
     """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's.
 
@@ -772,12 +789,13 @@ def _append(
         outcome: What the turn produced.
         message_id: The id the message is written under.
         failure: The ``error`` and ``error_code`` of a refused or interrupted turn, or an empty mapping.
+        on_saved: Update the turn's inputs in the same transaction as the appended row.
 
     Returns:
         The message row.
     """
     with db_session() as conn:
-        return ConversationsRepository(conn).append_message(
+        row = ConversationsRepository(conn).append_message(
             str(conversation["id"]),
             {
                 "id": message_id,
@@ -794,6 +812,9 @@ def _append(
                 "metadata": {**_responses_metadata(outcome), **_wake_metadata(wakes), **failure},
             },
         )
+        if on_saved is not None:
+            on_saved(conn)
+        return row
 
 
 def _link_turn(message_id: str, outcome: Dict[str, Any]) -> None:

@@ -187,8 +187,10 @@ through `GET /api/background_jobs?conversation_id=…`, `GET /api/background_job
 - **Live.** The new answer appears in an open conversation without a reload. If the user's own answer is
   streaming at that moment, it appears when that stream ends.
 - **Interrupted answers.** If the model disconnects after sending part of a reply, the chat keeps the partial
-  text and marks the reply as failed. DocsGPT skips the success notification and puts the events back in
-  the queue for a later turn. The usual limit on consecutive automatic turns still applies.
+  text and marks the reply as failed. DocsGPT skips the success notification. Once the partial reply is
+  saved, events can return to the queue under the usual limit on consecutive automatic turns. If the turn
+  already ran a tool or completed a workflow step, DocsGPT stops automatic retries to avoid repeating the
+  action. Job results remain available through `check_job` or the user's next message.
 
 ## Notifications
 

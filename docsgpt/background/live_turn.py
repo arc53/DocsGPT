@@ -20,9 +20,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import Connection
 
 from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
@@ -182,6 +183,7 @@ class LiveTurn:
         *,
         metadata: Dict[str, Any],
         stopped: bool = False,
+        on_saved: Optional[Callable[[Connection], None]] = None,
     ) -> MessageUpdateOutcome:
         """Write the turn's result to its row and end its journal.
 
@@ -190,6 +192,7 @@ class LiveTurn:
             metadata: Keys merged into the row's ``message_metadata``.
             stopped: The user stopped the turn. With no text it is saved as
                 failed with the ``stopped`` code, as a stopped chat turn is.
+            on_saved: Update the turn's inputs in the same transaction as the terminal row.
 
         Returns:
             The row update's outcome; ``NOT_FOUND`` when the row was deleted
@@ -243,6 +246,8 @@ class LiveTurn:
                 )
                 if result is MessageUpdateOutcome.UPDATED:
                     repo.confirm_executed_tool_calls(self.message_id)
+                    if on_saved is not None:
+                        on_saved(conn)
         except Exception:
             logger.exception("continuation %s: saving its message failed", self.message_id)
             result = MessageUpdateOutcome.INVALID

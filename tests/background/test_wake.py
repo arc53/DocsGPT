@@ -615,6 +615,66 @@ class TestContinuation:
         assert turn[1] == [[f"job:{job['id']}:final", "watch", "round"]]
         assert len(events[1]) == 1
 
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_an_interruption_after_a_tool_does_not_repeat_the_action(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        reserve: bool,
+    ) -> None:
+        """A fresh turn has no journal protection for a previous turn's side effects."""
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        runs = []
+
+        def interrupted(*args: object, **kwargs: object) -> dict:
+            runs.append("run_code")
+            return {
+                "answer": "Partial", "error_type": "stream_error",
+                "tool_calls": [{"call_id": "c1", "name": "run_code", "status": "completed", "result": "done"}],
+            }
+
+        if not reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+        monkeypatch.setattr(continuation, "_run_turn", interrupted)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert runs == ["run_code"]
+        row = _messages(bg_db, conversation_id)[-1]
+        assert row["status"] == "failed" and row["tool_calls"][0]["result"] == "done"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "failed"
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert not events[1]
+
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_failed_interruption_save_does_not_requeue_the_batch(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        reserve: bool,
+    ) -> None:
+        """No saved row means no automatic turn counted towards the consecutive cap."""
+        from docsgpt.background.live_turn import MessageUpdateOutcome
+
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        _queue(conversation_id, "watch")
+        monkeypatch.setattr(
+            continuation, "_run_turn", lambda *a, **kw: {"answer": "Partial", "error_type": "stream_error"}
+        )
+        if reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "finish", lambda *a, **kw: MessageUpdateOutcome.INVALID)
+        else:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+
+            def failed_append(*args: object, **kwargs: object) -> None:
+                raise RuntimeError("write failed")
+
+            monkeypatch.setattr(ConversationsRepository, "append_message", failed_append)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert [row["status"] for row in _wakes(bg_db, conversation_id)] == ["failed", "failed"]
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert not events[1]
+
     def test_the_turn_runs_as_the_reserved_message_and_can_hand_off(self, bg_db, conversation, scheduled, events,
                                                                     monkeypatch):
         """A woken turn is a turn: its message id exists up front, and its calls may become jobs."""

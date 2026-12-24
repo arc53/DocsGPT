@@ -37,8 +37,8 @@ from docsgpt.api.user.resource_access import run_reader
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted
 from docsgpt.decisions import record as decision_record
-from docsgpt.llm.base import STREAM_TRANSPORT_ERRORS
-from docsgpt.llm.deadlines import StreamStalledError, interruptible
+from docsgpt.llm.base import STREAM_INTERRUPTION_ERRORS
+from docsgpt.llm.deadlines import interruptible
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of
 from docsgpt.quotas.agent_limits import AgentLimitExceededError, agent_limit_exceeded, has_agent_limit
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
@@ -786,13 +786,12 @@ def _run_agent_headless(
         if is_budget_exhausted(exc):
             budget_error = True
             stream_error = "Stopped: time limit."
-        elif answer_full.strip() and isinstance(exc, STREAM_TRANSPORT_ERRORS + (StreamStalledError,)):
+        elif answer_full.strip() and isinstance(exc, STREAM_INTERRUPTION_ERRORS):
             # A provider can disconnect by raising instead of yielding an error.
             # Keep the runner's progress even if the live row could not be opened.
             stream_error = "The response was interrupted."
         else:
             raise
-        tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     except StreamCancelled:
         stopped = True
     if stopped:
@@ -879,6 +878,10 @@ def _run_agent_headless(
             from docsgpt.person_requests.tool_resume import request_endings
 
             request_ending = next(iter(request_endings(resumed_state)), None)
+    if endpoint == "continuation" and stream_error and not guardrail_blocked:
+        # A provider may raise or yield an error before the agent emits its
+        # tool log. A new turn cannot safely repeat those actions.
+        tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     if limit_stop is None and stream_error:
         # A workflow step reports a refused call as its own error event; the run's limits remember the stop.
         limit_stop = limits_stop()

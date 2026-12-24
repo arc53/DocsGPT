@@ -16,6 +16,9 @@ from unittest.mock import MagicMock, patch
 
 import httpx2
 import pytest
+from openai import APIError
+
+from docsgpt.llm.openai import ResponsesAPIError
 
 
 def _run(events, monkeypatch, endpoint="headless", denied=None, executor_attrs=None, **agent_attrs):
@@ -90,16 +93,38 @@ class TestHeadlessRunnerStreamError:
         assert outcome["answer"] == "here is half an ans"
         assert outcome["error_type"] == "stream_error"
 
-    def test_continuation_keeps_the_answer_on_a_disconnect(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A transport exception and an error event both report a failed partial turn."""
+    @pytest.mark.parametrize("error", [httpx2.RemoteProtocolError, ResponsesAPIError])
+    def test_continuation_keeps_the_answer_on_a_disconnect(
+        self, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+    ) -> None:
+        """Transport errors and provider failure frames both report a failed partial turn."""
         def events() -> Iterator[dict]:
             yield {"answer": "Partial"}
-            raise httpx2.RemoteProtocolError("private details")
+            raise error("private details")
 
         outcome = _run(events(), monkeypatch, endpoint="continuation")
         assert outcome["answer"] == "Partial"
         assert outcome["error_type"] == "stream_error"
         assert "private details" not in outcome["error"]
+
+    @pytest.mark.parametrize("reported", [True, False])
+    def test_continuation_recovers_the_tool_log_on_a_stream_error(
+        self, monkeypatch: pytest.MonkeyPatch, reported: bool
+    ) -> None:
+        """A final answer can fail before the executor's completed calls are streamed."""
+        calls = [{"call_id": "c1", "tool_name": "run_code", "result": "done"}]
+
+        def events() -> Iterator[dict]:
+            yield {"answer": "Partial"}
+            if reported:
+                yield {"type": "error", "error": "stream failed"}
+            else:
+                raise APIError("stream failed", httpx2.Request("POST", "https://example.test"), body=None)
+
+        outcome = _run(events(), monkeypatch, endpoint="continuation",
+                       executor_attrs={"get_truncated_tool_calls.return_value": calls})
+        assert outcome["error_type"] == "stream_error"
+        assert outcome["tool_calls"] == calls
 
     @pytest.mark.parametrize(
         "endpoint,answer,error",
