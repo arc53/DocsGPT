@@ -142,6 +142,29 @@ def test_json_parser_lone_surrogate_stays_escaped(tmp_path):
     result.encode("utf-8")  # must not raise UnicodeEncodeError
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (r'"Caf\u00e9 \ud800"', "Café \\ud800"),
+        (r'["\udfff", "ok \ud83d\ude00", 42, true, null]', "\\udfff\nok 😀\n42\nTrue\nNone"),
+        (r'"Caf\u00e9 \ud83d\ude00"', "Café 😀"),
+    ],
+    ids=["scalar-surrogate", "array-scalars", "valid-pair"],
+)
+def test_json_parser_scalar_surrogates_are_utf8_encodable(tmp_path, source, expected):
+    path = tmp_path / "scalar_surrogates.json"
+    path.write_text(source, encoding="utf-8")
+    result = JSONParser().parse_file(path)
+    assert result == expected
+    result.encode("utf-8")
+
+
+def test_json_parser_without_concat_preserves_decoded_surrogates(tmp_path):
+    path = tmp_path / "scalar_surrogates.json"
+    path.write_text(r'["\ud800", "\ud83d\ude00"]', encoding="utf-8")
+    assert JSONParser(concat_rows=False).parse_file(path) == [chr(0xd800), "😀"]
+
+
 def test_json_parser_unserializable_rows_raise_document_parse_error(tmp_path):
     """A json_config hook returning tuple keys fails as DocumentParseError, so only this file is skipped."""
     from docsgpt.parser.file.base_parser import DocumentParseError
