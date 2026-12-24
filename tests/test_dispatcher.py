@@ -274,6 +274,7 @@ class TestDispatcherPrescreen:
         ):
             d = Dispatcher(
                 source={"question": "q", "active_docs": ["a"]},
+                model_id="m",
                 doc_token_limit=500000,
                 sources=[
                     {
@@ -672,6 +673,7 @@ class TestSearchQueryContext:
         d = Dispatcher(
             source={"question": "q", "active_docs": [s["id"] for s in sources]},
             chat_history=[{"prompt": "install docsgpt", "response": "..."}],
+            model_id="rephraser",
             sources=sources,
             stages=[self._recording(seen)],
         )
@@ -684,7 +686,7 @@ class TestSearchQueryContext:
         stores["a"] = _ranked_store(_corpus("a"))
         seen = []
         Dispatcher(
-            source={"question": "q", "active_docs": ["a"]}, stages=[self._recording(seen)]
+            source={"question": "q", "active_docs": ["a"]}, model_id="rephraser", stages=[self._recording(seen)]
         ).search("standalone question")
         assert seen == [{"query": "standalone question", "search_query": "standalone question"}]
 
@@ -706,13 +708,12 @@ class TestSearchQueryContext:
 
         _patch_llm_creator.gen = Mock(return_value="rephrased")
         for cls in (ClassicRAG, HybridRetriever, GraphRAGRetriever):
-            history = cls(source={"question": "raw", "active_docs": ["a"]}, chat_history=[{"prompt": "p"}])
+            source = {"question": "raw", "active_docs": ["a"]}
+            history = cls(source=source, chat_history=[{"prompt": "p"}], model_id="rephraser")
             assert history.search_query == "rephrased"
-            fresh = cls(source={"question": "raw", "active_docs": ["a"]}, chat_history=[])
+            fresh = cls(source=source, chat_history=[], model_id="rephraser")
             assert fresh.search_query == "raw"
-            deferred = cls(
-                source={"question": "raw", "active_docs": ["a"]}, chat_history=[{"prompt": "p"}], defer_rephrase=True
-            )
+            deferred = cls(source=source, chat_history=[{"prompt": "p"}], model_id="rephraser", defer_rephrase=True)
             assert deferred.search_query == "raw", "no source asked for the rephrase yet"
 
 
@@ -840,7 +841,7 @@ class TestPrescreenScope:
         ]
         screener = self._keep_all()
         with patch("docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
         assert [g["doc_ids"] for g in d._groups] == [["screened"], ["plain"]]
         assert sum(doc["source"] == "screened" for doc in out) == 1
         # The plain source's chunks survive the other source's max_keep of 1.
@@ -859,7 +860,8 @@ class TestPrescreenScope:
         ]
         screener = self._keep_all()
         with patch("docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
+        assert screener.gen.call_count == 2
         assert [g["doc_ids"] for g in d._groups] == [["one", "same"], ["two"]]
         assert [len(d._group_stages(g)) for g in d._groups] == [1, 1]
         assert sum(doc["source"] in ("one", "same") for doc in out) == 1
@@ -888,7 +890,8 @@ class TestPrescreenScope:
         with installed(fake), patch(
             "docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener
         ):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
+        screener.gen.assert_called_once()
         assert [(g["doc_ids"], g["relevance"]["mode"]) for g in d._groups] == [
             (["screened"], "off"), (["scored"], "on"),
         ]

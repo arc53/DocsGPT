@@ -180,12 +180,12 @@ class TestFindAndLockStuckMessages:
         rows = repo.find_and_lock_stuck_messages()
         assert all(str(r["id"]) != msg["id"] for r in rows)
 
-    def test_not_skipped_when_resuming_past_grace(self, pg_conn):
+    def test_stale_resume_waits_for_pause_recovery(self, pg_conn):
         msg = _seed_message(pg_conn)
         _seed_resuming(pg_conn, msg, secs_ago=11 * 60)
         repo = ReconciliationRepository(pg_conn)
         rows = repo.find_and_lock_stuck_messages()
-        assert any(str(r["id"]) == msg["id"] for r in rows)
+        assert not any(str(r["id"]) == msg["id"] for r in rows)
 
     def test_skipped_when_pending_state_active(self, pg_conn):
         """Paused row (PT.status='pending') with future expires_at exempts the message."""
@@ -195,13 +195,13 @@ class TestFindAndLockStuckMessages:
         rows = repo.find_and_lock_stuck_messages()
         assert all(str(r["id"]) != msg["id"] for r in rows)
 
-    def test_not_skipped_when_pending_state_expired(self, pg_conn):
-        """An expired PT row (expires_at <= now()) no longer shields the message."""
+    def test_expired_pause_waits_for_retirement(self, pg_conn):
+        """Only the pause sweep can retire the expired message."""
         msg = _seed_message(pg_conn)
         _seed_pending_state(pg_conn, msg, expires_in_minutes=-1)
         repo = ReconciliationRepository(pg_conn)
         rows = repo.find_and_lock_stuck_messages()
-        assert any(str(r["id"]) == msg["id"] for r in rows)
+        assert not any(str(r["id"]) == msg["id"] for r in rows)
 
     def test_another_turns_pause_does_not_shield_the_message(self, pg_conn):
         """A turn sent while an earlier one waits on approval is swept on its own merits."""
@@ -369,14 +369,14 @@ class TestFindAndLockExecutedToolCalls:
         rows = ReconciliationRepository(pg_conn).find_and_lock_executed_tool_calls()
         assert all(r["call_id"] != "e-5" for r in rows)
 
-    def test_returns_a_call_whose_pause_expired(self, pg_conn):
+    def test_preserves_a_call_until_its_expired_pause_is_retired(self, pg_conn):
         msg = _seed_message(pg_conn, age_minutes=40)
         _seed_pending_state(pg_conn, msg, expires_in_minutes=-1)
         _seed_tool_call(
             pg_conn, call_id="e-6", status="executed", age_minutes=16, message_id=msg["id"],
         )
         rows = ReconciliationRepository(pg_conn).find_and_lock_executed_tool_calls()
-        assert any(r["call_id"] == "e-6" for r in rows)
+        assert not any(r["call_id"] == "e-6" for r in rows)
 
     def test_returns_a_call_whose_message_is_terminal(self, pg_conn):
         """A pause row left beside a finished message does not shield its calls."""

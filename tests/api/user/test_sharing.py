@@ -339,7 +339,6 @@ class TestPromptableShareFollowUp:
             return agent
 
         monkeypatch.setattr(sp.AgentCreator, "create_agent", classmethod(_create_agent))
-        monkeypatch.setattr(sp, "validate_model_id", lambda model_id, user_id=None: False)
         monkeypatch.setattr(sp, "get_default_model_id", lambda: "default-model")
         monkeypatch.setattr(sp, "get_provider_from_model_id", lambda *a, **kw: "openai")
         monkeypatch.setattr(sp, "get_api_key_for_provider", lambda *a, **kw: "k")
@@ -364,6 +363,32 @@ class TestPromptableShareFollowUp:
 
 @pytest.mark.unit
 class TestGetPubliclySharedConversations:
+    def test_attached_files_are_named_without_their_ids(self, app, pg_conn):
+        """The page hands out an API key too, so an id here would open the file."""
+        from docsgpt.api.user.sharing.routes import GetPubliclySharedConversations
+        from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        user = "user-shared-files"
+        conv_id = _seed_conversation(pg_conn, user, name="Chat", message_count=0)
+        file = AttachmentsRepository(pg_conn).create(
+            user, "plan.pdf", "inputs/plan.pdf", content="secret", legacy_mongo_id="handle-1"
+        )
+        ConversationsRepository(pg_conn).append_message(
+            conv_id, {"prompt": "p", "response": "r", "attachments": [str(file["id"])]}
+        )
+        share = SharedConversationsRepository(pg_conn).get_or_create(
+            conv_id, user, is_promptable=True, first_n_queries=1, api_key="link-key"
+        )
+
+        with _patch_sharing_db(pg_conn), app.test_request_context("/api/shared_conversation/x"):
+            response = GetPubliclySharedConversations().get(str(share["uuid"]))
+
+        assert response.json["queries"][0]["attachments"] == [{"fileName": "plan.pdf"}]
+        body = response.get_data(as_text=True)
+        assert str(file["id"]) not in body and "handle-1" not in body
+
     def test_returns_404_for_missing_identifier(self, app, pg_conn):
         from docsgpt.api.user.sharing.routes import (
             GetPubliclySharedConversations,
@@ -848,3 +873,327 @@ class TestShareSourceAuthorization:
 
         monkeypatch.setattr(ts, "can_access", lambda *a, **k: False)
         assert _authorized_source(None, ("src-1",), "stranger") is None
+
+
+# ---------------------------------------------------------------------------
+# Listing and revoking a chat's links — GET /share, DELETE /share/<identifier>
+# ---------------------------------------------------------------------------
+
+
+def _link_call(conn, resource, method, *, user="owner", path="/api/share", query=None, json=None, **kwargs):
+    from flask import request
+
+    from docsgpt.api.user.sharing import routes
+
+    with _patch_sharing_db(conn), Flask(__name__).test_request_context(
+        path, method=method.upper(), query_string=query or {}, json=json
+    ):
+        request.decoded_token = {"sub": user} if user else None
+        return getattr(getattr(routes, resource)(), method)(**kwargs)
+
+
+def _list_links(conn, conv_id, user="owner"):
+    return _link_call(conn, "ShareConversation", "get", user=user, query={"conversation_id": conv_id})
+
+
+def _revoke_link(conn, identifier, user="owner"):
+    return _link_call(conn, "RevokeShareLink", "delete", user=user, identifier=identifier)
+
+
+def _create_link(conn, conv_id, user="owner", promptable=False):
+    return _link_call(
+        conn, "ShareConversation", "post", user=user, json={"conversation_id": conv_id},
+        query={"isPromptable": "true" if promptable else "false"},
+    )
+
+
+def _open_link(conn, identifier):
+    return _link_call(conn, "GetPubliclySharedConversations", "get", user=None, identifier=identifier)
+
+
+def _add_link(conn, conv_id, *, days_ago=0, user="owner", **values):
+    """A share row made ``days_ago``; returns its public identifier."""
+    from sqlalchemy import text
+
+    from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+    identifier = str(SharedConversationsRepository(conn).create(conv_id, user, **values)["uuid"])
+    conn.execute(
+        text("UPDATE shared_conversations SET created_at = now() - make_interval(days => :d) "
+             "WHERE uuid = CAST(:u AS uuid)"),
+        {"d": days_ago, "u": identifier},
+    )
+    return identifier
+
+
+def _add_agent(conn, key, user="owner", name="Pricing(shared)"):
+    from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+    return AgentsRepository(conn).create(user, name, "published", key=key, agent_type="classic")
+
+
+def _team_chat(conn, owner_role, policy="admins"):
+    """A chat of ``owner`` in a team with this policy, where they hold ``owner_role``; ``mate`` is an Admin."""
+    import uuid
+
+    from sqlalchemy import text
+
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+    from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+    team_id = str(TeamsRepository(conn).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", "boss")["id"])
+    members = TeamMembersRepository(conn)
+    members.add_member(team_id, "boss", role="team_admin")
+    members.add_member(team_id, "mate", role="team_admin")
+    members.add_member(team_id, "owner", role=owner_role)
+    conn.execute(
+        text("UPDATE teams SET outside_policy = :p WHERE id = CAST(:t AS uuid)"), {"p": policy, "t": team_id}
+    )
+    repo = ConversationsRepository(conn)
+    conv_id = str(repo.create("owner", "Chat", team_id=team_id, visibility="listed")["id"])
+    repo.append_message(conv_id, {"prompt": "q", "response": "a", "metadata": {}})
+    return team_id, conv_id
+
+
+def _share_chat_with(conn, conv_id, user):
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    ConversationsRepository(conn).add_shared_user(conv_id, user)
+
+
+@pytest.mark.unit
+class TestListShareLinks:
+    def test_list_returns_owner_links_newest_first(self, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner", message_count=3)
+        old = _add_link(pg_conn, conv_id, days_ago=5, first_n_queries=1)
+        new = _add_link(pg_conn, conv_id, days_ago=1, first_n_queries=3)
+        other = _seed_conversation(pg_conn, "owner")
+        _add_link(pg_conn, other, first_n_queries=0)
+
+        response = _list_links(pg_conn, conv_id)
+
+        assert response.status_code == 200
+        body = response.get_json()
+        assert (body["success"], body["can_create"], body["can_prompt"]) == (True, True, True)
+        assert body["reason"] is None and body["who"] is None
+        assert [link["identifier"] for link in body["links"]] == [new, old]
+        first = body["links"][0]
+        assert first["is_promptable"] is False
+        assert first["first_n_queries"] == 3
+        assert "T" in first["created_at"]
+        assert first["agent"] is None and first["other_links"] == []
+
+    def test_list_401_unauthenticated(self, pg_conn):
+        assert _list_links(pg_conn, "x", user=None).status_code == 401
+
+    def test_list_400_without_a_conversation_id(self, pg_conn):
+        assert _link_call(pg_conn, "ShareConversation", "get").status_code == 400
+
+    @pytest.mark.parametrize("conv_id", ["00000000-0000-0000-0000-000000000000", "nope"])
+    def test_list_404_unknown_conversation(self, pg_conn, conv_id):
+        response = _list_links(pg_conn, conv_id)
+        assert response.status_code == 404
+        assert response.get_json() == {"status": "error", "message": "Conversation does not exist"}
+
+    def test_list_another_team_member_gets_404(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_admin")
+        _add_link(pg_conn, conv_id)
+        assert _list_links(pg_conn, conv_id, user="mate").status_code == 404
+
+    def test_list_non_owner_in_shared_with_has_no_links_and_reason_not_owner(self, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner")
+        _add_link(pg_conn, conv_id)
+        _share_chat_with(pg_conn, conv_id, "guest")
+        response = _list_links(pg_conn, conv_id, user="guest")
+        assert response.status_code == 200
+        assert response.get_json() == {
+            "success": True, "can_create": False, "can_prompt": False, "reason": "not_owner", "who": None, "links": [],
+        }
+
+    @pytest.mark.parametrize("policy,who", [("admins", "admins"), ("editors", "admins and editors")])
+    def test_list_team_chat_viewer_cannot_create_but_sees_links(self, pg_conn, policy, who):
+        _, conv_id = _team_chat(pg_conn, "team_viewer", policy)
+        link = _add_link(pg_conn, conv_id)
+        body = _list_links(pg_conn, conv_id).get_json()
+        assert (body["can_create"], body["can_prompt"]) == (False, False)
+        assert (body["reason"], body["who"]) == ("workspace_role_required", who)
+        assert [row["identifier"] for row in body["links"]] == [link]
+
+    def test_list_team_chat_can_prompt_false(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_admin")
+        body = _list_links(pg_conn, conv_id).get_json()
+        assert (body["can_create"], body["can_prompt"], body["reason"]) == (True, False, None)
+
+    def test_list_locked_team_reason_team_locked(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_admin", "locked")
+        link = _add_link(pg_conn, conv_id)
+        body = _list_links(pg_conn, conv_id).get_json()
+        assert (body["can_create"], body["can_prompt"], body["reason"]) == (False, False, "team_locked")
+        assert [row["identifier"] for row in body["links"]] == [link]
+
+    def test_list_personal_chat_on_a_locked_teams_agent_cannot_be_shared(self, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        team_id, _ = _team_chat(pg_conn, "team_admin", "locked")
+        agent = AgentsRepository(pg_conn).create(principal_id(team_id), "Bot", "published", created_by="boss")
+        conv_id = str(ConversationsRepository(pg_conn).create("owner", "Chat", agent_id=str(agent["id"]))["id"])
+        body = _list_links(pg_conn, conv_id).get_json()
+        assert (body["can_create"], body["can_prompt"], body["reason"]) == (False, False, "team_locked")
+
+    def test_list_promptable_names_agent_and_other_links_on_the_key(self, pg_conn):
+        agent = _add_agent(pg_conn, "key-1")
+        first = _seed_conversation(pg_conn, "owner", name="First")
+        second = _seed_conversation(pg_conn, "owner", name="Second")
+        _add_link(pg_conn, first, days_ago=1, is_promptable=True, api_key="key-1")
+        _add_link(pg_conn, second, days_ago=2, is_promptable=True, api_key="key-1")
+        _add_link(pg_conn, second, days_ago=3)
+        link, = _list_links(pg_conn, first).get_json()["links"]
+        assert link["agent"] == {"id": str(agent["id"]), "name": "Pricing(shared)", "agent_type": "classic"}
+        assert [row["conversation_name"] for row in link["other_links"]] == ["Second"]
+        assert "T" in link["other_links"][0]["created_at"]
+        assert "key-1" not in str(link)
+
+    def test_list_names_no_agent_that_is_someone_elses(self, pg_conn):
+        _add_agent(pg_conn, "key-g", user="guest")
+        conv_id = _seed_conversation(pg_conn, "owner")
+        _add_link(pg_conn, conv_id, user="guest", is_promptable=True, api_key="key-g")
+        link, = _list_links(pg_conn, conv_id).get_json()["links"]
+        assert link["agent"] is None and link["other_links"] == []
+
+
+@pytest.mark.unit
+class TestRevokeShareLink:
+    def _exists(self, conn, identifier):
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        return SharedConversationsRepository(conn).find_by_uuid(identifier) is not None
+
+    def test_revoke_deletes_only_that_link(self, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner", message_count=1)
+        gone = _add_link(pg_conn, conv_id, first_n_queries=0)
+        kept = _add_link(pg_conn, conv_id, first_n_queries=1)
+        response = _revoke_link(pg_conn, gone)
+        assert response.status_code == 200
+        assert response.get_json() == {"success": True}
+        assert not self._exists(pg_conn, gone)
+        assert _open_link(pg_conn, kept).status_code == 200
+
+    def test_revoke_401_unauthenticated(self, pg_conn):
+        link = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"))
+        assert _revoke_link(pg_conn, link, user=None).status_code == 401
+        assert self._exists(pg_conn, link)
+
+    def test_revoke_keeps_agent_and_key(self, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agent = _add_agent(pg_conn, "key-1")
+        link = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"), is_promptable=True, api_key="key-1")
+        assert _revoke_link(pg_conn, link).status_code == 200
+        found = AgentsRepository(pg_conn).find_by_key("key-1")
+        assert found["id"] == agent["id"] and found["status"] == "published"
+
+    def test_revoke_one_of_two_links_on_one_key_leaves_the_other_answering(self, pg_conn):
+        _add_agent(pg_conn, "key-1")
+        first = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"), is_promptable=True, api_key="key-1")
+        second = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"), is_promptable=True, api_key="key-1")
+        assert _revoke_link(pg_conn, first).status_code == 200
+        response = _open_link(pg_conn, second)
+        assert response.status_code == 200
+        assert response.get_json()["api_key"] == "key-1"
+
+    def test_revoke_by_another_team_member_is_404_and_link_stays(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_viewer")
+        link = _add_link(pg_conn, conv_id)
+        response = _revoke_link(pg_conn, link, user="mate")
+        assert response.status_code == 404
+        assert response.get_json() == {"success": False, "error": "not_found"}
+        assert self._exists(pg_conn, link)
+
+    def test_revoke_by_non_owner_in_shared_with_is_404(self, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner")
+        _share_chat_with(pg_conn, conv_id, "guest")
+        # Not even a link the guest made: only the chat's owner revokes.
+        link = _add_link(pg_conn, conv_id, user="guest")
+        assert _revoke_link(pg_conn, link, user="guest").status_code == 404
+        assert self._exists(pg_conn, link)
+        assert _revoke_link(pg_conn, link).status_code == 200
+
+    def test_revoke_by_owner_whose_role_may_not_share_succeeds(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_viewer")
+        link = _add_link(pg_conn, conv_id)
+        assert _create_link(pg_conn, conv_id).status_code == 403
+        assert _revoke_link(pg_conn, link).status_code == 200
+
+    def test_revoke_while_team_locked_succeeds(self, pg_conn):
+        _, conv_id = _team_chat(pg_conn, "team_admin", "locked")
+        link = _add_link(pg_conn, conv_id)
+        assert _revoke_link(pg_conn, link).status_code == 200
+        assert not self._exists(pg_conn, link)
+
+    def test_an_owner_who_left_the_team_neither_lists_nor_revokes(self, pg_conn):
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+
+        team_id, conv_id = _team_chat(pg_conn, "team_admin")
+        link = _add_link(pg_conn, conv_id)
+        TeamMembersRepository(pg_conn).remove_member(team_id, "owner")
+        assert _list_links(pg_conn, conv_id).status_code == 404
+        assert _revoke_link(pg_conn, link).status_code == 404
+        assert self._exists(pg_conn, link)
+
+    @pytest.mark.parametrize("identifier", ["00000000-0000-0000-0000-000000000000", "nope", "' OR 1=1"])
+    def test_revoke_unknown_or_malformed_identifier_is_404(self, pg_conn, identifier):
+        response = _revoke_link(pg_conn, identifier)
+        assert response.status_code == 404
+        assert response.get_json() == {"success": False, "error": "not_found"}
+
+    def test_revoke_twice_second_is_404(self, pg_conn):
+        link = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"))
+        assert _revoke_link(pg_conn, link).status_code == 200
+        assert _revoke_link(pg_conn, link).status_code == 404
+
+    def test_reopening_revoked_address_answers_404(self, pg_conn):
+        link = _add_link(pg_conn, _seed_conversation(pg_conn, "owner"))
+        assert _open_link(pg_conn, link).status_code == 200
+        _revoke_link(pg_conn, link)
+        revoked = _open_link(pg_conn, link)
+        assert revoked.status_code == 404
+        unknown = _open_link(pg_conn, "00000000-0000-0000-0000-000000000000")
+        assert revoked.get_json() == unknown.get_json()
+
+    def test_revoked_link_stops_artifact_download(self, pg_conn):
+        from docsgpt.api.user.artifacts.authz import user_can_access_conversation
+
+        conv_id = _seed_conversation(pg_conn, "owner")
+        link = _add_link(pg_conn, conv_id)
+        assert user_can_access_conversation(pg_conn, conv_id, None, link) is True
+        _revoke_link(pg_conn, link)
+        assert user_can_access_conversation(pg_conn, conv_id, None, link) is False
+
+    def test_sharing_again_after_a_revoke_makes_a_new_address(self, pg_conn):
+        conv_id = _seed_conversation(pg_conn, "owner", message_count=1)
+        first = _create_link(pg_conn, conv_id).get_json()["identifier"]
+        _revoke_link(pg_conn, first)
+        second = _create_link(pg_conn, conv_id)
+        assert second.status_code == 201
+        assert second.get_json()["identifier"] != first
+
+
+@pytest.mark.unit
+class TestShareByNonOwner:
+    @pytest.mark.parametrize("promptable", [False, True])
+    def test_share_post_by_non_owner_is_403_not_owner(self, pg_conn, promptable):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        conv_id = _seed_conversation(pg_conn, "owner")
+        _share_chat_with(pg_conn, conv_id, "guest")
+        response = _create_link(pg_conn, conv_id, user="guest", promptable=promptable)
+        assert response.status_code == 403
+        assert response.get_json() == {
+            "success": False, "error": "not_owner", "message": "Only the chat's owner can share it.",
+        }
+        assert SharedConversationsRepository(pg_conn).list_for_conversation(conv_id) == []
+        assert AgentsRepository(pg_conn).list_for_user("guest") == []

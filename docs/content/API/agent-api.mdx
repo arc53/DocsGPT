@@ -19,6 +19,13 @@ DocsGPT Agents can be accessed programmatically through API endpoints. This page
 
 When you use an agent `api_key`, DocsGPT loads that agent's configuration automatically (prompt, tools, sources, default model). You usually only need to send `question` and `api_key`.
 
+`GET /api/models` lists enabled models for the current workspace. Its `default_model_id` can be
+`null` even when the list has entries. A model with `hosted_docsgpt: true` sends requests to
+[hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt). If the selected model is unavailable, or
+there is no selection and no default, setup returns HTTP `400` with code `model_unavailable`
+(an `error` event on `/stream`). Select an enabled model, update the agent or ask the operator to
+restore the default.
+
 <Callout type="info">
 Looking to connect an existing OpenAI-compatible client (opencode, aider, the OpenAI SDKs, etc.) to a DocsGPT Agent? Use the [OpenAI-Compatible Chat Completions API](/API/openai-compatible) — it speaks the standard chat completions protocol so no adapter code is required.
 </Callout>
@@ -68,9 +75,9 @@ Common request body fields:
 | --- | --- | --- | --- | --- |
 | `question` | `string` | Yes | `/api/answer`, `/stream` | User query. |
 | `api_key` | `string` | Usually | `/api/answer`, `/stream` | Recommended for agent API use. Loads agent config from key. |
-| `conversation_id` | `string` | No | `/api/answer`, `/stream` | Continue an existing conversation. |
+| `conversation_id` | `string` | No | `/api/answer`, `/stream` | Continue an existing conversation. With an `api_key`, it must be a conversation of that key's agent, or the request is refused with HTTP `404` and `code: "conversation_not_found"`. While a [promptable share link](/Using/sharing) uses the key, it must also be a hidden one (see `visibility`). |
 | `history` | `string` (JSON-encoded array) | No | `/api/answer`, `/stream` | Used for new conversations. Format: `[{\"prompt\":\"...\",\"response\":\"...\"}]`. |
-| `model_id` | `string` | No | `/api/answer`, `/stream` | Override model for this request. |
+| `model_id` | `string` | No | `/api/answer`, `/stream` | An enabled ID from `GET /api/models` for a chat without an agent. A bound agent uses its own model settings. |
 | `save_conversation` | `boolean` | No | `/api/answer`, `/stream` | Deprecated, no effect. Conversations are always persisted; use `visibility` to control sidebar listing. |
 | `visibility` | `string` | No | `/api/answer`, `/stream` | `"listed"` shows the conversation in the owner's sidebar. Any other value (or omitting it) persists it hidden. Default `hidden`. |
 | `passthrough` | `object` | No | `/api/answer`, `/stream` | Values for the prompt's `{{ passthrough.* }}` variables, such as the end user's id. Strings, numbers, booleans and `null` are kept with the conversation and on each turn's [Logs](/Using/analytics-and-logs) row. |
@@ -108,10 +115,10 @@ Response fields:
 - `sources`
 - `tool_calls`
 - `thought`
-- `pending_tool_calls`, when the turn paused for tool approval (see [Tools that need approval](#tools-that-need-approval))
+- `pending_tool_calls`, when the turn pauses for approval, a client result or [clarifying questions](#clarifying-questions). Each call includes the [deadline](#when-a-pause-ends) in `expires_at`.
 - `artifacts`, when the turn made files (see [Artifacts](#artifacts))
 - `attachments`, the conversation's files with their `F` refs and attachment ids, when it has any
-- Optional structured output metadata (`structured`, `schema`) when enabled
+- Optional structured output metadata (`structured`, `schema`) when enabled and the whole answer is one JSON reply
 
 An error during the run returns HTTP `400` with `{"error": "..."}`. A chat with a draft workflow agent whose saved workflow isn't finished (see [Graph rules](/Agents/nodes#graph-rules)) returns `400` with `"code": "workflow_unfinished"` before anything runs; on `/stream` it is an `error` event with that code.
 
@@ -192,11 +199,11 @@ Each `data:` frame is JSON with `type`:
 | `message_id` | `message_id`, `conversation_id`, `request_id` | First event of the stream. `message_id` identifies the answer being written; use it to [reconnect](#reconnecting-to-an-interrupted-stream). `conversation_id` is `null` for a new conversation until the `id` event. |
 | `answer` | `answer` | Incremental answer chunk. |
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
-| `source` | `source` | The retrieved sources and chunks. A chunk from a source whose **Link to the original files** is off carries no `url`, and its `source` is the document's path in the source, not its web address (see [Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). |
+| `source` | `source` | The retrieved sources and chunks. With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new citations omit `url` and use a path or label for `source` in place of a web address. Reconnecting or resuming a paused answer preserves the citations already sent. |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
-| `tool_calls_pending` | `data.pending_tool_calls` | The turn paused on tools that need approval or client-side execution. See [Tools that need approval](#tools-that-need-approval). |
-| `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active). |
+| `tool_calls_pending` | `data.pending_tool_calls` | The turn paused for approval, a client result or clarifying questions. Each pending call includes the same `expires_at` [deadline](#when-a-pause-ends). |
+| `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active), sent once the answer is complete. When the answer also has other text, as a workflow that streams several nodes or [several items of a loop](/Agents/nodes#text-from-inside-a-loop) can, or when an error or a pause cuts it, everything arrives as `answer` chunks instead. |
 | `research_plan`, `research_progress` | `data` | Progress of a research agent. |
 | `workflow_run` | `workflow_run_id`, `step_total` | A workflow agent started a run. `step_total` is how many steps the run takes, not counting the start and end nodes; `null` when a condition decides it. |
 | `workflow_step` | `node_id`, `node_type`, `node_title`, `status`, and `output`/`state_delta` or `error` | A workflow node is `running`, `completed` or `failed`. |
@@ -315,7 +322,7 @@ A tool action can require approval (its **Approval** switch, or a remote device'
 - `/stream` sends a `tool_call` event with `"status": "awaiting_approval"` (or `"requires_client_execution"`), then a `tool_calls_pending` event, then `id` and `end`.
 - `/api/answer` returns the answer so far with a top-level `pending_tool_calls` list.
 
-Each entry in `pending_tool_calls` identifies one call:
+Each entry in `pending_tool_calls` identifies one call. Use the server's ISO 8601 `expires_at` timestamp to show the deadline. Reloading or retrying a failed resume keeps that deadline.
 
 ```json
 {
@@ -327,7 +334,8 @@ Each entry in `pending_tool_calls` identifies one call:
         "tool_name": "api_tool",
         "action_name": "create_ticket",
         "arguments": {"title": "Printer on fire"},
-        "pause_type": "awaiting_approval"
+        "pause_type": "awaiting_approval",
+        "expires_at": "2026-12-21T12:00:00.123456+00:00"
       }
     ]
   }
@@ -343,10 +351,16 @@ curl -X POST http://localhost:7091/api/answer \
     "api_key": "your_agent_api_key",
     "conversation_id": "<conversation_id>",
     "tool_actions": [
-      {"call_id": "call_abc123", "decision": "approved"}
+      {
+        "call_id": "call_abc123",
+        "expires_at": "2026-12-21T12:00:00.123456+00:00",
+        "decision": "approved"
+      }
     ]
   }'
 ```
+
+Include the original `expires_at` string on each action, keeping any fractional seconds. A model can reuse a `call_id` in a later round. The server checks the timestamp along with the ID so a reply from an old tab can't approve the later call. Older clients can omit `expires_at`.
 
 Each action names a `call_id` and one of:
 
@@ -356,18 +370,36 @@ Each action names a `call_id` and one of:
 
 A call that waits for approval never takes a `result`, and an action with neither a `result` nor a `decision` of `approved` or `denied` is not an answer. Either is refused with HTTP `400` and `"code": "invalid_tool_actions"`; nothing runs and the turn stays paused.
 
-A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key.
+A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key. While a [promptable share link](/Using/sharing) uses the key, neither can a conversation created with `visibility: "listed"`, so give an integration that continues such conversations an agent of its own.
 
-A pause ends without an answer in two cases:
+### When a pause ends
 
-- **The conversation moves on.** Sending a new `question` in the conversation instead of resuming ends the paused turn.
-- **It expires.** A pause nobody answers expires after 30 minutes.
+Sending a new `question` in the same conversation ends the paused turn. All calls waiting together share one deadline, measured from when the turn paused.
 
-Either way the paused turn is saved as complete. Its text so far and the calls that ran stay on its message. The calls it waited on never run: they are recorded with `"status": "denied"`, a `not_run` of `"moved_on"` or `"expired"`, and a `result` saying why, and the model reads them that way on later turns. Resuming a pause that has ended returns HTTP `409` with `"code": "tool_call_not_pending"` (on `/stream`, an `error` event with that code), and nothing runs. So does a resume whose `call_id`s belong to an earlier pause than the one waiting now.
+| What the turn is waiting for | Time to resume |
+| --- | --- |
+| A tool approval or [clarifying question](#clarifying-questions) in the web app, including a turn with both | 3 days (72 hours). **Review** or **Answer** under [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions) opens the chat. |
+| Only a client-side result (`requires_client_execution`) | 30 minutes. The client returns the result. No item appears in **Needs you**. |
+| Only an account connection (`awaiting_approval` with `connection_required`) | 30 minutes. The user connects the account in chat. |
+| A conversation paused through a personal agent's API key or the widget, including questions requested with `"capabilities": ["forms"]` | 30 minutes. The calling client resumes the turn. |
 
-Write actions on the owner's accounts or credentials never reach this pause for an API-key caller: they are refused outright unless the owner allowed them (see below).
+When the conversation moves on or the deadline passes, the paused turn is saved as complete. Its text so far and the calls that ran stay on its message. Pending calls are recorded with `"status": "denied"`, a `not_run` of `"moved_on"` or `"expired"`, and a `result` saying why. Questions are recorded as unanswered.
 
-A **team** agent called with its API key runs as the team, and nobody can approve a call for the team in the conversation, so it never pauses there: a call that needs approval is refused, with a reason the model reads. When the agent's `config.unattended_approvals` asks (**Ask in Activity and wait**, see [Agents](/Agents/basics#core-components-of-an-agent)), the call is asked about in the team's Activity instead, and the turn ends waiting: `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`, `/api/answer` returns `"waiting": {"status": "waiting", "request_id", "title", "deadline"}`, and `/v1/chat/completions` returns the same under `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming). Nothing calls you back: once someone answers, the rest of the turn is added to the conversation as a new message. A turn that sends `client_tools`, or one that may ask clarifying questions, keeps refusing the call.
+Resuming a pause that has ended returns HTTP `409` with `"code": "tool_call_not_pending"` (on `/stream`, an `error` event with that code). This includes replies and client results submitted at or after the deadline, even before cleanup runs, and `call_id`s from an earlier pause. Nothing runs again.
+
+### Approvals with an agent's API key
+
+For an API key caller, the agent refuses write actions that use the owner's accounts or credentials unless the owner [allowed them](#letting-api-callers-make-changes). Allowed writes run without an approval prompt.
+
+A **team** agent called with its API key runs as the team. The caller can't approve a tool call for the team with `tool_actions`. By default the agent denies the call and continues without it. A turn that sends `client_tools` or can ask clarifying questions always denies such calls.
+
+For other Classic and Agentic runs, [Ask in Activity and wait](/Agents/basics#core-components-of-an-agent) (`config.unattended_approvals.mode` set to `"ask"`) sends a request to the team's reviewers. They choose **Review** in **Activity → Now → Needs you** and answer in the panel. The agent's **Wait up to** setting applies, 3 days by default. At expiry the run continues without the action.
+
+- `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`.
+- `/api/answer` returns `waiting` with `"status": "waiting"`, `request_id`, `title` and `deadline`.
+- `/v1/chat/completions` returns the same object under `docsgpt.waiting`, or a `docsgpt` extension chunk of `"type": "waiting"` when streaming.
+
+When the run resumes, the rest of the turn appears in the conversation as a new message. The API sends no callback.
 
 ## Clarifying questions
 
@@ -486,7 +518,9 @@ The response is a JSON list, empty when the agent has no sources:
 ]
 ```
 
-`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. `url` is the document's link while the source's **Link to the original files** is on: the page's web address, or a synced file's link in the service it came from (Google Drive, SharePoint, Confluence). A result whose document has no link of its own, such as an uploaded file, has no `url`. When the switch is off there is no `url`, and `source` is the document's path for web documents too (its title for a page stored without one), so no address is returned.
+With **Link to the original files** on, `source` is a web address for a Website page, GitHub file, Reddit post or Linear issue, and a path for a synced or uploaded file. When available, `url` opens the original page or the file in its service (Google Drive, SharePoint or Confluence). Uploaded files have no `url`.
+
+With the switch off, results omit `url`. A web address in `source` becomes the document's path or, if no path was stored, its title. A title that is itself a web address becomes the file name or `Untitled`. The passage in `text` can still contain links.
 
 The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
 
@@ -609,6 +643,19 @@ Agents can be exported to a portable YAML file and imported into another DocsGPT
 | `POST` | `/api/import_agent/plan` | Dry run: parse the file and report what an import would do, without changing anything. |
 | `POST` | `/api/import_agent` | Import the file: create a new draft agent, or update the agent it matches. |
 
+Export requires **Editor or higher on the agent and every item it uses**. This includes shared prompts, tools, sources, Knowledge folders and the sources inside them, including items used by workflow steps. DocsGPT checks the person exporting. Access held by an owner or sponsor cannot stand in for yours. A locked team cannot export its agents or contribute its items to another agent's export.
+
+If you can't export an item, the API returns `403 export_access_required` without a file. The response lists every item that blocks the export under `items`, each as `{type, id, name, reason}`. `name` is `null` when you can't see the item's name. `items` is empty when the agent itself is what you can't export. A lock on the agent's own team returns `403 team_locked`.
+
+| `reason` | What to do |
+| --- | --- |
+| `access` | Ask for Editor access to the item, or ask a colleague who has it to export the agent. |
+| `private` | Access to a custom model, personal folder or workflow can't be shared. Ask its owner to export the agent, or take it off the agent. |
+| `team_locked` | The item belongs to a locked team. The team has to unlock first, or take the item off the agent. |
+| `token` | Your access token doesn't cover the item. Use one that does. |
+
+An export leaves out references to deleted items, and to the built-in sources and prompt of an adopted template. The agent runs without them too. A deleted prompt is written as `default`, and a workflow's deleted model asks for a replacement on import.
+
 Send the YAML as an uploaded `file`, as the raw body with a YAML content type, or inside a JSON body. Only the JSON form can carry a `resolution` (see below).
 
 By default an import refuses a file over 512 KB (`AGENT_IMPORT_MAX_BYTES`) or a request body over 2 MB (`AGENT_IMPORT_MAX_REQUEST_BYTES`), more than 100 sources, tools, models or step prompts (`AGENT_IMPORT_MAX_REFERENCES`, each list counted on its own), and an API tool it would create with more than 100 actions (`AGENT_IMPORT_MAX_API_ACTIONS`). Export refuses, with a `400` whose message names the bound, an agent whose file this instance's import would refuse.
@@ -643,7 +690,9 @@ An import is matched to one of your agents by `metadata.id`, then by `metadata.s
 - **No match:** a new agent is created as a **draft**.
 - **Match:** that agent is updated and keeps its status, so a published agent stays published with the same API key.
 
-On an update the file is authoritative: fields it sets are written even when that clears a value, such as removing all models, dropping `json_schema` or switching the prompt back to the default. The agent's starters are `spec.starters` (up to four questions); a file without them clears the agent's starters. Re-importing an edited file therefore syncs the agent to it. The response reports `agent_id`, `action` (`created` or `updated`), `status`, `agent_type`, `slug` and any `warnings`.
+Check the matched agent before applying. If the file supplies an ID that doesn't match and its slug finds another agent, the update needs explicit confirmation, even when it removes nothing. Removing a dependency also requires [review](#review-an-update). Other fields can still be cleared by the file. For example, omitting `spec.starters` clears the agent's starters (up to four questions).
+
+The response reports `agent_id`, `action` (`created` or `updated`), `status`, `agent_type`, `slug`, `approvers_omitted` and any `warnings`.
 
 ### The plan
 
@@ -652,14 +701,38 @@ On an update the file is authoritative: fields it sets are written even when tha
 | Part | Statuses |
 | --- | --- |
 | `target` | `action`: `create`, or `update` with the `agent_id` it matched and `matched_by` (`id` or `slug`) |
-| `sources` | `matched` (one of your sources has that name; the oldest wins when several do) or `missing` (left unattached). A Knowledge folder the agent uses is an entry with `"type": "folder"` and a `key` (`folder-0`, `folder-1`, ...), matched to one of your own folders by its path, then by its name. The path is exported only for the exporter's own folder: someone else's folder, such as the owner's folder when an editor exports, or a teammate's folder on your agent, carries its name alone |
+| `review` | The matched agent's `target_name`, any `slug_collision`, `removals` by kind and step, whether the change `deletes_workflow`, and a `token` for this review |
+| `approvers_omitted` | True when the file reports that it left out named recipients or the importer removes names supplied in the file |
+| `sources` | `matched` or `missing`. A new automatic match requires a unique name in both the file and the destination, ignoring case. An ambiguous entry has `status: missing`, `reason: ambiguous` and a `warning`. A Knowledge folder has `type: folder` and a key such as `folder-0`. It matches by path, then by name |
 | `tools` | `builtin`, `reuse` (one of your tools matches its type and name), `create` (a new tool is created; `requires_secrets` lists what you must supply) or `unavailable` |
 | `prompt` | `reuse`, `update` (the agent's own prompt takes the file's text), `create` or `default` |
 | `prompts` | A workflow agent's step prompts, one entry per `spec.prompts` entry with its `key` and `name`: `reuse` (one of your prompts has that name and text) or `create` |
-| `models` | `matched` or `unavailable` for built-in models; `reuse` or `create` for custom models (a new custom model needs an `api_key`). Into a team, a custom model is reused only from the team's own, matched by base URL and model ID; one the team doesn't have is created only by a team Admin, and is otherwise `unavailable` with `reason` `custom_model_admin_required` (`not_available_to_tokens` for a token) and left off |
+| `models` | `matched` or `unavailable` for catalog models. A custom model can be `reuse`, `create` (needs an `api_key`) or `unavailable`. Only an Admin can add a team model. An Editor sees `custom_model_admin_required` and a token sees `not_available_to_tokens` |
+| `model_choices` | Unresolved workflow models. The run default has `workflow_default: true`. A step has `step_id` and `step_title`. When present, `create_model` names the model you can add with an API key |
+| `replacement_models` | Available replacements by `id` and `name`, including enabled custom models in the destination workspace. Hosted destinations carry `hosted_docsgpt: true`, even under another name |
 | `workflow` | For a workflow agent: `create` or `update` with node and edge counts, `delete` when the import would remove the workflow, or `null` |
 
-Each tool in the plan has a `key` (`tool-0`, `tool-1`, ... in file order) that the resolution refers to.
+If [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt) is disabled, a custom model pointing to that service is `unavailable` with reason `hosted_docsgpt_disabled`. Supplying a key cannot enable it.
+
+Each tool has a `key` such as `tool-0` or `tool-1` in file order. Use it in the resolution.
+
+If the destination owns the custom model and its description still matches, import uses the exact `ref`. This keeps the same credentials when several models share an endpoint. Otherwise a team can match by base URL and upstream model ID. A team Editor's export omits the endpoint, so only a matching `ref` in the original workspace can resolve it.
+
+A custom model used only as the agent's default appears in `spec.model.available` with `default_only: true`. This carries its definition without limiting which other models the agent can use.
+
+### Review an update
+
+1. Send the YAML to `/api/import_agent/plan` in the destination workspace. Check `plan.target` and `plan.review`. A removal reports a `kind` and `count`, plus the step ID and title for a workflow step. Private resource names and named approvers are omitted.
+2. Resolve missing items using the [resolution](#the-resolution) and plan again with those mappings. A `ref` in the file grants no access. A shared prompt, tool or source can stay attached only on an exact agent ID match, on the same steps, with current access for both the importer and the agent or workflow.
+3. For an update, send `plan.review.token` as `resolution.review_token` to guard against intervening edits. To accept resource removals, a slug collision or deletion of a workflow and its history, also send that token as `resolution.confirm_removals`. Check each `model_choices` entry separately.
+
+The server checks the live agent and workflow again under lock, even for old files or direct calls without a plan. A refused import leaves the agent, workflow and any resources it would create unchanged.
+
+| Response | What to do |
+| --- | --- |
+| `409 import_confirmation_required` | Inspect the returned `review` object, including `deletes_workflow`. Resolve the losses or explicitly confirm this update. |
+| `409 import_review_stale` | Plan again. The token is tied to the exact YAML, caller, workspace, target, revision and items being removed. |
+| `409 import_model_resolution_required` | Resolve the run default and each step listed in `model_choices`. A removal confirmation cannot choose a model. |
 
 ### The resolution
 
@@ -674,22 +747,59 @@ Each tool in the plan has a `key` (`tool-0`, `tool-1`, ... in file order) that t
     "tool-2": { "decision": "skip" }
   },
   "models": { "My custom model": { "api_key": "..." } },
+  "workflow_default": { "decision": "inherit" },
+  "workflow_models": {
+    "answer": { "decision": "replace", "model_id": "<replacement model id>" },
+    "summarize": { "decision": "inherit" }
+  },
   "folders": { "Carriers": "<id of one of your Knowledge folders>" }
 }
 ```
 
-- `sources` maps a source name in the file to one of your source ids.
+- `sources` maps each source's `key` from `plan.sources`, or its name when it has no key, to a destination source ID. The plan assigns distinct keys even for older files. If two Handbook entries have keys `source-0` and `source-1`, send `"sources": {"source-0": "<first ID>", "source-1": "<second ID>"}`. An unresolved source stays unattached and appears in `warnings`.
 - `tools` takes a decision per tool key: `reuse` an existing tool, `create` a new one with the given secrets, or `skip` it.
-- `models` supplies the API key for a custom model that has to be created, keyed by its display name.
-- `folders` maps a Knowledge folder name in the file to one of your Knowledge folder ids. A folder that matches none of yours is left unattached with a warning.
+- `models` supplies the API key for a custom model to create. Use the entry's `key` when present, otherwise its display name.
+- `workflow_default` sets the model for workflow runs. Use `replace` with an enabled `model_id` from the destination, or `inherit` to use the instance default.
+- `workflow_models` maps a step ID to `replace` with an enabled model ID from the destination, or `inherit` to use the run's model.
+- `folders` maps an entry's `key`, full path or unique name to a Knowledge folder ID in the destination. A missing folder is left unattached with a warning.
 
-Ids you pass must belong to you; any other id is ignored with a warning. Prompts are not resolvable: the file's prompt is reused when you already have one with the same name and content. Otherwise, when the file updates an agent whose prompt has the same name and no other agent uses it, that prompt is edited to the file's text, as an edit in the web app would be; anywhere else it is selected, such as your chat settings, follows. In every other case a new prompt is created.
+New matches must belong to the destination workspace. The API reuses a prompt with the same name and content. An agent's own prompt with the same name can be edited in place if no other agent or workflow step uses it. Anything else that selects that prompt, such as your chat settings, follows the edit. Otherwise the import creates a new prompt.
 
 ### Workflow agents
 
-A workflow agent exports its graph under `spec.workflow`, and import checks its shape (by default up to 200 nodes and 400 edges, set by `AGENT_IMPORT_MAX_WORKFLOW_NODES` and `AGENT_IMPORT_MAX_WORKFLOW_EDGES`) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A step's saved prompt travels in `spec.prompts` as `{key, name, content}`, and the step names it by its `key` (`prompt-0`, `prompt-1`, ...); a preset (`default`, `creative`, `strict`) travels by name, and a prompt the workflow's owner can't read is written as `default`, which is what the step ran. Import reuses your prompt with the same name and text, or creates one. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
+A workflow agent exports its graph under `spec.workflow`. Import and export allow
+**50 nodes and 400 edges per file** by default. The settings are
+`AGENT_IMPORT_MAX_WORKFLOW_NODES` and `AGENT_IMPORT_MAX_WORKFLOW_EDGES`. The
+node count includes every branch, Note and Loop body. An oversized graph
+returns HTTP 400 on review, import or export. For too many nodes the response
+includes `code: "workflow_file_node_limit"`, `nodes` and `limit`.
+For files with 51–200 nodes, see the [upgrade notes](/upgrading#workflow-files-default-to-50-nodes).
 
-Leaving `workflow` out of a file changes nothing. An explicit `workflow: null` imported over a draft workflow agent **deletes** its workflow, with its run history and artifacts; the plan's `workflow` block shows `"action": "delete"` first. A published workflow agent keeps its workflow.
+`GET /api/config` reports the effective file limit in
+`agent_import_max_workflow_nodes` and the separate visit limit in
+`workflow_max_visits`. To check the current saved graph with view access,
+request `GET /api/workflows/<id>?node_count_only=true`. It returns `data.node_count`
+and the current `data.file_node_limit`. Import review also reports the current
+limit in `plan.workflow.file_node_limit` for a graph being created or updated.
+
+Import checks the graph's shape and creates a workflow or adds a new version.
+A new agent starts as a draft, so an unfinished graph can be imported. An update
+to a published or otherwise runnable graph must also satisfy the
+[graph rules](/Agents/nodes#graph-rules). Each path can take up to 50 visits,
+including Start, End and repeats. Each Loop item gets its own 50 visits.
+If the file limit allows a larger graph and the review finds a path over the
+visit limit on a runnable update, `plan.workflow.overlong_path` gives the
+`visits`, `limit` and, for a Loop item, `loop`. Import checks again before writing.
+
+Step source references use the same keys as `spec.sources`. In older files, a step that lists a repeated name once for every source of that name uses the mappings in file order. If it lists only some of them, the import skips that name on the step and warns you. Re-export the agent or give each source a unique `key` and use those keys on the steps.
+
+A saved step prompt travels in `spec.prompts` with a `key` such as `prompt-0`, its name and its content. A preset travels by name. Step references use the same destination and access checks as the agent. Named tool approvers and **Ask a Person** recipients stay out of the file. The affected `spec` or step carries `approvers_omitted: true`. The imported setting asks team Admins or the owner in Personal. Removing named recipients from an existing agent requires review even without this marker.
+
+The workflow's run default travels in `spec.model.default`, even on a draft without a graph. A step with an empty or omitted `model_id` inherits the run's model. Steps that select their own models keep their overrides.
+
+If a selected custom model was deleted, export writes `{unresolved: true}` in the affected default or step field without its former ID. If the live selection disappears after export, import asks before using another account at the same endpoint. A missing selection in an older file also requires a decision when the live workflow or step has an explicit model. Supply the described model's key when offered, pick an available replacement or explicitly choose inheritance. This applies to new drafts with unresolved selections too.
+
+Omitting `workflow` keeps the current graph. On a draft, confirming an explicit `workflow: null` removes the link and **deletes** the workflow, run history and artifacts if no other agent uses it. Check the plan for `"action": "delete"`. A published workflow agent keeps its workflow.
 
 Notes:
 

@@ -96,6 +96,14 @@ const conversationService = {
       token,
       {},
     ),
+  getShareLinks: (conversationId: string, token: string | null): Promise<any> =>
+    apiClient.get(
+      endpoints.CONVERSATION.SHARE_LINKS(conversationId),
+      token,
+      {},
+    ),
+  revokeShareLink: (identifier: string, token: string | null): Promise<any> =>
+    apiClient.delete(endpoints.CONVERSATION.SHARE_LINK(identifier), token),
   getSharedConversation: (
     identifier: string,
     token: string | null,

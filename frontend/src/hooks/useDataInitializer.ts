@@ -21,10 +21,12 @@ import {
   setSourceDocs,
   setSpeechAvailability,
   setTurnLimitDefaults,
+  setWorkflowLimits,
   setVectorStore,
   vectorStoreInfo,
 } from '../preferences/preferenceSlice';
 import { turnLimitDefaults } from '../agents/turnLimits';
+import { workflowLimits } from '../agents/workflow/limits';
 import { analyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import type { AppDispatch } from '../store';
 import {
@@ -86,6 +88,7 @@ export default function useDataInitializer(
         dispatch(setAnalyticsAvailability(analyticsAvailability(config)));
         dispatch(setVectorStore(vectorStoreInfo(config)));
         dispatch(setTurnLimitDefaults(turnLimitDefaults(config)));
+        dispatch(setWorkflowLimits(workflowLimits(config)));
         const share = Number(config?.attachment_budget_share);
         dispatch(
           setAttachmentBudgetShare(

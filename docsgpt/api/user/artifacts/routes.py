@@ -19,6 +19,7 @@ from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.user.artifacts.authz import (
     _shared_row_for,
+    agent_key_reads_conversation,
     authorize_artifact,
     authorize_artifact_write,
     resolve_principal,
@@ -35,13 +36,23 @@ from docsgpt.workspaces.context import WorkspaceError, current_workspace
 artifacts_ns = Namespace("artifacts", description="Artifact operations", path="/api")
 
 
-def _artifact_summary(artifact: dict) -> dict:
-    """Project an artifact identity row to its API metadata shape (owner id withheld)."""
+def _artifact_summary(artifact: dict, *, with_parents: bool = True) -> dict:
+    """Project an artifact identity row to its API metadata shape (owner id withheld).
+
+    Args:
+        artifact: The artifact's row.
+        with_parents: Whether to name the chat, message and run it belongs to.
+            Not to someone reading through a share link: a promptable link's
+            page has the agent's key, which can go on with a chat it can name.
+    """
+    def parent(key: str) -> str | None:
+        return str(artifact[key]) if with_parents and artifact.get(key) is not None else None
+
     return {
         "id": str(artifact.get("id")),
-        "conversation_id": (str(artifact["conversation_id"]) if artifact.get("conversation_id") is not None else None),
-        "workflow_run_id": (str(artifact["workflow_run_id"]) if artifact.get("workflow_run_id") is not None else None),
-        "message_id": (str(artifact["message_id"]) if artifact.get("message_id") is not None else None),
+        "conversation_id": parent("conversation_id"),
+        "workflow_run_id": parent("workflow_run_id"),
+        "message_id": parent("message_id"),
         "kind": artifact.get("kind"),
         "title": artifact.get("title"),
         "metadata": artifact.get("metadata"),
@@ -149,7 +160,11 @@ class ListArtifacts(Resource):
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
                     if not conversation_id:
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
-                    rows = repo.list_artifacts_for_agent(principal.agent_id, user_id, conversation_id=conversation_id)
+                    rows = (
+                        repo.list_artifacts_for_agent(principal.agent_id, user_id, conversation_id=conversation_id)
+                        if agent_key_reads_conversation(conn, conversation_id, principal)
+                        else []
+                    )
                 elif conversation_id:
                     if not user_can_access_conversation(conn, conversation_id, user_id, share_token):
                         return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
@@ -213,7 +228,7 @@ class GetArtifact(Resource):
                 versions = repo.list_versions(artifact_id)
                 current = repo.get_version(artifact_id, artifact.get("current_version"))
 
-            payload = _artifact_summary(artifact)
+            payload = _artifact_summary(artifact, with_parents=not request.args.get("share_token"))
             payload["versions"] = [_version_summary(v) for v in versions]
             payload["spec"] = current.get("spec") if current else None
             return make_response(jsonify({"success": True, "artifact": payload}), 200)

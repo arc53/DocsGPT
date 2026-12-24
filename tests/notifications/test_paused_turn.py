@@ -78,6 +78,15 @@ class TestApproval:
 
 
 class TestQuestion:
+    def test_a_connect_card_does_not_hide_a_question(self, sent):
+        """Activity and the single notification agree about what waits on the user."""
+        connect = {**APPROVAL, "connection_required": {"connector_name": "Gmail"}}
+        paused_turn.notify_paused_turn(
+            user_id="u1", conversation_id="conv-1", message_id="m1", pending_tool_calls=[connect, QUESTION]
+        )
+        assert sent["events"] == []
+        assert [notice["kind"] for notice in sent["notices"]] == ["question"]
+
     def test_a_question_is_notified_without_an_approval_event(self, sent):
         paused_turn.notify_paused_turn(
             user_id="u1", conversation_id="conv-1", message_id="m1", pending_tool_calls=[QUESTION]

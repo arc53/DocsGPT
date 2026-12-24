@@ -80,7 +80,7 @@ def test_embed_and_store_documents_creates_folder(tmp_path, mock_settings, mock_
 
     assert folder_name.exists()
     mock_vector_creator.create_vectorstore.assert_called_once()
-    mock_store.save_local.assert_called_once_with(str(folder_name))
+    mock_store.save_local.assert_called_once_with(str(folder_name), publish=False)
     task_status.update_state.assert_called()
 
 
@@ -222,8 +222,8 @@ def test_embed_and_store_documents_partial_failure_raises(
     # Original cause is chained via ``raise ... from`` for diagnostics.
     assert isinstance(exc_info.value.__cause__, RuntimeError)
     assert "Error embedding document" in caplog.text
-    # Partial save still ran (chunks that did embed are flushed to disk).
-    mock_store.save_local.assert_called()
+    # A failed build must never overwrite the published FAISS index.
+    mock_store.save_local.assert_not_called()
 
 
 @patch("docsgpt.parser.embedding_pipeline.add_texts_to_store_with_retry")

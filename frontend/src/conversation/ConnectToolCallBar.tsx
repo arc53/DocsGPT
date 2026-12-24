@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 
+import AnswerBy from './AnswerBy';
 import { Button } from '../components/ui/button';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import {
@@ -210,6 +211,7 @@ export default function ConnectToolCallBar({
       }
     >
       <p>{message}</p>
+      {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
       {held && undecided > 0 && <WaitingForOthersNote />}
       {modals}
     </ToolCallCard>

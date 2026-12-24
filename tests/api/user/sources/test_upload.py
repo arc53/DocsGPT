@@ -1007,6 +1007,7 @@ class TestUploadRemote:
         config = {
             "entries": [{"url": "https://docs.example.com/", "mode": "site", "max_pages": 50}],
             "keep_links": True,
+            "respect_robots": True,
         }
         response, apply_async = self._post_website(
             app, {"data": json.dumps(config), "sync_frequency": "weekly"},
@@ -1019,6 +1020,7 @@ class TestUploadRemote:
         # The validated config is what gets stored and synced.
         assert kwargs["source_data"]["entries"][0]["discovery"] == "auto"
         assert kwargs["source_data"]["keep_links"] is True
+        assert kwargs["source_data"]["respect_robots"] is True
 
     def test_a_page_given_twice_is_stored_once(self, app):
         config = {"entries": [

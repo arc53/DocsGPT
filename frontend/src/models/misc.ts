@@ -1,7 +1,9 @@
 import type { SourceOcr } from '../settings/ocrUsage';
+import type { OcrLanguageWarning } from '../utils/ocrLanguageWarning';
 import type {
   SourceIngestLimit,
   SourceOcrSkipped,
+  SourceS3Skipped,
 } from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
@@ -109,6 +111,9 @@ export type Doc = {
   // Whether that is the current embedding model (sources API); false means
   // its chunks can't be edited until a re-ingest.
   model_current?: boolean;
+  // An existing index needs an operator-confirmed rebuild in another store.
+  // `indexed` is 'unknown' while the server can't check it (storeUnchecked).
+  vector_store_mismatch?: { indexed: string; configured: string } | null;
   // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
   // API); null until the next ingest, sync or reingest counts them.
   tokens?: number | null;
@@ -150,6 +155,9 @@ export type Doc = {
   ingest_limit?: SourceIngestLimit | null;
   // Files waiting for OCR that may not run (sources API); null when none.
   ocr_skipped?: SourceOcrSkipped | null;
+  // Objects skipped by the S3 download policy and the copies still searchable.
+  s3_skipped?: SourceS3Skipped | null;
+  ocr_language_warning?: OcrLanguageWarning | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

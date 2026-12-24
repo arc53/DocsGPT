@@ -62,7 +62,8 @@ class GoogleLLM(BaseLLM):
             or (settings.API_KEY if settings.LLM_PROVIDER == "google" else None)
         )
         self.user_api_key = user_api_key
-        check_credential_scope(self.api_key, GOOGLE_BASE_URL, self.provider_name)
+        endpoint = self.base_url or GOOGLE_BASE_URL
+        check_credential_scope(self.api_key, endpoint, self.provider_name)
 
         # Pin the client to the endpoint just checked. Left to itself the SDK
         # takes GOOGLE_GEMINI_BASE_URL, or switches to Vertex AI on
@@ -72,7 +73,7 @@ class GoogleLLM(BaseLLM):
         self.client = genai.Client(
             api_key=self.api_key,
             vertexai=False,
-            http_options={"base_url": GOOGLE_BASE_URL, "api_version": GOOGLE_API_VERSION},
+            http_options={"base_url": endpoint, "api_version": GOOGLE_API_VERSION},
         )
         self.storage = StorageCreator.get_storage()
         self._last_usage = None

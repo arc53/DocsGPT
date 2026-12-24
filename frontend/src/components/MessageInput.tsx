@@ -4,6 +4,10 @@ import { InlineMessage } from '@/components/ui/inline-message';
 import { envVar } from '@/env';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
+import {
+  readOcrLanguageWarning,
+  type OcrLanguageWarning,
+} from '@/utils/ocrLanguageWarning';
 import { CloudUpload } from 'lucide-react';
 import {
   useCallback,
@@ -48,6 +52,7 @@ import {
 import AddToolModal from '../modals/AddToolModal';
 import { toolListInvalidated } from '../modals/useCreateTool';
 import { ActiveState, Doc } from '../models/misc';
+import type { Model } from '../models/types';
 import {
   selectAttachmentBudgetShare,
   selectSelectedDocs,
@@ -367,7 +372,11 @@ const encodeWavFromFloat32 = (
 
 type MessageInputProps = {
   onSubmit: (text: string) => void;
+  /** Hold a ready send, including its draft cleanup, until the user confirms. */
+  confirmSend?: (send: () => void) => void;
   loading: boolean;
+  /** Stops this chat's answer; the main chat's own stop when left out. */
+  onStop?: () => void;
   showSourceButton?: boolean;
   showToolButton?: boolean;
   autoFocus?: boolean;
@@ -375,13 +384,14 @@ type MessageInputProps = {
   // attachments (used by doc-driven workflow runs). Normal chat leaves this
   // unset, preserving the text-required behavior.
   allowSendWithoutText?: boolean;
-  // A question queued by a send path outside the composer (hero
-  // suggestion cards) while attachments were still pending: seeds the
-  // input and arms the send so the standard waiting banner takes over.
+  /** A preview's own model for file compatibility and context hints. */
+  attachmentModel?: Model | null;
+  // A suggestion from outside the composer. With no model it can seed an
+  // empty draft. Only a send waiting on attachments should be armed.
   queuedQuestion?: string | null;
   onQueuedQuestionConsumed?: () => void;
-  // Typing stays open but nothing sends: the chat it would go to is still
-  // loading. Unlike ``loading`` it shows no stop control.
+  // Typing stays open while the chat loads or a model choice is needed.
+  // Unlike ``loading`` it shows no stop control.
   sendBlocked?: boolean;
   /** Replaces the empty field's prompt ("Or type your answer…"). */
   placeholder?: string;
@@ -409,11 +419,14 @@ function withDraftKey(
 
 export default function MessageInput({
   onSubmit,
+  confirmSend,
   loading,
+  onStop,
   showSourceButton = true,
   showToolButton = true,
   autoFocus = true,
   allowSendWithoutText = false,
+  attachmentModel,
   queuedQuestion = null,
   onQueuedQuestionConsumed,
   sendBlocked = false,
@@ -479,7 +492,9 @@ export default function MessageInput({
         : allAttachments,
     [allAttachments, draftKey, movedDraftKeys],
   );
-  const selectedModel = useSelector(selectSelectedModel);
+  const chatModel = useSelector(selectSelectedModel);
+  const selectedModel =
+    attachmentModel === undefined ? chatModel : attachmentModel;
   const sttAvailable = useSelector(selectSttAvailable);
   const unreadableAttachmentIds = useMemo(
     () =>
@@ -684,6 +699,7 @@ export default function MessageInput({
         mimeType?: string;
         extractionStatus?: string;
         ocrRefused?: string;
+        ocrLanguageWarning?: OcrLanguageWarning;
       }) => {
         handled = true;
         dispatch(
@@ -700,6 +716,7 @@ export default function MessageInput({
                 ? { extractionStatus: details.extractionStatus }
                 : {}),
               ...(details.ocrRefused ? { ocrRefused: details.ocrRefused } : {}),
+              ocrLanguageWarning: details.ocrLanguageWarning,
             },
           }),
         );
@@ -732,6 +749,9 @@ export default function MessageInput({
                 typeof payload.ocr_refused === 'string'
                   ? payload.ocr_refused
                   : undefined,
+              ocrLanguageWarning: readOcrLanguageWarning(
+                payload.ocr_language_warning,
+              ),
             });
             return true;
           }
@@ -1728,6 +1748,11 @@ export default function MessageInput({
   const canSubmit = hasSubmittableContent && composerIdle;
 
   const submitNow = () => {
+    if (confirmSend) confirmSend(send);
+    else send();
+  };
+
+  const send = () => {
     const failed = attachments.filter((a) => a.status === 'failed');
     const hasContent =
       Boolean(value.trim()) ||
@@ -1774,14 +1799,22 @@ export default function MessageInput({
     canFlush: composerIdle,
   });
 
-  // Adopt a question queued outside the composer: seed the input, arm,
-  // and hand the wait to the standard banner. If the attachments already
-  // resolved by the time this runs, the armed-send effect flushes at once.
+  // A pending upload may outlive the model it was meant for. Choosing
+  // another model must never send the current draft on its own.
+  useEffect(() => {
+    if (sendBlocked) cancelArmedSend();
+  }, [sendBlocked, cancelArmedSend]);
+
   useEffect(() => {
     if (queuedQuestion == null || queuedQuestion === '') return;
-    setValue(queuedQuestion);
-    armedDraftKeyRef.current = draftKey;
-    armSend();
+    if (sendBlocked) {
+      setValue((draft) => draft || queuedQuestion);
+    } else {
+      // An upload may already have finished by the time this runs.
+      setValue(queuedQuestion);
+      armedDraftKeyRef.current = draftKey;
+      armSend();
+    }
     onQueuedQuestionConsumed?.();
   }, [queuedQuestion]);
 
@@ -1800,6 +1833,7 @@ export default function MessageInput({
   };
 
   const handleCancel = () => {
+    if (onStop) return onStop();
     void (dispatch as AppDispatch)(stopAnswer());
   };
 

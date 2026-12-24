@@ -2,9 +2,11 @@ import { type DragEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SectionHeader } from '@/components/ui/section-header';
+import { InlineMessage } from '@/components/ui/inline-message';
 import { cn, focusRing } from '@/lib/utils';
 
 import { NODE_META, nodeToneClass, type WorkflowNodeType } from './nodeTones';
+import type { WorkflowLimits } from './limits';
 
 interface PaletteEntry {
   type: WorkflowNodeType;
@@ -111,14 +113,31 @@ interface NodePaletteProps {
 /** The builder's left rail of node types, grouped Core and Logic. */
 export default function NodePalette({
   ref,
+  nodeCount,
+  limits,
   ...props
-}: NodePaletteProps & { ref?: Ref<HTMLDivElement> }) {
+}: NodePaletteProps & {
+  ref?: Ref<HTMLDivElement>;
+  nodeCount: number;
+  limits: WorkflowLimits;
+}) {
   const { t } = useTranslation();
+  const file = { nodes: nodeCount, limit: limits.fileNodes };
   return (
     <div
       ref={ref}
       className="border-border bg-background flex w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r p-4"
     >
+      <div className="text-muted-foreground flex flex-col gap-1.5 text-xs">
+        <p>{t('agents.workflow.limits.visits', { limit: limits.visits })}</p>
+        {nodeCount > limits.fileNodes ? (
+          <InlineMessage level="warning" role="status">
+            {t('agents.workflow.limits.fileOver', file)}
+          </InlineMessage>
+        ) : (
+          <p>{t('agents.workflow.limits.file', file)}</p>
+        )}
+      </div>
       {GROUPS.map(({ group, titleKey }) => (
         <div key={group} className="flex flex-col gap-3">
           <SectionHeader as="h3" size="sm" title={t(titleKey)} />

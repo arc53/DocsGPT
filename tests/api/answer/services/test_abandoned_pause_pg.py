@@ -8,7 +8,7 @@ from typing import Any, Dict, List
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
@@ -386,7 +386,7 @@ class TestPendingStateRepository:
             {"c": turn["conversation_id"]},
         )
 
-        assert repo.cleanup_expired() == []
+        assert repo.lock_for_retirement() == []
         assert repo.load_state_any(turn["conversation_id"], USER)["status"] == "resuming"
 
     def test_cleanup_returns_the_calls_it_retires(self, pg_conn):
@@ -400,7 +400,7 @@ class TestPendingStateRepository:
             {"c": turn["conversation_id"]},
         )
 
-        (row,) = repo.cleanup_expired()
+        (row,) = repo.lock_for_retirement()
 
         assert [c["call_id"] for c in row["pending_tool_calls"]] == ["call-5"]
         assert row["agent_config"]["reserved_message_id"] == turn["message_id"]
@@ -474,3 +474,82 @@ class TestEdges:
         (source,) = _message(pg_conn, turn["message_id"])["sources"]
         assert source["title"] == "Guide"
         assert len(source["text"]) == 1000
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_partial_answer_survives_a_one_day_journal(pg_conn, published, expired):
+    """The saved turn still supplies the content and order after the journal aged out."""
+    from docsgpt.api.answer.services.continuation_service import ContinuationService
+
+    turn = _paused_turn(pg_conn)
+    mid = turn["message_id"]
+    events = MessageEventsRepository(pg_conn)
+    expected = events.reconstruct_partial(mid)
+    prior = {key: expected[key] for key in ("response", "thought", "segments")}
+    pg_conn.execute(text("""
+        UPDATE pending_tool_state
+        SET agent_config = (agent_config::jsonb || jsonb_build_object('prior_turn', CAST(:prior AS jsonb)))::json,
+            expires_at = clock_timestamp() + make_interval(hours => :hours)
+        WHERE conversation_id = :conv
+    """), {"prior": json.dumps(prior), "hours": 0 if expired else 48, "conv": turn["conversation_id"]})
+    pg_conn.execute(text("UPDATE message_events SET created_at = now() - interval '25 hours' WHERE message_id = :id"),
+                    {"id": mid})
+    assert events.cleanup_older_than(1) > 0
+    with _patch_db(pg_conn):
+        ContinuationService().abandon_pending(turn["conversation_id"], USER)
+
+    message = _message(pg_conn, mid)
+    assert message["response"] == expected["response"]
+    assert message["message_metadata"]["segments"] == expected["segments"]
+    assert message["tool_calls"][:-1] == COMPLETED
+    assert message["tool_calls"][-1]["not_run"] == ("expired" if expired else "moved_on")
+
+
+@pytest.mark.parametrize("expired_prefix", [True, False])
+def test_interrupted_resume_restores_only_new_progress(pg_conn: Connection, expired_prefix: bool) -> None:
+    """Cleanup keeps the saved prefix once, then the accepted call and all later work."""
+    from docsgpt.api.answer.services.continuation_service import retire_paused_message
+
+    turn = _paused_turn(pg_conn, answer="Before.")
+    conv, mid = turn["conversation_id"], turn["message_id"]
+    events = MessageEventsRepository(pg_conn)
+    saved = events.reconstruct_partial(mid)
+    prior = {key: saved[key] for key in ("response", "thought", "segments")}
+    repo = PendingToolStateRepository(pg_conn)
+    repo.save_state(
+        conv, USER, messages=[], tools_dict={}, tool_schemas=[], pending_tool_calls=[PENDING],
+        agent_config={
+            "reserved_message_id": mid, "prior_turn": prior, "prior_tool_calls": COMPLETED,
+            "retrieved_docs": [{"title": "Original"}],
+        },
+    )
+    pg_conn.execute(text("UPDATE message_events SET created_at = now() - interval '2 days' WHERE message_id = :mid"),
+                    {"mid": mid})
+    if expired_prefix:
+        assert events.cleanup_older_than(1) > 0
+    claim = repo.claim_state(conv, USER)
+    assert repo.accept_decisions(claim["id"], claim["resumed_at"], {}, [])
+    # Simulate the stale claim in this test's single transaction.
+    pg_conn.execute(text("UPDATE pending_tool_state SET resumed_at = now() - interval '11 minutes' WHERE id = :id"),
+                    {"id": claim["id"]})
+    seq = (events.latest_sequence_no(mid) or 0) + 1
+    later = {**COMPLETED[0], "call_id": "later", "result": "fresh"}
+    events.bulk_record(mid, [
+        (seq, "thought", {"thought": "Next"}),
+        (seq + 1, "answer", {"answer": "\n\nAfter."}),
+        (seq + 2, "tool_call", {"data": later}),
+        (seq + 3, "source", {"source": [{"title": "New"}]}),
+    ])
+
+    (state,) = repo.lock_for_retirement()
+    assert retire_paused_message(pg_conn, state, "interrupted") == mid
+    message = _message(pg_conn, mid)
+    assert message["response"] == "Before.\n\nAfter."
+    assert message["thought"] == "Next"
+    assert message["sources"] == [{"title": "New"}]
+    assert message["message_metadata"]["segments"] == prior["segments"] + [
+        {"kind": "thought", "length": 4}, {"kind": "text", "length": 8}, {"kind": "tool", "call_id": "later"},
+    ]
+    assert message["tool_calls"][:-2] == COMPLETED
+    assert message["tool_calls"][-2]["status"] == "denied"
+    assert message["tool_calls"][-1] == later

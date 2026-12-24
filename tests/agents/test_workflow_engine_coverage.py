@@ -1072,7 +1072,7 @@ class TestWorkflowMaxStepsReached:
         errors = [e for e in events if e.get("type") == "error"]
         assert len(errors) == 1
         assert errors[0]["user_facing"] is True
-        assert "4 steps" in errors[0]["error"]
+        assert "4 node visits" in errors[0]["error"]
         assert events[-1] is errors[0]
 
     def test_cap_hit_with_work_pending_flags_the_engine(self):

@@ -8,7 +8,7 @@ import re
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import unquote
 
 import requests
@@ -228,6 +228,9 @@ class GitHubLoader(BaseRemote):
         # file as gone, so only a listing read whole shows a file was removed,
         # and a sync then removes every file even when the load is empty.
         self.listing_complete = False
+        # The files the last load found in the repository but took no text from
+        # (empty, not UTF-8, over the size cap; ``BaseRemote.undecided``).
+        self.undecided: Set[str] = set()
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -554,6 +557,7 @@ class GitHubLoader(BaseRemote):
                 continue
             if max_bytes and size > max_bytes:
                 skipped_big += 1
+                self.undecided.add(path)
                 continue
             selected.append(path)
         if skipped_big:
@@ -841,6 +845,7 @@ class GitHubLoader(BaseRemote):
         """
         self.fetch_failed = {}
         self.listing_complete = False
+        self.undecided = set()
         self.not_modified = set()
         self.license = None
         self.commit = None
@@ -861,6 +866,8 @@ class GitHubLoader(BaseRemote):
             self.listing_complete = True
             return documents
 
+        # What an archive read part way left here is told again by the files themselves.
+        self.undecided = set()
         files = self._list_candidate_files(repo_name, branch)
         check_file_count(len(files))
         # Read at the pinned commit: the links can point at it.
@@ -894,6 +901,8 @@ class GitHubLoader(BaseRemote):
         # A rate limit or a refused token fails every request after it, so
         # the first one stops the load instead of skipping the rest one by one.
         stopped: List[Exception] = []
+        # Files listed that GitHub then said are gone.
+        gone: Set[str] = set()
 
         def _fetch(file_path: str) -> Tuple[str, Optional[str]]:
             if stopped:
@@ -909,6 +918,8 @@ class GitHubLoader(BaseRemote):
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[file_path] = reason
+                else:
+                    gone.add(file_path)
                 return file_path, None
 
         max_workers = min(self._max_workers(), len(files)) or 1
@@ -923,6 +934,8 @@ class GitHubLoader(BaseRemote):
             content = contents.get(file_path)
             # Skip binary files (content is None)
             if not content:
+                if file_path not in gone and file_path not in self.fetch_failed:
+                    self.undecided.add(file_path)
                 continue
             documents.append(self._document(repo_name, branch, file_path, content, self._facts(branch, file_path)))
         # Set last: a listing or fetch that raised above leaves it False.
@@ -1055,6 +1068,8 @@ class GitHubLoader(BaseRemote):
                 _, _, path = member.name.partition("/")
                 if not path or self.should_skip_path(path) or not self.is_text_file(path):
                     continue
+                # Until its text is read.
+                self.undecided.add(path)
                 if max_file and member.size > max_file:
                     skipped_big += 1
                     continue
@@ -1068,6 +1083,7 @@ class GitHubLoader(BaseRemote):
                     continue
                 if text:
                     texts[path] = text
+                    self.undecided.discard(path)
                     self.blob_shas[path] = git_blob_sha(data)
                     # Stops reading a repo over INGEST_MAX_FILES; not caught below, so it fails the load.
                     check_file_count(len(texts))

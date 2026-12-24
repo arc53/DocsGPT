@@ -58,15 +58,15 @@ class MockAgent(BaseAgent):
 
 
 @pytest.fixture
-def agent():
-    a = MockAgent(
+def agent() -> MockAgent:
+    """Exercise the context gate without constructing a provider from the deployment's catalog."""
+    return MockAgent(
         endpoint="test",
         llm_name="openai",
         model_id="gpt-4o",
         api_key="test-key",
+        llm=Mock(model_id="gpt-4o"),
     )
-    a.llm = Mock()
-    return a
 
 
 @pytest.mark.unit
