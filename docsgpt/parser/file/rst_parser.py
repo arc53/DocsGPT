@@ -10,6 +10,17 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, section_spans
 from docsgpt.parser.file.base_parser import BaseParser
 
+# A role name, with its domain if it has one: "ref", "py:func", "my-role".
+_ROLE_NAME = r"\w+(?:[-+.:]\w+)*"
+# The marker of an interpreted text role touches the backticks of its text
+# (:ref:`x` or `x`:ref:). One standing on its own between spaces goes too.
+# Anything else between two colons is content: 12:30:45, host:8080:80, a::b::c.
+_ROLE_MARKER = re.compile(
+    rf"(?<![\w:]):{_ROLE_NAME}:(?=`)"
+    rf"|(?<=[^`]`):{_ROLE_NAME}:(?![\w:])"
+    r"|(?<!\S):[^\W\d]\w*:(?!\S)"
+)
+
 
 class RstParser(BaseParser):
     """reStructuredText parser.
@@ -221,10 +232,8 @@ class RstParser(BaseParser):
         return re.sub(pattern, "", content, flags=re.MULTILINE)
 
     def remove_interpreters(self, content: str) -> str:
-        """Removes reStructuredText Interpreted Text Roles"""
-        pattern = r":(\w+):"
-        content = re.sub(pattern, "", content)
-        return content
+        """Remove reStructuredText role markers, keeping the text they mark."""
+        return _ROLE_MARKER.sub("", content)
 
     def remove_table_excess(self, content: str) -> str:
         """Pattern to remove grid table separators"""

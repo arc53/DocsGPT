@@ -99,6 +99,43 @@ def test_remove_interpreters():
     assert result == "Text with  role and  another role"
 
 
+@pytest.mark.parametrize("content", [
+    "Backups run at 12:30:45 daily",
+    'ports: "127.0.0.1:8080:80"',
+    "MAC 00:1A:2B:3C:4D:5E",
+    "std::vector::iterator",
+    "arn:aws:s3:::bucket",
+])
+def test_remove_interpreters_keeps_text_between_colons(content):
+    """Only role markers go; other text between two colons is content."""
+    assert RstParser().remove_interpreters(content) == content
+
+
+@pytest.mark.parametrize("content, expected", [
+    ("See :ref:`intro`.", "See `intro`."),
+    ("Call :py:func:`os.path.join`", "Call `os.path.join`"),
+    ("(:c:expr:`a + b`)", "(`a + b`)"),
+    ("Set :my-role:`x`", "Set `x`"),
+    ("H\\ :sub:`2`\\ O", "H\\ `2`\\ O"),
+    ("`E=mc2`:math: holds", "`E=mc2` holds"),
+])
+def test_remove_interpreters_strips_role_markers(content, expected):
+    """Prefix, suffix, domain-qualified and hyphenated roles are all stripped."""
+    assert RstParser().remove_interpreters(content) == expected
+
+
+def test_parse_file_keeps_text_between_colons(tmp_path):
+    """The default cleanup keeps times and port mappings in the parsed text."""
+    file = tmp_path / "ops.rst"
+    file.write_text(
+        "Ops\n===\n\nBackups run at 12:30:45. Map 127.0.0.1:8080:80, see :doc:`ports`.\n", encoding="utf-8"
+    )
+
+    text = "\n".join(RstParser().parse_file(file))
+
+    assert "Backups run at 12:30:45. Map 127.0.0.1:8080:80, see `ports`." in text
+
+
 def test_remove_table_excess():
     """Test table separator removal functionality."""
     parser = RstParser()
