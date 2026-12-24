@@ -19,12 +19,8 @@ const checks = vi.hoisted(() => ({
   check: vi.fn(),
 }));
 vi.mock('./promptChecks', () => ({ checkPrompt: checks.check }));
-vi.mock('../api/services/userService', () => ({
-  default: {
-    getUserTools: () =>
-      Promise.resolve({ json: () => Promise.resolve({ success: false }) }),
-  },
-}));
+const service = vi.hoisted(() => ({ getUserTools: vi.fn() }));
+vi.mock('../api/services/userService', () => ({ default: service }));
 
 import { PromptEditor, type PromptEditorProps } from './PromptEditor';
 
@@ -46,6 +42,10 @@ describe('PromptEditor', () => {
   beforeEach(() => {
     checks.check.mockReset();
     checks.check.mockResolvedValue([]);
+    service.getUserTools.mockReset();
+    service.getUserTools.mockResolvedValue({
+      json: () => Promise.resolve({ success: false }),
+    });
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -161,6 +161,62 @@ describe('PromptEditor', () => {
     ]);
     await act(async () => items[at + 2].click());
     expect(setContent).toHaveBeenCalledWith('Today: {{ system.local_date }}');
+  });
+
+  // A prompt runs nothing else: any other variable would render empty.
+  it('offers only the actions a prompt can run in Tool variables', async () => {
+    const action = (name: string, access: string, flags = {}) => ({
+      name,
+      access,
+      active: true,
+      ...flags,
+    });
+    service.getUserTools.mockResolvedValue({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          tools: [
+            {
+              id: 'notes-id',
+              name: 'notes',
+              displayName: 'Notes',
+              status: true,
+              actions: [
+                action('view', 'read'),
+                action('overwrite', 'write'),
+                action('search', 'read', { require_approval: true }),
+                action('list', 'read', { active: false }),
+              ],
+            },
+            {
+              id: 'mail-id',
+              name: 'mail',
+              displayName: 'Mail',
+              status: true,
+              connection_id: 'connection-id',
+              actions: [action('read_mail', 'read')],
+            },
+          ],
+        }),
+    });
+    const setContent = vi.fn();
+    await render({ content: 'Notes:', setContent });
+    const tools = Array.from(menus()).find(
+      (menu) => menu.textContent === 'modals.prompts.toolVariables',
+    )!;
+    await act(async () => {
+      tools.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual(['view (Notes)']);
+    await act(async () => items[0].click());
+    expect(setContent).toHaveBeenCalledWith(
+      "Notes: {{ tools['notes-id'].view }}",
+    );
   });
 
   it("sits on the page's background", async () => {

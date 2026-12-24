@@ -3505,8 +3505,8 @@
         "other": "DocsGPT 已經會加入這一行"
       },
       "templateInvalid": "範本無法解析",
-      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具",
-      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具"
+      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具（僅限讀取操作）",
+      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具（僅限讀取操作）"
     },
     "checksHint": {
       "count_one": "{{count}} 處需要檢查",

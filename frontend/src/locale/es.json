@@ -3667,9 +3667,9 @@
         "other": "DocsGPT ya añade esta línea"
       },
       "templateInvalid": "La plantilla no se puede analizar",
-      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje",
-      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje",
-      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje"
+      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura"
     },
     "checksHint": {
       "count_many": "{{count}} cosas por revisar",

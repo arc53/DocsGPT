@@ -3667,9 +3667,9 @@
         "other": "DocsGPT ajoute déjà cette ligne"
       },
       "templateInvalid": "Le modèle ne peut pas être analysé",
-      "toolVariables_many": "{{variables}} exécutent leurs outils avant chaque message",
-      "toolVariables_one": "{{variables}} exécute son outil avant chaque message",
-      "toolVariables_other": "{{variables}} exécutent leurs outils avant chaque message"
+      "toolVariables_many": "{{variables}} exécutent leurs outils avant chaque message, uniquement les actions de lecture",
+      "toolVariables_one": "{{variables}} exécute son outil avant chaque message, uniquement les actions de lecture",
+      "toolVariables_other": "{{variables}} exécutent leurs outils avant chaque message, uniquement les actions de lecture"
     },
     "checksHint": {
       "count_many": "{{count}} points à vérifier",

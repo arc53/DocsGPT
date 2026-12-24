@@ -3543,8 +3543,8 @@
         "other": "Das fügt DocsGPT bereits selbst hinzu"
       },
       "templateInvalid": "Die Vorlage lässt sich nicht ausführen",
-      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf",
-      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf"
+      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf, aber nur lesende Aktionen",
+      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf, aber nur lesende Aktionen"
     },
     "checksHint": {
       "count_one": "{{count}} Punkt zum Prüfen",

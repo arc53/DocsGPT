@@ -310,10 +310,15 @@ const useToolVariables = () => {
           const filteredActions: { label: string; value: string }[] = [];
 
           data.tools.forEach((tool: UserToolType) => {
-            if (tool.actions && tool.status) {
-              // Only include active tools
+            // What a prompt can run by itself: an active tool without a
+            // connected account, and its actions that read and don't ask first.
+            if (tool.actions && tool.status && !tool.connection_id) {
               tool.actions.forEach((action: any) => {
-                if (action.active) {
+                if (
+                  action.active &&
+                  action.access === 'read' &&
+                  !action.require_approval
+                ) {
                   const canUseAction =
                     !action.parameters?.properties ||
                     Object.entries(action.parameters.properties).every(

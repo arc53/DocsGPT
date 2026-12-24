@@ -3503,8 +3503,8 @@
         "other": "DocsGPT 已经会添加这一行"
       },
       "templateInvalid": "模板无法解析",
-      "toolVariables_one": "{{variables}} 会在每条消息之前运行它的工具",
-      "toolVariables_other": "{{variables}} 会在每条消息之前运行它们的工具"
+      "toolVariables_one": "{{variables}} 会在每条消息之前运行它的工具（仅限读取操作）",
+      "toolVariables_other": "{{variables}} 会在每条消息之前运行它们的工具（仅限读取操作）"
     },
     "checksHint": {
       "count_one": "{{count}} 处需要检查",
