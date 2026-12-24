@@ -6,6 +6,7 @@ network; the score cache is empty (see ``tests/conftest.py``).
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import pytest
@@ -14,6 +15,7 @@ from docsgpt.agents.attachment_budget import FileStatus, plan_attachments
 from docsgpt.agents.attachment_context import render_manifest
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.tool_executor import ToolExecutor
+from docsgpt.agents.tools import attachment_bridge
 from docsgpt.agents.tools.attachments import AttachmentsTool, build_attachments_tool_config, sync_attachments_tool
 from docsgpt.agents.tools.internal_search import InternalSearchTool
 from docsgpt.agents.turn_capabilities import TurnCapabilities
@@ -704,12 +706,28 @@ class TestUpstreamFields:
         assert len(fake.calls) == 1
 
 
-def row(att_id, content, injection=None):
-    metadata = {"extraction": {"status": "ok", "truncated": False}}
+def row(att_id, content, injection=None, **meta):
+    metadata = {"extraction": {"status": "ok", "truncated": False}, **meta}
     if injection is not None:
         metadata["injection"] = injection
     return {"id": att_id, "filename": f"{att_id}.txt", "mime_type": "text/plain", "content": content,
             "token_count": 20, "metadata": metadata}
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """What a sandbox tool of a built turn opens for each name the model may use: the file's id, or None."""
+    monkeypatch.setattr(attachment_bridge, "db_readonly", nullcontext)
+    monkeypatch.setattr(attachment_bridge, "AttachmentsRepository",
+                        lambda conn: Mock(get_any=lambda attachment_id, user: {"id": attachment_id}))
+
+    def _opened(agent, *names):
+        agent.tool_executor.execute = Mock(return_value=None)
+        agent._execute_tool_action({}, Mock())
+        matches = [attachment_bridge.match_attachment(agent.tool_executor.attachments, name, "u") for name in names]
+        return [match and match["id"] for match in matches]
+
+    return _opened
 
 
 class TestAttachments:
@@ -738,13 +756,35 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD
 
-    def test_withheld_files_are_not_bridged_to_the_sandbox(self, fake):
-        files = [row("a1", "Quarterly numbers."), row("a2", PAYLOAD)]
+    def test_withheld_files_are_not_bridged_to_the_sandbox(self, fake, opened):
+        """The files after a withheld one keep the numbers the manifest gave them."""
+        files = [row("a1", PAYLOAD), row("a2", "Quarterly sales."), row("a3", "Quarterly costs.")]
         agent = _agent(rules(stage="attachment"), attachments=files, attachment_planning=True)
         agent._build_messages("system prompt", "q")
-        agent.tool_executor.execute = Mock(return_value=None)
-        agent._execute_tool_action({}, Mock())
-        assert [a["id"] for a in agent.tool_executor.attachments] == ["a1"]
+        assert opened(agent, "F1", "a1", "a1.txt") == [None, None, None]
+        assert opened(agent, "F2", "a2", "a2.txt", "F3") == ["a2", "a2", "a2", "a3"]
+        assert [(f.ref, f.status) for f in agent.attachment_plan.files] == [
+            ("F1", FileStatus.WITHHELD), ("F2", FileStatus.INLINE), ("F3", FileStatus.INLINE)]
+
+    def test_the_zip_a_flagged_file_came_in_is_withheld_with_it(self, fake, opened):
+        """A sandbox tool could unpack the zip and read the file there."""
+        files = [row("z", "bad.txt, ok.txt", archive={"members": 2}),
+                 row("bad", PAYLOAD, parent_attachment_id="z"), row("ok", "Numbers.", parent_attachment_id="z")]
+        agent = _agent(rules(stage="attachment"), attachments=files, attachment_planning=True)
+        agent._build_messages("system prompt", "q")
+        assert [f.status for f in agent.attachment_plan.files] == [
+            FileStatus.WITHHELD, FileStatus.WITHHELD, FileStatus.INLINE]
+        assert opened(agent, "F1", "z", "F2", "F3") == [None, None, None, "ok"]
+
+    def test_an_earlier_copy_of_a_flagged_file_is_withheld_with_its_zip(self, fake, opened):
+        """The copy shares the ref, and has no text here to score."""
+        earlier = [{**row("z", "", archive={"members": 1}), "content": None},
+                   {**row("old", "", parent_attachment_id="z", content_hash="h"), "content": None}]
+        agent = _agent(rules(stage="attachment"), attachments=[row("new", PAYLOAD, content_hash="h")],
+                       earlier_attachments=earlier, attachment_planning=True)
+        agent._build_messages("system prompt", "q")
+        assert agent.withheld_attachments == {"z", "old", "new"}
+        assert opened(agent, "F1", "F2", "old", "new") == [None] * 4
 
 
 class TestWithheldPlan:

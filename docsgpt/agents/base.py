@@ -5,7 +5,7 @@ import logging
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Generator, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterable, List, NamedTuple, Optional, Tuple
 
 from docsgpt.activity.flags import check_stream
 from docsgpt.core.run_budget import RoundDeferred, StreamCancelled, is_budget_exhausted
@@ -1523,12 +1523,14 @@ class BaseAgent(ABC):
         # tools can lazily bridge a referenced chat attachment (by ref F#, id
         # or name) to a conversation artifact. Earlier turns' files come first,
         # matching the manifest's refs; only the caller's own (user-scoped)
-        # attachments are passed and the bridge re-checks the owner.
+        # attachments are passed and the bridge re-checks the owner. A withheld
+        # file keeps its place, so the refs after it stay right; the bridge
+        # opens no row marked so.
         earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
         withheld = self.withheld_attachments
         self.tool_executor.attachments = [
-            a for a in earlier + list(self.attachments or [])
-            if not (isinstance(a, dict) and _attachment_id(a) in withheld)
+            {**a, "withheld": True} if isinstance(a, dict) and _attachment_id(a) in withheld else a
+            for a in earlier + list(self.attachments or [])
         ]
         return self.tool_executor.execute(
             tools_dict, call, self.llm.__class__.__name__
@@ -2540,12 +2542,37 @@ class BaseAgent(ABC):
         first, then the cache, the model and background scoring, as for
         retrieved documents. Withheld ids land in ``withheld_attachments``.
         """
+        current = [a for a in (self.attachments or []) if isinstance(a, dict)]
+        earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
         # This turn's rows first: a file sent again carries its text there.
-        rows = [a for a in (self.attachments or []) if isinstance(a, dict)]
-        rows += [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
-        withheld = self._withheld_attachment_ids(rows)
+        withheld = self._withheld_attachment_ids(current + earlier)
         if withheld is not None:
-            self.withheld_attachments = withheld
+            self.withheld_attachments = self._withheld_family(withheld, current, earlier)
+
+    @staticmethod
+    def _withheld_family(blocked: Iterable[str], current: List[Dict], earlier: List[Dict]) -> frozenset:
+        """The ids withheld with ``blocked``: every copy of a blocked file, and the zips they came in.
+
+        A copy shares the blocked file's ref, even when it has no text of its
+        own to score, and a tool could read the file out of its zip.
+
+        Args:
+            blocked: The attachment ids a control blocks.
+            current: This turn's rows.
+            earlier: Earlier turns' rows.
+
+        Returns:
+            ``blocked`` and the ids withheld with it.
+        """
+        withheld = set(blocked)
+        for planned in assign_refs(current, earlier):
+            if withheld.intersection(planned.attachment_ids):
+                withheld.update(planned.attachment_ids)
+        for row in [*earlier, *current]:
+            parent = (row.get("metadata") or {}).get("parent_attachment_id")
+            if parent and _attachment_id(row) in withheld:
+                withheld.add(str(parent))
+        return frozenset(withheld)
 
     def _withheld_attachment_ids(self, rows: List[Dict]) -> Optional[frozenset]:
         """The ids of ``rows`` an attachment control blocks (see ``_screen_attachments``).
@@ -3218,13 +3245,8 @@ class BaseAgent(ABC):
             return
         self._refs_before_resume = len(assign_refs(current, earlier))
         self.attachments = [*current, *new]
-        blocked = set(self.withheld_attachments) | set(self._withheld_attachment_ids(new) or ())
-        # A copy of a withheld file shares its ref, so it is withheld with it
-        # even when it has no text of its own to score.
-        for planned in assign_refs(self.attachments, earlier):
-            if blocked.intersection(planned.attachment_ids):
-                blocked.update(planned.attachment_ids)
-        self.withheld_attachments = frozenset(blocked)
+        blocked = self.withheld_attachments | (self._withheld_attachment_ids(new) or frozenset())
+        self.withheld_attachments = self._withheld_family(blocked, self.attachments, earlier)
 
     def _add_resumed_attachments_tool(self, tools_dict: Dict) -> None:
         """Point the paused turn's attachments tool at the files its resume added.
