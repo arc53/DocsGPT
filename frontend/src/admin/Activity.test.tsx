@@ -67,11 +67,16 @@ describe('Activity toolbar', () => {
     }
   });
 
-  it('draws the exports as outline field pills', () => {
+  it('uses a single Export menu and no Clear while unfiltered', () => {
     const exports = Array.from(container.querySelectorAll('button')).filter(
-      (b) => ['CSV', 'NDJSON'].includes(b.textContent?.trim() ?? ''),
+      (b) => b.textContent?.trim() === 'Export',
     );
-    expect(exports).toHaveLength(2);
+    expect(exports).toHaveLength(1);
+    expect(exports[0].getAttribute('aria-haspopup')).toBe('menu');
+    expect(container.textContent).not.toContain('Clear');
+    expect(
+      container.querySelector('button[aria-label="Range"]'),
+    ).not.toBeNull();
     for (const button of exports) {
       expect(button.getAttribute('data-variant')).toBe('outline');
       expect(button.getAttribute('data-size')).toBe('field');
@@ -174,6 +179,52 @@ describe('Activity toolbar', () => {
       .filter((tr) => tr.querySelector('button'))
       .map((tr) => tr.querySelectorAll('td')[3] as HTMLElement);
   };
+
+  it('leaves Triggered and Dispatched as categories and marks only Not evaluated', async () => {
+    feed.current = ['triggered', 'dispatched', 'not_evaluated'].map(
+      (outcome, i) => ({ ...row(String(i), 'dana'), outcome }),
+    );
+    await actorCells();
+    const status = container.querySelectorAll('tbody [data-status-level]');
+    expect(status).toHaveLength(1);
+    expect(status[0].textContent).toBe('Not evaluated');
+    expect(status[0].getAttribute('data-status-level')).toBe('danger');
+    for (const label of ['Triggered', 'Dispatched'])
+      expect(container.textContent).toContain(label);
+  });
+
+  it('labels each device answer in the command pill, with its tone', async () => {
+    feed.current = ['accepted', 'denied', 'auto_approved', 'dispatched'].map(
+      (outcome, i) => ({
+        ...row(String(i), 'dana'),
+        feed: 'device',
+        event: 'device.run_command',
+        category: 'device',
+        outcome,
+      }),
+    );
+    await actorCells();
+    const pills = Array.from(container.querySelectorAll('tbody tr'))
+      .filter((tr) => tr.querySelector('button'))
+      .map(
+        (tr) =>
+          tr.querySelectorAll('td')[1].querySelectorAll('[data-variant]')[1],
+      );
+    expect(
+      pills.map((pill) => [
+        pill.textContent,
+        pill.getAttribute('data-variant'),
+      ]),
+    ).toEqual([
+      ['Approved', 'success'],
+      ['Denied', 'destructive'],
+      ['Auto-approved', 'info'],
+      ['Dispatched', 'neutral'],
+    ]);
+    expect(
+      container.querySelectorAll('tbody [data-status-level]'),
+    ).toHaveLength(0);
+  });
 
   it('still names an actor repeated from the row above, muted', async () => {
     feed.current = [row('1', 'dana'), row('2', 'dana'), row('3', 'lena')];

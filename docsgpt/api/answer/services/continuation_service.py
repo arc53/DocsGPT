@@ -6,11 +6,13 @@ resume later by sending tool_actions.
 """
 
 import logging
+from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import Connection
 
-from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, question_payload
+from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, pending_call_card, question_payload
+from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, WAIT_SECONDS
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.conversations import (
@@ -18,6 +20,7 @@ from docsgpt.storage.db.repositories.conversations import (
     MessageUpdateOutcome,
 )
 from docsgpt.storage.db.repositories.pending_tool_state import (
+    PENDING_STATE_TTL_SECONDS,
     PendingToolStateRepository,
 )
 from docsgpt.storage.db.serialization import coerce_pg_native as _make_serializable
@@ -25,23 +28,23 @@ from docsgpt.storage.db.session import db_readonly, db_session
 
 logger = logging.getLogger(__name__)
 
-# TTL for pending states — auto-cleaned after this period
-PENDING_STATE_TTL_SECONDS = 30 * 60  # 30 minutes
-
 # Re-export so the existing tests at tests/api/answer/services/test_continuation_service_pg.py
 # can keep importing ``_make_serializable`` from here.
 __all__ = [
     "_make_serializable",
     "answered_call_ids",
+    "checkpoints_decisions",
     "ContinuationNotPendingError",
     "ContinuationService",
     "InvalidToolActionsError",
     "NOT_PENDING_CODE",
     "NOT_PENDING_MESSAGE",
+    "parse_pause_deadline",
     "PENDING_STATE_TTL_SECONDS",
     "RETIRED_EXPIRED",
     "RETIRED_MOVED_ON",
     "ResumeInProgressError",
+    "ResumeModelUnavailableError",
     "ended_on_retired_pause",
     "question_action_problem",
     "retire_paused_message",
@@ -58,6 +61,16 @@ class ResumeInProgressError(ValueError):
 RESUME_IN_PROGRESS_MESSAGE = "Resume already in progress for this conversation."
 
 
+class ResumeModelUnavailableError(ValueError):
+    """The saved model cannot be used. Keep the pause and hide private model details."""
+
+    code = "resume_model_unavailable"
+    message = "The original model is unavailable. Try again later or start a new chat with another model."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 class ContinuationNotPendingError(ValueError):
     """Raised when tool actions answer a pause that is no longer waiting.
 
@@ -71,6 +84,17 @@ NOT_PENDING_MESSAGE = "This request is no longer pending."
 
 #: The error code that goes with :data:`NOT_PENDING_MESSAGE`.
 NOT_PENDING_CODE = "tool_call_not_pending"
+
+
+def parse_pause_deadline(value: str) -> datetime:
+    """Parse the exact round identifier from a card, rejecting missing time zones."""
+    try:
+        deadline = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ContinuationNotPendingError(NOT_PENDING_MESSAGE) from exc
+    if deadline.tzinfo is None:
+        raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+    return deadline
 
 
 class InvalidToolActionsError(ValueError):
@@ -123,6 +147,34 @@ _DECISIONS = frozenset({"approved", "denied"})
 
 #: Fields of a pending call the chat keeps on a call it shows (device, service).
 _SHOWN_PENDING_KEYS = ("device_id", "connector_key", "connector_name", "access", "sent_arguments")
+
+
+def pause_ttl_seconds(calls: List[Dict], config: Mapping[str, Any]) -> int:
+    """Choose one wait for the round, including a mix of approvals and questions.
+
+    Outside clients answer their own calls. A Connect prompt also uses
+    awaiting_approval, but signing in alone keeps the short client wait.
+    """
+    if not config.get("external_api_caller") and not config.get("is_v1"):
+        for call in calls:
+            if is_awaiting_answer(call) or (
+                call.get("pause_type") == "awaiting_approval" and not call.get("connection_required")
+            ):
+                return WAIT_SECONDS[DEFAULT_WAIT]
+    return PENDING_STATE_TTL_SECONDS
+
+
+def checkpoints_decisions(state: Mapping[str, Any]) -> bool:
+    """Whether this chat will record the human response before executing any calls."""
+    config = state.get("agent_config") or {}
+    return bool(
+        config.get("reserved_message_id")
+        and not config.get("external_api_caller")
+        and any(
+            isinstance(call, dict) and call.get("pause_type") in (AWAITING_ANSWER, "awaiting_approval")
+            for call in state.get("pending_tool_calls") or []
+        )
+    )
 
 
 def answered_call_ids(tool_actions: Any) -> List[str]:
@@ -255,8 +307,135 @@ def ended_on_retired_pause(turn: Mapping[str, Any]) -> bool:
     return any(isinstance(call, Mapping) and call.get("not_run") for call in turn.get("tool_calls") or [])
 
 
+def _interrupted_calls(
+    conn: Connection, state: Mapping[str, Any], pending: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Restore accepted answers and recorded results, never retry an uncertain side effect."""
+    from docsgpt.agents.tool_executor import result_status, truncate_tool_result
+    from docsgpt.agents.tools.ask_user import SKIPPED_TEXT
+    from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
+
+    config = state["agent_config"]
+    accepted = config["accepted_calls"]
+    client_results = accepted.get("client_results")
+    results = ToolCallAttemptsRepository(conn).completed_results(
+        config["reserved_message_id"], state["user_id"], state["resumed_at"]
+    )
+    cards = []
+    for call in pending:
+        call_id = call["call_id"]
+        card = pending_call_card(call)
+        client_call = call.get("pause_type") == "requires_client_execution"
+        approved = call_id in accepted["approved"]
+        client_result = client_results.get(call_id) if client_call and isinstance(client_results, dict) else None
+        if is_awaiting_answer(call):
+            answer = accepted["answers"].get(call_id)
+            card.update(status="success" if answer else "skipped", result=truncate_tool_result(answer or SKIPPED_TEXT))
+        elif (
+            not approved
+            and isinstance(client_result, dict)
+            and client_result.get("status") in ("completed", "error")
+            and isinstance(client_result.get("result"), str)
+        ):
+            card.update(status=client_result["status"], result=client_result["result"])
+        elif not approved and (
+            not client_call or (isinstance(client_results, dict) and call_id not in client_results)
+        ):
+            # Omitted calls are denied. Older checkpoints did not capture client
+            # results at all, so their missing output remains uncertain.
+            card.update(status="denied", result="Tool execution denied by user.")
+        elif call_id in results:
+            result, is_error = results[call_id]
+            card.update(status="error" if is_error else result_status(result), result=truncate_tool_result(result))
+        else:
+            card.update(
+                status="error", result="The turn was interrupted. Check whether this action ran before retrying."
+            )
+        cards.append(card)
+    return cards
+
+
+def paused_message_view(
+    conn: Connection, state: Mapping[str, Any], reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the same turn for a reopened card and its final record.
+
+    Args:
+        conn: The connection reading the message.
+        state: The pause for this message.
+        reason: Why the pause ended, or None while it still waits.
+
+    Returns:
+        The public fields of the turn, even when journal retention is shorter
+        than the wait. Older pauses may have only the journal.
+    """
+    from docsgpt.api.answer.segments import merge_tool_calls
+    from docsgpt.monitors import secret_refs
+    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+    from docsgpt.utils import strip_null_bytes
+
+    agent_config = state.get("agent_config") or {}
+    message_id = str(agent_config.get("reserved_message_id") or "")
+    prior = agent_config.get("prior_turn")
+    earlier = agent_config.get("prior_tool_calls")
+    partial = prior if isinstance(prior, dict) else {}
+    saved_sources = agent_config.get("retrieved_docs") or []
+    resuming = state.get("status") == "resuming" and reason is None
+    observed = state.get("observed_calls")
+    if resuming or (reason == "interrupted" and observed is None):
+        # The claim separates the saved prefix from this attempt, even when
+        # old events expired or the same pause was released and retried.
+        partial = MessageEventsRepository(conn).reconstruct_partial(
+            message_id, since=state.get("resumed_at") if partial else None,
+            prior={"sources": saved_sources, **partial},
+        )
+        observed = partial["tool_calls"]
+    elif not partial or not isinstance(earlier, list):
+        journal = MessageEventsRepository(conn).reconstruct_partial(message_id)
+        if saved_sources:
+            journal["sources"] = saved_sources
+        partial = {**journal, **partial}
+        if not isinstance(earlier, list):
+            earlier = journal["tool_calls"]
+    earlier = [call for call in earlier or [] if isinstance(call, dict) and call.get("status") not in _WAITING]
+    pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
+    if resuming:
+        # Only the stream holding the claim can resolve these calls.
+        cards = []
+    elif agent_config.get("accepted_calls"):
+        cards = _interrupted_calls(conn, state, pending)
+    elif reason:
+        cards = [not_run_entry(call, reason) for call in pending]
+    else:
+        cards = [{**pending_call_card(call), "expires_at": state["expires_at"]} for call in pending]
+    tool_calls = merge_tool_calls(earlier, cards)
+    if observed:
+        unfinished = _WAITING if resuming else _WAITING | {"pending"}
+        tool_calls = merge_tool_calls(tool_calls, [call for call in observed if call.get("status") not in unfinished])
+    response, thought = partial.get("response", ""), partial.get("thought", "")
+    # The journal was sealed when the paused stream ended; seal again so a
+    # secret the owner showed the assistant can never reach the stored row.
+    exposed = secret_refs.exposed_values(str(state.get("user_id") or ""))
+    if exposed:
+        response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
+
+    # A source event is a full replacement, including an empty search result.
+    sources = client_sources([doc for doc in partial.get("sources", saved_sources) if isinstance(doc, dict)])
+    for source in sources:
+        if isinstance(source.get("text"), str):
+            source["text"] = source["text"][:1000]
+
+    return strip_null_bytes({
+        "response": response,
+        "thought": thought,
+        "sources": sources,
+        "tool_calls": tool_calls,
+        "segments": partial.get("segments") or [],
+    })
+
+
 def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: str) -> Optional[str]:
-    """Finalize the message of a pause nobody answered, from its saved state and stream journal.
+    """Finalize an unanswered pause or recover a decision interrupted by a restart.
 
     The message keeps what the turn did: its text so far, every call from
     every approval round (the ones that ran, as they ran), and the calls the
@@ -268,62 +447,25 @@ def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: st
         conn: The transaction to write in (the one that took the pause, when
             there is one, so the two land together).
         state: The ``pending_tool_state`` row that was taken.
-        reason: :data:`RETIRED_MOVED_ON` or :data:`RETIRED_EXPIRED`.
+        reason: Why the pause ended, including an interrupted accepted decision.
 
     Returns:
         The message id when the message was finalized, else None.
     """
-    from docsgpt.api.answer.segments import merge_tool_calls
-    from docsgpt.monitors import secret_refs
-    from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
-    from docsgpt.utils import strip_null_bytes
-
-    agent_config = state.get("agent_config") or {}
-    message_id = str(agent_config.get("reserved_message_id") or "")
+    message_id = str((state.get("agent_config") or {}).get("reserved_message_id") or "")
     if not looks_like_uuid(message_id):
         return None
 
-    partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
-    pending = [call for call in state.get("pending_tool_calls") or [] if isinstance(call, dict)]
-    earlier = agent_config.get("prior_tool_calls")
-    if not isinstance(earlier, list):
-        # A pause saved before the calls were carried in its state: the
-        # journal has them as they were streamed.
-        earlier = [
-            call for call in partial["tool_calls"]
-            if isinstance(call, dict) and call.get("status") not in _WAITING
-        ]
-    tool_calls = merge_tool_calls(earlier, [not_run_entry(call, reason) for call in pending])
-
-    response, thought = partial["response"], partial["thought"]
-    # The journal was sealed when the paused stream ended; seal again so a
-    # secret the owner showed the assistant can never reach the stored row.
-    exposed = secret_refs.exposed_values(str(state.get("user_id") or ""))
-    if exposed:
-        response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
-
-    sources = client_sources(
-        [doc for doc in (agent_config.get("retrieved_docs") or partial["sources"] or []) if isinstance(doc, dict)]
-    )
-    for source in sources:
-        if isinstance(source.get("text"), str):
-            source["text"] = source["text"][:1000]
-
+    fields = paused_message_view(conn, state, reason)
     metadata: Dict[str, Any] = {PAUSE_RETIRED_KEY: reason}
-    if partial["segments"]:
-        metadata["segments"] = partial["segments"]
-    fields = strip_null_bytes(
-        {
-            "response": response,
-            "thought": thought,
-            "sources": sources,
-            "tool_calls": tool_calls,
-            "metadata": metadata,
-            "status": "complete",
-        }
-    )
+    segments = fields.pop("segments")
+    if segments:
+        metadata["segments"] = segments
+    fields.update(metadata=metadata, status="complete")
     repo = ConversationsRepository(conn)
-    outcome = repo.update_message_by_id(message_id, fields, only_if_non_terminal=True)
+    outcome = repo.update_message_by_id(
+        message_id, fields, only_if_non_terminal=True, reclaim_reconciler_failed=True
+    )
     if outcome is not MessageUpdateOutcome.UPDATED:
         logger.info(
             "retired pause left message %s as it was (outcome=%s)", message_id, outcome.value,
@@ -396,7 +538,7 @@ class ContinuationService:
             client_tools: Client-provided tool schemas for client-side execution.
 
         Returns:
-            The string ID (conversation_id as provided) of the saved state.
+            The ISO 8601 deadline stored by Postgres, for the stream and chat cards.
         """
         with db_session() as conn:
             conv = ConversationsRepository(conn).get_by_legacy_id(conversation_id)
@@ -414,7 +556,7 @@ class ContinuationService:
                     f"{conversation_id!r} is neither a PG UUID nor a "
                     f"backfilled legacy Mongo id."
                 )
-            PendingToolStateRepository(conn).save_state(
+            saved = PendingToolStateRepository(conn).save_state(
                 pg_conv_id,
                 user,
                 messages=_make_serializable(messages),
@@ -423,13 +565,14 @@ class ContinuationService:
                 tool_schemas=_make_serializable(tool_schemas),
                 agent_config=_make_serializable(agent_config),
                 client_tools=_make_serializable(client_tools) if client_tools else None,
+                ttl_seconds=pause_ttl_seconds(pending_tool_calls, agent_config),
             )
 
         logger.info(
             f"Saved continuation state for conversation {conversation_id} "
             f"with {len(pending_tool_calls)} pending tool call(s)"
         )
-        return conversation_id
+        return saved["expires_at"]
 
     def load_state(
         self, conversation_id: str, user: str
@@ -455,6 +598,7 @@ class ContinuationService:
 
     def claim_state(
         self, conversation_id: str, user: str, call_ids: Optional[List[str]] = None,
+        *, expires_at: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Atomically claim live state or classify an active duplicate.
 
@@ -463,6 +607,8 @@ class ContinuationService:
             user: The owner.
             call_ids: The calls the request answers. When given, only a pause
                 waiting on all of them is claimed.
+            expires_at: The precise deadline the app received for the displayed
+                round. Older clients may omit it.
 
         Returns:
             The claimed state, or None when no pause is waiting.
@@ -481,7 +627,8 @@ class ContinuationService:
             else:
                 return None
             repo = PendingToolStateRepository(conn)
-            claimed = repo.claim_state(pg_conv_id, user, call_ids)
+            deadline = parse_pause_deadline(expires_at) if expires_at is not None else None
+            claimed = repo.claim_state(pg_conv_id, user, call_ids, expires_at=deadline)
             if not claimed:
                 existing = repo.load_state_any(pg_conv_id, user)
                 if existing and existing.get("status") == "resuming":
@@ -489,8 +636,54 @@ class ContinuationService:
                 if call_ids is not None and repo.load_state(pg_conv_id, user) is not None:
                     raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
                 return None
-        _publish_decided(str(pg_conv_id), user, claimed)
+        # A failed setup can give this pause back. Keep the card in other tabs
+        # until the decision commits. Older and client-only turns have no such step.
+        if not checkpoints_decisions(claimed):
+            _publish_decided(str(pg_conv_id), user, claimed)
         return claimed
+
+    def accept_decisions(
+        self, state_id: str, resumed_at: str, answers: Dict[str, str], approved: List[str],
+        client_results: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> tuple[str, str]:
+        """Fence execution to the current claim and retain screened answers and client results.
+
+        Raises:
+            ContinuationNotPendingError: Recovery or another tab overtook this worker.
+        """
+        with db_session() as conn:
+            accepted = PendingToolStateRepository(conn).accept_decisions(
+                state_id, resumed_at, answers, approved, client_results
+            )
+            if not accepted:
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+
+        publish_pause_retired(accepted["user_id"], str(accepted["conversation_id"]), accepted["message_id"], "decided")
+        return state_id, resumed_at
+
+    def finish_interrupted(
+        self, claim: tuple[str, str], progress: Dict[str, Any], tool_calls: List[Dict[str, Any]],
+    ) -> bool:
+        """Recover an accepted decision when its stream aborts or fails.
+
+        Keep the live stream's screened text and completed calls alongside
+        answers it accepted but never emitted. If the transaction fails, the
+        cleanup task can still recover the checkpoint and the journal.
+        """
+        from docsgpt.background.wake import schedule_pending
+
+        with db_session() as conn:
+            state = PendingToolStateRepository(conn).take_accepted(*claim)
+            if state is None:
+                return False
+            config = state["agent_config"]
+            config["prior_turn"] = progress
+            state["observed_calls"] = tool_calls
+            message_id = retire_paused_message(conn, state, "interrupted")
+        conversation_id = str(state["conversation_id"])
+        publish_pause_retired(str(state["user_id"]), conversation_id, message_id, "interrupted")
+        schedule_pending(conversation_id)
+        return True
 
     def delete_state(
         self, conversation_id: str, user: str, message_id: Optional[str] = None,
@@ -517,13 +710,16 @@ class ContinuationService:
                 return False
             deleted = PendingToolStateRepository(conn).delete_state(pg_conv_id, user, message_id)
         if deleted:
+            from docsgpt.background.wake import schedule_pending
+
+            schedule_pending(str(pg_conv_id))
             logger.info(
                 f"Deleted continuation state for conversation {conversation_id}"
             )
         return deleted
 
-    def release_claim(self, conversation_id: str, user: str) -> bool:
-        """Return a claimed row to ``pending`` after a resume failed.
+    def release_claim(self, conversation_id: str, user: str, claim: tuple[str, str]) -> bool:
+        """Release a failed resume only if its pause ID and claim timestamp still match.
 
         Returns:
             True if a claim was released.
@@ -536,14 +732,16 @@ class ContinuationService:
                 pg_conv_id = conversation_id
             else:
                 return False
-            released = PendingToolStateRepository(conn).release_claim(pg_conv_id, user)
+            released = PendingToolStateRepository(conn).release_claim(pg_conv_id, user, claim)
         if released:
             logger.info(
                 f"Released resume claim for conversation {conversation_id}"
             )
         return released
 
-    def abandon_pending(self, conversation_id: str, user: str) -> Optional[Dict[str, Any]]:
+    def abandon_pending(
+        self, conversation_id: str, user: str, *, expires_at: datetime | None = None,
+    ) -> Optional[Dict[str, Any]]:
         """Retire the pause a new turn moved past, before that turn reads its history.
 
         Takes the conversation's pause while it is still ``pending`` and, in
@@ -556,6 +754,7 @@ class ContinuationService:
         Args:
             conversation_id: The conversation the new turn is in.
             user: The user starting it.
+            expires_at: Limit a confirmed skip to the round the user saw.
 
         Returns:
             The retired state, or None when no pause was waiting.
@@ -570,7 +769,7 @@ class ContinuationService:
                 pg_conv_id = str(conversation_id)
             else:
                 return None
-            state = PendingToolStateRepository(conn).abandon(pg_conv_id, user)
+            state = PendingToolStateRepository(conn).abandon(pg_conv_id, user, expires_at=expires_at)
             if state is None:
                 return None
             reason = RETIRED_EXPIRED if state.get("expired") else RETIRED_MOVED_ON
@@ -607,9 +806,7 @@ class ContinuationService:
 def _publish_decided(conversation_id: str, user: str, state: Dict[str, Any]) -> None:
     """Tell the user's tabs the turn's approval was decided, so its toast stops asking.
 
-    ``tool.approval.required`` was only cleared when a pause failed or
-    expired; one the user approved or denied in the chat kept surfacing as a
-    toast elsewhere for half an hour. Best-effort: a failure is logged.
+    Best-effort: a failure is logged. The saved state remains authoritative.
     """
     message_id = (state.get("agent_config") or {}).get("reserved_message_id")
     publish_pause_retired(user, conversation_id, message_id, "decided")

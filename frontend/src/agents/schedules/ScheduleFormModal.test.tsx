@@ -8,7 +8,9 @@ vi.mock('../../hooks', () => ({
 const ui = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    // A count a text is worded with shows after its key: key(2).
+    t: (key: string, options?: { formatted?: string }) =>
+      options?.formatted ? `${key}(${options.formatted})` : key,
     i18n: { language: ui.language },
   }),
 }));
@@ -18,12 +20,15 @@ vi.mock('@/components/ui/time-picker', () => ({
   TimePicker: ({
     value,
     onChange,
+    minutesOnly,
   }: {
     value: string;
     onChange: (next: string) => void;
+    minutesOnly?: boolean;
   }) => (
     <input
       data-testid="time-picker"
+      data-minutes-only={minutesOnly ? '' : undefined}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />
@@ -34,6 +39,44 @@ import ScheduleFormModal from './ScheduleFormModal';
 import type { Schedule } from '../types/schedule';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+/** The Frequency select's trigger (the field labelled frequencyLabel). */
+const frequencyTrigger = () => {
+  const label = Array.from(document.body.querySelectorAll('label')).find(
+    (l) => l.textContent === 'agents.schedules.modal.frequencyLabel',
+  );
+  expect(label, 'the Frequency label').toBeTruthy();
+  return document.getElementById(label!.htmlFor) as HTMLButtonElement;
+};
+
+const pressEnter = async (target: HTMLElement) => {
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+    );
+  });
+};
+
+/** Opens the Frequency select and returns its options by frequency. */
+const openFrequencies = async () => {
+  await pressEnter(frequencyTrigger());
+  const options = Array.from(
+    document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+  );
+  const byKey = (frequency: string) =>
+    options.find(
+      (o) => o.textContent === `agents.schedules.modal.frequency.${frequency}`,
+    );
+  return { options, byKey };
+};
+
+/** Picks a frequency from the Frequency select. */
+const pickFrequency = async (frequency: string) => {
+  const { byKey } = await openFrequencies();
+  const option = byKey(frequency);
+  expect(option, `the ${frequency} option`).toBeTruthy();
+  await pressEnter(option!);
+};
 
 const approvalTools = [
   { id: 'github', name: 'GitHub' },
@@ -244,9 +287,10 @@ describe('ScheduleFormModal editing', () => {
   });
 
   it('keeps a timing the form cannot show when only the name changes', async () => {
-    // Weekdays at 9 came from the API; the form would read it as daily 09:00.
+    // Mon, Wed and Fri at 9 came from the API; the form would read it as
+    // daily 09:00.
     const onSubmit = vi.fn();
-    await render(onSubmit, { ...saved, cron: '0 9 * * 1-5' } as Schedule);
+    await render(onSubmit, { ...saved, cron: '0 9 * * 1,3,5' } as Schedule);
     expect(document.body.textContent).toContain(
       'agents.schedules.modal.customTiming',
     );
@@ -257,7 +301,7 @@ describe('ScheduleFormModal editing', () => {
 
   it('replaces a custom timing once the timing is changed', async () => {
     const onSubmit = vi.fn();
-    await render(onSubmit, { ...saved, cron: '0 9 * * 1-5' } as Schedule);
+    await render(onSubmit, { ...saved, cron: '0 9 * * 1,3,5' } as Schedule);
     await setTime('11:30');
     expect(document.body.textContent).not.toContain(
       'agents.schedules.modal.customTiming',
@@ -267,36 +311,125 @@ describe('ScheduleFormModal editing', () => {
   });
 
   it('replaces a custom timing with the one the form fell back to, once picked', async () => {
-    // Weekdays at 9 loads as daily 09:00; changing the time and back picks
-    // daily 09:00, which must replace the weekdays-only cron.
+    // Mon, Wed and Fri at 9 loads as daily 09:00; changing the time and
+    // back picks daily 09:00, which must replace the three-day cron.
     const onSubmit = vi.fn();
-    await render(onSubmit, { ...saved, cron: '0 9 * * 1-5' } as Schedule);
+    await render(onSubmit, { ...saved, cron: '0 9 * * 1,3,5' } as Schedule);
     await setTime('11:30');
     await setTime('09:00');
     await act(async () => button('agents.schedules.modal.save')!.click());
     expect(onSubmit.mock.calls[0][0].cron).toBe('0 9 * * *');
   });
 
+  it('opens a saved weekdays cron on Weekdays, with no custom-timing note', async () => {
+    const onSubmit = vi.fn();
+    await render(onSubmit, { ...saved, cron: '0 9 * * 1-5' } as Schedule);
+    expect(frequencyTrigger().textContent).toBe(
+      'agents.schedules.modal.frequency.weekdays',
+    );
+    expect(document.body.textContent).not.toContain(
+      'agents.schedules.modal.customTiming',
+    );
+    await setTime('11:30');
+    await act(async () => button('agents.schedules.modal.save')!.click());
+    expect(onSubmit.mock.calls[0][0].cron).toBe('30 11 * * 1-5');
+  });
+
+  it('builds an hourly cron from the minute alone', async () => {
+    const onSubmit = vi.fn();
+    await render(onSubmit, saved);
+    await pickFrequency('hourly');
+    expect(frequencyTrigger().textContent).toBe(
+      'agents.schedules.modal.frequency.hourly',
+    );
+    const time = document.body.querySelectorAll('[data-testid="time-picker"]');
+    // One time field, its minutes half only.
+    expect(time).toHaveLength(1);
+    expect(time[0].hasAttribute('data-minutes-only')).toBe(true);
+    await setTime('09:20');
+    await act(async () => button('agents.schedules.modal.save')!.click());
+    expect(onSubmit.mock.calls[0][0].cron).toBe('20 * * * *');
+  });
+
+  it('opens a saved hourly cron on Hourly', async () => {
+    const onSubmit = vi.fn();
+    await render(onSubmit, { ...saved, cron: '15 * * * *' } as Schedule);
+    expect(frequencyTrigger().textContent).toBe(
+      'agents.schedules.modal.frequency.hourly',
+    );
+    await setTime('09:45');
+    await act(async () => button('agents.schedules.modal.save')!.click());
+    expect(onSubmit.mock.calls[0][0].cron).toBe('45 * * * *');
+  });
+
   it('keeps a one-time task one-time and a recurring schedule recurring', async () => {
+    const disabled = (option: HTMLElement | undefined) =>
+      option!.hasAttribute('data-disabled');
+
     await render(vi.fn(), savedOnce);
-    expect(
-      button('agents.schedules.modal.frequency.daily')!.hasAttribute(
-        'disabled',
-      ),
-    ).toBe(true);
-    expect(
-      button('agents.schedules.modal.frequency.once')!.hasAttribute('disabled'),
-    ).toBe(false);
+    const { options, byKey } = await openFrequencies();
+    expect(options).toHaveLength(7);
+    expect(disabled(byKey('once'))).toBe(false);
+    for (const f of [
+      'hourly',
+      'daily',
+      'weekdays',
+      'weekly',
+      'monthly',
+      'yearly',
+    ])
+      expect(disabled(byKey(f)), f).toBe(true);
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
+      );
+    });
 
     await render(vi.fn(), saved);
-    expect(
-      button('agents.schedules.modal.frequency.once')!.hasAttribute('disabled'),
-    ).toBe(true);
-    expect(
-      button('agents.schedules.modal.frequency.weekly')!.hasAttribute(
-        'disabled',
-      ),
-    ).toBe(false);
+    const recurring = await openFrequencies();
+    expect(disabled(recurring.byKey('once'))).toBe(true);
+    for (const f of ['hourly', 'daily', 'weekdays', 'weekly'])
+      expect(disabled(recurring.byKey(f)), f).toBe(false);
+  });
+
+  it.each([
+    [7200, 'agents.schedules.modal.errors.tooFrequentHours(2)'],
+    [3600, 'agents.schedules.modal.errors.tooFrequentHours(1)'],
+    [1800, 'agents.schedules.modal.errors.tooFrequentMinutes(30)'],
+    [5400, 'agents.schedules.modal.errors.tooFrequentMinutes(90)'],
+    // A cron's runs are whole minutes apart: 90 s lets every 2 minutes run.
+    [90, 'agents.schedules.modal.errors.tooFrequentMinutes(2)'],
+  ])(
+    'words a too-frequent refusal from its code and a %is minimum',
+    async (minimum, text) => {
+      const onSubmit = vi.fn().mockRejectedValue({
+        name: 'ScheduleApiError',
+        code: 'schedule_too_frequent',
+        message: `cadence below minimum interval (60s < ${minimum}s)`,
+        min_interval_seconds: minimum,
+      });
+      await render(onSubmit, saved);
+      await setTime('11:30');
+      await act(async () => button('agents.schedules.modal.save')!.click());
+      const body = document.body.textContent ?? '';
+      expect(body).toContain('agents.schedules.modal.errors.saveFailed');
+      expect(body).toContain(text);
+      expect(body).not.toContain('cadence below minimum interval');
+    },
+  );
+
+  it('shows the server’s text for a too-frequent refusal without a minimum', async () => {
+    const onSubmit = vi.fn().mockRejectedValue({
+      name: 'ScheduleApiError',
+      code: 'schedule_too_frequent',
+      message: 'cadence below minimum interval (60s < 900s)',
+    });
+    await render(onSubmit, saved);
+    await setTime('11:30');
+    await act(async () => button('agents.schedules.modal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'cadence below minimum interval (60s < 900s)',
+    );
   });
 
   it('shows why the server refused the change', async () => {
@@ -346,18 +479,8 @@ describe('ScheduleFormModal pickers', () => {
     document.body.innerHTML = '';
   });
 
-  const pickFrequency = (value: string) => {
-    const item = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
-    ).find(
-      (b) => b.textContent === `agents.schedules.modal.frequency.${value}`,
-    );
-    expect(item).toBeTruthy();
-    act(() => item!.click());
-  };
-
-  it('draws the date picker and timezone combobox at the field height', () => {
-    pickFrequency('once');
+  it('draws the date picker and timezone combobox at the field height', async () => {
+    await pickFrequency('once');
     const combos = Array.from(
       document.body.querySelectorAll('[data-variant="combobox"]'),
     );
@@ -368,8 +491,8 @@ describe('ScheduleFormModal pickers', () => {
     }
   });
 
-  it('draws the yearly month and day selects at the field height', () => {
-    pickFrequency('yearly');
+  it('draws the yearly month and day selects at the field height', async () => {
+    await pickFrequency('yearly');
     const triggers = Array.from(
       document.body.querySelectorAll('[data-slot="select-trigger"]'),
     );
@@ -379,13 +502,24 @@ describe('ScheduleFormModal pickers', () => {
     }
   });
 
-  it('draws frequency and weekday as sm groups that fill their rows', () => {
-    pickFrequency('weekly');
+  it('draws frequency as one full-width select in a labelled field', () => {
+    const trigger = frequencyTrigger();
+    expect(trigger.getAttribute('data-slot')).toBe('select-trigger');
+    expect(trigger.classList.contains('w-full')).toBe(true);
+    expect(trigger.textContent).toBe('agents.schedules.modal.frequency.daily');
+    expect(
+      trigger.closest('[data-slot="form-field"]'),
+      'inside a FormField',
+    ).not.toBeNull();
+  });
+
+  it('draws the weekday picker as an sm group that fills its row', async () => {
+    await pickFrequency('weekly');
     const groups = Array.from(
       document.body.querySelectorAll('[data-slot="toggle-group"]'),
     );
-    // Frequency, then the weekday picker.
-    expect(groups).toHaveLength(2);
+    // Only the weekday picker: frequency is a select.
+    expect(groups).toHaveLength(1);
     for (const group of groups) {
       expect(group.className).toContain('bg-muted');
       expect(group.classList.contains('w-full')).toBe(true);
@@ -405,8 +539,8 @@ describe('ScheduleFormModal pickers', () => {
   it.each([
     ['the date picker', 'agents.schedules.modal.pickDate'],
     ['the timezone combobox', 'agents.schedules.modal.timezone'],
-  ])('opens %s as a modal popover', (_name, label) => {
-    pickFrequency('once');
+  ])('opens %s as a modal popover', async (_name, label) => {
+    await pickFrequency('once');
     const trigger = document.body.querySelector<HTMLButtonElement>(
       `[data-variant="combobox"][aria-label="${label}"]`,
     );

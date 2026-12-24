@@ -1282,6 +1282,30 @@ class TestLLMGenAdvanced:
         agent._llm_gen([{"role": "user", "content": "test"}], preserve_responses_state=True)
         assert mock_llm.note_chain_turn.call_args == call("first_turn", new_turn=False)
 
+    def test_llm_gen_never_chains_a_model_that_opts_out_of_store(
+        self,
+        agent_base_params,
+        mock_llm,
+        mock_llm_creator,
+        mock_llm_handler_creator,
+        monkeypatch,
+    ):
+        from docsgpt.agents import base as base_mod
+        from docsgpt.core.model_settings import ModelCapabilities
+
+        monkeypatch.setattr(base_mod.settings, "OPENAI_RESPONSES_STORE", True)
+        mock_llm._uses_responses_api = Mock(return_value=True)
+        mock_llm.capabilities = ModelCapabilities(api_flavor="responses", responses_store=False)
+        agent = ClassicAgent(**agent_base_params)
+        choice = Mock(return_value=("resp_1", None))
+        monkeypatch.setattr(agent, "_previous_response_choice", choice)
+
+        agent._llm_gen([{"role": "user", "content": "test"}])
+
+        choice.assert_not_called()
+        mock_llm.note_chain_turn.assert_called_once_with("disabled", new_turn=True)
+        assert "previous_response_id" not in mock_llm.gen_stream.call_args[1]
+
     def test_llm_gen_restores_the_chains_head_and_tools_hashes(
         self,
         agent_base_params,

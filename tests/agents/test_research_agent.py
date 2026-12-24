@@ -6,6 +6,7 @@ JSON parsing, tool setup, is_follow_up).
 """
 
 import json
+import os
 import time
 from unittest.mock import Mock, patch
 
@@ -62,6 +63,50 @@ class TestCitationManager:
         n2 = cm.add({"source": "s1", "title": "T2"})
         assert n1 != n2
 
+    @pytest.mark.parametrize("linked_first", [True, False])
+    def test_matching_display_labels_keep_each_documents_own_link(self, linked_first: bool) -> None:
+        """A hidden web page can look exactly like a linked file from another source."""
+        from docsgpt.agents.tools.graph_search import citation_doc
+        from docsgpt.connectors import attribution
+
+        address = "HTTPS://private.example.com/guide.md"
+        shared = {"filename": "guide.md", "path": "guide.md"}
+        file = {
+            **shared, "title": "guide.md", "source": "guide.md", "url": "https://visible.example.com/guide.md",
+            "doc_id": "11111111-1111-1111-1111-111111111111",
+        }
+        page = {**shared, "title": address, "source": address, "doc_id": "22222222-2222-2222-2222-222222222222"}
+        labels = {"files": {"show_links": True}, "pages": {"show_links": False}}
+        with patch.object(attribution, "connector_labels_and_names", return_value=(labels, {})):
+            linked = citation_doc("files", {"text": "File.", "metadata": file})
+            hidden = citation_doc("pages", {"text": "Page.", "metadata": page})
+        assert hidden["source"] == linked["source"] and hidden["title"] == linked["title"]
+        docs = [linked, hidden] if linked_first else [hidden, linked]
+        cm = CitationManager()
+        assert cm.add_docs(docs) == "[1] guide.md\n[2] guide.md"
+        assert cm.get_all_docs() == docs
+        refs = cm.format_references().splitlines()
+        assert [f'url: "{file["url"]}"' in line for line in refs] == [linked_first, not linked_first]
+        assert "private.example.com" not in json.dumps([refs, attribution.client_sources(cm.get_all_docs())])
+
+    def test_document_identity_groups_passages_but_separates_sources_and_documents(self) -> None:
+        """Research gives all passages of one document a single reference, keeping the first copy."""
+        doc = {"source_id": "a", "doc_id": "1", "source": "report.pdf", "title": "Report", "text": "Summary"}
+        cm = CitationManager()
+        assert cm.add(doc) == 1
+        assert cm.add({**doc, "doc_id": "2"}) == 2
+        assert cm.add({**doc, "source_id": "b"}) == 3
+        again = {**doc, "source_id": "docsgpt/indexes/a/", "title": "Renamed", "text": "Details"}
+        assert cm.add(again) == 1
+        assert cm.get_all_docs()[0] == doc
+
+    def test_identical_legacy_labels_in_different_sources_stay_separate(self) -> None:
+        """The source id also matters when neither document has an id."""
+        doc = {"source": "report.pdf", "title": "Report"}
+        cm = CitationManager()
+        assert cm.add({**doc, "source_id": "a"}) == 1
+        assert cm.add({**doc, "source_id": "b"}) == 2
+
     def test_add_docs_returns_mapping(self):
         cm = CitationManager()
         docs = [
@@ -97,8 +142,9 @@ class TestCitationManager:
         from docsgpt.agents.tools.graph_search import citation_doc
         from docsgpt.connectors import attribution
 
-        monkeypatch.setattr(attribution, "connector_labels", lambda ids: {i: {"show_links": show} for i in ids})
-        monkeypatch.setattr(attribution, "source_names", lambda ids: {})
+        monkeypatch.setattr(
+            attribution, "connector_labels_and_names", lambda ids: ({i: {"show_links": show} for i in ids}, {}),
+        )
         chunk = {"text": "Graph page text.", "metadata": {"source": "https://ex.com/g", "title": "Graph Page"}}
         cm = CitationManager()
         cm.add(citation_doc("src-1", chunk, attribution.ConnectorLabelCache()))
@@ -224,6 +270,144 @@ class TestResearchAgentInit:
         assert COMPLEXITY_CAPS["simple"] == 2
         assert COMPLEXITY_CAPS["moderate"] == 4
         assert COMPLEXITY_CAPS["complex"] == 6
+
+
+# =====================================================================
+# Budget settings
+# =====================================================================
+
+
+@pytest.mark.unit
+class TestResearchBudgetSettings:
+
+    def test_setting_defaults_equal_the_constants(self):
+        from docsgpt.core.settings.agents import AgentSettings
+
+        fields = AgentSettings.model_fields
+        assert fields["RESEARCH_MAX_STEPS"].default == DEFAULT_MAX_STEPS
+        assert fields["RESEARCH_MAX_STEP_ROUNDS"].default == DEFAULT_MAX_SUB_ITERATIONS
+        assert fields["RESEARCH_TIMEOUT_SECONDS"].default == DEFAULT_TIMEOUT_SECONDS
+        assert fields["RESEARCH_TOKEN_BUDGET"].default == DEFAULT_TOKEN_BUDGET
+
+    def test_agent_reads_the_settings(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, monkeypatch
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEPS", 12, raising=False)
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEP_ROUNDS", 8, raising=False)
+        monkeypatch.setattr(settings, "RESEARCH_TIMEOUT_SECONDS", 900, raising=False)
+        monkeypatch.setattr(settings, "RESEARCH_TOKEN_BUDGET", 250_000, raising=False)
+        agent = ResearchAgent(**agent_base_params)
+        assert agent.max_steps == 12
+        assert agent.max_sub_iterations == 8
+        assert agent.timeout_seconds == 900
+        assert agent.token_budget == 250_000
+
+    def test_agent_creator_passes_the_settings(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, monkeypatch
+    ):
+        from docsgpt.agents.agent_creator import AgentCreator
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEPS", 9, raising=False)
+        monkeypatch.setattr(settings, "RESEARCH_TOKEN_BUDGET", 40_000, raising=False)
+        agent = AgentCreator.create_agent("research", **agent_base_params)
+        assert agent.max_steps == 9
+        assert agent.token_budget == 40_000
+
+    def test_workflow_research_node_gets_the_settings(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, monkeypatch
+    ):
+        from docsgpt.agents.workflows.node_agent import WorkflowNodeAgentFactory
+        from docsgpt.agents.workflows.schemas import AgentType
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_TIMEOUT_SECONDS", 120, raising=False)
+        params = {k: v for k, v in agent_base_params.items() if k not in ("endpoint", "llm_name", "model_id", "api_key")}
+        agent = WorkflowNodeAgentFactory.create(
+            AgentType.RESEARCH, endpoint="stream", llm_name="openai", model_id="gpt-4", api_key="k", **params
+        )
+        assert agent.timeout_seconds == 120
+
+    @pytest.mark.parametrize(
+        ("max_steps", "expected"),
+        [
+            (6, {"simple": 2, "moderate": 4, "complex": 6}),
+            (12, {"simple": 4, "moderate": 8, "complex": 12}),
+            (9, {"simple": 3, "moderate": 6, "complex": 9}),
+            (3, {"simple": 1, "moderate": 2, "complex": 3}),
+            (1, {"simple": 1, "moderate": 1, "complex": 1}),
+        ],
+    )
+    def test_complexity_caps_scale_with_max_steps(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, max_steps, expected
+    ):
+        agent = ResearchAgent(max_steps=max_steps, **agent_base_params)
+        assert {level: agent._complexity_cap(level) for level in expected} == expected
+        assert agent._complexity_cap("unknown") == max_steps
+
+    def test_raising_max_steps_lets_a_complex_plan_run_more_steps(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator, monkeypatch
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEPS", 10, raising=False)
+        plan_json = json.dumps({
+            "complexity": "complex",
+            "steps": [{"query": f"q{i}", "rationale": f"r{i}"} for i in range(15)],
+        })
+        mock_llm.gen = Mock(return_value=plan_json)
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+
+        agent = ResearchAgent(**agent_base_params)
+        steps, complexity = agent._planning_phase("Complex analysis")
+
+        assert complexity == "complex"
+        assert len(steps) == 10
+
+    def test_planning_prompt_at_default_max_steps_is_the_prompt_file(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.research_agent import _PROMPTS_DIR
+
+        with open(os.path.join(_PROMPTS_DIR, "planning.txt"), "r") as f:
+            prompt_file = f.read()
+        mock_llm.gen = Mock(return_value=json.dumps({"complexity": "simple", "steps": []}))
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+
+        agent = ResearchAgent(**agent_base_params)
+        agent._planning_phase("Simple question")
+
+        sent = mock_llm.gen.call_args.kwargs["messages"][0]["content"]
+        assert sent == prompt_file
+
+    @pytest.mark.parametrize(
+        ("max_steps", "ranges"),
+        [
+            (12, ("1-4 focused searches", "5-8 searches", "9-12 searches")),
+            (9, ("1-3 focused searches", "4-6 searches", "7-9 searches")),
+            (3, ("1 focused searches", "2 searches", "3 searches")),
+            (1, ("1 focused searches", "1 searches", "1 searches")),
+        ],
+    )
+    def test_planning_prompt_ranges_follow_max_steps(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator, monkeypatch, max_steps, ranges
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RESEARCH_MAX_STEPS", max_steps, raising=False)
+        mock_llm.gen = Mock(return_value=json.dumps({"complexity": "simple", "steps": []}))
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+
+        agent = ResearchAgent(**agent_base_params)
+        agent._planning_phase("Complex analysis")
+
+        sent = mock_llm.gen.call_args.kwargs["messages"][0]["content"]
+        simple, moderate, complex_ = ranges
+        assert f'"simple": Can be answered with {simple}' in sent
+        assert f'"moderate": Needs {moderate} across' in sent
+        assert f'"complex": Requires {complex_} with' in sent
 
 
 # =====================================================================

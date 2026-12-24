@@ -1,7 +1,9 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import 'reactflow/dist/style.css';
 
 import isEqual from 'lodash/isEqual';
-import { Bot, Link, Pencil, Play, Trash2, Users } from 'lucide-react';
+import { Bot, Link, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -23,8 +25,6 @@ import ReactFlow, {
 } from 'reactflow';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 
 import modelService from '../../api/services/modelService';
@@ -33,18 +33,26 @@ import AgentDetailsModal from '../../modals/AgentDetailsModal';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { isCustomModelSaveRefusal } from '../../models/customModelErrors';
 import { ActiveState } from '../../models/misc';
-import { isCatalogModel } from '../../models/modelGroups';
+import {
+  isCatalogModel,
+  offeredModels,
+  withHiddenModels,
+} from '../../models/modelGroups';
 import ShareToTeamModal from '../../teams/ShareToTeamModal';
 import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
+import { asRecord } from '../../utils/wireGuards';
 import {
   selectCurrentOutsidePolicyOrNull,
   selectWorkspaceId,
   selectWorkspaceRoleOrNull,
   selectWorkspaces,
 } from '../../workspace/workspaceSlice';
-import { selectPrompts, selectToken } from '../../preferences/preferenceSlice';
+import {
+  selectPrompts,
+  selectToken,
+  selectWorkflowLimits,
+} from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
-import { ActionMenu } from '@/components/ui/dropdown-menu';
 import AgentPageHeader from '../AgentPageHeader';
 import AgentPreviewSheet from '../components/AgentPreviewSheet';
 
@@ -114,6 +122,7 @@ import {
 } from './nodes';
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
+import { overlongPath, pathLimitMessage, samePathInputs } from './limits';
 import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
@@ -137,6 +146,7 @@ import {
 } from './nodeResources';
 import {
   type AgentNodeConfig,
+  aiDecisionErrors,
   findFreePosition,
   NO_ESCAPE,
   normalizeConditionCases,
@@ -246,21 +256,6 @@ function createEmptyWorkflowAgent(): Agent {
     agent_type: 'workflow',
     status: 'published',
   };
-}
-
-function canReachEnd(
-  nodeId: string,
-  edges: Edge[],
-  nodeIds: Set<string>,
-  endIds: Set<string>,
-  visited: Set<string> = new Set(),
-): boolean {
-  if (endIds.has(nodeId)) return true;
-  if (visited.has(nodeId) || !nodeIds.has(nodeId)) return false;
-  visited.add(nodeId);
-  return edges
-    .filter((e) => e.source === nodeId)
-    .some((e) => canReachEnd(e.target, edges, nodeIds, endIds, visited));
 }
 
 // Types whose saved ``data`` is the node's config rather than its canvas data.
@@ -408,6 +403,7 @@ function WorkflowBuilderInner() {
   const workspaceRows = useSelector(selectWorkspaces);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const previewStatus = useSelector(selectWorkflowPreviewStatus);
+  const limits = useSelector(selectWorkflowLimits);
   const { agentId } = useParams<{ agentId?: string }>();
   const [searchParams] = useSearchParams();
   const folderId = searchParams.get('folder_id');
@@ -436,6 +432,15 @@ function WorkflowBuilderInner() {
   const justSavedWorkflowId = useRef<string | null>(null);
 
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
+  const paletteRef = useRef<HTMLDivElement>(null);
+  const [canvasCovered, setCanvasCovered] = useState(false);
+  const handleCanvasCover = useCallback((panel: HTMLElement | null) => {
+    // The palette sits outside the panel host. Move focus before its
+    // buttons become disabled on a snap or a change of host width.
+    if (panel && paletteRef.current?.contains(document.activeElement))
+      panel.focus({ preventScroll: true });
+    setCanvasCovered(!!panel);
+  }, []);
 
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [workflowName, setWorkflowName] = useState('New Workflow');
@@ -457,6 +462,8 @@ function WorkflowBuilderInner() {
   const [showPrimaryActionSpinner, setShowPrimaryActionSpinner] =
     useState(false);
   const [publishErrors, setPublishErrors] = useState<string[]>([]);
+  // The path over the visit limit that the last save kept.
+  const [savedPathWarning, setSavedPathWarning] = useState<string | null>(null);
   // Saves ask before a node resource the owner can't use runs with the
   // caller's access, and carry the stopped node resources the caller agreed
   // to run with theirs (takeovers, sent as ``confirm_sponsor``).
@@ -810,14 +817,13 @@ function WorkflowBuilderInner() {
       };
 
       if (type === 'agent') {
-        const defaultModelId = defaultAgentModelId || availableModels[0]?.id;
-        const defaultModelProvider = availableModels.find(
-          (model) => model.id === defaultModelId,
-        )?.provider;
+        const defaultModel = availableModels.find(
+          (model) => model.id === defaultAgentModelId,
+        );
         baseNode.data.config = {
           agent_type: 'classic',
-          model_id: defaultModelId,
-          llm_name: defaultModelProvider || '',
+          model_id: defaultModel?.id ?? '',
+          llm_name: defaultModel?.provider ?? '',
           // The default prompt, as on a new agent, so the step runs as
           // added; its own text stays empty until the first row is picked.
           system_prompt: '',
@@ -1041,9 +1047,9 @@ function WorkflowBuilderInner() {
   }, [selectedNode, deleteLeaving]);
 
   // Clone the open node beside itself and open the copy, once the open
-  // node lets go. The copy waits for the render after that: Save and leave
-  // puts the prompt view's text on the node just before it lets go, so the
-  // copy holds it.
+  // node lets go. The copy waits for the render after that: the leave
+  // dialog's Save puts the prompt view's text on the node just before it
+  // lets go, so the copy holds it.
   const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;
@@ -1199,17 +1205,27 @@ function WorkflowBuilderInner() {
     if (!openNodeId || !canvas || typeof ResizeObserver === 'undefined') {
       return;
     }
-    const reveal = () => {
-      const node = reactFlowInstance.getNode(openNodeId);
-      if (!node?.positionAbsolute) return;
+    const host = canvas.parentElement;
+    const getPanel = () => host?.querySelector('[data-slot="side-panel"]');
+    const visibleCanvas = () => {
       const rect = canvas.getBoundingClientRect();
       // At full width the panel lies over the canvas instead of beside it.
-      const panel = canvas.parentElement?.querySelector(
-        '[data-slot="side-panel"]',
-      );
+      const panel = getPanel();
       const right = panel
         ? Math.min(rect.right, panel.getBoundingClientRect().left)
         : rect.right;
+      return { width: right - rect.left, height: rect.height };
+    };
+    let settledWidth: number | undefined;
+    const reveal = () => {
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      // A click or cancelled drag also fires panelresizeend. Preserve the
+      // user's pan if the canvas ends up with the same visible width.
+      const visible = visibleCanvas();
+      if (visible.width === settledWidth) return;
+      settledWidth = visible.width;
+      const node = reactFlowInstance.getNode(openNodeId);
+      if (!node?.positionAbsolute) return;
       const next = panToReveal(
         reactFlowInstance.getViewport(),
         {
@@ -1217,7 +1233,7 @@ function WorkflowBuilderInner() {
           width: node.width ?? 0,
           height: node.height ?? 0,
         },
-        { width: right - rect.left, height: rect.height },
+        visible,
       );
       if (!next) return;
       const reduced =
@@ -1227,20 +1243,26 @@ function WorkflowBuilderInner() {
         duration: reduced ? 0 : REVEAL_PAN_MS,
       });
     };
-    // The first report is the width the node opened at, not a change.
-    let width: number | null = null;
     let timer: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const nextWidth = entry.contentRect.width;
-      const changed = width !== null && nextWidth !== width;
-      width = nextWidth;
-      if (!changed) return;
-      // The panel's width animates: wait for its last frame.
+    const scheduleReveal = () => {
+      // A pause mid-drag isn't the end. On release allow the snap to settle.
       window.clearTimeout(timer);
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      if (settledWidth === undefined) {
+        settledWidth = visibleCanvas().width;
+        return;
+      }
       timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
-    });
+    };
+    // A full panel reserves its collapsed width. Only the panel changes
+    // width as it uncovers the canvas.
+    const observer = new ResizeObserver(scheduleReveal);
     observer.observe(canvas);
+    const panel = getPanel();
+    if (panel) observer.observe(panel);
+    host?.addEventListener('panelresizeend', scheduleReveal);
     return () => {
+      host?.removeEventListener('panelresizeend', scheduleReveal);
       observer.disconnect();
       window.clearTimeout(timer);
     };
@@ -1385,6 +1407,7 @@ function WorkflowBuilderInner() {
         isCanvasTarget(e.target)
       ) {
         e.preventDefault();
+        if (canvasCovered) return;
         deleteLeaving(
           nodes.filter((n) => n.selected || n.id === selectedNode?.id),
           edges.filter((edge) => edge.selected),
@@ -1404,6 +1427,7 @@ function WorkflowBuilderInner() {
     edges,
     selectedNode,
     deleteLeaving,
+    canvasCovered,
     undo,
     redo,
     showPreview,
@@ -1437,15 +1461,13 @@ function WorkflowBuilderInner() {
         if (modelsResponse.ok) {
           const modelsData = await modelsResponse.json();
           const transformedModels = modelService.transformModels(
-            modelsData.models || [],
+            withHiddenModels(modelsData),
           );
           setListedModels(transformedModels);
           const preferredDefaultModel =
             transformedModels.find(
               (model) => model.id === modelsData.default_model_id,
-            )?.id ||
-            transformedModels[0]?.id ||
-            '';
+            )?.id ?? '';
           setDefaultAgentModelId(preferredDefaultModel);
         }
 
@@ -1460,7 +1482,9 @@ function WorkflowBuilderInner() {
   useEffect(() => {
     if (!selectedNode || selectedNode.type !== 'agent') return;
     if (!defaultAgentModelId) return;
-    if (selectedNode.data.config?.model_id) return;
+    const currentId = selectedNode.data.config?.model_id;
+    // A user may have deliberately chosen the run's model during import.
+    if (currentId === null || currentId) return;
 
     const config = selectedNode.data.config || {};
     setAutoFilledModels((prev) => ({
@@ -1700,8 +1724,15 @@ function WorkflowBuilderInner() {
               label: n.title,
             };
             if (n.type === 'agent' && n.data) {
-              const retry = normalizeRetryConfig(savedData.retry);
-              nodeData.config = { ...savedData, retry };
+              // The engine unwraps exactly one config. Edit its settings
+              // flat without promoting a deeper wrapper or loop metadata.
+              const nested = asRecord(savedData.config);
+              const config = nested
+                ? readContainerData(nested).data
+                : savedData;
+              delete config.config;
+              config.retry = normalizeRetryConfig(config.retry);
+              nodeData.config = config;
             } else if (n.type === 'loop' && n.data) {
               nodeData.config = savedData;
             } else if (n.type === 'condition' && n.data) {
@@ -1796,7 +1827,7 @@ function WorkflowBuilderInner() {
     loadAttempt,
   ]);
 
-  const validateWorkflow = useCallback((): string[] => {
+  const validateGraph = useCallback((): string[] => {
     const errors: string[] = [];
 
     if (!workflowName.trim()) {
@@ -1809,7 +1840,7 @@ function WorkflowBuilderInner() {
     }
 
     const endNodes = nodes.filter((n) => n.type === 'end');
-    const endNodeIds = new Set(endNodes.map((n) => n.id));
+    const reachesEnd = new Set(endNodes.map((n) => n.id));
     if (endNodes.length === 0) {
       errors.push(t('agents.workflow.validation.needEnd'));
     }
@@ -1821,7 +1852,7 @@ function WorkflowBuilderInner() {
 
     agentNodes.forEach((node) => {
       const config = node.data?.config;
-      if (!config?.llm_name && !config?.model_id) {
+      if (config?.model_id !== null && !config?.llm_name && !config?.model_id) {
         errors.push(
           t('agents.workflow.validation.agentModel', {
             ...NO_ESCAPE,
@@ -1903,6 +1934,7 @@ function WorkflowBuilderInner() {
     });
 
     const nodeIds = new Set(nodes.map((n) => n.id));
+    const incoming = new Map<string, string[]>();
     edges.forEach((edge) => {
       if (!nodeIds.has(edge.source)) {
         errors.push(t('agents.workflow.validation.edgeSource'));
@@ -1910,22 +1942,51 @@ function WorkflowBuilderInner() {
       if (!nodeIds.has(edge.target)) {
         errors.push(t('agents.workflow.validation.edgeTarget'));
       }
+      if (nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
+        const sources = incoming.get(edge.target) ?? [];
+        sources.push(edge.source);
+        incoming.set(edge.target, sources);
+      }
     });
+    // One reverse walk checks all exits, even on paths too deep for recursion.
+    const pending = [...reachesEnd];
+    while (pending.length) {
+      for (const source of incoming.get(pending.pop()!) ?? []) {
+        if (!reachesEnd.has(source)) {
+          reachesEnd.add(source);
+          pending.push(source);
+        }
+      }
+    }
 
     const conditionNodes = nodes.filter((n) => n.type === 'condition');
     conditionNodes.forEach((node) => {
       const conditionTitle = node.data?.title || node.id;
       const conditionMode = node.data?.config?.mode || 'simple';
+      const isAi = conditionMode === 'ai';
       const cases = (node.data?.config?.cases || []) as ConditionCase[];
-      if (
-        !cases.length ||
-        !cases.some((c: ConditionCase) => Boolean((c.expression || '').trim()))
-      ) {
+      // A rule case is set by its expression; an AI decision's branch by its name.
+      const caseFilled = (c: ConditionCase) =>
+        Boolean(((isAi ? c.name : c.expression) || '').trim());
+      if (!cases.length || !cases.some(caseFilled)) {
         errors.push(
-          t('agents.workflow.validation.conditionNeedsCase', {
-            ...NO_ESCAPE,
-            name: conditionTitle,
-          }),
+          t(
+            isAi
+              ? 'agents.workflow.validation.aiNeedsBranch'
+              : 'agents.workflow.validation.conditionNeedsCase',
+            { ...NO_ESCAPE, name: conditionTitle },
+          ),
+        );
+      }
+      if (isAi) {
+        errors.push(
+          ...aiDecisionErrors(
+            t,
+            conditionTitle,
+            cases,
+            node.data?.config?.min_confidence,
+            node.data?.config?.fit_threshold,
+          ),
         );
       }
 
@@ -2021,24 +2082,26 @@ function WorkflowBuilderInner() {
         const handle = (conditionCase.sourceHandle || '').trim();
         if (!handle) return;
 
-        const hasExpression = Boolean((conditionCase.expression || '').trim());
+        const hasExpression = caseFilled(conditionCase);
         const hasOutgoing = Boolean(outgoingByHandle.get(handle)?.length);
         if (hasExpression && !hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoConnection', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoConnection'
+                : 'agents.workflow.validation.caseNoConnection',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (!hasExpression && hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoExpression', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoName'
+                : 'agents.workflow.validation.caseNoExpression',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (conditionMode === 'simple' && hasExpression) {
@@ -2060,7 +2123,7 @@ function WorkflowBuilderInner() {
       outgoing.forEach((edge) => {
         // In a loop body a branch ends the item where it stops.
         if (node.parentNode) return;
-        if (!canReachEnd(edge.target, edges, nodeIds, endNodeIds)) {
+        if (!reachesEnd.has(edge.target)) {
           const handle = edge.sourceHandle || 'branch';
           errors.push(
             t('agents.workflow.validation.branchReachEnd', {
@@ -2115,7 +2178,7 @@ function WorkflowBuilderInner() {
         edges
           .filter((edge) => edge.source === node.id)
           .forEach((edge) => {
-            if (canReachEnd(edge.target, edges, nodeIds, endNodeIds)) return;
+            if (reachesEnd.has(edge.target)) return;
             const answer =
               edge.sourceHandle === NO_ANSWER_HANDLE
                 ? t('agents.workflow.askPerson.noAnswer')
@@ -2135,7 +2198,10 @@ function WorkflowBuilderInner() {
       errors.push(t('agents.workflow.validation.retryDefaults'));
     }
     nodes
-      .filter((n) => n.type === 'agent' || n.type === 'code')
+      .filter(
+        (n) =>
+          n.type === 'agent' || n.type === 'code' || n.type === 'condition',
+      )
       .forEach((node) => {
         if (!isValidRetryConfig(node.data?.config?.retry)) {
           errors.push(
@@ -2170,6 +2236,43 @@ function WorkflowBuilderInner() {
   ]);
 
   const canManageAgent = Boolean(currentAgentId || currentAgent.id);
+  // A saved, published workflow: Save edits it. A new or draft one: Save
+  // draft keeps it a draft and Publish publishes it.
+  const isPublished = canManageAgent && currentAgent.status !== 'draft';
+
+  const validateWorkflow = useCallback(
+    (action: 'preview' | 'publish') => {
+      // Resolve each ID to exactly one node or connection before checking paths.
+      if (
+        new Set(nodes.map((n) => n.id)).size !== nodes.length ||
+        new Set(edges.map((e) => e.id)).size !== edges.length
+      ) {
+        return [t('agents.workflow.validation.duplicateIds')];
+      }
+      const path = overlongPath(nodes, edges, limits.visits, action);
+      const errors = validateGraph();
+      // One published before the limit was checked keeps its path until an
+      // edit changes it; the server decides.
+      const keepsPath =
+        action === 'publish' &&
+        isPublished &&
+        samePathInputs(savedPayload, buildWorkflowPayload());
+      if (path && !keepsPath)
+        errors.unshift(pathLimitMessage(t, path, limits.visits));
+      return errors;
+    },
+    [
+      nodes,
+      edges,
+      limits.visits,
+      validateGraph,
+      isPublished,
+      savedPayload,
+      buildWorkflowPayload,
+      t,
+    ],
+  );
+
   const effectiveAgentId = currentAgentId || currentAgent.id || '';
   const currentAgentImage = currentAgent.image || '';
 
@@ -2204,6 +2307,7 @@ function WorkflowBuilderInner() {
     async (status: 'draft' | 'published'): Promise<WorkflowSaveOutcome> => {
       if (persistingRef.current || !canSave) return 'cancelled';
       setPublishErrors([]);
+      setSavedPathWarning(null);
       // Publishing a new or draft workflow, or saving one.
       setErrorContext(
         status === 'published' &&
@@ -2214,7 +2318,7 @@ function WorkflowBuilderInner() {
 
       const validationErrors =
         status === 'published'
-          ? validateWorkflow()
+          ? validateWorkflow('publish')
           : [
               ...(workflowName.trim()
                 ? []
@@ -2359,6 +2463,14 @@ function WorkflowBuilderInner() {
         // What was sent is saved, a draft too: the leave guard starts over.
         markSaved(JSON.stringify(workflowPayload));
         setAutoFilledModels({});
+        if (Array.isArray(data?.warnings) && data.warnings.length > 0) {
+          const path = overlongPath(nodes, edges, limits.visits);
+          setSavedPathWarning(
+            path
+              ? pathLimitMessage(t, path, limits.visits)
+              : String(data.warnings[0]),
+          );
+        }
         return 'saved';
       } catch (error) {
         console.error('Failed to save workflow:', error);
@@ -2375,6 +2487,9 @@ function WorkflowBuilderInner() {
     },
     [
       validateWorkflow,
+      nodes,
+      edges,
+      limits.visits,
       pendingSchemaNodes,
       agentJsonSchemaErrors,
       buildWorkflowPayload,
@@ -2472,10 +2587,6 @@ function WorkflowBuilderInner() {
       canSave,
     ],
   );
-
-  // A saved, published workflow: Save edits it. A new or draft one: Save
-  // draft keeps it a draft and Publish publishes it.
-  const isPublished = canManageAgent && currentAgent.status !== 'draft';
 
   useEffect(() => {
     if (!detailsSaveRequested) return;
@@ -2750,73 +2861,69 @@ function WorkflowBuilderInner() {
             onNavigate={leaveGuard.onNavigate()}
             status={
               isPublished ? (
-                <Badge variant="success">
-                  {t('agents.form.status.published')}
-                </Badge>
+                <StatusTag
+                  level="success"
+                  label={t('agents.form.status.published')}
+                />
               ) : (
-                <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+                <StatusTag level="neutral" label={t('agents.card.draft')} />
               )
             }
-            inline
-          />
-          <div className="flex shrink-0 items-center gap-2">
-            {hasUnsavedWork && (
-              <span className="text-muted-foreground mr-2 text-sm">
-                {t('agents.workflow.builder.unsavedChanges')}
-              </span>
-            )}
-            {canSaveDraft && (
-              <Button
-                type="button"
-                variant={canSubmit ? 'outline' : 'default'}
-                size="field"
-                shape="pill"
-                onClick={handleSaveDraft}
-                disabled={isPublishing || !canSave}
-                loading={showPrimaryActionSpinner && savingStatus === 'draft'}
-              >
-                {t('agents.form.buttons.saveDraft')}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="field"
-              shape="pill"
-              onClick={() => {
-                const validationErrors = validateWorkflow();
-                if (validationErrors.length > 0) {
-                  setErrorContext('preview');
-                  setPublishErrors(validationErrors);
-                  return;
-                }
-                setShowPreview(true);
-              }}
-            >
-              <Play />
-              {t('agents.form.sections.preview')}
-            </Button>
-            {canSubmit && (
-              <Button
-                type="button"
-                onClick={handlePrimaryAction}
-                disabled={isPrimaryActionDisabled}
-                loading={
-                  showPrimaryActionSpinner && savingStatus === 'published'
-                }
-                size="field"
-                shape="pill"
-              >
-                {primaryActionLabel}
-              </Button>
-            )}
-            <ActionMenu
-              size="toolbar"
-              triggerLabel={t('agents.form.buttons.moreActions')}
-              options={[
+            bar={{
+              status: hasUnsavedWork
+                ? t('agents.workflow.builder.unsavedChanges')
+                : undefined,
+              items: [
+                ...(canSaveDraft
+                  ? [
+                      {
+                        ...(canSubmit
+                          ? {
+                              look: 'secondary' as const,
+                              icon: ACTIONS.saveDraft.icon,
+                              firstInto: 'menu' as const,
+                            }
+                          : { look: 'main' as const }),
+                        label: t('agents.form.buttons.saveDraft'),
+                        onClick: handleSaveDraft,
+                        disabled: isPublishing || !canSave,
+                        loading:
+                          showPrimaryActionSpinner && savingStatus === 'draft',
+                      },
+                    ]
+                  : []),
+                {
+                  look: 'secondary',
+                  icon: ACTIONS.preview.icon,
+                  label: t('agents.form.sections.preview'),
+                  onClick: () => {
+                    const validationErrors = validateWorkflow('preview');
+                    if (validationErrors.length > 0) {
+                      setErrorContext('preview');
+                      setPublishErrors(validationErrors);
+                      return;
+                    }
+                    setShowPreview(true);
+                  },
+                },
+                ...(canSubmit
+                  ? [
+                      {
+                        look: 'main' as const,
+                        label: primaryActionLabel,
+                        onClick: handlePrimaryAction,
+                        disabled: isPrimaryActionDisabled,
+                        loading:
+                          showPrimaryActionSpinner &&
+                          savingStatus === 'published',
+                      },
+                    ]
+                  : []),
+              ],
+              menu: [
                 {
                   label: t('agents.workflow.builder.editDetailsMenu'),
-                  icon: Pencil,
+                  icon: ACTIONS.edit.icon,
                   onClick: openDetails,
                 },
                 ...(canManageAgent && can(currentAgent, 'manage_access_details')
@@ -2841,16 +2948,16 @@ function WorkflowBuilderInner() {
                   ? [
                       {
                         label: t('agents.form.buttons.delete'),
-                        icon: Trash2,
+                        icon: ACTIONS.delete.icon,
                         variant: 'destructive' as const,
                         disabled: isDeletingAgent,
                         onClick: () => setDeleteConfirmation('ACTIVE'),
                       },
                     ]
                   : []),
-              ]}
-            />
-          </div>
+              ],
+            }}
+          />
         </div>
 
         {publishErrors.length > 0 && !showDetails && (
@@ -2876,220 +2983,250 @@ function WorkflowBuilderInner() {
           </div>
         )}
 
+        {savedPathWarning && publishErrors.length === 0 && !showDetails && (
+          <div className="pointer-events-none absolute top-20 right-0 left-0 z-20 flex justify-center px-4">
+            <div className="bg-card pointer-events-auto w-full max-w-md rounded-xl shadow-md">
+              <Alert
+                variant="warning"
+                onClose={() => setSavedPathWarning(null)}
+              >
+                <AlertTitle>{t('agents.workflow.limits.savedOver')}</AlertTitle>
+                <AlertDescription>{savedPathWarning}</AlertDescription>
+              </Alert>
+            </div>
+          </div>
+        )}
+
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
+            ref={paletteRef}
+            nodeCount={nodes.length}
+            limits={limits}
+            disabled={canvasCovered}
             onAdd={handleAddNodeFromPalette}
             onDragStart={handleNodeDragStart}
           />
 
-          <div
-            ref={reactFlowWrapper}
-            className="bg-muted relative min-w-0 flex-1"
-          >
-            {showResourceNotice && (
-              <FloatingResourceNotice
-                stoppedCount={stoppedResources.length}
-                // The publish errors float over the same corner; they win.
-                hidden={publishErrors.length > 0 && !showDetails}
-              >
-                {(close) => (
-                  <ResourceStatusNotice
-                    agent={resourceNoticeAgent}
-                    stopped={stoppedResources}
-                    resolveName={resolveResourceName}
-                    readerId={readerId}
-                    takeovers={takeovers}
-                    onTakeOver={(item) => void takeOverResource(item)}
-                    onUndoTakeover={sponsoredSave.undoTakeover}
-                    onRemove={removeResource}
-                    onReconnect={reconnectResource}
-                    onClose={close}
-                  />
-                )}
-              </FloatingResourceNotice>
-            )}
-            {loadFailed ? (
-              // Never an editable empty canvas: saving it would replace the
-              // graph that didn't load.
-              <div className="flex h-full items-center justify-center px-6">
-                <EmptyState
-                  tone="destructive"
-                  illustration="none"
-                  title={t('agents.workflow.builder.loadFailedTitle')}
-                  description={t(
-                    'agents.workflow.builder.loadFailedDescription',
+          {/* Only the canvas and its panel share the resizable width. */}
+          <div className="relative flex min-w-0 flex-1">
+            <div
+              ref={reactFlowWrapper}
+              className="bg-muted relative min-w-0 flex-1"
+            >
+              {showResourceNotice && (
+                <FloatingResourceNotice
+                  stoppedCount={stoppedResources.length}
+                  // The publish errors and the kept path's warning float over
+                  // the same corner; they win.
+                  hidden={
+                    (publishErrors.length > 0 || savedPathWarning !== null) &&
+                    !showDetails
+                  }
+                >
+                  {(close) => (
+                    <ResourceStatusNotice
+                      agent={resourceNoticeAgent}
+                      stopped={stoppedResources}
+                      resolveName={resolveResourceName}
+                      readerId={readerId}
+                      takeovers={takeovers}
+                      onTakeOver={(item) => void takeOverResource(item)}
+                      onUndoTakeover={sponsoredSave.undoTakeover}
+                      onRemove={removeResource}
+                      onReconnect={reconnectResource}
+                      onClose={close}
+                    />
                   )}
-                  onRetry={() => {
-                    setLoadFailed(false);
-                    setLoadAttempt((attempt) => attempt + 1);
-                  }}
-                />
-              </div>
-            ) : (
-              <WorkflowModelsContext.Provider value={modelNames}>
-                <WorkflowPromptNamesContext.Provider value={promptNames}>
-                  <WorkflowDeletedResourcesContext.Provider
-                    value={deletedResources}
-                  >
-                    <AskPersonWorkspaceContext.Provider value={askWorkspace}>
-                      <ReactFlow
-                        nodes={nodes}
-                        edges={edges}
-                        onNodesChange={onNodesChange}
-                        onEdgesChange={onEdgesChange}
-                        onConnect={onConnect}
-                        onEdgeClick={onEdgeClick}
-                        onDrop={onDrop}
-                        onDragOver={onDragOver}
-                        onNodeClick={handleNodeClick}
-                        onPaneClick={handlePaneClick}
-                        onNodeDragStart={snapshotBeforeCanvasChange}
-                        onSelectionDragStart={snapshotBeforeCanvasChange}
-                        nodeTypes={nodeTypes}
-                        nodeDragThreshold={1}
-                        deleteKeyCode={null}
-                        proOptions={{ hideAttribution: true }}
-                        fitView
-                      >
-                        <Background />
-                        <CanvasControls
-                          onUndo={undo}
-                          onRedo={redo}
-                          canUndo={canUndo}
-                          canRedo={canRedo}
-                        />
-                      </ReactFlow>
-                    </AskPersonWorkspaceContext.Provider>
-                  </WorkflowDeletedResourcesContext.Provider>
-                </WorkflowPromptNamesContext.Provider>
-              </WorkflowModelsContext.Provider>
-            )}
-          </div>
+                </FloatingResourceNotice>
+              )}
+              {loadFailed ? (
+                // Never an editable empty canvas: saving it would replace the
+                // graph that didn't load.
+                <div className="flex h-full items-center justify-center px-6">
+                  <EmptyState
+                    tone="destructive"
+                    illustration="none"
+                    title={t('agents.workflow.builder.loadFailedTitle')}
+                    description={t(
+                      'agents.workflow.builder.loadFailedDescription',
+                    )}
+                    onRetry={() => {
+                      setLoadFailed(false);
+                      setLoadAttempt((attempt) => attempt + 1);
+                    }}
+                  />
+                </div>
+              ) : (
+                <WorkflowModelsContext.Provider value={modelNames}>
+                  <WorkflowPromptNamesContext.Provider value={promptNames}>
+                    <WorkflowDeletedResourcesContext.Provider
+                      value={deletedResources}
+                    >
+                      <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                        <ReactFlow
+                          nodes={nodes}
+                          edges={edges}
+                          onNodesChange={onNodesChange}
+                          onEdgesChange={onEdgesChange}
+                          onConnect={onConnect}
+                          onEdgeClick={onEdgeClick}
+                          onDrop={onDrop}
+                          onDragOver={onDragOver}
+                          onNodeClick={handleNodeClick}
+                          onPaneClick={handlePaneClick}
+                          onNodeDragStart={snapshotBeforeCanvasChange}
+                          onSelectionDragStart={snapshotBeforeCanvasChange}
+                          nodeTypes={nodeTypes}
+                          nodeDragThreshold={1}
+                          deleteKeyCode={null}
+                          proOptions={{ hideAttribution: true }}
+                          fitView
+                        >
+                          <Background />
+                          <CanvasControls
+                            onUndo={undo}
+                            onRedo={redo}
+                            canUndo={canUndo}
+                            canRedo={canRedo}
+                          />
+                        </ReactFlow>
+                      </AskPersonWorkspaceContext.Provider>
+                    </WorkflowDeletedResourcesContext.Provider>
+                  </WorkflowPromptNamesContext.Provider>
+                </WorkflowModelsContext.Provider>
+              )}
+            </div>
 
-          {showNodeConfig && selectedNode && (
-            <NodePanel
-              node={selectedNode}
-              subview={selectedNode.type === 'agent' && nodePromptOpen}
-              onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
-              onDuplicate={handleDuplicateNode}
-              onDelete={handleDeleteNode}
-              onUpdate={handleUpdateNodeData}
-              lead={
-                selectedNode.type === 'agent' ? (
-                  <StartFromAgent
-                    config={selectedNode.data.config || {}}
-                    requested={copyFromAgentFor === selectedNode.id}
-                    onRequestedChange={(requested) =>
-                      setCopyFromAgentFor(requested ? selectedNode.id : null)
-                    }
-                    availableTools={availableTools}
+            {showNodeConfig && selectedNode && (
+              <NodePanel
+                node={selectedNode}
+                onCoverChange={handleCanvasCover}
+                subview={selectedNode.type === 'agent' && nodePromptOpen}
+                onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
+                onDuplicate={handleDuplicateNode}
+                onDelete={handleDeleteNode}
+                onUpdate={handleUpdateNodeData}
+                lead={
+                  selectedNode.type === 'agent' ? (
+                    <StartFromAgent
+                      config={selectedNode.data.config || {}}
+                      requested={copyFromAgentFor === selectedNode.id}
+                      onRequestedChange={(requested) =>
+                        setCopyFromAgentFor(requested ? selectedNode.id : null)
+                      }
+                      availableTools={availableTools}
+                      availableModels={availableModels}
+                      holderWorkspace={
+                        (currentAgent as { workspace?: ItemWorkspace })
+                          .workspace
+                      }
+                      onCopy={handleCopyFromAgent}
+                    />
+                  ) : undefined
+                }
+                menuOptions={
+                  selectedNode.type === 'agent' && !nodePromptOpen
+                    ? [
+                        {
+                          label: t('agents.workflow.builder.fromAgent.menu'),
+                          icon: Bot,
+                          onClick: () => setCopyFromAgentFor(selectedNode.id),
+                        },
+                      ]
+                    : undefined
+                }
+              >
+                {selectedNode.type === 'agent' && (
+                  <AgentPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    nodes={nodes}
+                    edges={edges}
                     availableModels={availableModels}
+                    modelsFromOwner={ownerModels !== null}
+                    availableTools={availableTools}
+                    attachedTools={nodeRefNames.tools}
+                    attachedSources={nodeRefNames.sources}
+                    attachedFolders={nodeRefNames.folders}
+                    documentOptions={selectedAgentDocumentOptions}
+                    jsonSchemaText={selectedAgentJsonSchemaText}
+                    jsonSchemaError={selectedAgentJsonSchemaError}
+                    modelSupportsStructuredOutput={
+                      selectedAgentModelSupportsStructuredOutput
+                    }
+                    onJsonSchemaChange={handleAgentJsonSchemaChange}
+                    retryDefaults={retryDefaults}
+                    onReloadTools={loadTools}
+                    onNavigateAway={leaveGuard.onNavigate()}
+                    onLeaveTo={leaveGuard.leaveTo}
+                    onReconnect={(connection, mcpToolId) =>
+                      signInAgain.reconnect(connection, mcpToolId)
+                    }
                     holderWorkspace={
                       (currentAgent as { workspace?: ItemWorkspace }).workspace
                     }
-                    onCopy={handleCopyFromAgent}
+                    holderFolderId={currentAgent.folder_id ?? folderId}
+                    attachedPrompts={nodeRefNames.prompts}
+                    promptAddedBy={promptAddedBy}
+                    onPromptViewChange={setNodePromptOpen}
+                    onPromptDirtyChange={setNodePromptDirty}
+                    leaveRef={nodeLeaveRef}
+                    agentId={effectiveAgentId || undefined}
                   />
-                ) : undefined
-              }
-              menuOptions={
-                selectedNode.type === 'agent' && !nodePromptOpen
-                  ? [
-                      {
-                        label: t('agents.workflow.builder.fromAgent.menu'),
-                        icon: Bot,
-                        onClick: () => setCopyFromAgentFor(selectedNode.id),
-                      },
-                    ]
-                  : undefined
-              }
-            >
-              {selectedNode.type === 'agent' && (
-                <AgentPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  nodes={nodes}
-                  edges={edges}
-                  availableModels={availableModels}
-                  modelsFromOwner={ownerModels !== null}
-                  availableTools={availableTools}
-                  attachedTools={nodeRefNames.tools}
-                  attachedSources={nodeRefNames.sources}
-                  attachedFolders={nodeRefNames.folders}
-                  documentOptions={selectedAgentDocumentOptions}
-                  jsonSchemaText={selectedAgentJsonSchemaText}
-                  jsonSchemaError={selectedAgentJsonSchemaError}
-                  modelSupportsStructuredOutput={
-                    selectedAgentModelSupportsStructuredOutput
-                  }
-                  onJsonSchemaChange={handleAgentJsonSchemaChange}
-                  retryDefaults={retryDefaults}
-                  onReloadTools={loadTools}
-                  onNavigateAway={leaveGuard.onNavigate()}
-                  onLeaveTo={leaveGuard.leaveTo}
-                  onReconnect={(connection, mcpToolId) =>
-                    signInAgain.reconnect(connection, mcpToolId)
-                  }
-                  holderWorkspace={
-                    (currentAgent as { workspace?: ItemWorkspace }).workspace
-                  }
-                  holderFolderId={currentAgent.folder_id ?? folderId}
-                  attachedPrompts={nodeRefNames.prompts}
-                  promptAddedBy={promptAddedBy}
-                  onPromptViewChange={setNodePromptOpen}
-                  onPromptDirtyChange={setNodePromptDirty}
-                  leaveRef={nodeLeaveRef}
-                  agentId={effectiveAgentId || undefined}
-                />
-              )}
-              {selectedNode.type === 'note' && (
-                <NotePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'state' && (
-                <StatePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'condition' && (
-                <ConditionPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  onRemoveBranch={handleRemoveConditionBranch}
-                />
-              )}
-              {selectedNode.type === 'ask_person' && (
-                <AskPersonPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  nodes={nodes}
-                  edges={edges}
-                  workspace={askWorkspace}
-                  onRemoveBranch={handleRemoveConditionBranch}
-                  savedFieldKeys={savedFieldKeys[selectedNode.id]}
-                />
-              )}
-              {selectedNode.type === 'loop' && (
-                <LoopPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'code' && (
-                <CodePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  documentOptions={selectedCodeDocumentOptions}
-                  jsonSchemaText={selectedCodeJsonSchemaText}
-                  jsonSchemaError={selectedCodeJsonSchemaError}
-                  onJsonSchemaChange={handleCodeJsonSchemaChange}
-                  retryDefaults={retryDefaults}
-                />
-              )}
-            </NodePanel>
-          )}
+                )}
+                {selectedNode.type === 'note' && (
+                  <NotePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'state' && (
+                  <StatePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'condition' && (
+                  <ConditionPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    onRemoveBranch={handleRemoveConditionBranch}
+                    nodes={nodes}
+                    edges={edges}
+                    retryDefaults={retryDefaults}
+                  />
+                )}
+                {selectedNode.type === 'ask_person' && (
+                  <AskPersonPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    nodes={nodes}
+                    edges={edges}
+                    workspace={askWorkspace}
+                    onRemoveBranch={handleRemoveConditionBranch}
+                    savedFieldKeys={savedFieldKeys[selectedNode.id]}
+                  />
+                )}
+                {selectedNode.type === 'loop' && (
+                  <LoopPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'code' && (
+                  <CodePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    documentOptions={selectedCodeDocumentOptions}
+                    jsonSchemaText={selectedCodeJsonSchemaText}
+                    jsonSchemaError={selectedCodeJsonSchemaError}
+                    onJsonSchemaChange={handleCodeJsonSchemaChange}
+                    retryDefaults={retryDefaults}
+                  />
+                )}
+              </NodePanel>
+            )}
+          </div>
         </div>
 
         <WorkflowDetailsSheet
@@ -3140,6 +3277,9 @@ function WorkflowBuilderInner() {
           running={previewStatus === 'loading'}
         >
           <WorkflowPreview
+            chooseModel={!defaultAgentModelId}
+            runModels={offeredModels(listedModels)}
+            modelNames={modelNames}
             workflowId={workflowId}
             starters={workflowStarters}
             workflowData={{

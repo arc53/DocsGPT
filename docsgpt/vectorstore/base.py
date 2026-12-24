@@ -350,6 +350,10 @@ class EmbeddingsSingleton:
         """
         spec = resolve(embeddings_name)
         if spec is not None and spec.provider == "openai":
+            # An Azure deployment name, passed as ``model``, wins: on Azure the
+            # deployment decides the model.
+            if not kwargs.get("model"):
+                kwargs["model"] = spec.api_model
             return OpenAIEmbeddings(*args, **kwargs)
 
         EmbeddingsWrapper = _get_embeddings_wrapper()
@@ -629,6 +633,11 @@ class BaseVectorStore(ABC):
     def builds_index_files(cls) -> bool:
         """Whether a build of this store is local files that the API stores whole (see ``index_file_fields``)."""
         return bool(cls.index_file_fields)
+
+    @classmethod
+    def index_files_missing(cls, storage: Any, source_id: str) -> bool:
+        """Whether all the source's index files are absent. Stores writing directly have none to lose."""
+        return False
 
     @classmethod
     def index_files(cls, directory: str) -> Dict[str, str]:
@@ -975,6 +984,14 @@ class BaseVectorStore(ABC):
         return self._chunk_ids_where(
             lambda metadata: None if is_manual_chunk(metadata) else metadata.get("source"), paths,
         )
+
+    def count_chunks(self) -> int:
+        """Count this index's stored rows, raising if the store cannot be read."""
+        return len(self._scan_chunks())
+
+    def has_expected_rows(self, texts: List[str]) -> bool:
+        """Check the destination itself, accounting for stores that split long texts across rows."""
+        return self.count_chunks() == self.rows_for(texts)
 
     def rows_for(self, texts: List[str]) -> int:
         """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.

@@ -29,7 +29,8 @@ from flask_restx import Namespace, Resource
 
 from docsgpt.api import api
 from docsgpt.api.pat.tokens import is_pat
-from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.core.model_registry import ModelRegistry, hosted_endpoint_disabled
+from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
 from docsgpt.quotas.pause import PayerChecks
 from docsgpt.security.safe_url import (
     UnsafeUserUrlError,
@@ -68,6 +69,11 @@ models_ns = Namespace("models", description="Available models", path="/api")
 
 _CONTEXT_WINDOW_MIN = 1_000
 _CONTEXT_WINDOW_MAX = 10_000_000
+
+# Seconds "Test connection" waits on a silent endpoint (connecting, or between
+# bytes of the reply; a socket timeout, not a total deadline). A reasoning
+# model can take well over 5 s to return even a one-token reply.
+_CONNECTION_TEST_TIMEOUT = 20
 
 
 def _user_id_or_401():
@@ -180,6 +186,8 @@ def _row_to_response(conn, row: dict, viewer: str, checks: PayerChecks | None = 
         "source": "team" if fields["owner"] == "team" else "user",
         **fields,
     }
+    if hosted_docsgpt_endpoint(row["base_url"]):
+        body["hosted_docsgpt"] = True
     if "manage" in fields["allowed_actions"]:
         body["base_url"] = row["base_url"]
     return body
@@ -278,6 +286,10 @@ class ModelsListResource(Resource):
         (``source: "team"``, without ``base_url``) and never the person's:
         saving one on a team item is refused, so a team's pickers never
         offer one.
+
+        ``hidden_models`` holds the catalog's hidden models, each with
+        ``hidden: true``. They still run where they are already saved, so an
+        editor can name one there; do not offer them for a new choice.
         """
         try:
             user_id = None
@@ -309,6 +321,7 @@ class ModelsListResource(Resource):
 
             response = {
                 "models": entries,
+                "hidden_models": [{**model.to_dict(), "hidden": True} for model in registry.get_hidden_models()],
                 "default_model_id": registry.default_model_id,
                 "count": len(models),
             }
@@ -576,8 +589,8 @@ class UserModelResource(Resource):
     @api.doc(
         description=(
             "Delete a BYOM custom model. On a team's model (Admins, in the app only) the answer also has "
-            "usage: the team's agents and workflows that named it; agents fall back to the default model, "
-            "workflow steps set to it stop."
+            "usage: the team's agents and workflows that named it. Agents using it as their default and "
+            "workflow steps set to it need a replacement."
         )
     )
     def delete(self, model_id):
@@ -618,8 +631,8 @@ class UserModelResource(Resource):
 class UserModelUsageResource(Resource):
     @api.doc(
         description=(
-            "The owner's agents and workflows that name a custom model. If it is deleted, agents fall back to "
-            "the default model and workflow steps set to it stop: "
+            "The owner's agents and workflows that name a custom model. If deleted, agents using it as their "
+            "default and workflow steps set to it need a replacement. "
             "{usage: {agents: [{id, name}], workflows: [{id, name}]}}. Anyone who may see the model: every member "
             "for a team's model, only its owner for a person's own."
         )
@@ -752,9 +765,15 @@ def _run_connection_test(
     """Send a minimal generation request to verify a BYOM endpoint.
 
     Returns ``(body, http_status)``. Upstream errors return 200 with
-    ``ok=False`` so the UI can render inline errors; only local SSRF
-    rejection returns 400.
+    ``ok=False`` so the UI can render inline errors. A locally refused endpoint
+    returns 400 before a request is sent.
     """
+    if hosted_endpoint_disabled(base_url):
+        return {
+            "ok": False,
+            "code": "hosted_docsgpt_disabled",
+            "error": "Hosted DocsGPT is disabled. Choose a different endpoint or contact your administrator.",
+        }, 400
     if api_flavor == "responses":
         url = base_url.rstrip("/") + "/responses"
         payload = {
@@ -784,7 +803,7 @@ def _run_connection_test(
             url,
             json=payload,
             headers=headers,
-            timeout=5,
+            timeout=_CONNECTION_TEST_TIMEOUT,
             allow_redirects=False,
         )
     except UnsafeUserUrlError as e:
@@ -825,7 +844,7 @@ class UserModelTestPayloadResource(Resource):
             "base_url / api_key) without saving. Used by the UI's 'Test "
             "connection' button so the user can validate before they "
             "Save. Uses the selected API protocol with the same SSRF guard "
-            "and 5s timeout as the by-id variant."
+            "and 20s inactivity timeout as the by-id variant."
         )
     )
     def post(self):
@@ -870,7 +889,8 @@ class UserModelTestResource(Resource):
             "base_url / upstream_model_id / encrypted api_key, but "
             "any of those can be overridden via the request body so "
             "the UI can test in-flight edits before saving. Used by "
-            "the 'Test connection' button in edit mode."
+            "the 'Test connection' button in edit mode. Gives up when "
+            "the endpoint stays silent for 20s."
         )
     )
     def post(self, model_id):

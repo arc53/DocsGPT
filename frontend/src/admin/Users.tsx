@@ -1,4 +1,7 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { StatusTag } from '@/components/ui/status-mark';
 import {
+  ArrowRight,
   ChevronDown,
   Eye,
   Gauge,
@@ -8,7 +11,7 @@ import {
   UserCheck,
   UserX,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
 import adminService from '../api/services/adminService';
@@ -105,7 +108,9 @@ export default function Users() {
   const [confirmState, setConfirmState] = useState<ActiveState>('INACTIVE');
   const [confirmError, setConfirmError] = useState<string>();
 
+  const requestId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     setFailed(false);
     try {
@@ -118,6 +123,7 @@ export default function Users() {
       ]);
       const usersJson = await usersRes.json().catch(() => ({}));
       const adminsJson = await adminsRes.json().catch(() => ({}));
+      if (id !== requestId.current) return;
       // The list holds people; leave out anything else a server might send.
       setUsers((usersJson.users ?? []).filter(isPerson));
       setTotal(usersJson.total ?? 0);
@@ -126,9 +132,9 @@ export default function Users() {
       );
       setFailed(!usersRes.ok || usersJson.success === false);
     } catch {
-      setFailed(true);
+      if (id === requestId.current) setFailed(true);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, [token, page, query]);
 
@@ -293,7 +299,10 @@ export default function Users() {
         `Sessions revoked for ${name}`,
       ),
     });
-    return acts;
+    // The menu separates one trailing group of destructive actions.
+    return acts.sort(
+      (a, b) => Number(!!a.destructive) - Number(!!b.destructive),
+    );
   };
 
   const applySearch = () => {
@@ -304,7 +313,7 @@ export default function Users() {
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="w-full max-w-xs">
+        <div className="max-w-xs min-w-0 grow basis-40">
           <SearchInput
             label="Filter by email or user id"
             value={search}
@@ -312,21 +321,22 @@ export default function Users() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') applySearch();
             }}
+            onBlur={() => {
+              if (search.trim() !== query) applySearch();
+            }}
           />
         </div>
-        <Button variant="outline" size="sm" onClick={applySearch}>
-          Search
-        </Button>
         {query ? (
           <Button
-            variant="ghost"
-            size="sm"
+            place="chrome"
+            variant="ghost-muted"
             onClick={() => {
               setSearch('');
               setQuery('');
               setPage(1);
             }}
           >
+            <ACTIONS.remove.icon />
             Clear
           </Button>
         ) : null}
@@ -369,7 +379,7 @@ export default function Users() {
                             <Badge variant="default">Admin</Badge>
                           ) : null}
                           {!u.active ? (
-                            <Badge variant="destructive">Inactive</Badge>
+                            <StatusTag level="danger" label="Inactive" />
                           ) : null}
                         </div>
                       </TableCell>
@@ -470,31 +480,49 @@ export default function Users() {
         }
         size="lg"
         footer={
-          detail && isPerson(detail.user) ? (
-            <ActionMenu
-              trigger={
-                <Button type="button" variant="outline" size="lg" shape="pill">
-                  Actions
-                  <ChevronDown />
-                </Button>
-              }
-              menuWidth="sm"
-              options={buildActions(
-                detail.user,
-                (detail.roles ?? []).includes('admin'),
-                detail.user?.active ?? true,
-              ).map((act): MenuOption => ({
-                label: act.label,
-                icon: act.icon,
-                variant: act.destructive ? 'destructive' : 'default',
-                onClick: () => {
-                  // Close the detail dialog before any confirm dialog opens
-                  // (avoids stacked modals); the list + toast reflect the result.
+          detail ? (
+            <>
+              <Button
+                variant="link"
+                size="text"
+                className="sm:mr-auto"
+                onClick={() => {
+                  // Close the detail dialog before the usage dialog opens, so
+                  // the two never stack.
+                  const user = detail.user;
                   setDetail(null);
-                  act.perform();
-                },
-              }))}
-            />
+                  setUsageFor(user);
+                }}
+              >
+                Spend breakdown <ArrowRight />
+              </Button>
+              {isPerson(detail.user) && (
+                <ActionMenu
+                  trigger={
+                    <Button place="footer" type="button" variant="outline">
+                      Actions
+                      <ChevronDown />
+                    </Button>
+                  }
+                  menuWidth="sm"
+                  options={buildActions(
+                    detail.user,
+                    (detail.roles ?? []).includes('admin'),
+                    detail.user?.active ?? true,
+                  ).map((act): MenuOption => ({
+                    label: act.label,
+                    icon: act.icon,
+                    variant: act.destructive ? 'destructive' : 'default',
+                    onClick: () => {
+                      // Close the detail dialog before any confirm dialog opens
+                      // (avoids stacked modals); the list + toast reflect the result.
+                      setDetail(null);
+                      act.perform();
+                    },
+                  }))}
+                />
+              )}
+            </>
           ) : undefined
         }
       >
@@ -530,9 +558,9 @@ export default function Users() {
                   </Badge>
                 ))}
                 {detail.user?.active ? (
-                  <Badge variant="success">Active</Badge>
+                  <StatusTag level="success" label="Active" />
                 ) : (
-                  <Badge variant="destructive">Inactive</Badge>
+                  <StatusTag level="danger" label="Inactive" />
                 )}
               </div>
             </div>
@@ -550,25 +578,14 @@ export default function Users() {
                 {fmtNumber(detail.counts?.tokens_30d)}
               </DescriptionItem>
             </DescriptionList>
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              onClick={() => {
-                // Close the detail dialog before the usage dialog opens, so
-                // the two never stack.
-                const user = detail.user;
-                setDetail(null);
-                setUsageFor(user);
-              }}
-            >
-              View spend breakdown
-            </Button>
             <div>
               <p className="text-muted-foreground mb-1 text-xs">
                 Recent auth events
               </p>
-              <div className="flex max-h-64 flex-col gap-1 overflow-auto">
+              <div
+                data-sheet-scroll=""
+                className="flex max-h-64 flex-col gap-1 overflow-auto"
+              >
                 {(detail.recent_events ?? []).length === 0 ? (
                   <p className="text-muted-foreground">None</p>
                 ) : (

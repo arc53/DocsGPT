@@ -1,8 +1,8 @@
 from docsgpt.core.settings import settings
+from docsgpt.llm.credential_scope import DOCSGPT_BASE_URL
 from docsgpt.llm.openai import OpenAILLM
 
 DOCSGPT_API_KEY = "sk-docsgpt-public"
-DOCSGPT_BASE_URL = "https://oai.arc53.com"
 DOCSGPT_MODEL = "docsgpt"
 
 class DocsGPTAPILLM(OpenAILLM):

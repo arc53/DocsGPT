@@ -452,6 +452,23 @@ describe('citation pills', () => {
     act(() => pill?.click());
   }
 
+  it('keeps inline citations compact and on the brand tint', () => {
+    render('Per [1].', { sourceCount: 1 });
+    const pill = container.querySelector('button')!;
+    expect(pill.textContent).toBe('1');
+    expect(Array.from(pill.classList)).toEqual(
+      expect.arrayContaining([
+        'h-5',
+        'min-w-5',
+        'px-2',
+        'text-xs',
+        'bg-secondary',
+        'text-secondary-foreground',
+      ]),
+    );
+    expect(pill.classList.contains('text-sm')).toBe(false);
+  });
+
   it('opens the cited source by its index', () => {
     const onOpenSource = vi.fn();
     render('Per [2] and [5].', { sourceCount: 5, onOpenSource });

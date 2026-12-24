@@ -380,6 +380,30 @@ def test_condition_in_the_body_ends_the_item_on_a_branch(node_agent):
     assert engine.state["results"] == ["quiet a", "b", "quiet c"]
 
 
+def test_a_condition_case_error_does_not_become_the_item_result(node_agent):
+    """A condition that ends the item keeps the last agent's output as the result, even when a case failed."""
+    body = [
+        _agent("shout", parent="each"),
+        _node(
+            "check",
+            NodeType.CONDITION,
+            parent="each",
+            cases=[{"name": "Has tier", "expression": "item.tier == 'gold'", "sourceHandle": "gold"}],
+        ),
+    ]
+    edges = [_edge("shout", "check")]
+    engine = _engine(
+        {"items": "items", "output_variable": "results"},
+        body,
+        body_edges=edges,
+        state={"items": [{"name": "a"}, {"name": "b"}]},
+    )
+
+    _run(engine)
+
+    assert engine.state["results"] == ["A", "B"]
+
+
 def test_empty_list_gives_empty_results(node_agent):
     engine = _engine(
         {"items": "items", "output_variable": "results"}, [_agent("summarize", parent="each")], state={"items": []}
@@ -430,7 +454,7 @@ def test_an_item_that_hits_the_step_limit_fails_the_loop(node_agent):
     errors = [e for e in events if e.get("type") == "error"]
     assert len(errors) == 1
     assert "item 1 of 3 failed" in errors[0]["error"]
-    assert f"stopped after {engine.MAX_EXECUTION_STEPS} steps" in errors[0]["error"]
+    assert f"stopped after {engine.MAX_EXECUTION_STEPS} node visits" in errors[0]["error"]
     assert errors[0]["user_facing"] is True
     assert "results" not in engine.state
     loop_log = next(log for log in engine.execution_log if log["node_id"] == "each")
@@ -449,7 +473,7 @@ def test_collect_records_an_item_that_hits_the_step_limit_as_failed(node_agent):
 
     assert len(engine.state["results"]) == 2
     assert all(set(result) == {"error"} for result in engine.state["results"])
-    assert all("stopped after 50 steps" in result["error"] for result in engine.state["results"])
+    assert all("stopped after 50 node visits" in result["error"] for result in engine.state["results"])
     # Each item's cut-off belongs to the item, so no run-level error is raised for it.
     assert not [e for e in events if e.get("type") == "error"]
     assert engine.step_limit_reached is False

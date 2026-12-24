@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Generator, Iterator, List, Optional
 from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core import log_context
+from docsgpt.storage.db.deferred import run_later
 from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
 from docsgpt.storage.db.session import db_session
 
@@ -369,7 +370,8 @@ def _consume_and_log(generator: Generator, context: "LogContext"):
         )
         raise
     finally:
-        _log_activity_to_db(
+        run_later(
+            _log_activity_to_db,
             endpoint=context.endpoint,
             activity_id=context.activity_id,
             user=context.user,

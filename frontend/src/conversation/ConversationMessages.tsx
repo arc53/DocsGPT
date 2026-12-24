@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Fragment,
   ReactNode,
@@ -8,7 +9,6 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -41,6 +41,7 @@ import { curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -54,6 +55,9 @@ type ConversationMessagesProps = {
     updated?: boolean,
     index?: number,
   ) => void;
+  editConfirmation?: EditConfirmation;
+  /** Retrying or editing starts a new run and needs a model of its own. */
+  needsModel?: boolean;
   handleFeedback?: (query: Query, feedback: FEEDBACK, index: number) => void;
   queries: Query[];
   status: Status;
@@ -134,6 +138,8 @@ const QUESTION_BUBBLE_MARGIN_BOTTOM = 'mb-3';
 export default function ConversationMessages({
   handleQuestion,
   handleQuestionSubmission,
+  editConfirmation,
+  needsModel = false,
   queries,
   status,
   handleFeedback,
@@ -412,11 +418,10 @@ export default function ConversationMessages({
         waitingApprovals ||
         index <= lastWaitingIndex ? undefined : (
           <IconButton
+            place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
-            disabled={status === 'loading'}
+            disabled={status === 'loading' || needsModel}
             onClick={() => {
               const questionToRetry = queries[index].prompt;
               handleQuestion({
@@ -426,7 +431,7 @@ export default function ConversationMessages({
               });
             }}
           >
-            <RotateCcw aria-hidden="true" />
+            <ACTIONS.retry.icon aria-hidden="true" />
           </IconButton>
         );
       // Files that overflowed the window are better searched than sent:
@@ -451,6 +456,7 @@ export default function ConversationMessages({
       // and why.
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
+        Boolean(query.workflow_run_id && partialResponse) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
@@ -657,6 +663,8 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        editConfirmation={editConfirmation}
+                        needsModel={needsModel}
                         // A turn whose run waits for a person is not edited,
                         // nor any question before it: a new run would start
                         // while the request stays open in Activity, and its

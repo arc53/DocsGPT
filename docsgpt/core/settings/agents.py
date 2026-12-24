@@ -9,6 +9,10 @@ from pydantic_settings import NoDecode
 
 from docsgpt.core.settings._shared import EnvList, SettingsGroup
 
+# A run and each Loop item have their own fixed visit budget. Only the size
+# of a portable graph can be overridden, including for older agent files.
+WORKFLOW_MAX_VISITS = 50
+
 
 class AgentSettings(SettingsGroup):
     """What an agent may do per turn and how its context is kept within budget."""
@@ -48,7 +52,13 @@ class AgentSettings(SettingsGroup):
             "origin; an empty value keeps the default."
         ),
     )
-    ENABLE_TOOL_PREFETCH: bool = Field(default=True, description="Pre-fetch retrieval before the agent's first turn.")
+    ENABLE_TOOL_PREFETCH: bool = Field(
+        default=True,
+        description=(
+            "Run the tool actions a prompt template names before the agent's first turn, so its tools "
+            "variables render with their results. Does not affect document retrieval."
+        ),
+    )
     TOOL_RESULT_MAX_TOKENS: int = Field(
         default=20000,
         ge=0,
@@ -72,6 +82,35 @@ class AgentSettings(SettingsGroup):
             "from the turn's first model response (or from the resume after an approval). Checked between tool "
             "rounds, so a running tool is never cut. 0 sets no deadline. An agent's config.turn_deadline_seconds "
             "overrides this."
+        ),
+    )
+    RESEARCH_MAX_STEPS: int = Field(
+        default=6,
+        ge=1,
+        description=(
+            "Research steps a Research agent's plan may run for a complex question. Simple and moderate questions "
+            "get a third and two thirds of it (2 and 4 at the default), at least 1."
+        ),
+    )
+    RESEARCH_MAX_STEP_ROUNDS: int = Field(
+        default=5,
+        ge=1,
+        description="Tool-call rounds one Research agent step may run before it writes its findings.",
+    )
+    RESEARCH_TIMEOUT_SECONDS: int = Field(
+        default=300,
+        ge=1,
+        description=(
+            "Wall-clock seconds a Research agent's research may take. Checked before each step and each round, "
+            "so a running call is never cut; past it the agent writes its report from what it found."
+        ),
+    )
+    RESEARCH_TOKEN_BUDGET: int = Field(
+        default=100_000,
+        ge=1,
+        description=(
+            "Tokens a Research agent may use before its report (clarifying, planning and the research steps). "
+            "Checked before each step and each round; past it the agent writes its report from what it found."
         ),
     )
     INTERNAL_SEARCH_TIMEOUT_SECONDS: int = Field(
@@ -166,6 +205,22 @@ class AgentSettings(SettingsGroup):
         default=128,
         ge=16,
         description="Memory one script's sandbox may use, in megabytes, tool results it holds included.",
+    )
+    API_TOOL_TIMEOUT_SECONDS: float = Field(
+        default=90,
+        gt=0,
+        description=(
+            "Seconds an API Tool request may take, from the connect to the last byte of the response. A request "
+            "past it fails with a timeout error."
+        ),
+    )
+    API_TOOL_MAX_RESPONSE_BYTES: int = Field(
+        default=8_000_000,
+        gt=0,
+        description=(
+            "Largest response body the API Tool reads, in bytes, counted after decompression. A successful response "
+            "over it fails the action with an error; an error response's body is cut at it."
+        ),
     )
 
     # Chat attachments.
@@ -286,6 +341,54 @@ class AgentSettings(SettingsGroup):
     ARTIFACT_MAX_COUNT_PER_USER: int = Field(default=5000, description="Cap on artifacts a user may own (0 disables).")
     ARTIFACT_MAX_TOTAL_BYTES_PER_USER: int = Field(
         default=5 * 1024 * 1024 * 1024, description="Cap on a user's total stored artifact bytes (0 disables)."
+    )
+
+    # Agent export and import (YAML files). Import refuses a file over these bounds, and export refuses to write one.
+    AGENT_IMPORT_MAX_BYTES: int = Field(
+        default=512 * 1024,
+        ge=1,
+        description=(
+            "Largest agent YAML file an import accepts, in bytes of UTF-8. Export refuses an agent whose file "
+            "would be larger. Keep AGENT_IMPORT_MAX_REQUEST_BYTES at least twice this."
+        ),
+    )
+    AGENT_IMPORT_MAX_REQUEST_BYTES: int = Field(
+        default=2 * 1024 * 1024,
+        ge=1,
+        description=(
+            "Largest agent import request body, in bytes. The web app sends the YAML inside JSON with the "
+            "resolution (ids, tool secrets, model keys), and JSON escaping can double a YAML file, so this is "
+            "kept apart from AGENT_IMPORT_MAX_BYTES; a value below that counts as AGENT_IMPORT_MAX_BYTES."
+        ),
+    )
+    AGENT_IMPORT_MAX_REFERENCES: int = Field(
+        default=100,
+        ge=1,
+        description=(
+            "Most sources (Knowledge folders included), tools, models or workflow step prompts one agent file "
+            "may list, each counted on its own. Export refuses an agent over it."
+        ),
+    )
+    AGENT_IMPORT_MAX_API_ACTIONS: int = Field(
+        default=100,
+        ge=1,
+        description=(
+            "Most actions one API tool in an agent file may carry. Import refuses the file when it would create "
+            "that tool; export refuses an agent that has one."
+        ),
+    )
+    AGENT_IMPORT_MAX_WORKFLOW_NODES: int = Field(
+        default=WORKFLOW_MAX_VISITS,
+        ge=1,
+        description=(
+            "Most nodes in an imported or exported workflow, counting all branches and Loop bodies. "
+            "Set to 200 to accept older files of up to 200 nodes. Does not change the visit limit per path."
+        ),
+    )
+    AGENT_IMPORT_MAX_WORKFLOW_EDGES: int = Field(
+        default=400,
+        ge=1,
+        description="Most workflow edges an agent file may hold. Export refuses a workflow agent over it.",
     )
 
     # Draft with DocsGPT (the drafter): fills the agent form from a description; saves only a prompt it wrote.

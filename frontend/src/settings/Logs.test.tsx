@@ -93,6 +93,36 @@ describe('Logs rows', () => {
     container.remove();
   });
 
+  it('reserves one status slot per log line without a nested tab stop', async () => {
+    getLogs.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        logs: ['info', 'error', 'warning'].map((level) => ({
+          ...log,
+          id: level,
+          level,
+        })),
+        has_more: false,
+      }),
+    });
+    await act(async () => root.render(<Logs key="statuses" />));
+    const slot = (id: string) =>
+      container.querySelector(
+        `[data-log-id="${id}"] [data-slot="log-status"]`,
+      )!;
+    expect(slot('info').childElementCount).toBe(0);
+    for (const [level, signal] of [
+      ['error', 'danger'],
+      ['warning', 'warning'],
+    ]) {
+      const mark = slot(level).querySelector(`[data-level="${signal}"]`)!;
+      expect(mark.getAttribute('aria-label')).toBe(
+        `settings.logs.levels.${level}`,
+      );
+      expect(mark.hasAttribute('tabindex')).toBe(false);
+    }
+  });
+
   it('opens a row with a real button whose details are a Collapsible', async () => {
     const toggle = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
@@ -165,6 +195,38 @@ describe('Logs rows', () => {
     expect(response.className).not.toContain('leading-relaxed');
     const card = response.closest('[data-slot="card"]')!;
     expect(card.getAttribute('data-variant')).toBe('subtle');
+  });
+
+  // The list is monospace; the open row's buttons are UI, so back to sans.
+  it('sets the open row buttons in sans, not the log monospace', async () => {
+    getLogs.mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          logs: [
+            {
+              ...log,
+              trace: {
+                ref: 'trace-1',
+                count: 1,
+                duration_ms: 1200,
+                summary: { llm_calls: 1 },
+              },
+            },
+          ],
+          has_more: false,
+        }),
+    });
+    await act(async () => root.render(<Logs key="traced" />));
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((el) => el.textContent?.includes('[stream_answer]'))!;
+    await act(async () => toggle.click());
+    const view = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.logs.trace.view',
+    )!;
+    expect(view).toBeDefined();
+    expect(view.parentElement!.className.split(' ')).toContain('font-sans');
   });
 });
 
@@ -908,7 +970,9 @@ describe('Improve the agent from a Logs row', () => {
 
   it('offers it in the action strip of a row with a docs gap', async () => {
     const link = (await show(chat))!;
-    expect(link.textContent).toBe('drafter.agent.insights.improveAgent');
+    expect(link.getAttribute('aria-label')).toBe(
+      'drafter.agent.insights.improveAgent',
+    );
     expect(link.getAttribute('href')).toBe(
       `/agents/manage/edit/agent-1?improve=conversation&conversation=${CONVERSATION}`,
     );

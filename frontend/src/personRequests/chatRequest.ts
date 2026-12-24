@@ -61,7 +61,11 @@ export type ChatRequestView = {
   /** The new message the rest of the run went on in. */
   continued_in?: string | null;
   /** The run ended at the step instead. */
-  run_ended?: { failed_reason: RunEndedReason | string; error?: string } | null;
+  run_ended?: {
+    failed_reason: RunEndedReason | string;
+    error?: string;
+    error_code?: string;
+  } | null;
 };
 
 const STATUSES: ReadonlySet<string> = new Set([
@@ -159,11 +163,12 @@ export function readChatRequest(raw: unknown): ChatRequestView | null {
   }
   if ('answered_by' in raw) view.answered_by = person(raw.answered_by);
   if (isObject(raw.run_ended)) {
+    const error = text(raw.run_ended.error);
+    const code = text(raw.run_ended.error_code);
     view.run_ended = {
       failed_reason: text(raw.run_ended.failed_reason) ?? '',
-      ...(text(raw.run_ended.error)
-        ? { error: text(raw.run_ended.error) }
-        : {}),
+      ...(error ? { error } : {}),
+      ...(code ? { error_code: code } : {}),
     };
   }
   return view;

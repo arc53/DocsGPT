@@ -1,4 +1,5 @@
-import { FileText, Globe, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { FileText, Globe } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -108,6 +109,8 @@ export function useWebsiteSettings(sourceId: string, enabled: boolean) {
       !!settings &&
       !!baseline &&
       JSON.stringify(settings) !== JSON.stringify(baseline),
+    /** An unrelated edit must preserve a schedule saved elsewhere. */
+    scheduleChanged: settings?.syncFrequency !== baseline?.syncFrequency,
     /** Takes the current settings as saved. */
     markSaved: () => setBaseline(settings),
     reports,
@@ -262,9 +265,9 @@ export default function WebsiteSettingsFields({
                   description={describe(entry)}
                   trailing={
                     <IconButton
+                      place="row"
                       variant="ghost-destructive"
-                      size="icon-sm"
-                      icon={Trash2}
+                      icon={ACTIONS.remove.icon}
                       label={tr('removeFromList', {
                         address: pageAddress(entry.url),
                         interpolation: { escapeValue: false },

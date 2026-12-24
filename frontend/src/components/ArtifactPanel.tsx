@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -18,7 +19,6 @@ import CopyButton from './CopyButton';
 import DocumentArtifactView from './DocumentArtifactView';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
-import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
 import { PanelBody, PanelHeader } from './ui/side-panel';
@@ -95,14 +95,18 @@ function TodoListView({ data }: { data: TodoArtifactData }) {
     <div className="flex h-full w-full flex-col overflow-hidden">
       <div className="mb-4 flex items-center justify-end">
         <div className="flex gap-2 text-xs">
-          <Badge variant="success">
-            {t('components.artifact.todo.done', {
+          <StatusTag
+            level="success"
+            label={t('components.artifact.todo.done', {
               count: data.completed_count,
             })}
-          </Badge>
-          <Badge variant="info">
-            {t('components.artifact.todo.open', { count: data.open_count })}
-          </Badge>
+          />
+          <StatusTag
+            level="info"
+            label={t('components.artifact.todo.open', {
+              count: data.open_count,
+            })}
+          />
         </div>
       </div>
       <div className="flex-1 overflow-y-auto">
@@ -179,14 +183,6 @@ function NoteView({ data }: { data: NoteArtifactData }) {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
-      <div className="mb-4 flex items-center justify-end">
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground text-xs">
-            {t('components.artifact.note.lines', { count: data.line_count })}
-          </span>
-          <CopyButton textToCopy={data.content || ''} side="bottom" />
-        </div>
-      </div>
       <div className="flex-1 overflow-y-auto p-4">
         {data.content ? (
           <div className="text-foreground flex flex-col gap-3 text-sm leading-normal wrap-break-word whitespace-pre-wrap">
@@ -435,18 +431,6 @@ export default function ArtifactPanel({
         />
       );
     }
-    if (documentArtifact) {
-      return (
-        <DocumentArtifactView
-          artifact={documentArtifact}
-          initialVersion={followCurrent ? undefined : version}
-          onRefresh={() => {
-            setFollowCurrent(true);
-            setRefreshNonce((n) => n + 1);
-          }}
-        />
-      );
-    }
     // Avoid rendering an empty panel if the artifact couldn't be loaded for any reason.
     if (!artifact) {
       return (
@@ -461,8 +445,7 @@ export default function ArtifactPanel({
     switch (artifact.artifact_type) {
       case 'todo_list':
         return <TodoListView data={artifact.data} />;
-      case 'note':
-        return <NoteView data={artifact.data} />;
+
       default:
         return (
           <CodeBlock maxHeight="parent" className="max-h-full">
@@ -472,9 +455,15 @@ export default function ArtifactPanel({
     }
   };
 
-  return (
+  const panel = (
+    body: React.ReactNode,
+    metadata?: React.ReactNode,
+    actions?: React.ReactNode,
+  ) => (
     <>
       <PanelHeader
+        metadata={metadata}
+        actions={actions}
         title={title || t('components.artifact.preview')}
         description={documentKind ? kindLabel(documentKind) : undefined}
         onBack={onBack}
@@ -484,7 +473,32 @@ export default function ArtifactPanel({
             : undefined
         }
       />
-      <PanelBody scroll={false}>{renderContent()}</PanelBody>
+      <PanelBody scroll={false}>{body}</PanelBody>
     </>
   );
+
+  if (!loading && !error && documentArtifact) {
+    return (
+      <DocumentArtifactView
+        artifact={documentArtifact}
+        initialVersion={followCurrent ? undefined : version}
+        renderPanel={panel}
+        onRefresh={() => {
+          setFollowCurrent(true);
+          setRefreshNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+  if (!loading && !error && artifact?.artifact_type === 'note') {
+    const note = artifact.data;
+    return panel(
+      <NoteView data={note} />,
+      <span className="text-muted-foreground text-xs">
+        {t('components.artifact.note.lines', { count: note.line_count })}
+      </span>,
+      <CopyButton textToCopy={note.content || ''} side="bottom" />,
+    );
+  }
+  return panel(renderContent());
 }

@@ -12,11 +12,11 @@ P1 #3 — covered indirectly: the route already accepts a user_id; this
 
 from __future__ import annotations
 
-import time
 from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import (
@@ -34,14 +34,8 @@ from docsgpt.storage.db.repositories.user_custom_models import (
 
 
 def _seed_user_layer(reg, user_id, layer_dict):
-    """Plant a BYOM layer directly into the registry's per-user cache.
-
-    Mirrors the internal ``(layer, version_at_load, loaded_at)`` tuple
-    shape (see ``ModelRegistry._user_models``). Tests poking the cache
-    use this rather than assigning a bare dict so the production-side
-    TTL/version logic keeps working.
-    """
-    reg._user_models[user_id] = (layer_dict, None, time.monotonic())
+    """Supply the model layer that dispatch re-reads, including deliberately malformed records."""
+    reg._user_models_for = lambda owner: layer_dict if owner == user_id else {}
 
 
 def _make_settings(**overrides):
@@ -252,6 +246,33 @@ class TestSecurityNoCredLeakOnUndecryptableBYOM:
     the caller-passed api_key (settings.API_KEY for openai_compatible)
     and POST it to the user-supplied base_url — leaking the instance
     credential to the user's chosen endpoint."""
+
+    @pytest.mark.parametrize(("url", "upstream", "key"), [
+        ("https://", "chat", "custom-key"),
+        ("https://inference.example/v1", " ", "custom-key"),
+        ("https://inference.example/v1", "chat", "  "),
+        ("https://inference.example/v1", "chat", 123),
+    ])
+    def test_incomplete_custom_model_does_not_hide_other_choices(
+        self, pg_conn: Connection, url: str, upstream: str, key: object,
+    ) -> None:
+        """Only offer custom models that have a usable endpoint, upstream ID and key."""
+        repo = UserCustomModelsRepository(pg_conn)
+        valid = repo.create("u", "known", "Available", "https://working.example/v1", "usable-key")
+        broken = repo.create("u", upstream, "Incomplete", url, "incomplete-key")
+        with (
+            patch("docsgpt.core.settings.settings", _make_settings()),
+            patch("docsgpt.storage.db.session.db_readonly", lambda: _yield(pg_conn)),
+            patch.object(
+                UserCustomModelsRepository, "_decrypt_api_key",
+                side_effect=lambda value, _: key if value == broken["api_key_encrypted"] else "usable-key",
+            ),
+        ):
+            registry = ModelRegistry()
+            available = {m.id for m in registry.get_enabled_models(user_id="u")}
+            assert str(valid["id"]) in available
+            assert str(broken["id"]) not in available
+            assert registry.get_dispatch_model(str(broken["id"]), user_id="u") is None
 
     def test_undecryptable_record_skipped_in_registry(
         self, pg_conn, monkeypatch
@@ -531,7 +552,8 @@ class TestSecurityDispatchSSRFGuard:
                 id=uuid,
                 provider=ModelProvider.OPENAI_COMPATIBLE,
                 display_name="builtin",
-                base_url=None,
+                base_url="https://operator.example/v1",
+                keyless=True,
                 upstream_model_id="gpt-4",
                 source="builtin",
             )
@@ -805,7 +827,6 @@ class TestSharedAgentResolvesOwnerBYOM:
             sp.initial_user_id = "caller"
             sp.agent_config = {}
             sp.is_shared_usage = True
-            sp.shared_token = None
             sp.agent_id = None
             sp.agent_key = "agent-key"
             sp._agent_data = None
@@ -825,7 +846,7 @@ class TestSharedAgentResolvesOwnerBYOM:
             ), patch.object(
                 StreamProcessor,
                 "_get_agent_key",
-                return_value=("agent-key", True, None),
+                return_value=("agent-key", True),
             ), patch.object(
                 StreamProcessor, "_get_data_from_api_key", return_value=agent_record
             ):

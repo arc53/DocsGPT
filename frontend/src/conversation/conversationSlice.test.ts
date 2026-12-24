@@ -19,6 +19,7 @@ import conversationService from '../api/services/conversationService';
 import devicesService from '../api/services/devicesService';
 import type { Agent } from '../agents/types';
 import preferenceReducer, {
+  renameConversation,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import uploadReducer, { addAttachment } from '../upload/uploadSlice';
@@ -28,9 +29,12 @@ import {
   handleSubmitToolActions,
 } from './conversationHandlers';
 import { pendingQuestionCall } from './questionCall';
+import { TERMINATED_RESPONSE_PLACEHOLDER } from './conversationModels';
+import type { ToolCallsType } from './types';
 import reducer, {
   addQuery,
   applyMessageTail,
+  expireToolPause,
   fetchAnswer,
   handleAbort,
   loadConversation,
@@ -302,6 +306,44 @@ const makeStore = () =>
     },
   });
 
+it('binds a non-streaming send and reloads the chat on a stale skip', async () => {
+  const { handleFetchAnswer: answer } = await vi.importActual<
+    typeof import('./conversationHandlers')
+  >('./conversationHandlers');
+  vi.mocked(handleFetchAnswer).mockImplementationOnce(answer);
+  const send = vi.spyOn(conversationService, 'answer').mockResolvedValueOnce(
+    Response.json(
+      {
+        error: 'This request is no longer pending.',
+        code: 'tool_call_not_pending',
+      },
+      { status: 409 },
+    ),
+  );
+  const reload = vi
+    .spyOn(conversationService, 'getConversation')
+    .mockResolvedValueOnce(
+      Response.json({ queries: [{ prompt: 'Original', status: 'complete' }] }),
+    );
+  const store = makeStore();
+  store.dispatch(setConversationId('chat'));
+  store.dispatch(addQuery({ prompt: 'Unsent' }));
+  store.dispatch(addAttachment(completedAtt));
+  const deadline = '2099-06-01T10:11:12.123456+00:00';
+  await store.dispatch(
+    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+  );
+  expect(send.mock.calls[0][0]).toMatchObject({
+    skip_pause_expires_at: deadline,
+    attachments: [completedAtt.id],
+  });
+  expect(reload).toHaveBeenCalledWith('chat', 'tok');
+  expect(store.getState().conversation.queries[0].prompt).toBe('Original');
+  expect(store.getState().upload.attachments).toEqual([completedAtt]);
+  send.mockRestore();
+  reload.mockRestore();
+});
+
 describe('fetchAnswer — attachment ids on the wire', () => {
   beforeEach(() => {
     vi.mocked(handleFetchAnswer)
@@ -331,7 +373,7 @@ describe('fetchAnswer — attachment ids on the wire', () => {
     expect(store.getState().upload.attachments).toHaveLength(1);
   });
 
-  it("sends the composer's picked folders as the last argument", async () => {
+  it("sends the composer's picked folders", async () => {
     const store = configureStore({
       reducer: {
         conversation: reducer,
@@ -1076,6 +1118,7 @@ describe('a turn paused for approval, reloaded', () => {
         action_name: 'run_command',
         arguments: {},
         status: 'awaiting_approval',
+        expires_at: '2027-03-11T14:32:00Z',
       },
     ],
     segments: [
@@ -1106,6 +1149,9 @@ describe('a turn paused for approval, reloaded', () => {
         index: 0,
         conversationId: 'c-1',
       }),
+    );
+    expect(store.getState().conversation.queries[0].tool_calls).toEqual(
+      pausedTail.tool_calls,
     );
     // The thunk returns at once (no 10-minute poll), with the chat waiting on the user.
     expect(tail).toHaveBeenCalledTimes(1);
@@ -1302,19 +1348,19 @@ describe('a turn left waiting on an approval', () => {
   });
 });
 
-describe('stopAnswer', () => {
-  // A stream that runs until it is closed, as the real one does.
-  const streamUntilClosed = (events: string[]) =>
-    vi.mocked(handleFetchAnswer).mockImplementation(
-      (_question, signal) =>
-        new Promise((resolve) =>
-          signal.addEventListener('abort', () => {
-            events.push('closed');
-            resolve(null as never);
-          }),
-        ),
-    );
+// A stream that runs until it is closed, as the real one does.
+const streamUntilClosed = (events: string[]) =>
+  vi.mocked(handleFetchAnswer).mockImplementation(
+    (_question, signal) =>
+      new Promise((resolve) =>
+        signal.addEventListener('abort', () => {
+          events.push('closed');
+          resolve(null as never);
+        }),
+      ),
+  );
 
+describe('stopAnswer', () => {
   const running = () => {
     const store = makeStore();
     store.dispatch(addQuery({ prompt: 'q' }));
@@ -1443,6 +1489,65 @@ describe('stopAnswer', () => {
   });
 });
 
+describe('failed workflow partial answers', () => {
+  const progress = {
+    status: 'failed',
+    workflow_run_id: 'run-1',
+    response: 'First item',
+    segments: [{ kind: 'text', length: 10 }],
+    sources: [{ title: 'Orders' }],
+  };
+  const unavailable = {
+    error: 'Choose another model for Review.',
+    error_code: 'workflow_model_unavailable',
+    error_params: { step: 'Review', loop: 'Orders', item: 2, total: 3 },
+  };
+
+  it.each([
+    unavailable,
+    { error: 'The workflow stopped after 50 node visits.' },
+  ])('keeps earlier steps on reload and polling after $error', (failure) => {
+    const reloaded = mapServerQueryToClient({
+      ...progress,
+      metadata: failure,
+    });
+    const polled = reducer(
+      seedSlice(),
+      applyMessageTail({ index: 0, tail: { ...progress, ...failure } }),
+    ).queries[0];
+
+    for (const turn of [reloaded, polled]) {
+      expect(turn).toMatchObject({
+        workflow_run_id: 'run-1',
+        messageStatus: 'failed',
+        response: 'First item',
+        sources: progress.sources,
+        segments: [{ kind: 'text', text: 'First item' }],
+        error: failure.error,
+      });
+      if ('error_code' in failure) {
+        expect(turn.errorCode).toBe(failure.error_code);
+        expect(turn.errorParams).toEqual(failure.error_params);
+      }
+    }
+  });
+
+  it('never treats the termination placeholder as a saved workflow answer', () => {
+    const stopped = {
+      ...progress,
+      response: TERMINATED_RESPONSE_PLACEHOLDER,
+    };
+    expect(
+      mapServerQueryToClient({ ...stopped, metadata: unavailable }).response,
+    ).toBeUndefined();
+    const polled = reducer(
+      seedSlice(),
+      applyMessageTail({ index: 0, tail: { ...stopped, ...unavailable } }),
+    );
+    expect(polled.queries[0].response).toBeUndefined();
+  });
+});
+
 describe('time limit partial answers', () => {
   it('hydrates failed time-limit responses after a reload', () => {
     const query = mapServerQueryToClient({
@@ -1499,6 +1604,14 @@ it('hydrates supporting details and order from a failed time-limit tail', () => 
     ],
   });
 });
+
+const frames =
+  (events: object[]) =>
+  async (...args: Parameters<typeof handleSubmitToolActions>) => {
+    for (const event of events)
+      args[4](new MessageEvent('message', { data: JSON.stringify(event) }));
+    return undefined as never;
+  };
 
 describe('resumeQuestion', () => {
   const pausedTurn = {
@@ -1614,17 +1727,302 @@ describe('resumeQuestion', () => {
     );
   });
 
-  // The server refused the resume before it ran (a 400, a 429, a dropped
-  // connection): it still waits, so the cards come back to try again.
-  const frames =
-    (events: object[]) =>
-    async (...args: Parameters<typeof handleSubmitToolActions>) => {
-      for (const event of events)
-        args[4](new MessageEvent('message', { data: JSON.stringify(event) }));
-      return undefined as never;
-    };
   const waitingCall = (store: ReturnType<typeof makeStore>) =>
     pendingQuestionCall(store.getState().conversation.queries);
+
+  it('picks up a new deadline when the resumed stream pauses again', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    const call = { ...pausedTurn.tool_calls[0], call_id: 'ask-2' };
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([
+        { type: 'tool_call', data: call },
+        {
+          type: 'tool_calls_pending',
+          data: { pending_tool_calls: [{ call_id: 'ask-2', expires_at }] },
+        },
+      ]),
+    );
+    const store = makeStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+    );
+    expect(waitingCall(store)).toEqual({ ...call, expires_at });
+  });
+
+  it.each(['tool_call_not_pending', 'resume_in_progress'])(
+    'uses the saved answer once on a late response (%s)',
+    async (code) => {
+      const store = makeStore();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        frames([{ type: 'error', code }]),
+      );
+      const load = vi
+        .spyOn(conversationService, 'getConversation')
+        .mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [
+              {
+                ...pausedTurn,
+                status: 'complete',
+                response: 'done',
+                tool_calls: [
+                  {
+                    ...pausedTurn.tool_calls[0],
+                    status: 'success',
+                    result: 'Q2',
+                  },
+                ],
+              },
+            ],
+          }),
+        } as Response);
+      try {
+        await store.dispatch(
+          resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+        );
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+        expect(store.getState().conversation.status).toBe('idle');
+        expect(
+          store.getState().conversation.queries[0].tool_calls![0].result,
+        ).toBe('Q2');
+      } finally {
+        load.mockRestore();
+      }
+    },
+  );
+
+  it('ignores a competing resume reload that lands after Stop and a new send', async () => {
+    const store = makeStore();
+    store.dispatch(updateQuery({ index: 0, query: { messageId: 'm-1' } }));
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([{ type: 'error', code: 'resume_in_progress' }]),
+    );
+    vi.mocked(activityService.stopMessage).mockResolvedValueOnce();
+    const reload = Promise.withResolvers<Response>();
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockReturnValue(reload.promise);
+    try {
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+      await store.dispatch(stopAnswer());
+      expect(store.getState().conversation.status).toBe('idle');
+
+      streamUntilClosed([]);
+      store.dispatch(addQuery({ prompt: 'next' }));
+      void store.dispatch(fetchAnswer({ question: 'next' }));
+      reload.resolve({
+        ok: true,
+        json: async () => ({
+          queries: [{ ...pausedTurn, status: 'complete' }],
+        }),
+      } as Response);
+      await sending;
+
+      const { queries, status } = store.getState().conversation;
+      expect(queries[1]?.prompt).toBe('next');
+      expect(status).toBe('loading');
+    } finally {
+      handleAbort();
+      load.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      saved: 'the other tab’s answer',
+      calls: [{ ...pausedTurn.tool_calls[0], status: 'success', result: 'Q2' }],
+    },
+    { saved: 'no calls', calls: [] },
+  ])(
+    'drops the losing decision when the reload fails and the failed tail has $saved',
+    async ({ calls }) => {
+      const store = makeStore();
+      store.dispatch(
+        updateQuery({
+          index: 0,
+          query: { messageId: 'm-1', response: 'partial' },
+        }),
+      );
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        frames([{ type: 'error', code: 'resume_in_progress' }]),
+      );
+      const load = vi
+        .spyOn(conversationService, 'getConversation')
+        .mockRejectedValue(new TypeError('Failed to fetch'));
+      const tail = vi
+        .spyOn(conversationService, 'tailMessage')
+        .mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            status: 'failed',
+            tool_calls: calls,
+            response: 'placeholder',
+            error: 'Generation failed.',
+            error_code: 'server_error',
+          }),
+        } as Response);
+      try {
+        await store.dispatch(
+          resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+        );
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(tail).toHaveBeenCalledTimes(1);
+        const { queries, status } = store.getState().conversation;
+        expect(status).toBe('failed');
+        expect(queries[0].error).toBe('Generation failed.');
+        expect(queries[0].errorCode).toBe('server_error');
+        expect(queries[0].response).toBeUndefined();
+        expect(queries[0].tool_calls).toEqual(calls);
+      } finally {
+        load.mockRestore();
+        tail.mockRestore();
+      }
+    },
+  );
+
+  it('does not reopen a chat after a late reply and a navigation', async () => {
+    const store = makeStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+      store.dispatch(resetConversation());
+      return frames([{ type: 'error', code: 'tool_call_not_pending' }])(
+        ...args,
+      );
+    });
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({ ok: false } as Response);
+    try {
+      await store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+      );
+      expect(load).not.toHaveBeenCalled();
+      expect(store.getState().conversation.conversationId).toBeNull();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  // The request stays out until it is aborted, after the given frames.
+  const heldOpen =
+    (events: object[] = []): typeof handleSubmitToolActions =>
+    (_conversationId, _actions, _token, signal, onEvent) => {
+      for (const event of events)
+        onEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+      return new Promise((resolve) =>
+        signal.addEventListener('abort', () => resolve(undefined as never)),
+      );
+    };
+
+  it('Stop before any frame reloads the turn instead of showing the answer as taken', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(heldOpen());
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ queries: [{ ...pausedTurn, response: '' }] }),
+      } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await store.dispatch(stopAnswer());
+      await sending;
+
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load.mock.calls[0][0]).toBe('conv-1');
+      const call = store.getState().conversation.queries[0].tool_calls![0];
+      expect(call.status).toBe('awaiting_answer');
+      expect(call.result).toBeUndefined();
+      expect(call.local_decision).toBeUndefined();
+      expect(waitingCall(store)?.call_id).toBe('ask-1');
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  it('keeps the answer folded when Stop comes after the server took it', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      heldOpen([{ type: 'message_id', message_id: 'm-1' }]),
+    );
+    vi.mocked(activityService.stopMessage).mockReset().mockResolvedValue();
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({ ok: false } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      await store.dispatch(stopAnswer());
+      await sending;
+
+      expect(load).not.toHaveBeenCalled();
+      const call = store.getState().conversation.queries[0].tool_calls![0];
+      expect(call).toMatchObject({ status: 'success', result: 'Q3' });
+      expect(call.local_decision).toBeUndefined();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  it('does not reload the chat it left when New chat aborts the answer before any frame', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(heldOpen());
+    const load = vi
+      .spyOn(conversationService, 'getConversation')
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ queries: [pausedTurn] }),
+      } as Response);
+    try {
+      const store = makeStore();
+      const sending = store.dispatch(
+        resumeQuestion({ callId: 'ask-1', action: { answer: 'Q3' } }),
+      );
+      // The sidebar's New chat: close the stream, then clear the chat.
+      handleAbort();
+      store.dispatch(setConversation([]));
+      store.dispatch(setConversationId(null));
+      await sending;
+
+      expect(load).not.toHaveBeenCalled();
+      const state = store.getState().conversation;
+      expect(state.conversationId).toBeNull();
+      expect(state.queries).toEqual([]);
+    } finally {
+      load.mockRestore();
+    }
+  });
+
+  it('keeps the question and model error visible until a successful retry', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementationOnce(
+      frames([
+        {
+          type: 'error',
+          error: 'Model unavailable',
+          code: 'resume_model_unavailable',
+        },
+      ]),
+    );
+    const store = makeStore();
+    const answer = { callId: 'ask-1', action: { answer: 'Q3' } };
+    await store.dispatch(resumeQuestion(answer));
+    expect(waitingCall(store)?.call_id).toBe('ask-1');
+    expect(store.getState().conversation.queries[0].errorCode).toBe(
+      'resume_model_unavailable',
+    );
+    vi.mocked(handleSubmitToolActions).mockImplementationOnce(
+      frames([{ type: 'end' }]),
+    );
+    await store.dispatch(resumeQuestion(answer));
+    expect(waitingCall(store)).toBeFalsy();
+    expect(store.getState().conversation.queries[0].errorCode).toBeUndefined();
+  });
 
   it('brings the cards back when the server refuses the resume', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(
@@ -1781,6 +2179,112 @@ describe('approval decisions in a turn with several waiting calls', () => {
       return undefined as never;
     };
 
+  it('reloads only once when another tab wins, and follows the resumed message', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      async (_id, _actions, _token, _signal, onEvent) => {
+        onEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({
+              type: 'error',
+              code: 'tool_call_not_pending',
+            }),
+          }),
+        );
+        return undefined as never;
+      },
+    );
+    load.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        queries: [{ prompt: 'q', message_id: 'msg', status: 'streaming' }],
+      }),
+    });
+    const tail = vi
+      .spyOn(conversationService, 'tailMessage')
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'complete', response: 'already handled' }),
+      } as Response);
+    try {
+      const store = storeWithTurn();
+      await store.dispatch(approveAllToolCalls({ callId: 'a' }));
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(tail).toHaveBeenCalledTimes(1);
+      expect(store.getState().conversation.queries[0].response).toBe(
+        'already handled',
+      );
+    } finally {
+      tail.mockRestore();
+    }
+  });
+
+  it('blocks overdue actions at the boundary and retires only the waiting cards', async () => {
+    const store = storeWithTurn();
+    const now = Date.now();
+    const expires_at = new Date(now).toISOString();
+    const done = { ...approval('done'), status: 'completed' as const };
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'mixed',
+          response: 'Partial',
+          error: 'refused earlier',
+          tool_calls: [
+            done,
+            { ...approval('a'), expires_at },
+            { ...question, expires_at },
+          ],
+        },
+      ]),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'a' }));
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    store.dispatch(expireToolPause(now));
+    const turn = store.getState().conversation.queries[0];
+    expect(turn.response).toBe('Partial');
+    expect(turn.error).toBeUndefined();
+    expect(turn.tool_calls?.[0]).toEqual(done);
+    expect(turn.tool_calls?.slice(1)).toMatchObject([
+      { status: 'denied', not_run: 'expired' },
+      { status: 'denied', not_run: 'expired' },
+    ]);
+    expect(store.getState().conversation.status).toBe('idle');
+  });
+
+  it('does not expire a submitted answer while the server is processing it', () => {
+    const store = storeWithTurn();
+    const now = Date.now();
+    const expires_at = new Date(now).toISOString();
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'q',
+          tool_calls: [
+            {
+              ...question,
+              expires_at,
+              local_decision: {
+                decision: 'answered',
+                action: { skipped: true },
+                sent: true,
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    store.dispatch(setStatus('loading'));
+    store.dispatch(expireToolPause(now));
+    expect(store.getState().conversation.status).toBe('loading');
+    expect(
+      store.getState().conversation.queries[0].tool_calls?.[0].not_run,
+    ).toBeUndefined();
+  });
+
   it('a request that settles the cards needs no reload', async () => {
     vi.mocked(handleSubmitToolActions).mockImplementation(
       settles('a', 'b', 'c'),
@@ -1793,7 +2297,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  const serverRecord = (calls: ReturnType<typeof approval>[]) =>
+  const serverRecord = (calls: ToolCallsType[]) =>
     ({
       ok: true,
       json: async () => ({
@@ -1852,7 +2356,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
       serverRecord(
         ['a', 'b', 'c'].map((id) => ({
           ...approval(id),
-          status: 'completed' as never,
+          status: 'completed',
         })),
       ),
     );
@@ -1905,11 +2409,15 @@ describe('approval decisions in a turn with several waiting calls', () => {
       device_id: 'dev-1',
       arguments: { command: `ls ${call_id}` },
     });
-    const storeWithDeviceTurn = () => {
+    const storeWithDeviceTurn = (messageId?: string) => {
       const store = storeWithTurn();
       store.dispatch(
         setConversation([
-          { prompt: 'list', tool_calls: [deviceCall('d1'), deviceCall('d2')] },
+          {
+            prompt: 'list',
+            messageId,
+            tool_calls: [deviceCall('d1'), deviceCall('d2')],
+          },
         ]),
       );
       return store;
@@ -1933,7 +2441,7 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(addPattern).not.toHaveBeenCalled();
     });
 
-    it('registers the command once, when the server takes the turn', async () => {
+    it('registers the command once, when the server confirms it ran', async () => {
       vi.mocked(handleSubmitToolActions).mockImplementation(
         settles('d1', 'd2'),
       );
@@ -1951,35 +2459,330 @@ describe('approval decisions in a turn with several waiting calls', () => {
       expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
     });
 
-    it('after a dropped send, registers only the calls the record shows run', async () => {
-      vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
-      load.mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          queries: [
-            {
-              prompt: 'list',
-              response: '',
-              tool_calls: [
-                { ...deviceCall('d1'), status: 'denied', not_run: 'expired' },
-                { ...deviceCall('d2'), status: 'completed' },
-              ],
-            },
-          ],
-        }),
-      } as Response);
+    const approveBoth = async (store: ReturnType<typeof storeWithTurn>) => {
+      for (const callId of ['d1', 'd2']) {
+        await store.dispatch(
+          decideToolCall({ callId, decision: 'approved', sticky: true }),
+        );
+      }
+    };
+    const registered = () =>
+      vi
+        .mocked(devicesService.addAutoApprovePattern)
+        .mock.calls.map(([, command]) => command);
+
+    // Opening a chat from the sidebar leaves the decision's stream running.
+    const otherChat = [{ prompt: 'another chat', response: 'its answer' }];
+    const opensAnotherChat =
+      (
+        store: ReturnType<typeof storeWithTurn>,
+        events: object[],
+      ): typeof handleSubmitToolActions =>
+      async (...args) => {
+        store.dispatch(setConversation(otherChat));
+        store.dispatch(setConversationId('conv-2'));
+        store.dispatch(setStatus('idle'));
+        return frames(events)(...args);
+      };
+
+    describe('when polling takes over', () => {
+      const lostResume = [
+        { type: 'message_id', message_id: 'm-1' },
+        { type: 'tool_call', data: { call_id: 'd1', status: 'completed' } },
+        { type: 'tool_call', data: { call_id: 'd2', status: 'pending' } },
+        { type: 'error', code: 'connection_lost', message_id: 'm-1' },
+      ];
+      const snapshot = (second: object, status = 'complete') => ({
+        message_id: 'm-1',
+        status,
+        tool_calls: [
+          { ...deviceCall('d1'), status: 'completed' },
+          { ...deviceCall('d2'), ...second },
+        ],
+      });
+      const poll = (second: object, status?: string) =>
+        ({ ok: true, json: async () => snapshot(second, status) }) as Response;
+
+      let tail: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          frames(lostResume),
+        );
+        tail = vi.spyOn(conversationService, 'tailMessage');
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        tail.mockRestore();
+      });
+
+      it('registers a pending command once across the stream and repeated snapshots', async () => {
+        vi.useFakeTimers();
+        tail
+          .mockResolvedValueOnce(poll({ status: 'success' }, 'streaming'))
+          .mockResolvedValueOnce(poll({ status: 'completed' }));
+        await approveBoth(storeWithDeviceTurn('m-1'));
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(tail).toHaveBeenCalledTimes(2);
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        expect(load).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { status: 'denied', not_run: 'expired' },
+        { status: 'completed', error_type: 'tool_not_allowed' },
+      ])(
+        'consumes a refusal even if a later snapshot reuses its id ($status)',
+        async (refusal) => {
+          vi.useFakeTimers();
+          tail
+            .mockResolvedValueOnce(poll(refusal, 'streaming'))
+            .mockResolvedValueOnce(poll({ status: 'completed' }));
+          await approveBoth(storeWithDeviceTurn('m-1'));
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(tail).toHaveBeenCalledTimes(2);
+          expect(registered()).toEqual(['ls d1']);
+        },
+      );
+
+      it('carries only outstanding commands from a reload into its poll', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [snapshot({ status: 'pending' }, 'streaming')],
+          }),
+        });
+        const result = Promise.withResolvers<Response>();
+        tail.mockReturnValueOnce(result.promise);
+        await approveBoth(store);
+        expect(registered()).toEqual(['ls d1']);
+        result.resolve(poll({ status: 'completed' }));
+        await vi.waitFor(() =>
+          expect(store.getState().conversation.status).toBe('idle'),
+        );
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+      });
+
+      it('keeps following the approved command without touching another open chat', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          opensAnotherChat(store, lostResume),
+        );
+        tail.mockResolvedValueOnce(poll({ status: 'completed' }, 'failed'));
+        await approveBoth(store);
+        expect(registered()).toEqual(['ls d1', 'ls d2']);
+        expect(store.getState().conversation).toMatchObject({
+          queries: otherChat,
+          status: 'idle',
+        });
+        expect(load).not.toHaveBeenCalled();
+      });
+
+      it('keeps a newer answer loading when the previous command finishes polling', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        const result = Promise.withResolvers<Response>();
+        tail.mockReturnValueOnce(result.promise);
+        await approveBoth(store);
+        store.dispatch(addQuery({ prompt: 'next', messageId: 'm-2' }));
+        store.dispatch(setStatus('loading'));
+        result.resolve(poll({ status: 'completed' }));
+        await vi.waitFor(() =>
+          expect(registered()).toEqual(['ls d1', 'ls d2']),
+        );
+        expect(store.getState().conversation.status).toBe('loading');
+      });
+
+      it('keeps a confirmed command when a different chat loads before the recovery read returns', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        const result = Promise.withResolvers<Response>();
+        load.mockReturnValueOnce(result.promise).mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ queries: otherChat }),
+        });
+        const sending = approveBoth(store);
+        await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+        await store.dispatch(loadConversation({ id: 'conv-2' }));
+        result.resolve({
+          ok: true,
+          json: async () => ({ queries: [snapshot({ status: 'denied' })] }),
+        } as Response);
+        await sending;
+        expect(registered()).toEqual(['ls d1']);
+        expect(store.getState().conversation.conversationId).toBe('conv-2');
+      });
+
+      it('ignores a completion in another message with the same call id', async () => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          frames([
+            ...lostResume.slice(0, -1),
+            { ...lostResume.at(-1), message_id: 'other' },
+          ]),
+        );
+        tail.mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ...snapshot({ status: 'completed' }),
+            message_id: 'other',
+          }),
+        });
+        await approveBoth(storeWithDeviceTurn('m-1'));
+        expect(registered()).toEqual(['ls d1']);
+      });
+
+      it('ignores late frames and a competing completion after an abort', async () => {
+        const store = storeWithDeviceTurn('m-1');
+        vi.mocked(handleSubmitToolActions).mockImplementation(
+          async (...args) => {
+            handleAbort();
+            store.dispatch(setStatus('idle'));
+            return frames(lostResume)(...args);
+          },
+        );
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({ queries: [snapshot({ status: 'completed' })] }),
+        });
+        await approveBoth(store);
+        expect(tail).not.toHaveBeenCalled();
+        expect(registered()).toEqual([]);
+      });
+    });
+
+    it('registers only completed commands even after switching chats', async () => {
       const store = storeWithDeviceTurn();
+      const completed = {
+        type: 'tool_call',
+        data: { call_id: 'd2', status: 'completed' },
+      };
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'message_id', message_id: 'm-1' },
+          { type: 'tool_call', data: { call_id: 'd1', status: 'pending' } },
+          {
+            type: 'tool_call',
+            data: {
+              call_id: 'd1',
+              status: 'error',
+              error_type: 'tool_not_allowed',
+            },
+          },
+          completed,
+          completed,
+        ]),
+      );
+
+      await approveBoth(store);
+      expect(addPattern).toHaveBeenCalledTimes(1);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
+      expect(store.getState().conversation.queries).toEqual(otherChat);
+    });
+
+    it('registers the command when another chat is opened before the first frame', async () => {
+      const store = storeWithDeviceTurn();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'message_id', message_id: 'm-1' },
+          { type: 'tool_call', data: { call_id: 'd1', status: 'completed' } },
+          { type: 'answer', answer: 'listed' },
+          { type: 'end' },
+        ]),
+      );
 
       await store.dispatch(
         decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
       );
       await store.dispatch(
-        decideToolCall({ callId: 'd2', decision: 'approved', sticky: true }),
+        decideToolCall({ callId: 'd2', decision: 'denied' }),
       );
 
-      expect(load).toHaveBeenCalledTimes(1);
       expect(addPattern).toHaveBeenCalledTimes(1);
-      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
+      const state = store.getState().conversation;
+      expect(state.conversationId).toBe('conv-2');
+      expect(state.queries).toEqual(otherChat);
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it('registers nothing when the pause was over and another chat is open', async () => {
+      const store = storeWithDeviceTurn();
+      vi.mocked(handleSubmitToolActions).mockImplementation(
+        opensAnotherChat(store, [
+          { type: 'error', code: 'tool_call_not_pending' },
+        ]),
+      );
+
+      await store.dispatch(
+        decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+      );
+      await store.dispatch(
+        decideToolCall({ callId: 'd2', decision: 'denied' }),
+      );
+
+      expect(addPattern).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+      expect(store.getState().conversation.queries).toEqual(otherChat);
+    });
+
+    it.each([
+      { status: 'denied', not_run: 'expired' },
+      { status: 'error', error_type: 'tool_not_allowed' },
+      { status: 'pending' },
+    ])(
+      'after a dropped send, skips commands with status $status',
+      async (unconfirmed) => {
+        vi.mocked(handleSubmitToolActions).mockImplementation(lostFrame);
+        load.mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            queries: [
+              {
+                prompt: 'list',
+                response: '',
+                tool_calls: [
+                  { ...deviceCall('d1'), ...unconfirmed },
+                  { ...deviceCall('d2'), status: 'completed' },
+                ],
+              },
+            ],
+          }),
+        } as Response);
+        const store = storeWithDeviceTurn();
+
+        await store.dispatch(
+          decideToolCall({ callId: 'd1', decision: 'approved', sticky: true }),
+        );
+        await store.dispatch(
+          decideToolCall({ callId: 'd2', decision: 'approved', sticky: true }),
+        );
+
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(addPattern).toHaveBeenCalledTimes(1);
+        expect(addPattern.mock.calls[0].slice(0, 2)).toEqual([
+          'dev-1',
+          'ls d2',
+        ]);
+      },
+    );
+
+    it('after a partial stream, registers each confirmed command once', async () => {
+      const store = storeWithDeviceTurn();
+      vi.mocked(handleSubmitToolActions).mockImplementation(async (...args) => {
+        await settles('d1')(...args);
+        return lostFrame(...args);
+      });
+      load.mockResolvedValue(
+        serverRecord([
+          { ...deviceCall('d1'), status: 'completed' },
+          { ...deviceCall('d2'), status: 'completed' },
+        ]),
+      );
+      await approveBoth(store);
+      expect(addPattern).toHaveBeenCalledTimes(2);
+      expect(addPattern.mock.calls[0].slice(0, 2)).toEqual(['dev-1', 'ls d1']);
+      expect(addPattern.mock.calls[1].slice(0, 2)).toEqual(['dev-1', 'ls d2']);
     });
 
     it('after a dropped send, a call missing from its turn is not taken for one of the same id in another', async () => {
@@ -2162,6 +2965,145 @@ describe('approval decisions in a turn with several waiting calls', () => {
     ]);
   });
 
+  const question = {
+    ...approval('ask'),
+    tool_name: 'ask_user',
+    action_name: 'ask_user',
+    status: 'awaiting_answer' as const,
+    questions: [{ text: 'Which quarter?' }],
+  };
+  const mixedStore = () => {
+    const store = storeWithTurn();
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'mixed',
+          tool_calls: [
+            approval('a'),
+            question,
+            approval('b'),
+            {
+              ...approval('connect'),
+              connection_required: {
+                connector_key: 'calendar',
+                connector_name: 'Calendar',
+                status: 'missing',
+              },
+            },
+          ],
+        },
+      ]),
+    );
+    return store;
+  };
+
+  it('binds a submitted decision to the saved round even when a later tool reuses the call ID', async () => {
+    const store = storeWithTurn();
+    const expires_at = '2099-01-01T00:00:00.654321Z';
+    store.dispatch(
+      setConversation([
+        { prompt: 'round', tool_calls: [{ ...approval('a'), expires_at }] },
+      ]),
+    );
+    vi.mocked(handleSubmitToolActions).mockImplementation(settles('a'));
+    await store.dispatch(decideToolCall({ callId: 'a', decision: 'approved' }));
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'approved', expires_at },
+    ]);
+  });
+
+  it('Approve all waits for both Connect and questions, then sends each action exactly once', async () => {
+    const store = mixedStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      settles('a', 'b', 'connect'),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    expect(decisionOf(store, 'ask')).toBeUndefined();
+    expect(decisionOf(store, 'connect')).toBeUndefined();
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'denied' }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q4' } }),
+    );
+    expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'approved' },
+      { call_id: 'ask', answer: 'Q3' },
+      { call_id: 'b', decision: 'approved' },
+      { call_id: 'connect', decision: 'denied' },
+    ]);
+    expect(
+      store.getState().conversation.queries[0].tool_calls![1],
+    ).toMatchObject({ status: 'success', result: 'Q3' });
+  });
+
+  it('holds a skipped question for Undo and keeps an explicit denial when approving the rest', async () => {
+    const store = mixedStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    expect(
+      pendingQuestionCall(store.getState().conversation.queries),
+    ).toBeNull();
+    store.dispatch(setToolDecision({ callId: 'ask', decision: null }));
+    expect(
+      pendingQuestionCall(store.getState().conversation.queries)?.call_id,
+    ).toBe('ask');
+    await store.dispatch(
+      decideToolCall({
+        callId: 'a',
+        decision: 'denied',
+        comment: 'wrong account',
+      }),
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { skipped: true } }),
+    );
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'approved' }),
+    );
+    expect(handleSubmitToolActions).not.toHaveBeenCalled();
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    expect(vi.mocked(handleSubmitToolActions).mock.calls[0][1]).toEqual([
+      { call_id: 'a', decision: 'denied', comment: 'wrong account' },
+      { call_id: 'ask', skipped: true },
+      { call_id: 'b', decision: 'approved' },
+      { call_id: 'connect', decision: 'approved' },
+    ]);
+  });
+
+  it('restores all the cards after a refused mixed submission', async () => {
+    const store = mixedStore();
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      async (_id, _actions, _token, _signal, onEvent) => {
+        onEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({ type: 'error', error: 'busy' }),
+          }),
+        );
+        return undefined as never;
+      },
+    );
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+    );
+    await store.dispatch(approveAllToolCalls({ callId: 'b' }));
+    await store.dispatch(
+      decideToolCall({ callId: 'connect', decision: 'denied' }),
+    );
+    expect(handleSubmitToolActions).toHaveBeenCalledTimes(1);
+    expect(pendingQuestionCall(store.getState().conversation.queries)).toEqual(
+      question,
+    );
+    expect(decisionOf(store, 'b')).toBeUndefined();
+  });
+
   it('approve all leaves a Connect card to the user and waits for it', async () => {
     const store = configureStore({
       reducer: {
@@ -2322,5 +3264,64 @@ describe('approval decisions in a turn with several waiting calls', () => {
     refuse();
     await sending;
     expect(decisionOf(store, 'a')).toEqual({ decision: 'denied' });
+  });
+});
+
+describe('the open chat name', () => {
+  const makeStore = () =>
+    configureStore({
+      reducer: {
+        conversation: reducer,
+        upload: uploadReducer,
+        preference: preferenceReducer,
+      },
+    });
+
+  const serve = (name: string | null) =>
+    vi.spyOn(conversationService, 'getConversation').mockResolvedValue({
+      ok: true,
+      json: async () => ({ queries: [{ prompt: 'hi' }], name }),
+    } as Response);
+
+  const name = (store: ReturnType<typeof makeStore>) =>
+    store.getState().conversation.conversationName;
+
+  // A chat opened from a link or search is not in the sidebar's loaded page.
+  it('keeps the name the load returns', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    expect(name(store)).toBe('Quarterly freight review');
+  });
+
+  it('drops the name when the chat closes or another opens', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    store.dispatch(updateConversationId({ query: { conversationId: null } }));
+    expect(name(store)).toBeNull();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+    store.dispatch(setConversationId('c10'));
+    expect(name(store)).toBeNull();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+    store.dispatch(resetConversation());
+    expect(name(store)).toBeNull();
+  });
+
+  it('follows a rename of the open chat only', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    store.dispatch(renameConversation({ id: 'other', name: 'Elsewhere' }));
+    expect(name(store)).toBe('Quarterly freight review');
+
+    store.dispatch(renameConversation({ id: 'c9', name: 'Q4 freight' }));
+    expect(name(store)).toBe('Q4 freight');
   });
 });

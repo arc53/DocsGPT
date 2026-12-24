@@ -32,7 +32,9 @@ vi.mock('react-i18next', () => ({
 // A Radix select renders its items only while open; here they are always
 // in the page, so the auth types on offer can be read.
 vi.mock('../components/ui/select', () => ({
-  Select: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Select: ({ children, value }: { children: ReactNode; value: string }) => (
+    <div data-selected={value}>{children}</div>
+  ),
   SelectTrigger: ({ children }: { children: ReactNode }) => (
     <div>{children}</div>
   ),
@@ -163,12 +165,15 @@ describe('MCP server form in a team', () => {
   it('adds a sign-in server for each person when an Editor saves it, with no test and no team sign-in', async () => {
     setRole('editor');
     api.createMemberTool.mockResolvedValue({ success: true, id: 'tool-m' });
-    await render();
+    await render({ ...newServer, transport_type: 'sse' });
+    expect(button('settings.tools.mcp.advanced')).toBeDefined();
+    expect(document.querySelector('[data-selected="sse"]')).not.toBeNull();
+    expect(document.querySelector('input[type="number"]')).toBeNull();
     // Only an Admin signs in for the team: no choice is drawn.
     expect(radio('team')).toBeNull();
     expect(text()).not.toContain('settings.tools.mcp.team.teamOnce');
     expect(text()).toContain('settings.tools.mcp.team.eachPersonHint');
-    expect(button('settings.tools.mcp.testConnection')).toBeUndefined();
+    expect(button('settings.tools.mcp.test')).toBeUndefined();
     const save = button('settings.tools.mcp.save')!;
     expect(save.disabled).toBe(false);
     await act(async () => save.click());
@@ -176,6 +181,7 @@ describe('MCP server form in a team', () => {
       {
         connector_key: 'custom_mcp',
         server_url: 'https://mcp.tracker.dev/mcp',
+        transport_type: 'sse',
         displayName: 'Tracker',
       },
       'token',
@@ -184,6 +190,18 @@ describe('MCP server form in a team', () => {
     expect(onServerSaved).toHaveBeenCalledWith('tool-m', {
       connectionId: null,
     });
+  });
+
+  it('words the transport hint when a member server cannot be read', async () => {
+    api.createMemberTool.mockResolvedValue({
+      success: false,
+      message: "Could not read the service's actions",
+      hint: 'try_sse_transport',
+    });
+    await render();
+    await act(async () => button('settings.tools.mcp.save')!.click());
+    expect(text()).toContain("Could not read the service's actions");
+    expect(text()).toContain('settings.tools.mcp.sseHint');
   });
 
   it('lets an Admin sign in once for the team, testing and saving with owner team', async () => {
@@ -199,7 +217,7 @@ describe('MCP server form in a team', () => {
     expect(radio('member')?.getAttribute('aria-checked')).toBe('true');
     await act(async () => radio('team')!.click());
     expect(radio('team')?.getAttribute('aria-checked')).toBe('true');
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     expect(api.testMCPConnection).toHaveBeenCalledWith(
       expect.objectContaining({ owner: 'team' }),
       'token',
@@ -246,7 +264,7 @@ describe('MCP server form in a team', () => {
     );
     await render();
     await act(async () => radio('team')!.click());
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     expect(text()).toContain(
       'settings.connectors.team.errors.accountAlreadyConnected',
     );
@@ -282,6 +300,7 @@ describe('MCP server form in a team', () => {
         server_url: 'https://mcp.tracker.dev/mcp',
         displayName: 'Tracker',
         auth_type: 'oauth',
+        transport_type: 'auto',
       }),
     });
   });
@@ -295,14 +314,16 @@ describe('MCP server form in a team', () => {
       ...newServer,
       owner: 'team',
       connection_id: 'conn-t',
+      transport_type: 'http',
     });
     expect(radio('team')).toBeNull();
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     const body = api.testMCPConnection.mock.calls[0][0];
     expect(body).toEqual(
       expect.objectContaining({ owner: 'team', connection_id: 'conn-t' }),
     );
     expect(body).not.toHaveProperty('id');
+    expect(body.config.transport_type).toBe('http');
   });
 
   it('keeps a team server saved without sign-in from turning into one', async () => {
@@ -315,9 +336,11 @@ describe('MCP server form in a team', () => {
       access: 'admin',
     });
     const types = Array.from(
-      document.body.querySelectorAll('[data-testid="select-item"]'),
+      document.body.querySelectorAll(
+        '[data-selected="api_key"] [data-testid="select-item"]',
+      ),
     ).map((item) => item.getAttribute('data-value'));
-    expect(types).toEqual(['none', 'api_key', 'bearer']);
+    expect(types).toEqual(['none', 'api_key', 'bearer', 'basic']);
     expect(text()).toContain('settings.tools.mcp.team.oauthNewServerOnly');
   });
 });

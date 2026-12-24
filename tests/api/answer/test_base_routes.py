@@ -3,7 +3,7 @@
 Additional coverage beyond tests/api/answer/routes/test_base.py:
   - _prepare_tool_calls_for_logging: truncation, non-dict items
   - complete_stream: tool_calls, thoughts, structured output, metadata,
-    isNoneDoc, GeneratorExit handling, compression metadata
+    saved sources, GeneratorExit handling, compression metadata
   - process_response_stream: structured answer, incomplete stream
   - error_stream_generate: format
   - check_usage: string boolean parsing ("True" strings)
@@ -213,36 +213,78 @@ class TestCompleteStreamMetadata:
 
 
 @pytest.mark.unit
-class TestCompleteStreamIsNoneDoc:
-    pass
+class TestCompleteStreamSavedSources:
+    """The stored turn keeps the sources the stream sent (an ``isNoneDoc`` request once stored them as ``"None"``)."""
 
-    def test_isNoneDoc_sets_source_to_none(self, mock_mongo_db, flask_app):
+    @staticmethod
+    def _resource():
         from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
 
+        resource = BaseAnswerResource()
+        resource.conversation_service = MagicMock()
+        resource.conversation_service.finalize_message.return_value = MessageUpdateOutcome.UPDATED
+        resource.conversation_service.save_user_question.return_value = {
+            "conversation_id": "conv1",
+            "message_id": "msg1",
+            "request_id": "req1",
+        }
+        return resource
+
+    @staticmethod
+    def _agent():
+        agent = MagicMock()
+        agent.gen.return_value = iter(
+            [
+                {"answer": "answer"},
+                {"sources": [{"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}]},
+            ]
+        )
+        agent.compression_metadata = None
+        agent.compression_saved = False
+        agent.tool_calls = []
+        return agent
+
+    def test_a_finished_turn_saves_each_sources_own_source(self, mock_mongo_db, flask_app):
         with flask_app.app_context():
-            resource = BaseAnswerResource()
-            mock_agent = MagicMock()
-            mock_agent.gen.return_value = iter(
-                [
-                    {"answer": "answer"},
-                    {"sources": [{"text": "doc", "source": "real_source"}]},
-                ]
-            )
-
+            resource = self._resource()
             stream = list(
                 resource.complete_stream(
                     question="Q",
-                    agent=mock_agent,
-                    conversation_id=None,
+                    agent=self._agent(),
+                    conversation_id="conv1",
                     user_api_key=None,
                     decoded_token={"sub": "u"},
-                    isNoneDoc=True,
-                    should_persist=False,
+                    should_persist=True,
+                    model_id="gpt-4",
                 )
             )
-            # Verify stream completes without error
-            end_chunks = [s for s in stream if '"type": "end"' in s]
-            assert len(end_chunks) == 1
+        assert any('"type": "end"' in chunk for chunk in stream)
+        [call] = resource.conversation_service.finalize_message.call_args_list
+        assert call.kwargs["sources"] == [
+            {"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}
+        ]
+
+    def test_a_stopped_turn_saves_each_sources_own_source(self, mock_mongo_db, flask_app):
+        with flask_app.app_context():
+            resource = self._resource()
+            gen = resource.complete_stream(
+                question="Q",
+                agent=self._agent(),
+                conversation_id="conv1",
+                user_api_key=None,
+                decoded_token={"sub": "u"},
+                should_persist=True,
+                model_id="gpt-4",
+            )
+            next(gen)  # message_id frame
+            next(gen)  # answer frame
+            next(gen)  # source frame
+            gen.close()
+        [call] = resource.conversation_service.finalize_message.call_args_list
+        assert call.kwargs["sources"] == [
+            {"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}
+        ]
 
 
 @pytest.mark.unit
@@ -558,7 +600,6 @@ class TestCompleteStreamGeneratorExit:
                 decoded_token={"sub": "u"},
                 should_persist=True,
                 model_id="gpt-4",
-                isNoneDoc=True,
             )
 
             # Skip past the early ``message_id`` event.
@@ -915,6 +956,7 @@ class TestCompleteStreamWalAcceptance:
         from docsgpt.storage.db.repositories.conversations import (
             ConversationsRepository,
         )
+        from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
 
         with flask_app.app_context():
             resource = BaseAnswerResource()
@@ -953,6 +995,8 @@ class TestCompleteStreamWalAcceptance:
             assert msgs[0]["metadata"]["error"] == GENERIC_ERROR_MESSAGE
             assert msgs[0]["metadata"]["error_code"] == "server_error"
             assert "LLM upstream failed" not in msgs[0]["metadata"]["error"]
+            journal = MessageEventsRepository(pg_conn).read_after(str(msgs[0]["id"]))
+            assert journal[-1]["event_type"] == "error"
 
     def test_workflow_node_error_persists_as_failed_not_blank_complete(
         self, pg_conn, flask_app,
@@ -1467,13 +1511,12 @@ class TestStreamingHeartbeatSeed:
     """Regression guard: the reserved row must carry a fresh
     ``last_heartbeat_at`` from generation start so the reconciler doesn't fall
     back to ``timestamp`` (creation time) on slow LLM cold-starts or while a
-    reasoning model streams only ``thought`` chunks. The heartbeat is seeded
-    once before the first chunk and re-stamped when the row flips to
-    ``streaming``; the ``pending → streaming`` status transition itself still
+    reasoning model streams only ``thought`` chunks. The heartbeat is stamped
+    with the reservation and again when the row flips to ``streaming``; the ``pending → streaming`` status transition itself still
     fires exactly once on the first ``answer``/``sources`` chunk.
     """
 
-    def test_heartbeat_seeded_at_generation_start_and_on_first_chunk(
+    def test_first_chunk_marks_the_row_streaming_once(
         self, mock_mongo_db, flask_app,
     ):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
@@ -1509,28 +1552,12 @@ class TestStreamingHeartbeatSeed:
                 )
             )
 
-            # update_message_status flips the row to ``streaming`` exactly
-            # once (idempotent via streaming_marked) on the first answer chunk.
-            status_calls = [
-                c for c in resource.conversation_service
-                .update_message_status.call_args_list
-                if c.args[1] == "streaming"
-            ]
-            assert len(status_calls) == 1
-            assert status_calls[0].args[0] == "msg1"
-
-            # Heartbeat is stamped twice for this 2-answer-chunk stream: once at
-            # the generation-start seed (before the first chunk, while still
-            # ``pending``) and once when the first answer chunk flips the row to
-            # ``streaming``. The second answer chunk does NOT re-stamp — the
-            # per-chunk ``_heartbeat_streaming`` pump is throttled by
-            # STREAM_HEARTBEAT_INTERVAL and the two chunks fall inside one
-            # interval under real ``time.monotonic``.
-            hb_calls = (
-                resource.conversation_service.heartbeat_message.call_args_list
-            )
-            assert len(hb_calls) == 2
-            assert all(c.args[0] == "msg1" for c in hb_calls)
+            # The row was reserved with a heartbeat, so nothing stamps it again
+            # before the first chunk; that chunk flips it to ``streaming`` and
+            # re-stamps it, once, in one call.
+            service = resource.conversation_service
+            service.mark_streaming.assert_called_once_with("msg1")
+            service.heartbeat_message.assert_not_called()
 
     def test_heartbeat_seed_skipped_without_reserved_message_id(
         self, mock_mongo_db, flask_app,
@@ -1795,7 +1822,11 @@ class TestToolCallsAcrossApprovalRounds:
             agent.tool_calls = []
             agent.compression_metadata = None
             agent.compression_saved = False
+            # The reserved message has no row, which the journal's insert would trip over
+            # in the transaction this test shares; in production it has one of its own.
             with _patch_db_session(pg_conn), patch(
+                "docsgpt.streaming.message_journal.MessageEventsRepository"
+            ), patch(
                 "docsgpt.api.answer.services.continuation_service.ContinuationService.save_state",
             ) as save_state:
                 list(
@@ -1982,3 +2013,28 @@ class TestToolCallsAcrossApprovalRounds:
                     )
                 )
         delete_state.assert_called_once_with(str(conv_id), user_id, message_id=str(message_id))
+
+
+def test_stream_shows_saved_deadline_on_each_card(pg_conn, flask_app, mock_llm_creator):
+    """A single deadline reaches all calls in the pending event after the save."""
+    from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+    calls = [{"call_id": "q", "pause_type": "awaiting_answer"}, {"call_id": "a", "pause_type": "awaiting_approval"}]
+    deadline = "2026-12-24T20:30:00+00:00"
+    agent = MagicMock()
+    agent.gen.return_value = iter([{"type": "tool_calls_pending", "data": {"pending_tool_calls": calls}}])
+    agent._pending_continuation = {"messages": [], "tools_dict": {}, "pending_tool_calls": calls}
+    agent.tool_calls = []
+    agent.compression_metadata = None
+    agent.compression_saved = False
+    mock_llm_creator.gen.return_value = "Approvals"
+    with flask_app.app_context(), _patch_db_session(pg_conn), patch(
+        "docsgpt.api.answer.routes.base.ContinuationService.save_state", return_value=deadline
+    ), patch("docsgpt.api.answer.routes.base.notify_paused_turn"):
+        stream = BaseAnswerResource().complete_stream(
+            question="Book a flight", agent=agent, conversation_id=None, user_api_key=None,
+            decoded_token={"sub": "user-approval"}, should_persist=True, model_id="gpt-4",
+        )
+        events = [json.loads(_extract_sse_data(chunk)) for chunk in stream if _extract_sse_data(chunk)]
+    (pending,) = [event["data"] for event in events if event["type"] == "tool_calls_pending"]
+    assert [card["expires_at"] for card in pending["pending_tool_calls"]] == [deadline, deadline]

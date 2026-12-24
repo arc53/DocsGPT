@@ -10,7 +10,7 @@ import docsgpt.decisions as decisions
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget, Q, Request, features, states
 from docsgpt.decisions.client import DecisionClient
-from docsgpt.decisions.models import V02
+from docsgpt.decisions.models import V03
 from docsgpt.decisions.latency import SpeedProfile
 from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.decisions.types import BatchResult, Decision, FeatureSpec, Shape
@@ -68,18 +68,18 @@ class TestModes:
         status = decisions.status()
         assert status == {
             "available": True, "mode": "local", "status": "idle", "reason": None,
-            "model": "arc53/arc-decide-0.4b-v0.2",
-            "version": "arc53/arc-decide-0.4b-v0.2/p78cfb276f93a/cc3bc72ff6907",
+            "model": "arc53/arc-decide-0.4b-v0.3",
+            "version": "arc53/arc-decide-0.4b-v0.3/p78cfb276f93a/cc7216a906f52",
             "runtime": "onnx-int8", "speed": None,
             "features": {
                 "injection_input": {
                     "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 2.0, "reason": "configured",
                 },
                 "analytics_turn": {
-                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 120.0, "reason": "configured",
+                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 300.0, "reason": "configured",
                 },
-                "rag_rerank": {
-                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 2.0, "reason": "configured",
+                "rag_rerank": {  # the CPU deadline: the model runs on ONNX in this process
+                    "mode": "off", "effective": "off", "predicted_s": None, "budget_s": 30.0, "reason": "configured",
                 },
             },
         }
@@ -106,8 +106,8 @@ class TestModes:
     def test_model_version_needs_no_load(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_MODE", None)
         monkeypatch.setattr(settings, "DECISION_MODEL", None)
-        assert decisions.model_version() == "arc53/arc-decide-0.4b-v0.2/p78cfb276f93a/cc3bc72ff6907"
-        assert decisions.model_info().revision == V02.revision
+        assert decisions.model_version() == "arc53/arc-decide-0.4b-v0.3/p78cfb276f93a/cc7216a906f52"
+        assert decisions.model_info().revision == V03.revision
         assert decisions.get_decider()._backend is None
 
 
@@ -118,7 +118,7 @@ class TestCalls:
                                budget=Budget.hot(2.0))
         assert isinstance(res, Decision)
         assert res.p("injection") == pytest.approx(expected_p('{\n  "text": "hello"\n}', Q.INJECTION))
-        assert res.model.version == "arc53/arc-decide-0.4b-v0.2/p78cfb276f93a/cc3bc72ff6907"
+        assert res.model.version == "arc53/arc-decide-0.4b-v0.3/p78cfb276f93a/cc7216a906f52"
         assert res.model.runtime == "onnx-int8" and res.model.mode == "local"
         assert not res.cached and res.input_tokens > 0
 
@@ -171,6 +171,17 @@ class TestDecision:
         assert res.probs("yes") == {"true": pytest.approx(0.8), "false": pytest.approx(0.2)}
         assert res.top("route") == ("alpha", pytest.approx(0.7))
         assert res.score("grade") == pytest.approx(0.1 * 1 + 0.2 * 2 + 0.6 * 3)
+        assert res.answers["route"]["confidence"] == res.top("route")[1]  # one confidence: the top probability
+        assert res.fits("route") is None and res.none_fits("route") is None
+
+    def test_fits_from_a_model_that_reads_one_option_per_pass(self):
+        fake = FakeDecider({"route": {"alpha": 0.4, "zeta": 0.6}}, model=V03)
+        res = fake.decide("s", {"route": CHOICE}, feature="test")
+        assert res.model.id == V03.id and res.fits("route") == {"zeta": 0.6, "alpha": 0.4, "mid": 0.0}
+        assert res.none_fits("route") is False
+        wire = {"type": "choice", "choice": "zeta", "confidence": 0.6,
+                "probabilities": {"zeta": 0.6, "alpha": 0.4, "mid": 0.0}, "fits": {"zeta": 0.2, "alpha": 0.1, "mid": 0.0}}
+        assert FakeDecider({"route": wire}, model=V03).decide("s", {"route": CHOICE}, feature="test").none_fits("route")
 
 
 @pytest.fixture

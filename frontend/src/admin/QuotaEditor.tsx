@@ -1,9 +1,10 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { ModalActions } from '@/components/ui/modal';
 import { useEffect, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import adminService, { type QuotaScope } from '../api/services/adminService';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/progress';
 import {
@@ -13,9 +14,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
+import ConfirmationModal from '../modals/ConfirmationModal';
+import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { fmtNumber } from './AdminUI';
 import {
+  BUCKET_COMBINE_HINT,
+  QUOTA_BUCKETS,
   fmtUsd,
   formToPolicy,
   isEmptyForm,
@@ -23,6 +29,7 @@ import {
   usagePercent,
   type Budget,
   type BudgetMode,
+  type QuotaBucket,
   type QuotaForm,
   type QuotaPolicy,
 } from './quotaUtils';
@@ -76,6 +83,55 @@ export function UsageBar({
   );
 }
 
+/**
+ * Picks the quota bucket (All, Direct or Agent traffic) a view shows and
+ * edits, with the line on how the buckets combine under it.
+ *
+ * Args:
+ *   value: The picked bucket.
+ *   onChange: Called with the newly picked bucket.
+ *   fill: Span the row, for a picker that is a form field (the user's modal).
+ *   counts: The number of stored policies per bucket, shown on each item.
+ *   disabled: Hold the picked bucket, while a write to it is pending.
+ */
+export function BucketPicker({
+  value,
+  onChange,
+  fill = false,
+  counts,
+  disabled = false,
+}: {
+  value: QuotaBucket;
+  onChange: (bucket: QuotaBucket) => void;
+  fill?: boolean;
+  counts?: Partial<Record<QuotaBucket, number>>;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <ToggleGroup
+        type="single"
+        fill={fill}
+        value={value}
+        onValueChange={(next) => next && onChange(next as QuotaBucket)}
+        disabled={disabled}
+        aria-label="Quota bucket"
+      >
+        {QUOTA_BUCKETS.map((bucket) => (
+          <ToggleGroupItem
+            key={bucket.value}
+            value={bucket.value}
+            count={counts?.[bucket.value]}
+          >
+            {bucket.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+      <p className="text-muted-foreground text-xs">{BUCKET_COMBINE_HINT}</p>
+    </div>
+  );
+}
+
 function BudgetField({
   label,
   hint,
@@ -96,7 +152,7 @@ function BudgetField({
   return (
     <div>
       <p className="text-foreground text-sm font-medium">{label}</p>
-      <div className="mt-1 flex items-center gap-2">
+      <div className="mt-1 flex flex-wrap items-center gap-2">
         <Select value={mode} onValueChange={(v) => onMode(v as BudgetMode)}>
           <SelectTrigger className="w-40" aria-label={`${label} mode`}>
             <SelectValue />
@@ -119,7 +175,7 @@ function BudgetField({
             aria-label={label}
             placeholder={hint}
             onChange={(e) => onValue(e.target.value)}
-            className="flex-1"
+            className="min-w-24 flex-1"
           />
         ) : null}
       </div>
@@ -128,18 +184,26 @@ function BudgetField({
 }
 
 /**
- * Edits the ``all``-bucket policy of one subject. Saving a form with neither
- * budget set removes the policy, since a policy without an opinion is not stored.
+ * Edits the policy of one subject in one bucket (``all`` unless given).
+ * Saving a form with neither budget set removes the policy, since a policy
+ * without an opinion is not stored. A change of bucket or subject loads its
+ * stored policy. Callers can check `dirty` before switching.
  */
-export default function QuotaEditor({
+export default function useQuotaEditor({
+  open,
+  onCancel,
   scope,
   subjectId,
+  bucket = 'all',
   policy,
   inheritHint,
   onSaved,
 }: {
+  open: boolean;
+  onCancel: () => void;
   scope: QuotaScope;
   subjectId: string | null;
+  bucket?: QuotaBucket;
   policy: QuotaPolicy | null;
   inheritHint: string;
   onSaved: () => void;
@@ -148,11 +212,13 @@ export default function QuotaEditor({
   const [form, setForm] = useState<QuotaForm>(() => policyToForm(policy));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<ActiveState>('INACTIVE');
 
   useEffect(() => {
     setForm(policyToForm(policy));
     setError(null);
-  }, [policy, scope, subjectId]);
+    setConfirmState('INACTIVE');
+  }, [open, policy, scope, subjectId, bucket]);
 
   const patch = (fields: Partial<QuotaForm>) =>
     setForm((prev) => ({ ...prev, ...fields }));
@@ -172,15 +238,17 @@ export default function QuotaEditor({
     }
   };
 
+  // The confirm waits on this promise. `submit` settles it either way and
+  // turns a failure into the inline Alert, so the dialog closes and shows it.
   const remove = () =>
-    submit(() => adminService.deleteQuota(scope, subjectId, 'all', token));
+    submit(() => adminService.deleteQuota(scope, subjectId, bucket, token));
 
   const save = () => {
     if (isEmptyForm(form)) {
-      if (policy) remove();
+      if (policy) setConfirmState('ACTIVE');
       return;
     }
-    const result = formToPolicy(form, policy);
+    const result = formToPolicy(form, policy, bucket);
     if (!result.ok) {
       setError(result.error);
       return;
@@ -188,13 +256,39 @@ export default function QuotaEditor({
     submit(() => adminService.setQuota(scope, subjectId, result.policy, token));
   };
 
-  return (
+  const footer = (
+    <ModalActions
+      cancelLabel="Cancel"
+      onCancel={onCancel}
+      cancelProps={{ disabled: busy }}
+      submitLabel="Save"
+      onSubmit={save}
+      pending={busy}
+      disabled={isEmptyForm(form) && !policy}
+      extra={
+        policy
+          ? {
+              kind: 'action',
+              label: 'Remove',
+              destructive: true,
+              icon: ACTIONS.remove.icon,
+              disabled: busy,
+              onClick: () => setConfirmState('ACTIVE'),
+            }
+          : undefined
+      }
+    />
+  );
+  const body = (
     <div className="flex flex-col gap-4">
       <p className="text-muted-foreground text-xs">{inheritHint}</p>
       {policy && !policy.enabled ? (
-        <p className="text-warning text-xs">
-          This policy is disabled and is not enforced. Saving keeps it disabled.
-        </p>
+        <Alert variant="warning">
+          <AlertDescription>
+            This policy is disabled and is not enforced. Saving keeps it
+            disabled.
+          </AlertDescription>
+        </Alert>
       ) : null}
       <BudgetField
         label="Tokens"
@@ -230,27 +324,17 @@ export default function QuotaEditor({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <div className="flex justify-end gap-2">
-        {policy ? (
-          <Button
-            type="button"
-            variant="destructive-outline"
-            size="sm"
-            disabled={busy}
-            onClick={remove}
-          >
-            Remove
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy || (isEmptyForm(form) && !policy)}
-          onClick={save}
-        >
-          Save
-        </Button>
-      </div>
+      <ConfirmationModal
+        message="Remove this quota?"
+        description="Every budget set here goes back to “Not set here”. You can set them again at any time."
+        modalState={confirmState}
+        setModalState={setConfirmState}
+        submitLabel="Remove"
+        variant="destructive"
+        handleSubmit={remove}
+      />
     </div>
   );
+  const dirty = JSON.stringify(form) !== JSON.stringify(policyToForm(policy));
+  return { body, footer, busy, dirty };
 }

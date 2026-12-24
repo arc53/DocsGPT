@@ -1,4 +1,10 @@
-import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
+import {
+  createAsyncThunk,
+  createSlice,
+  miniSerializeError,
+  PayloadAction,
+  type SerializedError,
+} from '@reduxjs/toolkit';
 
 import payerService from '../../api/services/payerService';
 import schedulesService from '../../api/services/schedulesService';
@@ -19,10 +25,23 @@ import { switchWorkspace } from '../../workspace/workspaceSlice';
 /** Runs per request; a shorter page means the log has reached its oldest run. */
 export const RUNS_PAGE_SIZE = 50;
 
+// A success can arrive before either list. Only the loaded row tells us
+// whether its failure count can be cleared (a paused schedule keeps it).
+type SchedulePatch = Partial<Schedule> & { resetActiveFailures?: boolean };
+
 export type SchedulesState = {
   byAgent: Record<string, Schedule[]>;
+  /** A confirmed cancellation outlives its list row when a chat reopens. */
+  cancelledIds: Record<string, true>;
   /** Only the latest request for each agent may change its list or error. */
-  loadsByAgent: Record<string, { requestId: string; error: string | null }>;
+  loadsByAgent: Record<
+    string,
+    {
+      requestId: string;
+      error: string | null;
+      patches?: Record<string, SchedulePatch>;
+    }
+  >;
   /** The caller's schedules across agents (Activity › Schedules); null until loaded. */
   all: UserSchedule[] | null;
   allLoading: boolean;
@@ -41,7 +60,7 @@ export type SchedulesState = {
    * saves and events in the order they came.
    */
   allChangedSinceRequest: {
-    changes: ({ saved: Schedule } | { id: string; patch: Partial<Schedule> })[];
+    changes: ({ saved: Schedule } | { id: string; patch: SchedulePatch })[];
     deleted: string[];
   };
   runsBySchedule: Record<string, ScheduleRun[]>;
@@ -51,6 +70,7 @@ export type SchedulesState = {
 
 const initialState: SchedulesState = {
   byAgent: {},
+  cancelledIds: {},
   loadsByAgent: {},
   all: null,
   allLoading: false,
@@ -64,11 +84,21 @@ const initialState: SchedulesState = {
 
 export const loadSchedulesForAgent = createAsyncThunk<
   { agentId: string; schedules: Schedule[] },
-  { agentId: string; token: string | null }
->('schedules/loadForAgent', async ({ agentId, token }) => {
-  const r = await schedulesService.listForAgent(agentId, token);
-  return { agentId, schedules: r.schedules };
-});
+  { agentId: string; token: string | null; replay?: boolean },
+  { state: { schedules: SchedulesState } }
+>(
+  'schedules/loadForAgent',
+  async ({ agentId, token }) => {
+    const r = await schedulesService.listForAgent(agentId, token);
+    return { agentId, schedules: r.schedules };
+  },
+  {
+    // Many cards can reopen together. A newly created task, on the other
+    // hand, needs a fresh read even if an older list is on its way.
+    condition: ({ replay, agentId }, { getState }) =>
+      !replay || !getState().schedules.loadsByAgent[agentId]?.patches,
+  },
+);
 
 export const loadAllSchedules = createAsyncThunk<
   UserSchedule[],
@@ -78,17 +108,40 @@ export const loadAllSchedules = createAsyncThunk<
   return r.schedules;
 });
 
+/**
+ * A refused save, as `unwrap` rejects with it: the message, the server's
+ * `code` and, for `schedule_too_frequent`, the minimum gap between runs.
+ */
+export type ScheduleSaveError = SerializedError & {
+  min_interval_seconds?: number;
+};
+
+const serializeSaveError = (error: unknown): ScheduleSaveError => {
+  // A `ScheduleApiError` carries the answer's body.
+  const minimum = (error as { body?: { min_interval_seconds?: unknown } })?.body
+    ?.min_interval_seconds;
+  return {
+    ...miniSerializeError(error),
+    ...(typeof minimum === 'number' ? { min_interval_seconds: minimum } : {}),
+  };
+};
+
 export const createSchedule = createAsyncThunk<
   Schedule,
   {
     agentId: string;
     payload: ScheduleCreatePayload;
     token: string | null;
-  }
->('schedules/create', async ({ agentId, payload, token }) => {
-  const r = await schedulesService.create(agentId, payload, token);
-  return r.schedule;
-});
+  },
+  { serializedErrorType: ScheduleSaveError }
+>(
+  'schedules/create',
+  async ({ agentId, payload, token }) => {
+    const r = await schedulesService.create(agentId, payload, token);
+    return r.schedule;
+  },
+  { serializeError: serializeSaveError },
+);
 
 export const updateSchedule = createAsyncThunk<
   Schedule,
@@ -96,11 +149,16 @@ export const updateSchedule = createAsyncThunk<
     id: string;
     payload: ScheduleUpdatePayload;
     token: string | null;
-  }
->('schedules/update', async ({ id, payload, token }) => {
-  const r = await schedulesService.update(id, payload, token);
-  return r.schedule;
-});
+  },
+  { serializedErrorType: ScheduleSaveError }
+>(
+  'schedules/update',
+  async ({ id, payload, token }) => {
+    const r = await schedulesService.update(id, payload, token);
+    return r.schedule;
+  },
+  { serializeError: serializeSaveError },
+);
 
 export const setSchedulePaused = createAsyncThunk<
   Schedule,
@@ -161,11 +219,34 @@ export const loadRunsForSchedule = createAsyncThunk<
   };
 });
 
-const upsert = (list: Schedule[], next: Schedule): Schedule[] => {
+// A bare edit response omits payer state. Keep the list's context unless
+// the schedule actually transitioned or the server sent an explicit clear.
+const mergeSchedule = (
+  current: Schedule,
+  { resetActiveFailures, ...patch }: SchedulePatch,
+): Schedule => {
+  const next = { ...current, ...patch };
+  if (next.status !== current.status) {
+    next.autopaused = patch.autopaused ?? false;
+    next.paused_for = patch.paused_for ?? null;
+  }
+  if (resetActiveFailures && next.status === 'active')
+    next.consecutive_failure_count = 0;
+  return next;
+};
+
+const upsert = (
+  list: Schedule[],
+  next: Schedule,
+  fallback?: Schedule[] | null,
+): Schedule[] => {
   const idx = list.findIndex((s) => s.id === next.id);
-  if (idx === -1) return [next, ...list];
+  if (idx === -1) {
+    const prior = fallback?.find((s) => s.id === next.id);
+    return [prior ? mergeSchedule(prior, next) : next, ...list];
+  }
   const copy = list.slice();
-  copy[idx] = next;
+  copy[idx] = mergeSchedule(list[idx], next);
   return copy;
 };
 
@@ -223,10 +304,16 @@ const upsertRunDelta = (
  */
 const applyToLists = (state: SchedulesState, next: Schedule): void => {
   if (next.agent_id) {
+    // An edit in All schedules can be the first time the agent's list
+    // sees this schedule. Keep its payer context there too.
     state.byAgent[next.agent_id] = upsert(
       state.byAgent[next.agent_id] ?? [],
       next,
+      state.all,
     );
+    // A save supersedes status events received earlier during an agent load.
+    const patches = state.loadsByAgent[next.agent_id]?.patches;
+    if (patches) patches[next.id] = next;
   }
   if (state.allLoading)
     state.allChangedSinceRequest.changes.push({ saved: next });
@@ -240,50 +327,41 @@ const isLatestAll = (state: SchedulesState, requestId: string): boolean =>
 /** Puts a schedule in the cross-agent list, keeping a listed row's names. */
 const upsertInAll = (state: SchedulesState, next: Schedule): void => {
   if (!state.all) return;
-  const idx = state.all.findIndex((s) => s.id === next.id);
-  if (idx === -1) state.all = [next, ...state.all];
-  else state.all[idx] = { ...state.all[idx], ...next };
+  state.all = upsert(state.all, next);
 };
 
 /** Changes fields of a schedule in the cross-agent list, if it is listed. */
 const patchInAll = (
   state: SchedulesState,
   scheduleId: string,
-  patch: Partial<Schedule>,
+  patch: SchedulePatch,
 ): void => {
   const idx = state.all?.findIndex((s) => s.id === scheduleId) ?? -1;
-  if (state.all && idx !== -1) state.all[idx] = { ...state.all[idx], ...patch };
+  if (state.all && idx !== -1)
+    state.all[idx] = mergeSchedule(state.all[idx], patch);
 };
 
 /** Changes fields of a schedule wherever it is listed (an SSE update). */
 const patchSchedule = (
   state: SchedulesState,
   scheduleId: string,
-  patch: Partial<Schedule>,
+  patch: SchedulePatch,
 ): void => {
-  const found = findAgentForSchedule(state, scheduleId);
-  if (found) {
-    state.byAgent[found.agentId] = upsert(state.byAgent[found.agentId], {
-      ...found.schedule,
-      ...patch,
-    });
+  for (const list of Object.values(state.byAgent)) {
+    const index = list.findIndex((s) => s.id === scheduleId);
+    if (index === -1) continue;
+    list[index] = mergeSchedule(list[index], patch);
+    break;
+  }
+  // An event can arrive before the first agent list tells us which one owns it.
+  for (const load of Object.values(state.loadsByAgent)) {
+    if (load.patches)
+      load.patches[scheduleId] = { ...load.patches[scheduleId], ...patch };
   }
   if (state.allLoading) {
     state.allChangedSinceRequest.changes.push({ id: scheduleId, patch });
   }
   patchInAll(state, scheduleId, patch);
-};
-
-const findAgentForSchedule = (
-  state: SchedulesState,
-  scheduleId: string,
-): { agentId: string; schedule: Schedule } | null => {
-  for (const agentId of Object.keys(state.byAgent)) {
-    const list = state.byAgent[agentId];
-    const schedule = list.find((s) => s.id === scheduleId);
-    if (schedule) return { agentId, schedule };
-  }
-  return null;
 };
 
 const schedulesSlice = createSlice({
@@ -325,17 +403,22 @@ const schedulesSlice = createSlice({
         state.loadsByAgent[action.meta.arg.agentId] = {
           requestId: action.meta.requestId,
           error: null,
+          patches: {},
         };
       })
       .addCase(loadSchedulesForAgent.fulfilled, (state, action) => {
         const load = state.loadsByAgent[action.meta.arg.agentId];
         if (load?.requestId !== action.meta.requestId) return;
-        state.byAgent[action.payload.agentId] = action.payload.schedules;
+        state.byAgent[action.payload.agentId] = action.payload.schedules.map(
+          (s) => mergeSchedule(s, load.patches?.[s.id] ?? {}),
+        );
+        delete load.patches;
         load.error = null;
       })
       .addCase(loadSchedulesForAgent.rejected, (state, action) => {
         const load = state.loadsByAgent[action.meta.arg.agentId];
         if (load?.requestId !== action.meta.requestId) return;
+        delete load.patches;
         load.error = action.error.message || 'failed to load schedules';
       })
       .addCase(loadAllSchedules.pending, (state, action) => {
@@ -380,6 +463,7 @@ const schedulesSlice = createSlice({
       })
       .addCase(deleteSchedule.fulfilled, (state, action) => {
         const id = action.payload;
+        state.cancelledIds[id] = true;
         Object.keys(state.byAgent).forEach((agentId) => {
           state.byAgent[agentId] = removeFrom(state.byAgent[agentId], id);
         });
@@ -463,14 +547,33 @@ const schedulesSlice = createSlice({
                   envelope.ts,
                 );
               }
-              if (envelope.ts) {
-                patchSchedule(state, scheduleId, { last_run_at: envelope.ts });
+              // A workflow waiting for an answer also completes a segment,
+              // but the worker only resets the streak once the run succeeds.
+              const success =
+                envelope.type === 'schedule.run.completed' && !payload.waiting;
+              if (envelope.ts || success) {
+                patchSchedule(state, scheduleId, {
+                  ...(envelope.ts && { last_run_at: envelope.ts }),
+                  ...(success && { resetActiveFailures: true }),
+                });
               }
               break;
             }
-            case 'schedule.autopaused':
-              patchSchedule(state, scheduleId, { status: 'paused' });
+            case 'schedule.autopaused': {
+              const count = payload.consecutive_failure_count;
+              patchSchedule(state, scheduleId, {
+                status: 'paused',
+                autopaused: true,
+                paused_for: null,
+                consecutive_failure_count:
+                  typeof count === 'number' &&
+                  Number.isSafeInteger(count) &&
+                  count > 0
+                    ? count
+                    : 0,
+              });
               break;
+            }
             // Schedule-level status transitions. These revoke a stale
             // ``schedule.autopaused`` (resumed/cancelled) or surface a
             // reconciler/once-schedule finish (completed) that the run
@@ -485,7 +588,13 @@ const schedulesSlice = createSlice({
                   : envelope.type === 'schedule.cancelled'
                     ? 'cancelled'
                     : 'completed';
-              patchSchedule(state, scheduleId, { status });
+              if (status === 'cancelled') state.cancelledIds[scheduleId] = true;
+              patchSchedule(state, scheduleId, {
+                status,
+                autopaused: false,
+                consecutive_failure_count: 0,
+                paused_for: null,
+              });
               break;
             }
             case 'schedule.message.appended':

@@ -5,7 +5,7 @@ import logging
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, NamedTuple, Optional, Tuple
 
 from docsgpt.activity.flags import check_stream
 from docsgpt.core.run_budget import RoundDeferred, StreamCancelled, is_budget_exhausted
@@ -28,6 +28,7 @@ from docsgpt.agents.tools.view_image import add_view_image_tool
 from docsgpt.agents import tool_result_refs, tool_scripts, tool_search
 from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
@@ -61,6 +62,7 @@ from docsgpt.guardrails.config import (
     turn_deadline_seconds_of,
 )
 from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import record_each_item as _record_each_item
 from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
@@ -72,6 +74,7 @@ from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
 from docsgpt.sandbox import sandbox_configured
+from docsgpt.storage.db.serialization import wire_safe
 from docsgpt.logging import (
     agent_log_context,
     build_stack_data,
@@ -92,6 +95,14 @@ APPROVAL_NOT_GIVEN_ON_V1 = (
 
 #: What the model reads for a paused call whose action carried neither a known decision nor a result.
 NO_DECISION_GIVEN = "Not run: no decision was given for this call."
+
+
+class _ClientResult(NamedTuple):
+    """Screened output for the model and the bounded fields the tool card keeps."""
+
+    text: str
+    images: List[Dict[str, Any]]
+    card: Dict[str, str]
 
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
@@ -127,6 +138,24 @@ def _cache_key_for_user(user_id: Any) -> Optional[str]:
     if not user_id:
         return None
     return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
+
+
+def _responses_store_on(llm: Any) -> bool:
+    """Whether ``llm``'s Responses calls are stored and chained across turns.
+
+    Mirrors ``OpenAILLM.responses_store_enabled``: ``OPENAI_RESPONSES_STORE``
+    turns store mode on, and a model whose catalog entry sets
+    ``responses_store: false`` opts out of it.
+
+    Args:
+        llm: The agent's LLM.
+
+    Returns:
+        True when a turn may chain onto the previous turn's response id.
+    """
+    if not settings.OPENAI_RESPONSES_STORE:
+        return False
+    return getattr(getattr(llm, "capabilities", None), "responses_store", True) is not False
 
 
 def _int_or_none(value: Any) -> Optional[int]:
@@ -238,6 +267,8 @@ class BaseAgent(ABC):
     _guardrail_engine_built = False
     guardrails_config = None
     request_id = None
+    # The IANA zone of ``{{ system.local_date }}`` in a workflow's steps; None reads UTC.
+    local_timezone: Optional[str] = None
     is_v1 = False
     turn_capabilities: Optional[TurnCapabilities] = None
     attachment_planning = False
@@ -376,6 +407,8 @@ class BaseAgent(ABC):
                 decoded_token=decoded_token,
                 agent_id=agent_id,
             )
+        # A task set from this turn needs its registry id, including for a custom model.
+        self.tool_executor.model_id = self.model_id
 
         self.attachments = attachments or []
         self.json_schema = None
@@ -616,7 +649,7 @@ class BaseAgent(ABC):
                 "response_id": response_id,
                 "response_chain_key": chain_key,
             }
-            if settings.OPENAI_RESPONSES_STORE
+            if _responses_store_on(self.llm)
             else {}
         )
         metadata = {
@@ -781,6 +814,10 @@ class BaseAgent(ABC):
     ) -> Generator[Dict, None, None]:
         pass
 
+    # Set only for a durable, interactive chat claim. Headless runs have their own decision lifecycle.
+    accept_pause: Optional[Callable[[Dict[str, str], List[str], Dict[str, Dict[str, str]]], Tuple[str, str]]] = None
+    accepted_pause: Optional[Tuple[str, str]] = None
+
     def gen_continuation(
         self,
         messages: List[Dict],
@@ -878,6 +915,16 @@ class BaseAgent(ABC):
             resumed_assistant["reasoning_content"] = reasoning_content
         messages.append(resumed_assistant)
 
+        # A client call is already done, even if an earlier approval interrupts
+        # the loop. Checkpoint its screened card before the first side effect.
+        answers = {key: self._guard_tool_result_text(value) if value else "" for key, value in answers.items()}
+        client_results = self._screen_client_results(pending_tool_calls, actions_by_id)
+        if self.accept_pause is not None:
+            approved_ids = [key for key, action in actions_by_id.items() if action.get("decision") == "approved"]
+            self.accepted_pause = self.accept_pause(
+                answers, approved_ids, {key: result.card for key, result in client_results.items()}
+            )
+
         # Now process each pending call and append tool result messages
         for pending in pending_tool_calls:
             call_id = pending["call_id"]
@@ -944,7 +991,14 @@ class BaseAgent(ABC):
                 finally:
                     # After the run, which journals the call: the decision
                     # is stamped on that row, however the run ended.
-                    record_tool_decision(self.tool_executor, pending, APPROVED)
+                    resume = getattr(self.tool_executor, "chat_resume", None)
+                    if isinstance(resume, ChatResume):
+                        approved.discard(call_id)
+                    reason = resume.refused.get(call_id) if isinstance(resume, ChatResume) else None
+                    if reason:
+                        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+                    else:
+                        record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = bound_tool_result_for_llm(
@@ -976,20 +1030,8 @@ class BaseAgent(ABC):
                 denial = APPROVAL_NOT_GIVEN_ON_V1 if self.is_v1 else APPROVAL_NOT_GIVEN_BY_RESULT
                 yield from self._deny_paused_call(pending, denial, messages)
 
-            elif "result" in action:
-                # Images in a client's result are shown to the model, not
-                # sent as base64 text.
-                result, images = split_content(action["result"], pending.get("llm_name", pending["name"]))
-                result_str = (
-                    json.dumps(result)
-                    if not isinstance(result, str)
-                    else result
-                )
-                # Client-supplied results are as untrusted as server-executed
-                # ones; the executor scans those, so scan these on the same
-                # footing rather than letting a crafted resume payload inject
-                # unscanned text straight into the context.
-                result_str = self._guard_tool_result_text(result_str)
+            elif call_id in client_results:
+                result = client_results[call_id]
                 tc = ToolCall(
                     id=call_id, name=pending["name"], arguments=args
                 )
@@ -998,19 +1040,18 @@ class BaseAgent(ABC):
                     "call_id": call_id,
                     "action_name": pending.get("llm_name", pending["name"]),
                     "arguments": args,
-                    "result": truncate_tool_result(result_str),
-                    "status": result_status(result),
+                    **result.card,
                 }
                 tool_message = self.llm_handler.create_tool_message(
                     # Client-supplied results get the same per-result
                     # cap as server-side tool executions.
                     tc,
                     bound_tool_result_for_llm(
-                        self, tools_dict, call_id, result_str, tool=client_data["action_name"], record=client_data
+                        self, tools_dict, call_id, result.text, tool=client_data["action_name"], record=client_data
                     ),
                 )
-                if images:
-                    tool_message[IMAGES_KEY] = images
+                if result.images:
+                    tool_message[IMAGES_KEY] = result.images
                 messages.append(tool_message)
                 trace_unexecuted_tool_call(tc, client_data, **{"docsgpt.client_executed": True})
                 self.tool_calls.append(client_data)
@@ -1033,6 +1074,37 @@ class BaseAgent(ABC):
         yield {"sources": self.retrieved_docs}
         yield {"tool_calls": self._get_truncated_tool_calls()}
         yield from self._emit_responses_metadata()
+
+    def _screen_client_results(
+        self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, _ClientResult]:
+        """Screen client output once, keeping inline images only for the live model request.
+
+        Args:
+            pending_tool_calls: The saved calls or a stateless client's resent calls.
+            actions_by_id: The client's actions, keyed by call ID.
+
+        Returns:
+            Results for calls resolved by client output. Decisions take precedence,
+            and a result can never stand in for an approval or question answer.
+        """
+        results = {}
+        for pending in pending_tool_calls:
+            call_id = pending["call_id"]
+            action = actions_by_id.get(call_id, {})
+            if (
+                "result" not in action
+                or action.get("decision") in (APPROVED, DENIED)
+                or ask_user.is_awaiting_answer(pending)
+                or pending.get("pause_type") == "awaiting_approval"
+            ):
+                continue
+            result, images = split_content(action["result"], pending.get("llm_name", pending["name"]))
+            text = wire_safe(result) if isinstance(result, str) else json.dumps(result)
+            screened = self._guard_tool_result_text(text)
+            card = {"result": truncate_tool_result(screened), "status": result_status(result)}
+            results[call_id] = _ClientResult(screened, images, card)
+        return results
 
     def _deny_paused_call(
         self,
@@ -1164,7 +1236,7 @@ class BaseAgent(ABC):
 
         call_id = pending["call_id"]
         if answer:
-            result, status = self._guard_tool_result_text(answer), "success"
+            result, status = answer, "success"
         else:
             result, status = SKIPPED_TEXT, "skipped"
         tc = ToolCall(id=call_id, name=pending["name"], arguments=pending["arguments"])
@@ -2271,6 +2343,14 @@ class BaseAgent(ABC):
             + self._source_name_items(names)
             + list(fields.values())
         )
+        # Twins (one source, one text) share the first one's verdict; each still gets its own journal rows.
+        _record_each_item(engine, cache, [
+            (key(item), _chunk_ref(item))
+            for doc in docs
+            if isinstance(doc, dict)
+            for item in (doc if not doc.get("withheld") else {}, {**doc, "text": doc.get("matched_text")})
+            if isinstance(item.get("text"), str) and item["text"]
+        ])
         screened = []
         for doc in docs:
             text = doc.get("text") if isinstance(doc, dict) else None
@@ -3356,7 +3436,7 @@ class BaseAgent(ABC):
         uses_responses = getattr(self.llm, "_uses_responses_api", None)
         if callable(uses_responses) and uses_responses():
             previous_response_id, chain_reset = None, "disabled"
-            if settings.OPENAI_RESPONSES_STORE:
+            if _responses_store_on(self.llm):
                 previous_response_id, chain_reset = self._previous_response_choice()
             # The LLM logs the reason when this turn's first call goes out
             # unchained (it alone knows whether the request really chained).

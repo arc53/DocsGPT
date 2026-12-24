@@ -206,7 +206,10 @@ describe('Chunks', () => {
     expect(container.textContent).toContain(
       'settings.sources.chunkCount {"count":1,"formatted":"1"}',
     );
-    expect(buttonByText('settings.sources.addChunk')).toBeDefined();
+    // A flat graph's Files tab embeds this list with no primary header action.
+    const add = buttonByText('settings.sources.addChunk');
+    expect(add?.dataset.variant).toBe('default');
+    expect(add?.querySelector('svg')).toBeNull();
   });
 
   // The header's byline already carries it; only a chunk list inside a file
@@ -894,7 +897,7 @@ describe('Chunks', () => {
         buttonByText('settings.sources.editor.cancel')!.click(),
       );
       await act(async () =>
-        buttonByText('settings.sources.editor.discard')!.click(),
+        buttonByText('components.unsavedChanges.leave')!.click(),
       );
       expect(drawer()).toBeNull();
       expect(tile()).not.toBeNull();
@@ -1271,7 +1274,7 @@ describe('Chunks', () => {
       buttonByText('settings.sources.editor.cancel')!.click(),
     );
     expect(document.body.textContent).not.toContain(
-      'settings.sources.editor.discardMessage',
+      'components.unsavedChanges.leaveTitle',
     );
     expect(drawer()).toBeNull();
   });

@@ -1,4 +1,6 @@
+import TeamRowAction from '../TeamRowAction';
 import {
+  ArrowRight,
   Bot,
   KeyRound,
   Plug,
@@ -6,7 +8,7 @@ import {
   Repeat,
   type LucideIcon,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -16,6 +18,7 @@ import payerService, {
   type TeamUsage,
   type TeamUsagePausedItem,
 } from '../../api/services/payerService';
+import type { TeamUsageOffsets } from '../../api/endpoints';
 import { canManageTeam, type TeamRole } from '../../api/services/teamsService';
 import SkeletonLoader from '../../components/SkeletonLoader';
 import StatCard from '../../components/StatCard';
@@ -26,6 +29,7 @@ import { EmptyState } from '../../components/ui/empty-state';
 import { ListRow, ListRows } from '../../components/ui/list-row';
 import { SectionHeader } from '../../components/ui/section-header';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group';
+import { showActionToast } from '../../notifications/actionToastSlice';
 import {
   formatPayerDate,
   payerOf,
@@ -73,6 +77,17 @@ const PAUSED_ICONS: Record<TeamUsagePausedItem['type'], LucideIcon> = {
 
 type Amount = { tokens: number; cost: number };
 type Period = 'current' | 'previous';
+type UsageList = 'by_person' | 'by_agent';
+/**
+ * Where a list's next page starts: the rows the server has sent, repeats
+ * included; `done` once a page came back empty.
+ */
+type ListPaging = { fetched: number; done: boolean };
+
+const pagingOf = (rows: unknown[] | undefined): ListPaging => ({
+  fetched: rows?.length ?? 0,
+  done: false,
+});
 
 type UsageTabProps = {
   team: Team;
@@ -93,12 +108,18 @@ function AmountCell({ value, sub }: { value: string; sub?: string }) {
 }
 
 /**
- * A titled list that shows its first rows and the rest on "Show all".
+ * A titled list that shows its first rows and the rest on "Show all". The
+ * server sends a page of a longer list: `total` counts every row, "Show all"
+ * opens the rows loaded, and "Show more" beside "Show fewer" loads the next
+ * page while `hasMore`.
  */
 function ReportList<T>({
   testId,
   title,
   rows,
+  total = rows.length,
+  hasMore = false,
+  onMore,
   renderRow,
   empty,
   footnote,
@@ -106,16 +127,31 @@ function ReportList<T>({
   testId: string;
   title: string;
   rows: T[];
+  total?: number;
+  /** The server has rows not yet sent. */
+  hasMore?: boolean;
+  /** Loads and appends the next page; resolves once it is in. */
+  onMore?: () => Promise<void>;
   renderRow: (row: T) => ReactNode;
   empty: string;
   footnote?: string;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const shown = expanded ? rows : rows.slice(0, PREVIEW_ROWS);
+  const more = async () => {
+    if (!onMore) return;
+    setLoadingMore(true);
+    try {
+      await onMore();
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   return (
     <section data-testid={testId} className="flex min-w-0 flex-col gap-3">
-      <SectionHeader as="h4" size="sm" title={title} count={rows.length} />
+      <SectionHeader as="h4" size="sm" title={title} count={total} />
       {rows.length === 0 ? (
         <EmptyState size="xs" illustration="none" title={empty} />
       ) : (
@@ -124,18 +160,29 @@ function ReportList<T>({
         </Card>
       )}
       {rows.length > PREVIEW_ROWS && (
-        <Button
-          variant="link"
-          size="inline"
-          className="self-start"
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {expanded
-            ? t('payer.team.showFewer')
-            : t('payer.team.showAll', {
-                formatted: formatCount(rows.length),
-              })}
-        </Button>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {expanded && onMore && hasMore && (
+            <Button
+              variant="link"
+              size="inline"
+              loading={loadingMore}
+              onClick={more}
+            >
+              {t('payer.team.showMore')}
+            </Button>
+          )}
+          <Button
+            variant="link"
+            size="inline"
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded
+              ? t('payer.team.showFewer')
+              : t('payer.team.showAll', {
+                  formatted: formatCount(Math.max(total, rows.length)),
+                })}
+          </Button>
+        </div>
       )}
       {footnote ? (
         <p className="text-muted-foreground text-xs">{footnote}</p>
@@ -167,17 +214,28 @@ export default function UsageTab({ team, role }: UsageTabProps) {
     'loading',
   );
   const [reload, setReload] = useState(0);
+  const [paging, setPaging] = useState<Record<UsageList, ListPaging>>({
+    by_person: pagingOf([]),
+    by_agent: pagingOf([]),
+  });
+  // Bumped by each report load, so a page asked for before it is dropped.
+  const loadId = useRef(0);
   const allowed = canManageTeam(role);
 
   useEffect(() => {
     if (!allowed) return;
     let cancelled = false;
+    loadId.current += 1;
     setStatus('loading');
     payerService
       .getTeamUsage(team.id, period, token)
       .then((body) => {
         if (cancelled) return;
         setReport(body);
+        setPaging({
+          by_person: pagingOf(body?.by_person),
+          by_agent: pagingOf(body?.by_agent),
+        });
         setKind(usagePeriodOf(body?.period?.kind));
         setStatus('ready');
       })
@@ -186,10 +244,88 @@ export default function UsageTab({ team, role }: UsageTabProps) {
       });
     return () => {
       cancelled = true;
+      // A page asked for this report lands nowhere, the tab gone included.
+      loadId.current += 1;
     };
   }, [allowed, team.id, token, period, reload]);
 
   if (!allowed) return null;
+
+  // Use the first page's spending cutoff for both lists. A late entry dated
+  // before it can still reorder rows, so count repeats in the offset but
+  // show them only once.
+  const loadMore = async (list: UsageList) => {
+    if (!report) return;
+    const asked = loadId.current;
+    const offset = paging[list].fetched;
+    const offsets: TeamUsageOffsets =
+      list === 'by_person'
+        ? { by_person_offset: offset }
+        : { by_agent_offset: offset };
+    if (report.as_of) offsets.as_of = report.as_of;
+    try {
+      const page = await payerService.getTeamUsage(
+        team.id,
+        period,
+        token,
+        offsets,
+      );
+      if (asked !== loadId.current) return;
+      // Never append a page from a different report, e.g. after a rollover.
+      if (
+        page.as_of !== report.as_of ||
+        page.period?.start !== report.period?.start ||
+        page.period?.end !== report.period?.end
+      ) {
+        setReload((n) => n + 1);
+        return;
+      }
+      const sent = page[list]?.length ?? 0;
+      setPaging((prev) => ({
+        ...prev,
+        [list]: { fetched: offset + sent, done: sent === 0 },
+      }));
+      setReport((prev) => {
+        if (!prev) return prev;
+        if (list === 'by_person') {
+          const known = new Set(prev.by_person.map((row) => row.user_id));
+          return {
+            ...prev,
+            by_person: [
+              ...prev.by_person,
+              ...page.by_person.filter((row) => !known.has(row.user_id)),
+            ],
+            by_person_total: page.by_person_total ?? prev.by_person_total,
+          };
+        }
+        const known = new Set(prev.by_agent.map((row) => row.agent_id));
+        return {
+          ...prev,
+          by_agent: [
+            ...prev.by_agent,
+            ...page.by_agent.filter((row) => !known.has(row.agent_id)),
+          ],
+          by_agent_total: page.by_agent_total ?? prev.by_agent_total,
+        };
+      });
+    } catch {
+      if (asked === loadId.current)
+        dispatch(
+          showActionToast({
+            variant: 'destructive',
+            message: t('payer.team.loadError'),
+          }),
+        );
+    }
+  };
+
+  // More to load until the server has sent the list's full count (absent
+  // from an older server: nothing more) or a page came back empty.
+  const hasMore = (list: UsageList): boolean => {
+    const total =
+      list === 'by_person' ? report?.by_person_total : report?.by_agent_total;
+    return !paging[list].done && paging[list].fetched < (total ?? 0);
+  };
 
   // Dollars when any model used here has rates, tokens otherwise, as quotas
   // count.
@@ -385,7 +521,17 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         key={`${item.type}-${item.id}`}
         wrap
         leading={
-          <Avatar aria-hidden="true" size="sm" shape="square" variant="icon">
+          <Avatar
+            aria-hidden="true"
+            size="sm"
+            shape="square"
+            variant={
+              item.type !== 'source_sync' &&
+              item.paused_for?.reason === 'team_locked'
+                ? 'icon'
+                : 'warning'
+            }
+          >
             <Icon className="size-4" aria-hidden />
           </Avatar>
         }
@@ -393,16 +539,14 @@ export default function UsageTab({ team, role }: UsageTabProps) {
         description={
           <>
             <span className="block">{kindLine}</span>
-            {reason ? (
-              <span className="text-warning block">{reason}</span>
-            ) : null}
+            {reason ? <span className="block">{reason}</span> : null}
           </>
         }
         trailing={
           connectionPath ? (
             <Button
-              variant="outline"
-              size="sm"
+              variant="link"
+              size="inline"
               className="shrink-0"
               aria-label={t('payer.team.paused.openConnectionLabel', {
                 name: title,
@@ -411,20 +555,18 @@ export default function UsageTab({ team, role }: UsageTabProps) {
               onClick={() => connectionPath && openInTeam(connectionPath)}
             >
               {t('payer.team.paused.openConnection')}
+              <ArrowRight />
             </Button>
           ) : target ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0"
-              aria-label={t('payer.team.paused.takeOverLabel', {
+            <TeamRowAction
+              action="takeOver"
+              text={t('payer.common.takeOver.submit')}
+              label={t('payer.team.paused.takeOverLabel', {
                 name: title,
                 ...noEscape,
               })}
               onClick={() => openInTeam(target)}
-            >
-              {t('payer.common.takeOver.submit')}
-            </Button>
+            />
           ) : null
         }
       />
@@ -529,6 +671,9 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           testId="usage-by-person"
           title={t('payer.team.byPerson.title')}
           rows={report.by_person}
+          total={report.by_person_total}
+          hasMore={hasMore('by_person')}
+          onMore={() => loadMore('by_person')}
           renderRow={personRow}
           empty={t('payer.team.empty')}
         />
@@ -536,6 +681,9 @@ export default function UsageTab({ team, role }: UsageTabProps) {
           testId="usage-by-agent"
           title={t('payer.team.byAgent.title')}
           rows={report.by_agent}
+          total={report.by_agent_total}
+          hasMore={hasMore('by_agent')}
+          onMore={() => loadMore('by_agent')}
           renderRow={agentRow}
           empty={t('payer.team.byAgent.empty')}
           footnote={t('payer.team.byAgent.totalsOnly')}

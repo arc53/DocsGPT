@@ -38,7 +38,7 @@ The backend image already contains everything the default configuration loads at
 On a machine with internet access, pull the images and save them to one file:
 
 ```bash
-TAG=<version>   # the release you deploy, e.g. 1.2.0; avoid latest in a mirror
+TAG=<version>   # the release you deploy, e.g. 1.3.0; avoid latest in a mirror
 docker pull arc53/docsgpt:$TAG
 docker pull redis:6-alpine
 docker pull arc53/docsgpt-postgres:16-0.8.7
@@ -63,12 +63,12 @@ To use an embedding model other than the two defaults, build your own backend im
 The [Kubernetes manifests](/Deploying/Kubernetes-Deploying) pin every image. The default stack uses:
 
 ```text
-arc53/docsgpt:1.2.0
+arc53/docsgpt:1.3.0
 arc53/docsgpt-postgres:16-0.8.7
 redis:7.4-alpine
 ```
 
-The opt-in manifests add `arc53/docsgpt-sandbox:1.2.0` (code-execution sandbox), `qdrant/qdrant:v1.19.1` and `mongo:8.0`. Check the `image:` lines in `deployment/k8s` for the release you deploy, since they change with it. Push the images to your internal registry and point the manifests at it, either by editing the `image:` lines or with an `images:` entry in `kustomization.yaml`:
+The opt-in manifests add `arc53/docsgpt-sandbox:1.3.0` (code-execution sandbox), `qdrant/qdrant:v1.19.1` and `mongo:8.0`. Check the `image:` lines in `deployment/k8s` for the release you deploy, since they change with it. Push the images to your internal registry and point the manifests at it, either by editing the `image:` lines or with an `images:` entry in `kustomization.yaml`:
 
 ```yaml
 images:
@@ -108,7 +108,7 @@ LLM_NAME=your-model-name
 API_KEY=None
 ```
 
-Setting `OPENAI_BASE_URL` also removes DocsGPT's hosted model from the model list. See [Local inference engines](/Models/local-inference) for the base URL of each server.
+Leave `ENABLE_HOSTED_DOCSGPT` off. With this local server configured, the hosted DocsGPT model is unavailable even to saved selections. [Review existing models and backups](/upgrading#review-hosted-model-choices) for other external destinations. Run `docsgpt doctor` to check your default. See [Local inference engines](/Models/local-inference) for the base URL of each server.
 
 ## 3. Switch off the features that call out
 

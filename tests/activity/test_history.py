@@ -11,6 +11,7 @@ from sqlalchemy import text
 from docsgpt.activity import history
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.schedule_runs import ScheduleRunsRepository
 from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 
@@ -211,6 +212,17 @@ class TestRunsThatWaited:
         [row] = history.list_history(pg_conn, "u1")["runs"]
         assert (row["kind"], row["status"], row["id"], row["workflow_run_id"]) == ("webhook", "waiting", pause, run)
 
+    @pytest.mark.parametrize("asked, expected", [("u1", True), ("u2", False)])
+    def test_waiting_webhook_distinguishes_the_reader_from_other_people(self, pg_conn, asked, expected):
+        agent, run = _workflow_run(pg_conn, status="waiting", minutes_ago=30)
+        _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, request_id="task-1")
+        PersonRequestsRepository(pg_conn).create(
+            kind="step", team_id=None, owner_id="u1", title="Review", asked_user_ids=[asked],
+            deadline=_now() + timedelta(hours=1), workflow_run_id=run, node_id="ask",
+        )
+        [row] = self._webhooks(pg_conn)
+        assert row["you_can_answer"] is expected
+
     def test_a_resumed_run_is_one_row_with_its_final_status(self, pg_conn):
         agent, run = _workflow_run(pg_conn, status="completed", minutes_ago=1)
         pause = _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, minutes_ago=30, request_id="task-1")
@@ -259,12 +271,17 @@ class TestRunsThatWaited:
     def test_a_tool_approval_run_waits_while_its_pause_does(self, pg_conn):
         agent = _agent(pg_conn, "Vendor Due Diligence")
         _trace(pg_conn, status="paused", agent=agent, minutes_ago=30, request_id="task-3")
-        pg_conn.execute(
+        pause_id = pg_conn.execute(
             text("INSERT INTO agent_run_pauses (trigger, current_call_id, state) "
-                 "VALUES ('webhook', 'call-1', CAST(:s AS json))"),
+                 "VALUES ('webhook', 'call-1', CAST(:s AS json)) RETURNING id"),
             {"s": json.dumps({"webhook_task_id": "task-3", "messages": []})},
+        ).scalar_one()
+        PersonRequestsRepository(pg_conn).create(
+            kind="tool", team_id=None, owner_id="u1", title="Approval", asked_user_ids=["u1"],
+            deadline=_now() + timedelta(hours=1), details={"pause_id": str(pause_id)},
         )
-        assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["waiting"]
+        [row] = self._webhooks(pg_conn)
+        assert row["status"] == "waiting" and row["you_can_answer"] is True
         # Its pause gone with no rest recorded (the payer stopped it, the resume broke): it did not go on.
         pg_conn.execute(text("DELETE FROM agent_run_pauses"))
         assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["failed"]

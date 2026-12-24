@@ -2,7 +2,7 @@
 title: Team Workspaces
 sidebarTitle: 🏢 Team Workspaces
 description: How team workspaces work in DocsGPT, including the workspace switcher, Personal and team items, the four team roles, shared folders, accounts connected for the team, the team's custom models, moving work into a team and back, what stays personal, who pays for runs, the team Usage tab and chat export.
-lastUpdated: 2026-12-01
+lastUpdated: 2026-12-16
 ---
 
 # Team Workspaces
@@ -12,6 +12,18 @@ Every team has a workspace: a place for the team's agents, knowledge, tools and 
 Each item lives in exactly one workspace. Where it lives decides who owns it and who can reach it.
 
 To create a team and add members, see [Teams and sharing](/Using/teams-and-sharing). For the team API and the audit events, see [Access Control & Teams](/Deploying/Access-Control#teams).
+
+## User types and roles
+
+DocsGPT has three kinds of user role and permission level. Each one covers something different, and a person can have all three:
+
+| Kind | Roles | What it covers |
+| --- | --- | --- |
+| **Team role** | **Viewer**, **Editor**, **Admin**, **Owner** | Everything in one team's workspace. Viewers use the team's items, Editors also create and change them, Admins also publish agents and manage members, and the Owner can also transfer or delete the team. See [Team roles](#team-roles). |
+| **Access to a shared item** | **Viewer**, **Editor** | One personal item that someone shared with you. See [Share with a team or a teammate](/Using/teams-and-sharing#share-with-a-team-or-a-teammate). |
+| **Instance role** | **user**, **admin** | The whole DocsGPT instance. Everyone is a user; an instance admin also manages users, roles and usage in the admin dashboard. See [Global roles](/Deploying/Access-Control#global-roles-rbac). |
+
+A team Admin is not an instance admin. An instance admin can manage any team's members and settings, but sees a team's items and chats only as a member of that team.
 
 ## Personal and team workspaces
 
@@ -193,11 +205,11 @@ Nothing pauses. The model keeps running on the key they entered, also after they
 
 - **Copy to a team.** On one of your own models in Personal, **Copy to a team** gives a team you're an Admin of its own copy, with the same key. Your model stays as it is. See [Copy a model to a team](/Models/custom-models#copy-a-model-to-a-team).
 - **Move.** When an agent [moves into the team](#move-to-team-and-back), your custom model on it switches to the team's matching model, if the team has one; see [What can't move](#what-cant-move).
-- **Import.** An agent imported into a team uses the team's model with the same base URL and model ID. Without one, an Admin enters the API key and the import adds the model to the team; for an Editor, the model is left off: "not the team's model yet, will be left off". A model named only by its id is used only if the team owns it.
+- **Import.** An agent imported into a team uses the team's model with the same base URL and model ID. An Admin can add a missing model with its API key. An Editor can select a model the workspace already has. For a workflow step with an unavailable model, [choose a replacement or explicitly use the run's model](/Using/web-app#import-an-agent-from-yaml). A custom model named only by ID must belong to the team.
 
 ### Deleting a team model
 
-Deleting a team model asks you to confirm and names the team's agents and workflows that use it. An agent set to it runs on the instance's default model instead. A workflow node set to it stops with *Model '…' is not available* until someone picks another model for the node; see [Where the model appears](/Models/custom-models#where-the-model-appears).
+Before you confirm deletion, review the team's agents and workflows that use the model. If you disable or delete it, agents that use it as their primary model and workflow steps set to it stop until you restore the model or choose a replacement. See [Where the model appears](/Models/custom-models#where-the-model-appears).
 
 While the team has a custom model, the team can't be deleted: a team Admin removes them on the team's **Custom models** page first. The team's **Settings** names them and offers **Open Custom models**.
 
@@ -302,7 +314,7 @@ Locking pauses what is already outside. Nothing is deleted, and unlocking brings
 - **Shares with other teams pause.** What uses a shared item in the other team runs without it, and a shared agent stops answering that team's members.
 - **The team's agents stop answering outside.** API key, widget, public link, webhook, `/v1` and MCP callers are told the agent is paused, and so are signed-in visitors on a public link. Members still chat with the agents in the app.
 - **The team's shared chat links stop opening**, and nobody can make new ones. The same goes for chat links other teams made with the team's agents.
-- **Nothing moves out.** Nobody can move items or folders out of the team, or export its agents. An agent with outside access can't move in.
+- **Nothing moves out.** Nobody can move items or folders out of the team, export its agents or export another team's agent that uses one of its items. An agent with outside access can't move in.
 
 Admins can still publish a draft agent for the team's members; it gets no API key.
 
@@ -426,6 +438,8 @@ The team's Owner and Admins have a **Usage** tab on the team's page. It reports 
 - **By person**, with each person's role. People who have left the team stay listed with what they used.
 - **By agent**, with its requests, how many people used it, whether its own limit is on, and who pays for its outside access. An agent moved out of the team since shows as "Moved out", with what it used here and nothing about where it is now.
 - **What is paused**: every schedule, outside access and scheduled source sync in the team that is paused for its payer, and every paused [team account](#pauses-and-reconnect), with the reason and who paid. Each schedule or outside access links to the agent's page, where the right role can [take it over](#take-over); a team account opens on **Connectors**.
+
+The people and agents are listed by what they used, most first. Each list counts everyone in it beside its title and shows its first five. **Show all** opens the first 200, and **Show more** loads 200 more at a time. Both lists and the totals use the same cutoff for spending, set when you open the report. Refresh the page to include newer spending.
 
 Amounts are in dollars where the models have a price, and in tokens otherwise. Only use in this workspace counts: a member's Personal use never shows here, and an agent's use stays in the report after it is moved out. Use recorded before this release isn't in it.
 

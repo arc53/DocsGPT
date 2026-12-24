@@ -613,6 +613,17 @@ class TestResumeInputGuardrails(_ResumeHarness):
         (record,) = executor.tool_calls
         assert "ada@example.com" not in record["result"] and "[EMAIL]" in record["result"]
 
+    def test_acceptance_only_keeps_screened_answers_and_precedes_execution(self):
+        """A missing or lost checkpoint stops the action before the executor sees it."""
+        agent, executor = self._agent(REDACT_INPUT)
+        agent.accept_pause = Mock(side_effect=RuntimeError("lost claim"))
+        pending = [dict(self.APPROVAL), dict(self.PENDING)]
+        actions = [{"call_id": "c0", "decision": "approved"}, {"call_id": "c1", "answer": "ada@example.com"}]
+        with pytest.raises(RuntimeError, match="lost claim"):
+            list(agent.gen_continuation([], {}, pending, actions))
+        agent.accept_pause.assert_called_once_with({"c1": "[EMAIL]"}, ["c0"], {})
+        executor.execute.assert_not_called()
+
     def test_a_clean_answer_passes(self):
         _events, messages, executor = self._resume({"call_id": "c1", "answer": "Team size? → 11-50"}, BLOCK_INPUT)
 

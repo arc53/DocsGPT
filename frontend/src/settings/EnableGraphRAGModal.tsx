@@ -209,19 +209,13 @@ export default function EnableGraphRAGModal({
     );
   } else if (phase === 'summary' && summary) {
     footer = (
-      <Button type="button" onClick={closeModal} size="lg" shape="pill">
+      <Button place="footer" type="button" onClick={closeModal}>
         {t('settings.sources.graphrag.enable.done')}
       </Button>
     );
   } else if (phase === 'error') {
     footer = (
-      <Button
-        type="button"
-        variant="ghost"
-        onClick={closeModal}
-        size="lg"
-        shape="pill"
-      >
+      <Button place="footer" type="button" variant="ghost" onClick={closeModal}>
         {t('cancel')}
       </Button>
     );

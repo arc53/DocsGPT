@@ -9,9 +9,11 @@ from sqlalchemy import text as sql_text
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
+from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, paused_message_view
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
+from docsgpt.api.user.conversations.agent_links import agent_link_tokens
 from docsgpt.person_requests.chat import is_request_turn, outside_metadata
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -22,6 +24,7 @@ from docsgpt.storage.db.repositories.conversations import (
     team_visible_sql,
 )
 from docsgpt.storage.db.repositories.message_events import MessageEventsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
@@ -71,11 +74,12 @@ class DeleteConversation(Resource):
 class DeleteAllConversations(Resource):
     @api.doc(
         description=(
-            "Deletes all of the caller's conversations in the current workspace (the workspace header; "
-            "Personal without it). A team's needs current membership (404 otherwise)."
+            "Deletes all of the caller's listed conversations (the chat list) in the current workspace (the "
+            "workspace header; Personal without it). Conversations made through an agent's API key, widget or "
+            "share link are kept. A team's needs current membership (404 otherwise)."
         ),
     )
-    def get(self):
+    def delete(self):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
@@ -184,6 +188,7 @@ class GetConversations(Resource):
                 conversations = ConversationsRepository(conn).list_for_user(
                     user_id, limit=limit, before=before, before_id=before_id, team_id=workspace.team_id
                 )
+                links = agent_link_tokens(conn, user_id, conversations)
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -194,7 +199,8 @@ class GetConversations(Resource):
                         else None
                     ),
                     "is_shared_usage": conversation.get("is_shared_usage", False),
-                    "shared_token": conversation.get("shared_token", None),
+                    # The agent's live link, never a copy stored on the chat.
+                    "shared_token": links.get(str(conversation["id"])),
                     "date": conversation.get("date"),
                     # A message landed the user has not seen (cleared by
                     # POST /api/conversations/<id>/read).
@@ -268,6 +274,7 @@ class SearchConversations(Resource):
                 conversations = ConversationsRepository(conn).search_for_user(
                     user_id, query, limit=limit, team_id=workspace.team_id
                 )
+                links = agent_link_tokens(conn, user_id, conversations)
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -278,7 +285,8 @@ class SearchConversations(Resource):
                         else None
                     ),
                     "is_shared_usage": conversation.get("is_shared_usage", False),
-                    "shared_token": conversation.get("shared_token", None),
+                    # The agent's live link, never a copy stored on the chat.
+                    "shared_token": links.get(str(conversation["id"])),
                     "match_field": conversation.get("match_field"),
                     "match_snippet": self._build_match_snippet(
                         conversation.get("match_text") or "", query
@@ -319,6 +327,7 @@ class GetSingleConversation(Resource):
                     return make_response(jsonify({"status": "not found"}), 404)
                 conv_pg_id = str(conversation["id"])
                 messages = repo.get_messages(conv_pg_id)
+                link = agent_link_tokens(conn, user_id, [conversation]).get(conv_pg_id)
                 # Someone the chat is shared with reads a request as a share's reader does: never who was
                 # asked, who answered or the comment.
                 outsider = str(conversation.get("user_id")) != str(user_id)
@@ -353,6 +362,13 @@ class GetSingleConversation(Resource):
                         # reload lays out text, reasoning and tool calls as live.
                         "segments": metadata.get("segments"),
                     }
+                    if (
+                        metadata.get("resume_retryable") and not outsider
+                        and PendingToolStateRepository(conn).message_pause(conv_pg_id, user_id, query["message_id"])
+                    ):
+                        # Failed before accepting a decision. The same message
+                        # still owns the pause, so let the client tail it.
+                        query["status"] = "streaming"
                     if metadata:
                         query["metadata"] = metadata
                     # A summary row an earlier version stored: the client hides
@@ -403,11 +419,14 @@ class GetSingleConversation(Resource):
             return make_response(jsonify({"success": False}), 400)
         data = {
             "queries": queries,
+            # The title, for a chat that is not in the sidebar's loaded page.
+            "name": conversation.get("name"),
             "agent_id": (
                 str(conversation["agent_id"]) if conversation.get("agent_id") else None
             ),
             "is_shared_usage": conversation.get("is_shared_usage", False),
-            "shared_token": conversation.get("shared_token", None),
+            # The agent's live link, never a copy stored on the chat.
+            "shared_token": link,
             # The chat's own workspace; a link to it switches the app there.
             "workspace": conversation_workspace(conversation),
         }
@@ -581,21 +600,23 @@ class GetMessageTail(Resource):
                 sources = msg.get("sources") or []
                 tool_calls = msg.get("tool_calls") or []
                 segments = (msg.get("message_metadata") or {}).get("segments")
-                if status in ("pending", "streaming") and (
-                    response == TERMINATED_RESPONSE_PLACEHOLDER
-                ):
-                    partial = MessageEventsRepository(conn).reconstruct_partial(
-                        message_id
-                    )
-                    response = partial["response"]
-                    thought = partial["thought"] or thought
-                    if partial["sources"]:
-                        sources = partial["sources"]
-                    if partial["tool_calls"]:
-                        tool_calls = partial["tool_calls"]
-                    # The order it streamed in, so a reload (a turn paused for
-                    # approval) places its tool cards where they were.
-                    segments = partial["segments"] or None
+                retryable = (msg.get("message_metadata") or {}).get("resume_retryable")
+                if status in ("pending", "streaming") or retryable:
+                    pause = PendingToolStateRepository(conn).message_pause(msg["conversation_id"], user_id, message_id)
+                    if pause:
+                        expired = pause["status"] == "pending" and pause["expired"]
+                        status = "complete" if expired else "streaming"
+                        partial = paused_message_view(conn, pause, RETIRED_EXPIRED if expired else None)
+                    elif status != "failed" and response == TERMINATED_RESPONSE_PLACEHOLDER:
+                        partial = MessageEventsRepository(conn).reconstruct_partial(message_id)
+                    else:
+                        partial = None
+                    if partial:
+                        response = partial["response"]
+                        thought = partial["thought"] or thought
+                        sources = partial["sources"] if pause else partial["sources"] or sources
+                        tool_calls = partial["tool_calls"] if pause else partial["tool_calls"] or tool_calls
+                        segments = partial["segments"] or None
         except Exception as err:
             current_app.logger.error(
                 f"Error tailing message {message_id}: {err}", exc_info=True

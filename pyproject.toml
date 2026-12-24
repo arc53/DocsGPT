@@ -44,7 +44,7 @@ dependencies = [
   "croniter>=7.0.0,<8",
   "cryptography>=50.0.2,<51",
   "dataclasses-json>=0.6.7,<0.7",
-  "daytona>=0.231.0,<0.232",
+  "daytona>=0.240.0,<0.241",
   "ddgs>=8.0.0,<10",
   "defusedxml>=0.7.1,<0.8",
   "docx2txt>=0.9,<0.10",
@@ -97,7 +97,7 @@ dependencies = [
   "pgvector>=0.5,<1",
   "pillow>=13.0.0,<14",
   "praw>=8.0.2,<9",
-  "psycopg[binary,pool]>=3.1,<4",
+  "psycopg[binary,pool]>=3.3.10,<4",
   "pydantic>=2.13.5,<3",
   # run_tool_script runs model-written Python in Monty's sandboxed interpreter.
   "pydantic-monty>=1.7.0,<2",

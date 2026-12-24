@@ -11,6 +11,7 @@ import {
   formatDateTime,
 } from '../../utils/dateTimeUtils';
 import { formatBytes } from '../../utils/stringUtils';
+import { ocrLanguageMessage } from '../../utils/ocrLanguageWarning';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
 import { DescriptionItem, DescriptionList } from '../ui/description-list';
@@ -143,6 +144,7 @@ export default function DocumentDetailsPanel({
   const ready = loaded.status === 'ready' ? loaded : null;
   const doc = ready?.document ?? null;
   const parse = doc?.parse ?? null;
+  const languageWarning = parse?.ocr?.language_warning;
   const failure = ready ? ready.fetch_failure : (fetchFailure ?? null);
   const level = fetchLevel(failure);
   const label = 'settings.sources.documentDetails';
@@ -169,8 +171,8 @@ export default function DocumentDetailsPanel({
 
   const openLink = url ? (
     <IconButton
+      place="row"
       variant="ghost-muted"
-      size="icon-sm"
       side="bottom"
       label={
         providerName
@@ -389,11 +391,22 @@ export default function DocumentDetailsPanel({
             ) : null,
           ]}
         />
-        {warnings.length > 0 || parse?.partial ? (
+        {warnings.length > 0 || parse?.partial || languageWarning ? (
           <Alert variant="warning">
             <AlertTitle>{t(`${label}.withWarnings`)}</AlertTitle>
             <AlertDescription>
-              {parse?.partial ? <p>{t(`${label}.partial`)}</p> : null}
+              {languageWarning ? (
+                <p className="wrap-anywhere">
+                  {ocrLanguageMessage(
+                    t,
+                    languageWarning,
+                    'source',
+                    shownPath || title,
+                  )}
+                </p>
+              ) : parse?.partial ? (
+                <p>{t(`${label}.partial`)}</p>
+              ) : null}
               {warnings.map((warning, index) => (
                 <p key={index}>{warningText(t, warning)}</p>
               ))}

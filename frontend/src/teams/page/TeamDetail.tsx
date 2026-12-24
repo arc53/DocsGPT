@@ -1,7 +1,8 @@
+import { ActionBar } from '@/components/ui/action-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 
 import teamsService, {
   type TeamGrant,
@@ -12,7 +13,7 @@ import SkeletonLoader from '../../components/SkeletonLoader';
 import { Avatar } from '../../components/ui/avatar';
 import { Button } from '../../components/ui/button';
 import { EmptyState } from '../../components/ui/empty-state';
-import { NavTab } from '../../components/ui/tabs';
+import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import DetailBreadcrumb from '../../navigation/DetailBreadcrumb';
 import SectionShell from '../../navigation/SectionShell';
 import { showActionToast } from '../../notifications/actionToastSlice';
@@ -25,6 +26,7 @@ import {
   selectTeamsError,
   selectTeamsLoading,
 } from '../teamsSlice';
+import TeamHeaderActions from './TeamHeaderActions';
 import MembersTab from './MembersTab';
 import SettingsTab from './SettingsTab';
 import SharedItemsTab from './SharedItemsTab';
@@ -59,6 +61,29 @@ export default function TeamDetail() {
   // The caller's role as the grants answer says it: fresher than the list's.
   const [liveRole, setLiveRole] = useState<TeamRole | null>(null);
   const [grantsSettled, setGrantsSettled] = useState(false);
+  // The Settings tab's unsaved name or description; the page's own exits
+  // (the crumb, the tab links) ask before dropping it, offering Save while
+  // the tab can save it (not with a blank name).
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsSave, setSettingsSave] = useState<{
+    save: () => Promise<void>;
+  } | null>(null);
+  const onSettingsLeaveSave = useCallback(
+    (save: (() => Promise<void>) | null) =>
+      setSettingsSave(save ? { save } : null),
+    [],
+  );
+  const leaveGuard = useLeaveGuard(
+    settingsDirty,
+    settingsSave && {
+      onSave: settingsSave.save,
+      name: team?.name,
+      error: (reason) =>
+        reason instanceof Error && reason.message
+          ? reason.message
+          : t('settings.teams.updateFailed'),
+    },
+  );
 
   useEffect(() => {
     dispatch(loadTeams({ token }));
@@ -122,9 +147,8 @@ export default function TeamDetail() {
             action={
               teamsError ? undefined : (
                 <Button
+                  place="row"
                   type="button"
-                  variant="outline"
-                  shape="pill"
                   onClick={() => navigate(TEAMS_ROOT)}
                 >
                   {t('settings.teams.detail.backToTeams')}
@@ -159,11 +183,26 @@ export default function TeamDetail() {
   return (
     <SectionShell>
       <div className="flex flex-col gap-6">
-        <div className="flex min-h-9.5 items-center">
+        <div className="flex min-h-9.5 items-center gap-2">
           <DetailBreadcrumb
+            className="flex-1"
             parentLabel={t('settings.teams.label')}
             currentLabel={team.name}
-            onParentClick={() => navigate(TEAMS_ROOT)}
+            onParentClick={() => leaveGuard.leaveTo(TEAMS_ROOT)}
+          />
+          <TeamHeaderActions
+            key={team.id}
+            team={team}
+            role={role}
+            onRoleChanged={loadGrants}
+            save={
+              current.key === 'settings'
+                ? (settingsSave?.save ?? null)
+                : undefined
+            }
+            onOpen={(url, beforeLeave) =>
+              leaveGuard.leaveTo(url, { beforeLeave })
+            }
           />
         </div>
 
@@ -201,28 +240,24 @@ export default function TeamDetail() {
           </div>
         </div>
 
-        <nav
-          aria-label={t('settings.teams.tabs.label')}
-          className="border-border flex items-center border-b"
-        >
-          {tabs.map((entry) => (
-            // -mb-px lays the tab's 2px underline over the nav's 1px baseline.
-            <NavTab
-              key={entry.key}
-              current={entry.key === current.key}
-              className="-mb-px"
-            >
-              {entry.key === current.key ? (
-                <span>{t(entry.labelKey)}</span>
-              ) : (
-                <Link to={teamPath(team.id, entry.key)}>
-                  {t(entry.labelKey)}
-                </Link>
-              )}
-            </NavTab>
-          ))}
-        </nav>
-
+        <div className="border-border border-b">
+          <ActionBar
+            className="-mb-px"
+            place="chrome"
+            items={[]}
+            menuLabel={t('settings.teams.tabs.label')}
+            views={{
+              label: t('settings.teams.tabs.label'),
+              value: current.key,
+              onNavigate: leaveGuard.onNavigate(),
+              options: tabs.map((entry) => ({
+                value: entry.key,
+                label: t(entry.labelKey),
+                to: teamPath(team.id, entry.key),
+              })),
+            }}
+          />
+        </div>
         {current.key === 'members' && (
           <MembersTab
             team={team}
@@ -240,8 +275,16 @@ export default function TeamDetail() {
           />
         )}
         {current.key === 'usage' && <UsageTab team={team} role={role} />}
-        {current.key === 'settings' && <SettingsTab team={team} role={role} />}
+        {current.key === 'settings' && (
+          <SettingsTab
+            team={team}
+            role={role}
+            onDirtyChange={setSettingsDirty}
+            onLeaveSave={onSettingsLeaveSave}
+          />
+        )}
       </div>
+      {leaveGuard.dialog}
     </SectionShell>
   );
 }

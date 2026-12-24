@@ -1,10 +1,10 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { Database, ScrollText, Wrench } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Avatar } from '@/components/ui/avatar';
-import { Badge } from '@/components/ui/badge';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ListRow, ListRows } from '@/components/ui/list-row';
 
@@ -157,16 +157,17 @@ export default function AgentUsesSection({
 
   const badgeFor = (item: ResourceState) => {
     if (item.state === 'stopped')
-      return <Badge variant="warning">{t(`${K}.stopped`)}</Badge>;
+      return <StatusTag level="warning" label={t(`${K}.stopped`)} />;
     if (item.writes_allowed === false)
-      return <Badge variant="neutral">{t(`${K}.adminOff`)}</Badge>;
+      return <StatusTag level="neutral" label={t(`${K}.adminOff`)} />;
     const blocked = blockedWrites(item, allowlist).length;
     if (blocked === 0) return null;
     const all = blocked === (item.owner_credential_writes ?? []).length;
     return (
-      <Badge variant="warning">
-        {t(all ? `${K}.writesOff` : `${K}.writesSomeOff`)}
-      </Badge>
+      <StatusTag
+        level="warning"
+        label={t(all ? `${K}.writesOff` : `${K}.writesSomeOff`)}
+      />
     );
   };
 

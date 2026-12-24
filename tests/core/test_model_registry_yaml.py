@@ -96,7 +96,7 @@ def _make_settings(**overrides):
     s.GROQ_API_KEY = None
     s.OPEN_ROUTER_API_KEY = None
     s.NOVITA_API_KEY = None
-    s.LLM_PROVIDER = ""
+    s.LLM_PROVIDER = "docsgpt"
     s.LLM_NAME = None
     s.API_KEY = None
     s.MODELS_CONFIG_DIR = None
@@ -211,11 +211,11 @@ class TestRegistryPermutations:
         with patch("docsgpt.core.settings.settings", s):
             reg = ModelRegistry()
         ids = {m.id for m in reg.get_all_models()}
-        assert ids == EXPECTED_IDS["openai"] | EXPECTED_IDS["docsgpt"]
+        assert ids == EXPECTED_IDS["openai"]
 
     def test_structured_output_is_on_unless_a_model_turns_it_off(self) -> None:
         """A model without the flag supports structured output; an explicit false still wins."""
-        s = _make_settings(GROQ_API_KEY="gsk-test", LLM_PROVIDER="groq")
+        s = _make_settings(GROQ_API_KEY="gsk-test", LLM_PROVIDER="groq", ENABLE_HOSTED_DOCSGPT=True)
         with patch("docsgpt.core.settings.settings", s):
             reg = ModelRegistry()
         caps = {m.id: m.capabilities.supports_structured_output for m in reg.get_all_models()}
@@ -345,12 +345,11 @@ class TestDefaultModelResolution:
             reg = ModelRegistry()
         assert reg.default_model_id == "claude-opus-4-7"
 
-    def test_falls_back_to_first_model_when_no_match(self):
-        s = _make_settings()
+    def test_no_default_when_no_match(self):
+        s = _make_settings(LLM_PROVIDER="invalid", OPENAI_API_KEY="sk")
         with patch("docsgpt.core.settings.settings", s):
             reg = ModelRegistry()
-        assert reg.default_model_id is not None
-        assert reg.default_model_id in reg.models
+        assert reg.default_model_id is None
 
 
 # ── Forward-compat: user_id parameter is accepted everywhere ─────────────
@@ -400,3 +399,26 @@ class TestSendReasoningContent:
         (catalog,) = load_model_yamls([tmp_path])
         assert catalog.models
         assert all(m.capabilities.send_reasoning_content is False for m in catalog.models)
+
+
+@pytest.mark.unit
+class TestResponsesStore:
+    """``responses_store``: a model can opt out of store-mode Responses chaining."""
+
+    def test_defaults_to_following_the_setting(self, tmp_path) -> None:
+        (tmp_path / "bare.yaml").write_text(
+            "provider: openai_compatible\napi_key_env: BARE_KEY\nbase_url: https://example.test/v1\n"
+            "models:\n  - id: bare-model\n"
+        )
+        (catalog,) = load_model_yamls([tmp_path])
+        assert catalog.models[0].capabilities.responses_store is True
+
+    def test_a_model_turns_it_off(self, tmp_path) -> None:
+        (tmp_path / "mixed.yaml").write_text(
+            "provider: openai_compatible\napi_key_env: MIXED_KEY\nbase_url: https://example.test/v1\n"
+            "defaults:\n  api_flavor: responses\n"
+            "models:\n  - id: chains\n  - id: unchained\n    responses_store: false\n"
+        )
+        (catalog,) = load_model_yamls([tmp_path])
+        caps = {m.id: m.capabilities.responses_store for m in catalog.models}
+        assert caps == {"chains": True, "unchained": False}

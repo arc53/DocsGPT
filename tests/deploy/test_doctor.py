@@ -3,6 +3,8 @@
 import argparse
 import re
 import socket
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -244,6 +246,100 @@ class TestChecks:
         assert check.level == "fail"
         assert "API_KEY" in check.detail
 
+    @pytest.mark.parametrize("key", ["  ", "None", " none "])
+    @pytest.mark.parametrize(
+        ("provider", "name"), [("anthropic", "API_KEY"), ("openai_compatible", "DEEPSEEK_API_KEY")]
+    )
+    def test_unset_key_is_not_a_working_provider(self, key, provider, name):
+        env = {"LLM_PROVIDER": provider, name: key}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
+    def test_unrelated_provider_key_does_not_pass_the_check(self):
+        check = commands._check_provider({"LLM_PROVIDER": "anthropic", "OPENAI_API_KEY": "sk"})
+        assert check.level == "fail"
+
+    def test_unknown_provider_with_generic_key_does_not_pass(self):
+        check = commands._check_provider({"LLM_PROVIDER": "opeani", "API_KEY": "sk"})
+        assert check.level == "fail"
+
+    def test_a_keyless_local_server_needs_a_name_and_endpoint(self):
+        env = {"LLM_PROVIDER": "openai", "OPENAI_BASE_URL": "http://localhost:11434/v1", "LLM_NAME": "local"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+        env["OPENAI_BASE_URL"] = "https://"
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
+    @pytest.mark.parametrize("url", ["None", " nOnE ", "  ", ""])
+    def test_unset_endpoint_uses_native_openai(self, url: str) -> None:
+        """The provider and default model checks agree when the settings file has an unset URL."""
+        env = {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "sk-test", "OPENAI_BASE_URL": url}
+        provider = commands._check_provider(env)
+        model = commands._check_model(env)
+        assert provider.level == model.level == "ok"
+        assert provider.detail == "openai" and "(openai)" in model.detail
+
+    def test_local_endpoint_and_name_follow_optional_string_settings(self) -> None:
+        """Strip a configured URL and treat the placeholder name as missing."""
+        env = {"LLM_PROVIDER": "openai", "OPENAI_BASE_URL": "  http://localhost:8090/v1  ", "LLM_NAME": "local"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+        env["LLM_NAME"] = " None "
+        assert commands._check_provider(env).level == commands._check_model(env).level == "fail"
+
+    @pytest.mark.parametrize(
+        ("provider", "key_name"),
+        [("openai", "API_KEY"), ("openai_compatible", "OPENAI_API_KEY"), ("docsgpt", "API_KEY")],
+    )
+    def test_keyed_http_endpoint_uses_the_service_plaintext_policy(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str, key_name: str
+    ) -> None:
+        """A shell or process override cannot authorize the service's configured key."""
+        from docsgpt.core.settings import settings
+
+        env = {
+            "LLM_PROVIDER": provider, "LLM_NAME": "served", key_name: "service-key",
+            "OPENAI_BASE_URL": "http://account:secret@llm.example.com/v1",
+        }
+        monkeypatch.setenv("LLM_ALLOW_PLAINTEXT_ENDPOINTS", "true")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", True)
+        for check in (commands._check_provider(env), commands._check_model(env)):
+            assert check.level == "fail"
+            assert "HTTPS" in check.detail and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+            assert all(value not in check.detail for value in ("service-key", "account", "secret"))
+
+        monkeypatch.setenv("LLM_ALLOW_PLAINTEXT_ENDPOINTS", "false")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+        env["LLM_ALLOW_PLAINTEXT_ENDPOINTS"] = "on"
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+
+    def test_invalid_plaintext_override_is_reported(self) -> None:
+        """An invalid exception cannot authorize a key or make doctor raise."""
+        env = {
+            "LLM_PROVIDER": "openai", "LLM_NAME": "served", "API_KEY": "service-key",
+            "OPENAI_BASE_URL": "http://llm.example.com/v1", "LLM_ALLOW_PLAINTEXT_ENDPOINTS": "invalid",
+        }
+        for check in (commands._check_provider(env), commands._check_model(env)):
+            assert check.level == "fail" and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+
+    @pytest.mark.parametrize(
+        ("url", "key"), [("http://ollama:11434/v1", "sk-local"), ("http://llm.example.com/v1", " None ")]
+    )
+    def test_local_or_keyless_http_endpoint_is_allowed(self, url: str, key: str) -> None:
+        """The HTTP rule only restricts sending deployment keys to nonlocal hosts."""
+        env = {"LLM_PROVIDER": "openai", "API_KEY": key, "OPENAI_BASE_URL": url, "LLM_NAME": "served"}
+        assert commands._check_provider(env).level == commands._check_model(env).level == "ok"
+
+    def test_model_proxy_checks_the_provider_key_and_selected_url(self, tmp_path: Path) -> None:
+        """A per-model proxy uses the provider key even when the catalog row has no key of its own."""
+        (tmp_path / "google.yaml").write_text(
+            "provider: google\nmodels:\n  - id: proxied\n    base_url: http://llm.example.com/gemini\n"
+        )
+        env = {
+            "LLM_PROVIDER": "google", "GOOGLE_API_KEY": "g", "MODELS_CONFIG_DIR": str(tmp_path), "LLM_NAME": "proxied"
+        }
+        check = commands._check_model(env)
+        assert check.level == "fail" and "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in check.detail
+        env["LLM_ALLOW_PLAINTEXT_ENDPOINTS"] = "true"
+        assert commands._check_model(env).level == "ok"
+
     def test_a_provider_with_a_key_and_a_base_url(self):
         check = commands._check_provider(
             {"LLM_PROVIDER": "openai", "API_KEY": "x", "OPENAI_BASE_URL": "http://localhost:8090/v1"}
@@ -276,15 +372,26 @@ class TestChecks:
         assert check.level == "ok"
         assert "gpt-5.5" in check.detail and "openai" in check.detail
 
-    def test_a_provider_that_falls_back_to_the_hosted_api_fails(self):
-        check = commands._check_model({"LLM_PROVIDER": "anthropic"})
+    def test_a_provider_without_a_default_fails_even_with_a_populated_catalog(self):
+        check = commands._check_model({"LLM_PROVIDER": "anthropic", "OPENAI_API_KEY": "sk"})
         assert check.level == "fail"
-        assert "hosted DocsGPT API" in check.detail
+        assert "no default model" in check.detail
         assert "ANTHROPIC_API_KEY" in check.detail
 
-    def test_an_ignored_llm_name_is_a_warning(self):
+    def test_ambiguous_compatible_endpoints_need_a_name(self):
+        check = commands._check_model(
+            {"LLM_PROVIDER": "openai_compatible", "DEEPSEEK_API_KEY": "a", "ZAI_API_KEY": "b"}
+        )
+        assert check.level == "fail" and "LLM_NAME" in check.detail
+
+    def test_a_shell_only_compatible_key_does_not_make_the_service_usable(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "shell-only")
+        check = commands._check_model({"LLM_PROVIDER": "openai_compatible", "LLM_NAME": "deepseek-v4-flash"})
+        assert check.level == "fail"
+
+    def test_unavailable_llm_name_fails(self):
         check = commands._check_model({"LLM_PROVIDER": "openai", "API_KEY": "sk", "LLM_NAME": "gpt-4o"})
-        assert check.level == "warn"
+        assert check.level == "fail"
         assert "gpt-4o" in check.detail
 
     def test_a_hosted_ocr_endpoint_without_a_rate_is_a_warning(self):
@@ -325,6 +432,20 @@ class TestChecks:
     def test_openai_compatible_without_any_catalog_key_is_a_problem(self):
         check = commands._check_provider({"LLM_PROVIDER": "openai_compatible"})
         assert check.level == "fail"
+
+    def test_openai_compatible_with_a_keyless_catalog_needs_no_key(self, tmp_path):
+        """A model YAML without api_key_env describes a server that takes no key; its models always load."""
+        (tmp_path / "local.yaml").write_text(
+            "provider: openai_compatible\n"
+            "display_provider: local\n"
+            "base_url: http://localhost:8000/v1\n"
+            "models:\n"
+            "  - id: local-model\n"
+            "    display_name: Local model\n"
+        )
+        env = {"LLM_PROVIDER": "openai_compatible", "MODELS_CONFIG_DIR": str(tmp_path)}
+        check = commands._check_provider(env)
+        assert check.level == "ok"
 
     def test_openai_compatible_with_a_local_endpoint_needs_no_catalog_key(self):
         """OPENAI_BASE_URL plus LLM_NAME registers the server's models without any model YAML."""
@@ -1384,9 +1505,9 @@ class TestDoctorDecisions:
 
     def test_downloaded_files_are_named(self, tmp_path):
         from docsgpt.decisions import files
-        from docsgpt.decisions.models import V02
+        from docsgpt.decisions.models import V03
 
-        folder = tmp_path / V02.id / V02.revision / "onnx"
+        folder = tmp_path / V03.id / V03.revision / "onnx"
         folder.mkdir(parents=True)
         for name in files.ONNX_FILES:
             (folder / name).write_bytes(b"x")
@@ -1456,8 +1577,8 @@ class TestDoctorDecisions:
         assert str(request.url) == "http://127.0.0.1:7095/v1/models"
         assert request.headers["authorization"] == "Bearer k"
 
-    @pytest.mark.parametrize("plan, tokens", [("onnx", 320), ("torch", 1220)])
-    def test_relevance_on_shows_its_call_against_the_timeout(self, server, monkeypatch, plan, tokens):
+    @pytest.mark.parametrize("plan, tokens, timeout", [("onnx", 320, "30s"), ("torch", 1220, "2s")])
+    def test_relevance_on_shows_its_call_against_the_timeout(self, server, monkeypatch, plan, tokens, timeout):
         from docsgpt.decisions.latency import SpeedProfile
 
         _, reply = server
@@ -1475,8 +1596,8 @@ class TestDoctorDecisions:
         monkeypatch.setattr(SpeedProfile, "predict_s", predict)
         env = {"DECISION_BASE_URL": "http://127.0.0.1:7095", "DECISION_KEY": "k", "DECISION_RELEVANCE_ENABLED": "true"}
         check = commands._check_decisions(env, docker=False)
-        assert re.search(r"rag_rerank on at \d+\.\d\ds of 2s", check.detail)
-        # A CPU (ONNX) server scores best-window passages; a GPU one whole chunks.
+        assert re.search(rf"rag_rerank on at \d+\.\d\ds of {timeout}", check.detail)
+        # A CPU (ONNX) server scores best-window passages against the CPU deadline; a GPU one whole chunks.
         (shape,) = shapes
         assert shape.states == 20 and shape.state_tokens == tokens
 
@@ -1666,7 +1787,117 @@ class TestDoctorAnalytics:
         assert _run(["doctor", "--dir", str(tmp_path)], _context()) == 0, "a backlog is a warning, not a failure"
         lines = capsys.readouterr().out.splitlines()
         assert any(line.startswith("[warn] analytics 9 messages") for line in lines), lines
-        assert broker.urls == ["redis://localhost:6379/3"]
+        assert set(broker.urls) == {"redis://localhost:6379/3"}
+
+
+class FakeBeatRedis:
+    """A Redis client holding RedBeat's lock key and schedule set; ``down`` fails every call."""
+
+    def __init__(self, lock=False, entries=0, down=False):
+        self.lock = lock
+        self.entries = entries
+        self.down = down
+        self.read = []
+
+    def _reachable(self):
+        if self.down:
+            raise ConnectionError("Error 61 connecting to localhost:6379. Connection refused.")
+
+    def exists(self, key):
+        self._reachable()
+        self.read.append(key)
+        return 1 if self.lock and key == commands.BEAT_LOCK_KEY else 0
+
+    def zcard(self, key):
+        self._reachable()
+        self.read.append(key)
+        return self.entries if key == commands.BEAT_SCHEDULE_KEY else 0
+
+
+class TestDoctorBeat:
+    """The beat row: the RedBeat lock says a scheduler lives, the schedule set says it has entries; a warning at most."""
+
+    BROKER = "redis://localhost:6379/0"
+
+    @pytest.fixture
+    def beat_redis(self, monkeypatch):
+        """Route doctor's Redis client to a FakeBeatRedis."""
+        import redis
+
+        fake = FakeBeatRedis()
+        fake.urls = []
+
+        def from_url(cls, url, **kwargs):
+            fake.urls.append(url)
+            return fake
+
+        monkeypatch.setattr(redis.Redis, "from_url", classmethod(from_url))
+        return fake
+
+    def test_the_keys_are_the_ones_redbeat_uses_for_this_app(self):
+        from redbeat.schedulers import RedBeatConfig
+
+        from docsgpt.celery_init import celery
+
+        conf = RedBeatConfig(celery)
+        assert commands.BEAT_LOCK_KEY == conf.lock_key
+        assert commands.BEAT_SCHEDULE_KEY == conf.schedule_key
+
+    def test_no_lock_means_no_scheduler_runs(self, beat_redis):
+        """Entries stay in Redis after beat dies, so a filled set without the lock is still no scheduler."""
+        beat_redis.entries = 12
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "warn"
+        assert "no beat scheduler is running" in check.detail
+        assert "scheduled agents" in check.detail
+        assert "`docsgpt beat`" in check.detail
+
+    def test_a_lock_with_an_empty_schedule_is_a_beat_with_no_entries(self, beat_redis):
+        """A live beat with nothing to fire; the message names the condition, not a platform as its cause."""
+        beat_redis.lock = True
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "warn"
+        assert "holds the lock but has no schedule entries" in check.detail
+        assert "macOS" not in check.detail and "-B" not in check.detail
+        assert "restart" in check.detail
+        assert "`docsgpt beat`" in check.detail
+        assert "no beat scheduler is running" not in check.detail
+
+    def test_a_lock_and_entries_is_ok(self, beat_redis):
+        beat_redis.lock = True
+        beat_redis.entries = 12
+        check = commands._check_beat(self.BROKER)
+        assert check.level == "ok"
+        assert "12" in check.detail
+        assert set(beat_redis.read) == {commands.BEAT_LOCK_KEY, commands.BEAT_SCHEDULE_KEY}
+
+    def test_the_broker_url_is_the_one_given(self, beat_redis):
+        commands._check_beat("redis://given:6379/4")
+        assert beat_redis.urls == ["redis://given:6379/4"]
+
+    def test_without_a_broker_nothing_is_read(self, beat_redis):
+        """The redis row already fails when no Redis is configured."""
+        check = commands._check_beat(None)
+        assert check.level == "warn"
+        assert beat_redis.urls == []
+
+    def test_a_broker_that_does_not_answer_is_not_a_second_failure(self, beat_redis):
+        beat_redis.down = True
+        check = commands._check_beat("redis://user:sUpErSeCrEt@localhost:6379/0")
+        assert check.level == "warn"
+        assert "cannot be read" in check.detail
+        assert "sUpErSeCrEt" not in check.detail
+
+    def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch, beat_redis):
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
+        (tmp_path / ".env").write_text(
+            "LLM_PROVIDER=docsgpt\nCELERY_BROKER_URL=redis://localhost:6379/3\n", encoding="utf-8"
+        )
+        assert _run(["doctor", "--dir", str(tmp_path)], _context()) == 0, "no beat is a warning, not a failure"
+        lines = capsys.readouterr().out.splitlines()
+        assert any(line.startswith("[warn] beat ") for line in lines), lines
+        assert beat_redis.urls == ["redis://localhost:6379/3"]
 
 
 class TestAnalyticsConsumers:
@@ -1770,3 +2001,136 @@ class TestVectorStoreCheck:
         check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
         assert check.level == "warn"
         assert "do not load" in check.detail
+
+
+class TestStoreBaselineCheck:
+    """The saved store of unmarked sources, next to VECTOR_STORE."""
+
+    @pytest.fixture
+    def database(self, pg_conn, monkeypatch):
+        """Doctor's own engine, answering from the test's transaction."""
+        from contextlib import nullcontext
+
+        import sqlalchemy
+
+        engine = MagicMock()
+        engine.connect.side_effect = lambda: nullcontext(pg_conn)
+        monkeypatch.setattr(sqlalchemy, "create_engine", lambda *args, **kwargs: engine)
+        return pg_conn
+
+    def _check(self, store="qdrant"):
+        return commands._check_store_baseline("postgresql://u:secret@db/docsgpt", {"VECTOR_STORE": store})
+
+    def test_a_difference_names_both_stores_the_count_and_the_command(self, database):
+        from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        assert (self._check().level, "no vector store saved yet" in self._check().detail) == ("ok", True)
+        AppMetadataRepository(database).set("vector_store_baseline", "faiss")
+        # Every source has its store on record: the old baseline pauses none.
+        assert self._check().level == "ok"
+        assert self._check().detail == "saved vector store faiss, VECTOR_STORE qdrant"
+        SourcesRepository(database).create("Docs", user_id="alice", type="local")
+        check = self._check()
+        assert check.level == "warn"
+        assert "saved vector store faiss, VECTOR_STORE qdrant; 1 source(s)" in check.detail
+        assert "docsgpt vector-store-baseline --set qdrant" in check.detail
+        assert self._check("faiss").level == "ok"
+
+    def test_it_reads_the_database_the_uri_names(self, pg_conn):
+        uri = pg_conn.engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+        check = commands._check_store_baseline(uri, {"VECTOR_STORE": "qdrant"})
+        assert check.level == "ok" and "no vector store saved yet" in check.detail
+
+    def test_a_baseline_that_cannot_be_read_is_unknown(self):
+        check = commands._check_store_baseline("postgresql://u:secret@127.0.0.1:1/docsgpt", {"VECTOR_STORE": "qdrant"})
+        assert check.level == "warn" and check.detail.startswith("unknown: ")
+        assert "secret" not in check.detail
+
+    def test_other_checks_say_what_is_missing(self):
+        assert commands._check_store_baseline(None, {}) is None
+        assert self._check("not-a-store") is None
+
+    def test_doctor_prints_it(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
+        monkeypatch.setattr(
+            commands, "_check_store_baseline", lambda uri, env: commands.Check("baseline", "warn", f"asked {uri}"),
+        )
+        (tmp_path / ".env").write_text("LLM_PROVIDER=docsgpt\n", encoding="utf-8")
+        assert _run(["doctor", "--dir", str(tmp_path), "--postgres-uri", "postgresql://other"], _context()) == 0
+        assert "[warn] baseline  asked postgresql://other" in capsys.readouterr().out
+
+
+class _VectorCursor:
+    """Answers the vector search check: pgvector's version, then its settings."""
+
+    def __init__(self, version="0.8.0", ef="40", iterative="off", has_hnsw=True):
+        self.answers = [(version,) if version else None, None, (ef, iterative, "vectors", has_hnsw)]
+        self.statements = []
+
+    def execute(self, statement):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.answers.pop(0) if self.statements[-1].startswith("select extversion") else self.answers.pop()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+class TestVectorSearchCheck:
+    """pgvector's HNSW settings: a per-source index needs ef_search at the search's k and iterative scan."""
+
+    PG = {"VECTOR_STORE": "pgvector", "POSTGRES_URI": "postgresql://u:p@localhost/vectors"}
+
+    def _check(self, monkeypatch, env=None, **answers):
+        import psycopg
+
+        cursor = _VectorCursor(**answers)
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
+        return commands._check_vector_search({**self.PG, **(env or {})}), cursor
+
+    def test_a_low_ef_search_and_no_iterative_scan_are_a_warning_with_the_fix(self, monkeypatch):
+        check, _ = self._check(monkeypatch)
+        assert check.name == "vectors" and check.level == "warn"
+        assert "hnsw.ef_search is 40, below the 80 rows" in check.detail
+        assert 'run ALTER DATABASE "vectors" SET hnsw.iterative_scan = strict_order' in check.detail
+
+    def test_it_agrees_with_the_sweep(self, monkeypatch):
+        """Iterative scan off with ef_search at the search's rows: the sweep builds, so no warning."""
+        check, _ = self._check(monkeypatch, ef="80", iterative="off")
+        assert check.level == "ok"
+
+    def test_good_settings_are_ok(self, monkeypatch):
+        check, _ = self._check(monkeypatch, ef="200", iterative="strict_order")
+        assert check.level == "ok" and "hnsw.ef_search 200" in check.detail
+
+    def test_relaxed_order_is_not_taken_as_right(self, monkeypatch):
+        check, _ = self._check(monkeypatch, ef="200", iterative="relaxed_order")
+        assert check.level == "warn" and "relaxed_order, which may return rows out of order" in check.detail
+        assert "hnsw.iterative_scan = strict_order" in check.detail
+
+    def test_an_old_pgvector_says_it_has_no_iterative_scan(self, monkeypatch):
+        check, _ = self._check(monkeypatch, version="0.7.4", ef="40", iterative=None)
+        assert check.level == "warn" and "0.7.4 has no iterative scan" in check.detail
+        assert "iterative_scan = strict_order" not in check.detail
+        assert 'run ALTER DATABASE "vectors" SET hnsw.ef_search = 200' in check.detail
+        check, _ = self._check(monkeypatch, version="0.7.4", ef="200", iterative=None)
+        assert check.level == "ok"
+
+    def test_nothing_to_say_without_indexes_or_the_threshold(self, monkeypatch):
+        check, _ = self._check(monkeypatch, {"PGVECTOR_SOURCE_INDEX_MIN_ROWS": "0"}, has_hnsw=False)
+        assert check is None
+
+    def test_nothing_on_another_store_without_pgvector_or_without_a_database(self, monkeypatch):
+        assert commands._check_vector_search({"VECTOR_STORE": "faiss"}) is None
+        check, _ = self._check(monkeypatch, version=None)
+        assert check is None
+        import psycopg
+
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(OSError("refused")))
+        assert commands._check_vector_search(self.PG) is None

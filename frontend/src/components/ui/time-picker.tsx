@@ -20,6 +20,11 @@ export interface TimePickerProps {
   minuteStep?: number;
   /** Hide the leading clock icon when ``false``. */
   showIcon?: boolean;
+  /**
+   * Only the minutes Select, after a ":" (a minute past every hour). The hour
+   * in ``value`` is kept as it is.
+   */
+  minutesOnly?: boolean;
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
@@ -43,6 +48,7 @@ export function TimePicker({
   className,
   minuteStep = 1,
   showIcon = true,
+  minutesOnly = false,
 }: TimePickerProps) {
   const { hour, minute } = React.useMemo(() => parseValue(value), [value]);
 
@@ -70,24 +76,26 @@ export function TimePicker({
           aria-hidden="true"
         />
       )}
-      <Select
-        value={String(hour)}
-        onValueChange={(v) => emit(Number(v), minute)}
-      >
-        <SelectTrigger
-          aria-label={ariaLabel ? `${ariaLabel} hours` : 'Hours'}
-          className="w-19"
+      {!minutesOnly && (
+        <Select
+          value={String(hour)}
+          onValueChange={(v) => emit(Number(v), minute)}
         >
-          <SelectValue>{pad2(hour)}</SelectValue>
-        </SelectTrigger>
-        <SelectContent className="max-h-60">
-          {hourOptions.map((h) => (
-            <SelectItem key={h} value={String(h)}>
-              {pad2(h)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            aria-label={ariaLabel ? `${ariaLabel} hours` : 'Hours'}
+            className="w-19"
+          >
+            <SelectValue>{pad2(hour)}</SelectValue>
+          </SelectTrigger>
+          <SelectContent className="max-h-60">
+            {hourOptions.map((h) => (
+              <SelectItem key={h} value={String(h)}>
+                {pad2(h)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       <span className="text-muted-foreground text-sm select-none">:</span>
       <Select
         value={String(minute)}

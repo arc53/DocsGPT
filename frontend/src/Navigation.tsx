@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { SidebarButton } from '@/components/ui/button';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
@@ -22,24 +23,23 @@ import {
   AGENTS_MANAGE_ROOT,
   agentChatPath,
   agentEditPathFor,
-  sharedAgentPath,
 } from './agents/paths';
 import { canOpenAgentEditor } from './agents/agentAccess';
 import { Agent } from './agents/types';
 import conversationService from './api/services/conversationService';
 import userService from './api/services/userService';
-import Discord from './assets/discord.svg';
-import Github from './assets/git_nav.svg';
+import Discord from './assets/discord.svg?react';
+import Github from './assets/git_nav.svg?react';
 import { Avatar } from './components/ui/avatar';
-import { Button } from './components/ui/button';
 import { IconButton } from './components/ui/icon-button';
 import { LoadingState } from '@/components/ui/loading-state';
-import Twitter from './assets/TwitterX.svg';
+import Twitter from './assets/TwitterX.svg?react';
 import Help from './components/Help';
+import { resolveConversationRoute } from './conversation/conversationRoute';
 import {
-  type ConversationAgentFields,
   handleAbort,
   loadConversation,
+  selectConversationName,
   selectQueries,
   setConversation,
   updateConversationId,
@@ -47,7 +47,7 @@ import {
 import ConversationTile from './conversation/ConversationTile';
 import { useMediaQuery } from './hooks';
 import useTokenAuth from './hooks/useTokenAuth';
-import { cn, focusRing, overlayScrim } from './lib/utils';
+import { cn, overlayScrim } from './lib/utils';
 import ConfirmationModal from './modals/ConfirmationModal';
 import JWTModal from './modals/JWTModal';
 import SearchConversationsModal from './modals/SearchConversationsModal';
@@ -119,6 +119,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const queries = useSelector(selectQueries);
   const conversations = useSelector(selectConversations);
   const conversationId = useSelector(selectConversationId);
+  const conversationName = useSelector(selectConversationName);
   const modalStateDeleteConv = useSelector(selectModalStateDeleteConv);
   const agents = useSelector(selectAgents);
   const sharedAgents = useSelector(selectSharedAgents);
@@ -175,8 +176,21 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
       ? t(section.parentLabelKey)
       : t('navigation.backToApp');
 
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const railButton = useRef<HTMLButtonElement>(null);
+  const mobileButton = useRef<HTMLButtonElement>(null);
+  const focusToggle = useRef(false);
+  const toggleSidebar = () => {
+    focusToggle.current = true;
+    setNavOpen(!navOpen);
+  };
+
+  const closeNavOnMobile = () => {
+    if (isMobile && navOpen) toggleSidebar();
+  };
+
   const exitSectionFrom = (section: Section | null) => () => {
-    if (isMobile) setNavOpen(false);
+    closeNavOnMobile();
     goToLevel(section?.parentPath ?? lastAppPath.current ?? '/');
   };
 
@@ -184,10 +198,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const backLabel = activeSection
     ? backLabelFor(activeSection)
     : t('navigation.backToApp');
-
-  const closeNavOnMobile = () => {
-    if (isMobile) setNavOpen(false);
-  };
 
   const openManageAgents = () => {
     dispatch(setSelectedAgent(null));
@@ -200,27 +210,47 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
     useState<ActiveState>('INACTIVE');
   const [searchOpen, setSearchOpen] = useState(false);
 
-  const navRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (
-        navRef.current &&
-        !navRef.current.contains(event.target as Node) &&
-        isMobile &&
-        navOpen
-      ) {
-        setNavOpen(false);
+  // Opening unmounts the rail button and closing hides the sidebar button.
+  // Follow the user's toggle, without moving focus on mount or resize.
+  useLayoutEffect(() => {
+    if (!focusToggle.current) return;
+    focusToggle.current = false;
+    const next = navOpen ? closeButton : isMobile ? mobileButton : railButton;
+    next.current?.focus({ preventScroll: true });
+  }, [navOpen, isMobile]);
+
+  const handleSidebarKey = (event: React.KeyboardEvent<HTMLElement>) => {
+    // A portaled menu, dialog or rename field handles its own Escape.
+    if (
+      !isMobile ||
+      !navOpen ||
+      event.defaultPrevented ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      toggleSidebar();
+    } else if (event.key === 'Tab') {
+      const controls = Array.from(
+        event.currentTarget.querySelectorAll<HTMLElement>(
+          'a[href],button:not(:disabled),input:not(:disabled),[tabindex="0"]',
+        ),
+      ).filter(
+        (node) =>
+          node.tabIndex >= 0 &&
+          !node.closest('[inert]') &&
+          node.getClientRects().length &&
+          getComputedStyle(node).visibility !== 'hidden',
+      );
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
       }
     }
-
-    //event listener only for mobile/tablet when nav is open
-    if (isMobile && navOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => {
-        document.removeEventListener('mousedown', handleClickOutside);
-      };
-    }
-  }, [navOpen, isMobile, setNavOpen]);
+  };
 
   useEffect(() => {
     function handleSearchShortcut(event: KeyboardEvent) {
@@ -296,7 +326,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const handleAgentClick = (agent: Agent) => {
     resetConversation();
     dispatch(setSelectedAgent(agent));
-    if (isMobile) setNavOpen(!navOpen);
+    closeNavOnMobile();
     navigate(agent.id ? agentChatPath(agent.id) : '/c/new');
   };
 
@@ -311,35 +341,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
     });
   };
 
-  // Where a loaded chat lives (owned agent / shared agent / none) and the
-  // agent its page shows.
-  const resolveConversationRoute = async (
-    index: string,
-    data: ConversationAgentFields,
-  ): Promise<{ path: string; agent: Agent | null }> => {
-    const plain = { path: `/c/${index}`, agent: null };
-    if (!data.agent_id) return plain;
-
-    if (data.is_shared_usage) {
-      if (!data.shared_token) return plain;
-      const sharedResponse = await userService.getSharedAgent(
-        data.shared_token,
-        token,
-      );
-      if (!sharedResponse.ok) return plain;
-      const agent: Agent = await sharedResponse.json();
-      return { path: sharedAgentPath(agent.shared_token), agent: null };
-    }
-
-    const agentResponse = await userService.getAgent(data.agent_id, token);
-    if (!agentResponse.ok) return plain;
-    const agent: Agent = await agentResponse.json();
-    if (agent.shared_token) {
-      return { path: sharedAgentPath(agent.shared_token), agent: null };
-    }
-    return { path: agentChatPath(data.agent_id, index), agent };
-  };
-
   const handleConversationClick = async (index: string) => {
     try {
       // The agent resolves before the chat is applied, so the old chat
@@ -350,7 +351,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           id: index,
           force: true,
           resolveAgent: async (data) => {
-            const route = await resolveConversationRoute(index, data);
+            const route = await resolveConversationRoute(index, data, token);
             path = route.path;
             return route.agent;
           },
@@ -411,7 +412,9 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
 
   // What the phone top bar names: the open chat, else the agent a new chat
   // is with. A plain new chat and every section (settings, admin, agent
-  // pages) have none; sections carry their own page heading.
+  // pages) have none; sections carry their own page heading. A chat past the
+  // sidebar's loaded page (opened from a link or search) takes the name its
+  // load returned.
   const currentConversation = conversationId
     ? conversations?.data?.find((c) => c.id === conversationId)
     : undefined;
@@ -419,7 +422,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const canEditSelectedAgent = canOpenAgentEditor(selectedAgent, agents);
   const mobileTitle = routeSection
     ? undefined
-    : (currentConversation?.name ?? selectedAgent?.name);
+    : (currentConversation?.name ?? conversationName ?? selectedAgent?.name);
 
   return (
     <>
@@ -429,22 +432,22 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             'animate-in fade-in-0 fixed inset-0 z-20',
             overlayScrim,
           )}
-          onClick={() => setNavOpen(false)}
+          onClick={toggleSidebar}
         />
       )}
 
       {/* Icon rail (desktop only, when sidebar collapsed) */}
       {!navOpen && !isMobile && (
-        <div
-          ref={navRef}
-          className="bg-sidebar border-border scrollbar-overlay fixed top-0 left-0 z-10 hidden h-full w-14 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto border-r py-3 lg:flex"
-        >
+        <nav className="bg-sidebar border-border scrollbar-overlay fixed top-0 left-0 z-10 hidden h-full w-14 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto border-r py-3 lg:flex">
           <IconButton
+            place="chrome"
+            ref={railButton}
+            aria-controls="app-sidebar"
+            aria-expanded={false}
             label={t('navigation.openSidebar')}
             side="right"
             variant="ghost-muted"
-            size="icon"
-            onClick={() => setNavOpen(true)}
+            onClick={toggleSidebar}
           >
             <PanelLeftOpen aria-hidden />
           </IconButton>
@@ -460,21 +463,21 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             <>
               {queries?.length > 0 && (
                 <IconButton
+                  place="chrome"
                   label={t('newChat')}
                   side="right"
                   variant="ghost-muted"
-                  size="icon"
                   onClick={() => newChat()}
                 >
                   <SquarePen aria-hidden />
                 </IconButton>
               )}
               <IconButton
+                place="chrome"
                 label={t('activity.label')}
                 aria-describedby={RAIL_STATUS_ID}
                 side="right"
                 variant="ghost-muted"
-                size="icon"
                 className="relative"
                 onClick={() => goToLevel(ACTIVITY_ROOT)}
               >
@@ -483,10 +486,10 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               </IconButton>
               <SidebarTeamEntry rail onNavigate={goToLevel} />
               <IconButton
+                place="chrome"
                 label={t('manageAgents')}
                 side="right"
                 variant="ghost-muted"
-                size="icon"
                 onClick={() => {
                   dispatch(setSelectedAgent(null));
                   goToLevel(AGENTS_MANAGE_ROOT);
@@ -496,10 +499,10 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               </IconButton>
               {conversations?.data && conversations.data.length > 0 && (
                 <IconButton
+                  place="chrome"
                   label={t('modals.searchConversations.searchPlaceholder')}
                   side="right"
                   variant="ghost-muted"
-                  size="icon"
                   onClick={() => setSearchOpen(true)}
                 >
                   <Search aria-hidden />
@@ -507,10 +510,10 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               )}
               <div className="mt-auto flex flex-col items-center gap-2">
                 <IconButton
+                  place="chrome"
                   label={t('settings.label')}
                   side="right"
                   variant="ghost-muted"
-                  size="icon"
                   onClick={() => goToLevel('/settings')}
                 >
                   <Settings aria-hidden />
@@ -518,9 +521,12 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               </div>
             </>
           )}
-        </div>
+        </nav>
       )}
-      <div
+      <nav
+        id="app-sidebar"
+        inert={!navOpen}
+        onKeyDown={handleSidebarKey}
         className={cn(
           'bg-sidebar text-foreground fixed top-0 z-20 flex h-full w-72 flex-col border-r border-b-0 transition-[margin] duration-300 ease-in-out',
           !navOpen && '-ml-96 md:-ml-72',
@@ -532,15 +538,14 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           }
         >
           <div className="min-w-0 flex-1">
-            <TeamSwitcher
-              onNavigate={() => {
-                if (isMobile) {
-                  setNavOpen(false);
-                }
-              }}
-            />
+            <TeamSwitcher onNavigate={closeNavOnMobile} />
           </div>
           <IconButton
+            place="chrome"
+            ref={closeButton}
+            closesOnEscape={isMobile}
+            aria-controls="app-sidebar"
+            aria-expanded={navOpen}
             label={
               navOpen
                 ? t('navigation.closeSidebar')
@@ -548,11 +553,8 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             }
             side="bottom"
             variant="ghost-muted"
-            size="icon"
             className="shrink-0"
-            onClick={() => {
-              setNavOpen(!navOpen);
-            }}
+            onClick={toggleSidebar}
           >
             {navOpen ? (
               <PanelLeftClose aria-hidden />
@@ -566,31 +568,23 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             the user is away in a section. */}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <SidebarLevel depth={0} current={sidebarDepth}>
-            <NavLink
-              to={'/c/new'}
-              onClick={() => {
-                if (isMobile) {
-                  setNavOpen(!navOpen);
-                }
-                resetConversation();
-              }}
-              className={({ isActive }) =>
-                cn(
-                  focusRing,
-                  'group border-border hover:border-border sticky mx-4 mt-4 flex cursor-pointer items-center gap-2.5 rounded-3xl border p-3 outline-none hover:bg-transparent',
-                  isActive && 'bg-transparent',
-                )
-              }
-            >
-              <SquarePen
-                className="text-muted-foreground group-hover:text-foreground size-5 shrink-0"
-                aria-hidden
-              />
-              <p className="text-muted-foreground group-hover:text-foreground text-sm">
-                {t('newChat')}
-              </p>
-            </NavLink>
-            <Button variant="sidebar-item" asChild className="mx-4 mt-2 flex">
+            <SidebarButton asChild className="mx-4 mt-4 flex">
+              <NavLink
+                to="/c/new"
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                  closeNavOnMobile();
+                  resetConversation();
+                }}
+              >
+                <SquarePen
+                  className="text-muted-foreground size-5 shrink-0"
+                  aria-hidden
+                />
+                <span className="truncate">{t('newChat')}</span>
+              </NavLink>
+            </SidebarButton>
+            <SidebarButton asChild className="mx-4 mt-2 flex">
               <NavLink
                 to={ACTIVITY_ROOT}
                 onClick={(event) => {
@@ -607,7 +601,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                 <span className="truncate">{t('activity.label')}</span>
                 <ActivityNavBadge />
               </NavLink>
-            </Button>
+            </SidebarButton>
             <SidebarTeamEntry
               onNavigate={(path) => {
                 closeNavOnMobile();
@@ -632,10 +626,9 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                       {t('navigation.agents')}
                     </p>
                     <IconButton
+                      place="chrome"
                       label={t('manageAgents')}
                       variant="ghost-muted"
-                      size="icon"
-                      shape="pill"
                       className="mr-1"
                       onClick={openManageAgents}
                     >
@@ -649,8 +642,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                           agent.id === selectedAgent?.id && !conversationId;
                         return (
                           <div key={idx} className="group relative mx-4 mt-4">
-                            <Button
-                              variant="sidebar-item"
+                            <SidebarButton
                               asChild
                               /* eslint-disable-next-line shadcn/no-restyle -- the link and its pin button are siblings, so the row keeps its fill while the pointer is on the pin, and pr-10 keeps the name clear of it */
                               className="group-hover:bg-sidebar-accent flex w-full pr-10"
@@ -684,15 +676,16 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                                   {agent.name}
                                 </span>
                               </Link>
-                            </Button>
+                            </SidebarButton>
                             <div
                               className={cn(
-                                'absolute top-1 right-1.5 flex items-center',
+                                'absolute top-0.5 right-1.5 flex items-center',
                                 !isMobile &&
                                   'invisible group-focus-within:visible group-hover:visible',
                               )}
                             >
                               <IconButton
+                                place="row"
                                 label={
                                   agent.pinned
                                     ? t('agents.card.unpin')
@@ -700,7 +693,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                                 }
                                 icon={agent.pinned ? PinOff : Pin}
                                 variant="ghost-on-accent"
-                                size="icon-xs"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleTogglePin(agent);
@@ -714,11 +706,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                   </div>
                 </div>
               ) : (
-                <Button
-                  variant="sidebar-item"
-                  asChild
-                  className="mx-4 my-auto mt-2 flex"
-                >
+                <SidebarButton asChild className="mx-4 my-auto mt-2 flex">
                   <NavLink
                     to={AGENTS_MANAGE_ROOT}
                     end
@@ -737,7 +725,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                     />
                     <span className="truncate">{t('manageAgents')}</span>
                   </NavLink>
-                </Button>
+                </SidebarButton>
               )}
               {conversations?.data && conversations.data.length > 0 ? (
                 <div className="mt-7">
@@ -746,10 +734,9 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                       {t('chats')}
                     </p>
                     <IconButton
+                      place="chrome"
                       label={t('modals.searchConversations.searchPlaceholder')}
                       variant="ghost-muted"
-                      size="icon"
-                      shape="pill"
                       onClick={() => setSearchOpen(true)}
                       className="mr-1"
                     >
@@ -762,11 +749,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                         key={conversation.id}
                         conversation={conversation}
                         selectConversation={(id) => handleConversationClick(id)}
-                        onConversationClick={() => {
-                          if (isMobile) {
-                            setNavOpen(false);
-                          }
-                        }}
+                        onConversationClick={closeNavOnMobile}
                         onDeleteConversation={(id) =>
                           handleDeleteConversation(id)
                         }
@@ -853,11 +836,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               inSection && 'hidden',
             )}
           >
-            <Button
-              variant="sidebar-item"
-              asChild
-              className="mx-4 my-auto flex"
-            >
+            <SidebarButton asChild className="mx-4 my-auto flex">
               <Link
                 to="/settings"
                 onClick={(event) => {
@@ -873,59 +852,57 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                 />
                 <p className="text-foreground text-sm">{t('settings.label')}</p>
               </Link>
-            </Button>
+            </SidebarButton>
           </div>
           <div className="text-foreground flex flex-col justify-end">
             <div className="flex items-center justify-between py-1">
               <Help />
 
               <div className="flex items-center gap-1 pr-4">
-                <NavLink
-                  target="_blank"
-                  to={'https://discord.gg/vN7YFfdMpj'}
-                  className={`${focusRing} hover:bg-sidebar-accent rounded-full outline-none`}
-                >
-                  <img
-                    src={Discord}
-                    width={24}
-                    height={24}
-                    alt={t('navigation.social.discord')}
-                    className="m-2 w-6 self-center filter dark:invert"
-                  />
-                </NavLink>
-                <NavLink
-                  target="_blank"
-                  to={'https://x.com/docsgptai'}
-                  className={`${focusRing} hover:bg-sidebar-accent rounded-full outline-none`}
-                >
-                  <img
-                    src={Twitter}
-                    width={20}
-                    height={20}
-                    alt={t('navigation.social.x')}
-                    className="m-2 self-center filter dark:invert"
-                  />
-                </NavLink>
-                <NavLink
-                  target="_blank"
-                  to={'https://github.com/arc53/docsgpt'}
-                  className={`${focusRing} hover:bg-sidebar-accent rounded-full outline-none`}
-                >
-                  <img
-                    src={Github}
-                    alt={t('navigation.social.github')}
-                    width={28}
-                    height={28}
-                    className="m-2 self-center filter dark:invert"
-                  />
-                </NavLink>
+                {[
+                  {
+                    href: 'https://discord.gg/vN7YFfdMpj',
+                    label: t('navigation.social.discord'),
+                    Icon: Discord,
+                  },
+                  {
+                    href: 'https://x.com/docsgptai',
+                    label: t('navigation.social.x'),
+                    Icon: Twitter,
+                  },
+                  {
+                    href: 'https://github.com/arc53/docsgpt',
+                    label: t('navigation.social.github'),
+                    Icon: Github,
+                  },
+                ].map(({ href, label, Icon }) => (
+                  <IconButton
+                    key={href}
+                    asChild
+                    place="row"
+                    variant="ghost-muted"
+                    label={label}
+                    hint={label + ' · ' + t('conversation.opensInNewTab')}
+                  >
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-description={t('conversation.opensInNewTab')}
+                    >
+                      <Icon aria-hidden />
+                    </a>
+                  </IconButton>
+                ))}
               </div>
             </div>
           </div>
         </div>
-      </div>
+      </nav>
       <MobileTopBar
-        onOpenSidebar={() => setNavOpen(true)}
+        sidebarOpen={navOpen}
+        sidebarButtonRef={mobileButton}
+        onOpenSidebar={toggleSidebar}
         onNewChat={routeSection ? undefined : newChat}
         title={mobileTitle}
         agentImage={
@@ -933,7 +910,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             ? (selectedAgent.image ?? '')
             : undefined
         }
-        conversationId={routeSection ? null : currentConversation?.id}
+        conversationId={routeSection ? null : conversationId}
         onRename={updateConversationName}
         onDelete={handleDeleteConversation}
         editAgentPath={
@@ -974,7 +951,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           token={token}
           onSelectConversation={(id) => {
             handleConversationClick(id);
-            if (isMobile) setNavOpen(false);
+            closeNavOnMobile();
           }}
         />
       )}

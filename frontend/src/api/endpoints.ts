@@ -1,3 +1,10 @@
+/** A team Usage page's starting rows and original spending cutoff. */
+export type TeamUsageOffsets = {
+  as_of?: string;
+  by_person_offset?: number;
+  by_agent_offset?: number;
+};
+
 const endpoints = {
   USER: {
     CONFIG: '/api/config',
@@ -45,6 +52,11 @@ const endpoints = {
     SHARE_AGENT: `/api/share_agent`,
     REMOVE_SHARED_AGENT: (id: string) => `/api/remove_shared_agent?id=${id}`,
     AGENT_WEBHOOK: (id: string) => `/api/agent_webhook?id=${id}`,
+    // Only the URL the agent has: never makes one.
+    READ_AGENT_WEBHOOK: (id: string) =>
+      `/api/agent_webhook?id=${id}&existing_only=true`,
+    REGENERATE_AGENT_WEBHOOK: (id: string) =>
+      `/api/agent_webhook/regenerate?id=${id}`,
     REGENERATE_AGENT_KEY: (id: string) => `/api/regenerate_agent_key/${id}`,
     EXPORT_AGENT: (id: string) => `/api/export_agent?id=${id}`,
     IMPORT_AGENT_PLAN: '/api/import_agent/plan',
@@ -63,8 +75,17 @@ const endpoints = {
     TEAM_OUTSIDE: (id: string) =>
       `/api/teams/${encodeURIComponent(id)}/outside`,
     // Owner and Admins of the team only; closed to access tokens.
-    TEAM_USAGE: (id: string, period: 'current' | 'previous' = 'current') =>
-      `/api/teams/${encodeURIComponent(id)}/usage?period=${period}`,
+    // Each list from its own offset (`by_person_offset`, `by_agent_offset`).
+    TEAM_USAGE: (
+      id: string,
+      period: 'current' | 'previous' = 'current',
+      offsets: TeamUsageOffsets = {},
+    ) => {
+      const params = new URLSearchParams({ period });
+      for (const [name, value] of Object.entries(offsets))
+        if (value) params.set(name, String(value));
+      return `/api/teams/${encodeURIComponent(id)}/usage?${params.toString()}`;
+    },
     // 404 while TEAM_CHAT_EXPORT_ENABLED is off.
     TEAM_CHATS_EXPORT: (id: string) =>
       `/api/teams/${encodeURIComponent(id)}/chats/export`,
@@ -102,6 +123,10 @@ const endpoints = {
       `/api/analytics/topic_folders?agent_id=${encodeURIComponent(agentId)}`,
     AGENT_TOPICS: (agentId: string) =>
       `/api/analytics/topics?agent_id=${encodeURIComponent(agentId)}`,
+    DISCOVERED_TOPICS: (agentId: string) =>
+      `/api/analytics/discovered_topics?agent_id=${encodeURIComponent(agentId)}`,
+    PROMOTE_DISCOVERED_TOPIC: (topicId: string) =>
+      `/api/analytics/discovered_topics/${encodeURIComponent(topicId)}/promote`,
     LOGS: `/api/get_user_logs`,
     TRACES: (params: string) => `/api/traces?${params}`,
     MANAGE_SYNC: '/api/manage_sync',
@@ -120,6 +145,8 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/sources/defaults',
     SOURCE_WORKSPACE: (id: string) =>
       `/api/sources/${encodeURIComponent(id)}/workspace`,
+    S3_SKIPPED: (id: string) =>
+      `/api/sources/${encodeURIComponent(id)}/s3-skipped`,
     SOURCE_DOCUMENT: (id: string, path: string, docId?: string) =>
       `/api/sources/${encodeURIComponent(id)}/documents?${new URLSearchParams(
         docId ? { path, doc_id: docId } : { path },

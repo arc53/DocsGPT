@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import copy from 'copy-to-clipboard';
 import {
   ArchiveRestore,
@@ -5,7 +6,6 @@ import {
   Copy,
   FileText,
   History,
-  Pencil,
 } from 'lucide-react';
 import React, {
   useCallback,
@@ -504,13 +504,12 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       <>
         {canEdit ? (
           <Button
+            place="row"
             type="button"
             variant="outline"
-            size="sm"
-            shape="pill"
             onClick={startEditing}
           >
-            <Pencil />
+            <ACTIONS.edit.icon />
             {t('settings.sources.wiki.edit')}
           </Button>
         ) : null}
@@ -630,10 +629,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           action={
             canEdit ? (
               <Button
+                place="row"
                 type="button"
                 variant="outline"
-                size="sm"
-                shape="pill"
                 onClick={() => openHistory('deleted')}
               >
                 <ArchiveRestore />

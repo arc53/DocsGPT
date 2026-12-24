@@ -48,6 +48,11 @@ export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /**
+   * The open chat's name, as its load returned it: the title for a chat the
+   * sidebar's loaded page doesn't hold. Dropped when the chat changes.
+   */
+  conversationName?: string | null;
 }
 
 export interface Answer {
@@ -166,6 +171,8 @@ export interface RetrievalPayload {
   active_folders?: string[];
   retriever?: string;
   conversation_id: string | null;
+  /** Original deadline of the pause the user confirmed skipping. */
+  skip_pause_expires_at?: string;
   prompt_id?: string | null;
   isNoneDoc: boolean;
   index?: number;

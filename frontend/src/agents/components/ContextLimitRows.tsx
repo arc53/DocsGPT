@@ -1,3 +1,4 @@
+import { InlineMessage } from '@/components/ui/inline-message';
 import { TriangleAlert } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -36,7 +37,7 @@ interface ContextLimitRowsProps {
 }
 
 /** The text field under a limit's switch, with its range error or its no-effect note. */
-function LimitInput({
+export function LimitInput({
   value,
   on,
   invalid,
@@ -44,6 +45,7 @@ function LimitInput({
   note,
   min,
   max,
+  step = 1000,
   disabled,
   label,
   placeholder,
@@ -57,6 +59,8 @@ function LimitInput({
   note: string | null;
   min: number;
   max: number;
+  /** The arrow keys' step: 1000 for tokens. */
+  step?: number;
   disabled: boolean;
   label: string;
   placeholder: string;
@@ -71,7 +75,7 @@ function LimitInput({
         type="number"
         min={min}
         max={max}
-        step={1000}
+        step={step}
         // A switched-on field left empty holds NaN, so it reads as invalid.
         value={on && !Number.isNaN(value) ? (value ?? '') : ''}
         onChange={(e) => {
@@ -85,13 +89,9 @@ function LimitInput({
         placeholder={placeholder}
       />
       {invalid ? (
-        <p
-          id={errorId}
-          role="alert"
-          className="text-destructive mt-1.5 text-xs"
-        >
+        <InlineMessage id={errorId} level="danger" className="mt-1.5">
           {error}
-        </p>
+        </InlineMessage>
       ) : shownNote ? (
         <p
           id={noteId}

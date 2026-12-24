@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from docsgpt.analytics import schema, states, tasks
+from docsgpt.analytics import digest, schema, states, tasks
 from docsgpt.analytics.states import TERMINATED_RESPONSE_PLACEHOLDER
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
-from docsgpt.decisions.models import V01, V02, version
+from docsgpt.decisions.models import V02, V03, version
 from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.decisions.types import BatchResult
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -64,6 +64,7 @@ def db(pg_conn, monkeypatch):
 
     monkeypatch.setattr(tasks, "db_readonly", readonly)
     monkeypatch.setattr(tasks, "db_session", session)
+    monkeypatch.setattr(digest, "db_readonly", readonly)
     monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
     monkeypatch.setattr(settings, "POSTGRES_URI", settings.POSTGRES_URI or "postgresql://test")
     return pg_conn
@@ -167,8 +168,9 @@ class TestLabelling:
     def test_calls_are_background_with_the_analytics_feature_labels(self, db, fake):
         _two_turns(db)
         tasks.sweep()
+        deadline = Budget.background(settings.DECISION_ANALYTICS_TIMEOUT)
         assert [(c.feature, c.budget) for c in fake.calls] == [
-            ("analytics_turn", Budget.BACKGROUND), ("analytics_conversation", Budget.BACKGROUND),
+            ("analytics_turn", deadline), ("analytics_conversation", deadline),
         ]
         turn_call = fake.calls[0]
         assert [list(r.questions) for r in turn_call.requests] == [
@@ -769,14 +771,15 @@ class TestPendingAndRetention:
         tasks.sweep()
         db.execute(text("UPDATE conversation_labels SET occurred_at = now() - interval '100 days' "
                         "WHERE label = 'goal_met'"))
-        assert tasks.cleanup_conversation_labels.run() == {"deleted": 1, "ttl_days": 90}
+        report = tasks.cleanup_conversation_labels.run()
+        assert (report["deleted"], report["ttl_days"]) == (1, 90)
         assert (None, "goal_met") not in _labels(db, cid)
 
 
 @pytest.mark.unit
 class TestDigestAndBackfill:
     def test_the_digest_names_the_top_gap_topics(self, db, fake, monkeypatch):
-        agent = _agent(db, topics=TOPICS, digest=True)
+        agent = _agent(db, topics=TOPICS)  # the summary is on unless saved off
         quiet = _agent(db, enabled=True, digest=False)
         for _ in range(2):
             _two_turns(db, agent_id=str(agent["id"]))
@@ -784,12 +787,13 @@ class TestDigestAndBackfill:
         tasks.sweep()
         sent = []
         monkeypatch.setattr("docsgpt.notifications.notify.notify_user", lambda **kwargs: sent.append(kwargs))
-        assert tasks.gap_digest() == {"sent": 1}
+        assert tasks.gap_digest() == {"sent": 1, "agents": 1}
         (note,) = sent
-        assert note["user_id"] == "owner" and note["kind"] == "docs_gaps" and note["title"] == "Docs bot"
+        assert note["user_id"] == "owner" and note["kind"] == "insights_digest" and note["title"] == "Docs bot"
         assert note["url"] == f"/agents/manage/insights/{agent['id']}#docs-gaps"
+        assert note["subject"] == str(agent["id"])
         # four turns, each 0.56 docs missing, 70% of it about install
-        assert note["body"].startswith("install 1.6")
+        assert note["body"].startswith("⚠ install 1.6")
 
     def test_backfill_estimate_counts_without_labelling(self, db, fake):
         _two_turns(db)
@@ -813,7 +817,7 @@ class TestDigestAndBackfill:
         tasks.sweep()
         with installed(_Server(answered=False)):
             estimate = tasks.backfill_estimate(7)
-        assert estimate["model_version"] == version(V01)
+        assert estimate["model_version"] == version(V03)
         assert "did not answer" in estimate["warning"]
 
     def test_backfill_estimate_says_when_no_server_is_set(self, db, fake, monkeypatch):
@@ -822,7 +826,7 @@ class TestDigestAndBackfill:
         monkeypatch.setattr(settings, "DECISION_MODE", "api")  # and no DECISION_BASE_URL: the probe answers None
         monkeypatch.setattr("docsgpt.decisions._client", None)  # the real client, not the fake
         estimate = tasks.backfill_estimate(7)
-        assert (estimate["messages"], estimate["model_version"]) == (2, version(V01))
+        assert (estimate["messages"], estimate["model_version"]) == (2, version(V03))
         assert "DECISION_BASE_URL" in estimate["warning"] and "did not answer" not in estimate["warning"]
 
     def test_backfill_estimate_asks_no_server_in_local_mode(self, db, fake):
@@ -833,11 +837,11 @@ class TestDigestAndBackfill:
 
 
 class _Server(FakeDecider):
-    """A client in API mode: until it probes the server it assumes a server's default model (V01), as the real
+    """A client in API mode: until it probes the server it assumes a server's default model (V03), as the real
     client does, and a probe that is answered learns the model the server runs (V02)."""
 
     def __init__(self, answered: bool):
-        super().__init__(ANSWERS, model_version=version(V01))
+        super().__init__(ANSWERS, model_version=version(V03))
         self.mode, self.answered, self.probes = "api", answered, 0
 
     def probe(self, timeout: float = 5.0) -> bool:

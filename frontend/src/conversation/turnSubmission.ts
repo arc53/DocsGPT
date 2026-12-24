@@ -1,5 +1,6 @@
 import type { Query } from './conversationModels';
 import { pendingQuestionCall } from './questionCall';
+import { needsDecision } from './toolPause';
 import { lastShownIndex } from './shownQueries';
 
 /** How a retry or an edit of an existing turn goes out. */
@@ -92,6 +93,14 @@ export function composerSubmitTarget(options: {
     return { kind: 'new' };
   }
   const index = lastShownIndex(queries);
+  // A refused resume can leave an error until its request is retired. A
+  // confirmed new message must keep the paused turn and its partial answer.
+  if (
+    queries[index].tool_calls?.some(
+      (call) => needsDecision(call) || call.not_run === 'expired',
+    )
+  )
+    return { kind: 'new' };
   return {
     kind: 'retry',
     index,

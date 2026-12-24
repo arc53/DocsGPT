@@ -50,7 +50,8 @@ async def search_docs(query: str, chunks: int = 5) -> list[dict]:
     Authentication is via ``Authorization: Bearer <agent-api-key>`` on
     the MCP request — the same opaque key that ``/api/search`` accepts
     in its JSON body. Returns at most ``chunks`` hits, each a dict with
-    ``text``, ``title``, ``source`` keys.
+    ``text``, ``title``, ``source`` keys, and ``url`` while the hit's
+    source shows links.
     """
     api_key = _extract_bearer_token()
     if not api_key:

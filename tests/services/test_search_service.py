@@ -114,6 +114,50 @@ class TestSearchEmptyWhenNoSources:
 
 
 @pytest.mark.unit
+class TestSearchChunksBound:
+    """``chunks`` comes from a key holder: bounded before any source is asked."""
+
+    @staticmethod
+    def _asked(chunks):
+        """The ``chunks`` ``search`` hands ``_search_sources`` for ``chunks``."""
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service._search_sources", return_value=[]
+        ) as searched:
+            search("k", "q", chunks)
+        return searched.call_args.args[2]
+
+    def test_a_huge_chunks_is_capped(self):
+        from docsgpt.services.search_service import SEARCH_MAX_CHUNKS
+
+        assert SEARCH_MAX_CHUNKS == 50
+        assert self._asked(1_000_000) == SEARCH_MAX_CHUNKS
+
+    def test_a_chunks_within_the_cap_is_kept(self):
+        assert self._asked(50) == 50
+        assert self._asked(7) == 7
+
+    def test_a_numeric_string_is_read_as_a_number(self):
+        assert self._asked("7") == 7
+
+    @pytest.mark.parametrize("value", ["many", None, [3]])
+    def test_a_chunks_that_is_no_number_falls_back_to_the_default(self, value):
+        assert self._asked(value) == 5
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+    def test_an_infinite_chunks_falls_back_to_the_default(self, value):
+        # JSON ``1e309`` reads as inf, which ``int()`` refuses with OverflowError.
+        assert self._asked(value) == 5
+
+    def test_the_chat_path_keeps_its_own_cap(self):
+        from docsgpt.api.answer.services.stream_processor import _clamp_chunks
+
+        assert _clamp_chunks(1_000_000) == 500
+        assert _clamp_chunks(1_000_000, cap=50) == 50
+        assert _clamp_chunks(-3, cap=50) == 0
+
+
+@pytest.mark.unit
 class TestSearchResults:
     def test_returns_hit_shape(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
@@ -643,6 +687,112 @@ class TestSearchSourcesFanOut:
         mock_create.assert_not_called()
 
 
+def _no_worker_error():
+    """What the delegated embedder raises when no worker answers (``embeddings_delegated._send``)."""
+    try:
+        raise RuntimeError("Embedding request to the Celery worker timed out or failed") from TimeoutError()
+    except RuntimeError as wrapped:
+        return wrapped
+
+
+@pytest.mark.unit
+class TestSearchWhenTheQueryCannotBeEmbedded:
+    """A failed query embed is an error, not "no results"; a source with no index is not."""
+
+    def test_no_worker_raises_search_failed(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("a", "b")}
+
+        with pytest.raises(SearchFailed):
+            _run_search_sources("q", ["a", "b"], 6, stores)
+        for store in stores.values():
+            store.search.assert_not_called()
+
+    def test_a_failed_embed_with_every_store_failing_after_it_raises(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=ValueError("bad embedding response"))
+        stores = {src: _make_store(embedder) for src in ("a", "b")}
+        for store in stores.values():
+            store.search.side_effect = ValueError("bad embedding response")
+
+        with pytest.raises(SearchFailed):
+            _run_search_sources("q", ["a", "b"], 6, stores)
+
+    def test_a_failed_embed_with_a_store_that_still_answers_returns_its_hits(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=ValueError("bad embedding response"))
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("a", "b")}
+        stores["a"].search.side_effect = ValueError("bad embedding response")
+
+        results = _run_search_sources("q", ["a", "b"], 6, stores)
+
+        assert [r["text"] for r in results] == ["hit b"]
+
+    def test_a_source_with_no_index_yet_still_returns_an_empty_list(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=FileNotFoundError("Index files not found in storage at indexes/src-1"),
+        ):
+            assert search("k", "q", 5) == []
+
+    def test_a_first_source_with_no_index_does_not_hide_a_failed_embed(self):
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        indexed = _make_store(embedder, [{"text": "hit", "metadata": {}}])
+
+        def _create(_type, source_id, _key):
+            if source_id == "no-index":
+                raise FileNotFoundError("Index files not found in storage at indexes/no-index")
+            return indexed
+
+        from docsgpt.services import search_service
+
+        with patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore", side_effect=_create
+        ), pytest.raises(SearchFailed):
+            search_service._search_sources("q", ["no-index", "indexed"], 6)
+        indexed.search.assert_not_called()
+        assert embedder.embed_query.call_count == 1
+
+    def test_a_first_source_with_no_index_still_searches_the_next_with_one_embed(self):
+        embedder = _make_embedder()
+        stores = {src: _make_store(embedder, [{"text": f"hit {src}", "metadata": {}}]) for src in ("b", "c")}
+
+        def _create(_type, source_id, _key):
+            if source_id == "no-index":
+                raise FileNotFoundError("Index files not found in storage at indexes/no-index")
+            return stores[source_id]
+
+        from docsgpt.services import search_service
+
+        with patch("docsgpt.services.search_service.VectorCreator.create_vectorstore", side_effect=_create):
+            results = search_service._search_sources("q", ["no-index", "b", "c"], 6)
+
+        assert sorted(r["text"] for r in results) == ["hit b", "hit c"]
+        assert embedder.embed_query.call_count == 1
+
+    def test_only_sources_with_no_index_still_return_an_empty_list(self):
+        from docsgpt.services import search_service
+
+        with patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=FileNotFoundError("Index files not found"),
+        ):
+            assert search_service._search_sources("q", ["a", "b"], 6) == []
+
+    def test_search_raises_search_failed_when_no_worker_embeds_the_query(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        embedder = MagicMock()
+        embedder.embed_query = MagicMock(side_effect=_no_worker_error())
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            return_value=_make_store(embedder, [{"text": "hit", "metadata": {}}]),
+        ), pytest.raises(SearchFailed):
+            search("k", "q", 5)
+
+
 NAMED_ID = "11111111-1111-1111-1111-111111111111"
 CODE_QUERY = "How do I set up X1241241?"
 
@@ -769,9 +919,7 @@ LINKED_HITS = [
 @contextmanager
 def _links(found):
     """Patch the sources' link switch lookup to answer ``found`` (``{source_id: {"show_links": ...}}``)."""
-    with patch("docsgpt.connectors.attribution.connector_labels", return_value=found) as lookup, patch(
-        "docsgpt.connectors.attribution.source_names", return_value={}
-    ):
+    with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=(found, {})) as lookup:
         yield lookup
 
 
@@ -785,8 +933,39 @@ class TestSearchHonoursTheLinkSwitch:
         stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": dict(metadata)}])}
         with _links({"a": {"show_links": show_links}}):
             [hit] = _run_search_sources("q", ["a"], 5, stores)
-        expected = metadata["source"] if show_links else metadata["path"]
-        assert hit == {"text": "The passage.", "title": metadata["title"], "source": expected}
+        if show_links:
+            expected = {"source": metadata["source"], "url": metadata["url"]}
+        else:
+            expected = {"source": metadata["path"]}
+        assert hit == {"text": "The passage.", "title": metadata["title"], **expected}
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_synced_files_link_is_its_url_while_on(self, show_links):
+        # A connector file's ``source`` is its path; its link in its service is in ``url``.
+        doc = {
+            "source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view",
+            "path": "Reports/plan.pdf", "title": "plan.pdf",
+        }
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": show_links}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        expected = {"url": doc["url"]} if show_links else {}
+        assert hit == {"text": "The passage.", "title": "plan.pdf", "source": "Reports/plan.pdf", **expected}
+
+    def test_a_source_that_cannot_be_looked_up_gives_no_link(self):
+        doc = {"source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit and hit["source"] == "Reports/plan.pdf"
+
+    def test_a_link_that_is_no_web_address_is_left_out(self):
+        doc = {"source": "Reports/plan.pdf", "url": "javascript:alert(1)"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": True}}) as lookup:
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit
+        lookup.assert_not_called()
 
     def test_a_page_without_a_path_is_named_by_its_title(self):
         page = {"source": "https://docs.example.com/install", "title": "Install guide"}
@@ -794,6 +973,25 @@ class TestSearchHonoursTheLinkSwitch:
         with _links({"a": {"show_links": False}}):
             [hit] = _run_search_sources("q", ["a"], 5, stores)
         assert hit["source"] == "Install guide"
+
+    @pytest.mark.parametrize("source", [
+        "HTTPS://docs.example.com/Install", "https://docs.example.com/Install", "Install",
+    ])
+    def test_hidden_web_address_is_not_restored_from_a_url_title(self, source: str) -> None:
+        """A title or legacy link must never become a clickable search result while links are off."""
+        page = {"source": source, "title": "hTtPs://docs.example.com/Install", "link": "https://legacy.example.com"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit == {"text": "The passage.", "title": "Install", "source": "Install"}
+
+    def test_non_string_source_cannot_be_coerced_to_a_url(self) -> None:
+        """The widget must never receive an array that stringifies to a URL."""
+        page = {"source": ["https://docs.example.com/Install"], "title": "Install"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit == {"text": "The passage.", "title": "Install", "source": "a"}
 
     def test_each_source_keeps_its_own_switch(self):
         page = {"source": "https://docs.example.com/install", "path": "install.md", "title": "Install"}
@@ -803,8 +1001,9 @@ class TestSearchHonoursTheLinkSwitch:
         }
         with _links({"on": {"show_links": True}, "off": {"show_links": False}}) as lookup:
             results = _run_search_sources("q", ["on", "off"], 4, stores)
-        assert [(r["text"], r["source"]) for r in results] == [
-            ("on", "https://docs.example.com/install"), ("off", "install.md"),
+        assert [(r["text"], r["source"], r.get("url")) for r in results] == [
+            ("on", "https://docs.example.com/install", "https://docs.example.com/install"),
+            ("off", "install.md", None),
         ]
         # One lookup for the whole search.
         assert lookup.call_count == 1

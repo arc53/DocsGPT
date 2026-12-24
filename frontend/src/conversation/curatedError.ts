@@ -100,6 +100,8 @@ export function curatedErrorText(
         ? t('conversation.errors.contextLengthKnowledge')
         : t('conversation.errors.contextLength');
     }
+    case 'model_unavailable':
+      return t('conversation.errors.modelUnavailable');
     case 'server_error':
       return t('conversation.errors.serverError');
     case 'client_disconnect':
@@ -116,6 +118,27 @@ export function curatedErrorText(
       return t('conversation.errors.requestOpen');
     case 'request_check_failed':
       return t('conversation.errors.requestCheckFailed');
+    case 'resume_model_unavailable':
+      return t('conversation.errors.resumeModelUnavailable');
+    case 'workflow_model_unavailable':
+      if (typeof params?.step !== 'string' || !params.step) return message;
+      if (
+        typeof params.loop === 'string' &&
+        isNumber(params.item) &&
+        isNumber(params.total)
+      ) {
+        return t('conversation.errors.workflowLoopModelUnavailable', {
+          step: params.step,
+          loop: params.loop,
+          item: params.item,
+          total: params.total,
+          interpolation: { escapeValue: false },
+        });
+      }
+      return t('conversation.errors.workflowModelUnavailable', {
+        step: params.step,
+        interpolation: { escapeValue: false },
+      });
     // The chat's agent lives in another workspace; the bubble offers the
     // switch when the caller is in that workspace.
     case 'workspace_mismatch':
@@ -137,6 +160,10 @@ export function curatedErrorText(
             i18next.language,
           )
         : message;
+    // The agent is gone or no longer lets the caller in (a link turned off
+    // or replaced).
+    case 'agent_unavailable':
+      return t('conversation.errors.agentUnavailable');
     // Someone else pays for this agent and can't: never their numbers.
     case 'agent_paused':
       return t('payer.notice.chat.agentPaused');

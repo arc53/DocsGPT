@@ -12,6 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { useFormFieldControl } from '@/components/ui/form-field';
+import { IconButton } from '@/components/ui/icon-button';
 import {
   Popover,
   PopoverContent,
@@ -361,10 +362,13 @@ function Combobox({
       defaultValue={listedPick?.value.trim()}
       shouldFilter={shouldFilter}
       filter={rankLabelFirst}
-      className={tall ? 'min-h-0 flex-1' : undefined}
+      className={cn(tall && 'min-h-0 flex-1', asSheet && 'h-auto')}
     >
       {title && (
-        <div className="shrink-0 px-4 pt-4">
+        <div
+          data-sheet-drag={asSheet ? '' : undefined}
+          className={cn('shrink-0 px-4 pt-4', asSheet && 'touch-none')}
+        >
           <SectionHeader as="h3" size="xs" title={title} />
         </div>
       )}
@@ -387,6 +391,7 @@ function Combobox({
         </div>
       ) : null}
       <CommandList
+        data-sheet-scroll={asSheet ? '' : undefined}
         className={
           tall ? 'max-h-none min-h-0 flex-1 overflow-y-auto' : undefined
         }
@@ -509,13 +514,11 @@ function ComboboxRowActionButton({
 }) {
   const highlighted = useCommandState((state) => state.value === value);
   return (
-    <Button
-      type="button"
+    <IconButton
       variant="ghost"
-      size="icon-sm"
+      place="row"
       tabIndex={highlighted ? 0 : -1}
-      aria-label={action.label}
-      title={action.label}
+      label={action.label}
       data-slot="combobox-row-action"
       className="shrink-0 opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[selected=true]/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
       // The row picks on click, and cmdk's root on Enter; this button doesn't.
@@ -527,7 +530,7 @@ function ComboboxRowActionButton({
       onKeyDown={(event) => event.stopPropagation()}
     >
       {action.icon}
-    </Button>
+    </IconButton>
   );
 }
 

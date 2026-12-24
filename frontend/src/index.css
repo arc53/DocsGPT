@@ -28,6 +28,15 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+/* The drawer fills the screen. Keep the controls clear of the cutout and
+   home indicator in both orientations. */
+@media (width < 64rem) {
+  [data-slot='sheet-content'][data-side='right'] {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+}
+
 /* The bottom-sheet cap. vh is the viewport with the toolbars hidden on iOS
    Safari, so a 90vh sheet slides under the URL bar and covers its scrim.
    dvh follows the visible area; less the top inset (the notch in an installed
@@ -36,6 +45,73 @@
 @utility max-h-sheet {
   max-height: 90svh;
   max-height: calc(100dvh - env(safe-area-inset-top) - 3rem);
+}
+
+/* The surface reaches both edges. Only the content is inset, including on
+   short landscape screens where the camera cutout can be on either side. */
+.bottom-sheet {
+  --sheet-inset: 0px;
+  padding-left: max(var(--sheet-inset), env(safe-area-inset-left));
+  padding-right: max(var(--sheet-inset), env(safe-area-inset-right));
+
+  &[data-mobile-sheet] {
+    --sheet-inset: 1rem;
+  }
+
+  @media (width >= 40rem) {
+    --sheet-inset: 0.75rem;
+  }
+
+  @media (orientation: landscape) and (height < 40rem) {
+    &,
+    &[data-mobile-sheet] {
+      --sheet-inset: 2.25rem;
+    }
+  }
+}
+
+/* Distinct animation names let Radix keep the portal through its exit.
+   The exit starts at the current drag offset, even partway offscreen. */
+@keyframes sheet-enter {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-exit {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+.bottom-sheet,
+.bottom-sheet-overlay {
+  --sheet-duration: 360ms;
+  --sheet-easing: cubic-bezier(0.32, 0.72, 0, 1);
+}
+.bottom-sheet-overlay {
+  animation-duration: var(--sheet-duration);
+  animation-timing-function: var(--sheet-easing);
+}
+.bottom-sheet[data-state='open'] {
+  transition-property: height, max-height, bottom, transform;
+  transition-duration: var(--sheet-duration);
+  transition-timing-function: var(--sheet-easing);
+
+  &:not([data-sheet-interacted]) {
+    animation: sheet-enter var(--sheet-duration) var(--sheet-easing);
+  }
+  &[data-sheet-dragging] {
+    transition: none;
+  }
+}
+.bottom-sheet[data-state='closed'] {
+  animation: sheet-exit var(--sheet-duration) var(--sheet-easing);
+}
+@media (prefers-reduced-motion: reduce) {
+  .bottom-sheet,
+  .bottom-sheet-overlay {
+    --sheet-duration: 0ms;
+  }
 }
 
 @utility no-scrollbar {
@@ -348,6 +424,7 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-text: var(--destructive-text);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
@@ -396,6 +473,9 @@
   --accent-foreground: var(--foreground);
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
+  /* Red as text (a labelled ghost-destructive, a destructive menu item): the
+     fill red is under AA as 14px text, so text takes this one. 4.83:1 on white. */
+  --destructive-text: #dc2626;
   /* Status colours. Pair `text-<token>` with `bg-<token>/10` for soft badges
      and alerts; use `bg-<token> text-<token>-foreground` for solid fills. */
   --success: #079455;
@@ -445,6 +525,8 @@
   --accent-foreground: var(--foreground);
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
+  /* The fill red is 2.88:1 as text on the card; this lighter one passes AA. */
+  --destructive-text: #f87171;
   --success: #4ade80;
   --success-foreground: #052e16;
   --warning: #fbbf24;

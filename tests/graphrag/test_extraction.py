@@ -866,7 +866,7 @@ class TestModelResolution:
         assert extraction_module._resolve_extraction_model(config, "owner") == "on-model"
 
     def test_a_model_the_registry_does_not_know_is_kept(self, monkeypatch):
-        """It goes to ``LLM_PROVIDER`` as before: the registry can't say it is disabled."""
+        """Keep the requested id so dispatch can refuse it without substituting another model."""
         self._catalog(monkeypatch, {})
         monkeypatch.setattr(extraction_module.settings, "GRAPHRAG_EXTRACTION_MODEL", "raw-upstream-id")
         assert extraction_module._resolve_extraction_model(SourceConfig(), "owner") == "raw-upstream-id"
@@ -944,38 +944,20 @@ class TestExtractionProviderResolution:
 
         assert seen == {"model_id": "byom-uuid", "user_id": "owner-7"}
 
-    def test_unknown_model_falls_back_to_the_configured_provider(self, monkeypatch):
+    def test_unknown_model_does_not_dispatch_to_the_configured_provider(self, monkeypatch):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
         monkeypatch.setattr(extraction_module.settings, "LLM_PROVIDER", "docsgpt")
-        monkeypatch.setattr(
-            model_utils, "get_provider_from_model_id", lambda *a, **k: None
-        )
-        monkeypatch.setattr(
-            model_utils, "get_api_key_for_provider", lambda provider: "fallback-key"
-        )
+        with pytest.raises(ModelNotAvailableError):
+            extraction_module._build_extraction_llm("mystery-model", "owner-1", "req-1")
+
+    def test_no_model_id_uses_the_registry_default(self, monkeypatch):
+        monkeypatch.setattr(model_utils, "get_default_model_id", lambda: "configured-model")
+        monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "anthropic")
         captured = self._capture_create_llm(monkeypatch)
-
-        extraction_module._build_extraction_llm("mystery-model", "owner-1", "req-1")
-
-        assert captured["provider"] == "docsgpt"
-        assert captured["kwargs"]["api_key"] == "fallback-key"
-
-    def test_no_model_id_skips_the_lookup(self, monkeypatch):
-        monkeypatch.setattr(extraction_module.settings, "LLM_PROVIDER", "openai")
-        calls = []
-        monkeypatch.setattr(
-            model_utils,
-            "get_provider_from_model_id",
-            lambda *a, **k: calls.append(a) or "anthropic",
-        )
-        monkeypatch.setattr(
-            model_utils, "get_api_key_for_provider", lambda provider: "k"
-        )
-        captured = self._capture_create_llm(monkeypatch)
-
         extraction_module._build_extraction_llm(None, "owner-1", "req-1")
-
-        assert calls == []
-        assert captured["provider"] == "openai"
+        assert captured["kwargs"]["model_id"] == "configured-model"
+        assert captured["provider"] == "anthropic"
 
     def test_api_key_follows_the_resolved_provider(self, monkeypatch):
         """The key must match the provider actually dispatched to."""

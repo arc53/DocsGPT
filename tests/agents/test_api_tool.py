@@ -191,6 +191,21 @@ class TestMakeApiCall:
 
 @pytest.mark.unit
 class TestPathParamSubstitution:
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://{region}.example.com/{id}/{id}", ["region", "id", "id"]),
+            ("/users/{first}{second}/{}?from={from}", ["first", "second", "from"]),
+            ("/users/}{}/{outer{inner}/unfinished{", ["outer{inner"]),
+            ("/users/42", []),
+        ],
+    )
+    def test_placeholder_names_in_request_order(self, url: str, expected: list[str]) -> None:
+        """Imports reserve exactly the placeholder names used to build requests."""
+        from docsgpt.agents.tools.api_url import iter_url_placeholders
+
+        assert list(iter_url_placeholders(url)) == expected
+
     @patch("docsgpt.agents.tools.api_tool.pinned_request")
     def test_path_params_substituted(self, mock_pinned):
         tool = APITool(
