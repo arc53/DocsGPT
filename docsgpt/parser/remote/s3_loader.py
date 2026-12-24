@@ -6,7 +6,7 @@ import mimetypes
 import os
 import tempfile
 from contextlib import closing
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
@@ -240,6 +240,10 @@ class S3Loader(BaseRemote):
         #: Revisions excluded by policy or read whole with no text to index (``UNREADABLE_REASONS``),
         #: separate from both failures and indexed validators.
         self.skipped: Dict[str, SkippedFile] = {}
+        #: Set by the worker before a load: the parse settings it reads files with, and what the last
+        #: sync skipped. An object it read whole without finding text isn't read, nor billed, again.
+        self.read_with: Optional[str] = None
+        self.held_skips: Mapping[str, SkippedFile] = {}
         self.gone: set[str] = set()
         self.listing_changed = False
         #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
@@ -478,7 +482,19 @@ class S3Loader(BaseRemote):
         self.skipped[key] = SkippedFile(
             id=key, path=key, version=version, reason=reason,
             limit=settings.INGEST_MAX_FILE_BYTES if reason == FILE_TOO_BIG else None,
+            read_with=self.read_with if reason == NO_TEXT else None,
         )
+
+    def _still_without_text(self, key: str) -> bool:
+        """Whether the last sync read this version of an object, with the same settings, and found no text in it."""
+        held = self.held_skips.get(key)
+        if (
+            held is None or held.reason != NO_TEXT or not held.read_with or held.read_with != self.read_with
+            or not held.version or held.version != self.listed.get(key, {}).get("ETag")
+        ):
+            return False
+        self.skipped[key] = held
+        return True
 
     def _eligible(self, key: str, policy: ListingFilter) -> bool:
         """Apply the rules available at listing time before counting files or trusting an old ETag."""
@@ -681,6 +697,8 @@ class S3Loader(BaseRemote):
         documents = []
 
         for key in objects:
+            if self._still_without_text(key):
+                continue
             if self._unchanged(bucket, key):
                 # The listing's ETag is the one indexed: the same object, not read again (D22).
                 self.not_modified.add(s3_key(bucket, key))

@@ -366,6 +366,8 @@ class SkippedFile:
             when that alone was clearly over the limit and it was left out
             unread. More room does not make such a file due: only a new
             version or a higher limit does.
+        read_with: For ``no_text``, the parse settings the file was read whole
+            with (S3). Under the same ones this version has no text still.
     """
 
     id: str
@@ -376,10 +378,11 @@ class SkippedFile:
     tokens: Optional[int] = None
     room: Optional[int] = None
     estimate: Optional[int] = None
+    read_with: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"id": self.id, "path": self.path, "version": self.version, "reason": self.reason}
-        for key in ("limit", "tokens", "room", "estimate"):
+        for key in ("limit", "tokens", "room", "estimate", "read_with"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         return out
@@ -405,6 +408,7 @@ class SkippedFile:
             tokens=number("tokens"),
             room=number("room"),
             estimate=number("estimate"),
+            read_with=str(raw["read_with"]) if raw.get("read_with") else None,
         )
 
 

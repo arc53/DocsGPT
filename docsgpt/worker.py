@@ -3400,6 +3400,8 @@ def remote_worker(
             ``None`` for the documents when the source is unchanged since its last complete sync.
             """
             with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
+                if loader == "s3" and fetch_inputs:
+                    remote_loader.read_with = fetch_inputs["parse"]
                 try:
                     fingerprinted["value"] = _remote_fingerprint(
                         remote_loader, loader_input, source_data, fetch_inputs,
@@ -3410,6 +3412,7 @@ def remote_worker(
                             return None, tally
                         remote_loader.previous = conditional.previous
                         remote_loader.held_paths = conditional.paths
+                        remote_loader.held_skips = conditional.skipped
                     return remote_loader.load_data(loader_input), tally
                 finally:
                     if operation_mode == "sync" and doc_id:
@@ -4584,6 +4587,7 @@ class _ConditionalSync:
             failed, none waiting for OCR, none half-written.
         current: The fingerprint this sync computed, once it has.
         warnings: Policy skips and OCR issues still in force on an unchanged source.
+        skipped: What the last sync skipped, by object key (S3).
     """
 
     previous: Dict[str, Dict[str, Any]]
@@ -4592,6 +4596,7 @@ class _ConditionalSync:
     clean: bool
     current: Optional[str] = None
     warnings: Optional[dict] = None
+    skipped: Mapping[str, incremental.SkippedFile] = dataclasses.field(default_factory=dict)
 
     def unchanged(self) -> bool:
         """Whether the source is as the last complete sync left it: nothing to load."""
@@ -4666,6 +4671,7 @@ def _conditional_sync(
             **s3_sync.report(skipped, manifest),
             **_ocr_language_fields(s3_sync.stored_language_warning(metadata.get("ocr_language_warning"), manifest)),
         },
+        skipped=skipped,
     )
 
 

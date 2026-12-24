@@ -519,3 +519,68 @@ def test_a_failed_image_is_read_again_after_a_sync_that_stopped_part_way(
 
     assert IMAGE in bucket.reads
     assert _image_texts(remote_world) == {READ_IMAGE}
+
+
+PHOTO, TORN = "photos/desk.png", "photos/torn.png"
+
+
+@pytest.fixture
+def photos(bucket: FakeBucket, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note, a photo OCR finds no text in and an image it fails on, on a server with OCR on."""
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+
+    def read(reader: SimpleDirectoryReader, path: Path, **kwargs: Any) -> tuple[str, dict]:
+        """Simulate the image parser: the bytes say what OCR makes of them."""
+        data = path.read_bytes()
+        if data == b"torn":
+            raise RuntimeError("engine down")
+        return ("" if data == b"photo" else READ_IMAGE), {}
+
+    monkeypatch.setattr(SimpleDirectoryReader, "_read_file", read)
+    bucket.objects.update({"notes.md": NOTES, PHOTO: b"photo"})
+
+
+def test_a_photo_without_text_is_not_read_again_when_another_file_changes(
+    remote_world: RemoteWorld, bucket: FakeBucket, photos: None,
+) -> None:
+    """Each read is a paid OCR request, and a bucket can hold thousands of photos."""
+    remote_world.ingest("s3", S3_DATA)
+    bucket.objects["notes.md"] = b"Changed notes."
+    bucket.reads.clear()
+
+    _sync(remote_world)
+
+    assert bucket.reads == ["notes.md"]
+    assert _skips(remote_world) == {PHOTO: incremental.NO_TEXT}
+    assert _status(remote_world) == {"files": 1, "retained": 0}
+
+
+def test_a_failing_image_alone_is_retried(
+    remote_world: RemoteWorld, bucket: FakeBucket, photos: None,
+) -> None:
+    bucket.objects[TORN] = b"torn"
+    remote_world.ingest("s3", S3_DATA)
+    bucket.reads.clear()
+
+    _sync(remote_world)
+
+    assert bucket.reads == [TORN]
+    assert _skips(remote_world) == {PHOTO: incremental.NO_TEXT}
+
+
+@pytest.mark.parametrize("change", ["object", "settings"])
+def test_a_photo_without_text_is_read_again_once_it_or_the_parse_settings_change(
+    remote_world: RemoteWorld, bucket: FakeBucket, photos: None, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    remote_world.ingest("s3", S3_DATA)
+    bucket.objects["notes.md"] = b"Changed notes."
+    if change == "object":
+        bucket.objects[PHOTO] = b"a sign"
+    else:
+        monkeypatch.setattr(worker, "_parse_settings_key", lambda config=None: "another engine")
+    bucket.reads.clear()
+
+    _sync(remote_world)
+
+    assert PHOTO in bucket.reads
+    assert _skips(remote_world) == ({} if change == "object" else {PHOTO: incremental.NO_TEXT})
