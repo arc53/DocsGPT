@@ -125,6 +125,7 @@ _FIELD_TYPES: Dict[str, Tuple[Callable[[Any], bool], str]] = {
     "entries": (lambda value: isinstance(value, list), "a list"),
     "skip": (_is_str_list, "a list of strings"),
     "keep_links": (lambda value: isinstance(value, bool), "true or false"),
+    "respect_robots": (lambda value: isinstance(value, bool), "true or false"),
     "sync_frequency": (lambda value: isinstance(value, str), "a string"),
     "file_paths": (_is_str_list, "a list of strings"),
     "directory_path": (lambda value: isinstance(value, str), "a string"),
@@ -343,6 +344,12 @@ class WebsiteSettings(Resource):
             "keep_links": fields.Boolean(
                 description="Keep the URL of links inside sentences in page text; left out, the stored setting is kept"
             ),
+            "respect_robots": fields.Boolean(
+                description=(
+                    "Leave out of a site's crawl the pages its robots.txt disallows for DocsGPT; a mode: page entry "
+                    "is always fetched. Left out, the stored setting is kept"
+                )
+            ),
             "sync_frequency": fields.String(description="never, daily, weekly or monthly"),
         },
     )
@@ -375,7 +382,7 @@ class WebsiteSettings(Resource):
     @api.expect(save_model)
     @api.doc(
         description=(
-            "Save a Website source's entries, skips, link setting and sync schedule. Applies at the next sync. "
+            "Save a Website source's entries, skips, link and robots.txt settings and sync schedule. Applies at the next sync. "
             "An address the save adds is checked as in /api/website/pages: one that isn't a web address "
             "(user:password@ credentials, a malformed host, a control character) is a 400 with code "
             "invalid_address, as is a new skip rule with a control character; a new path with one is a 400 with "
@@ -391,10 +398,12 @@ class WebsiteSettings(Resource):
         with db_session() as conn:
             doc, ra, stored = _load_website(conn, data["source_id"], user, "edit", lock=True)
             # A key left out keeps its stored value, as in PATCH /sources/<id>/config.
+            respect_robots = data.get("respect_robots")
             raw = {
                 "entries": data["entries"],
                 "skip": data["skip"] if data.get("skip") is not None else stored["skip"],
                 "keep_links": data["keep_links"] if data.get("keep_links") is not None else stored["keep_links"],
+                "respect_robots": respect_robots if respect_robots is not None else stored["respect_robots"],
             }
             parsed = _parsed(raw, enforce_page_cap=False)
             _check_new_values(raw, parsed, stored)

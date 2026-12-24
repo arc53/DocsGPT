@@ -6,16 +6,17 @@ import mimetypes
 import os
 import tempfile
 from contextlib import closing
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG, ListingFilter, listed_size
 from docsgpt.parser.file.base_parser import OcrRefusedError
-from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
+from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS, SUPPORTED_SOURCE_IMAGE_EXTENSIONS
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
+from docsgpt.parser.file.ocr_usage import ocr_is_off
 from docsgpt.parser.file.tesseract import LanguageWarning
-from docsgpt.parser.incremental import EMPTY, NO_TEXT, UNDECODABLE, SkippedFile
+from docsgpt.parser.incremental import EMPTY, IMAGE_OCR_OFF, NO_TEXT, UNDECODABLE, SkippedFile
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
@@ -51,6 +52,20 @@ def download_policy_key() -> str:
     types = sorted({entry.strip().lower() for entry in settings.INGEST_EXCLUDE_TYPES})
     policy = json.dumps([settings.INGEST_MAX_FILE_BYTES, types])
     return hashlib.sha256(policy.encode()).hexdigest()
+
+
+def is_image(key: str) -> bool:
+    """Whether an object is an image the loader reads while OCR is on, by its extension."""
+    return os.path.splitext(key)[1].lower() in SUPPORTED_SOURCE_IMAGE_EXTENSIONS
+
+
+def _reads_images() -> bool:
+    """Whether images are read now: OCR is on for the server, and for the source being loaded.
+
+    The source's switch is known only inside ``ocr_usage.ocr_turned_off``, which wraps the
+    listing, its fingerprint and the load.
+    """
+    return bool(settings.OCR_ENABLED) and not ocr_is_off()
 
 
 def _read_body(body: Any, limit: int) -> Optional[bytes]:
@@ -225,6 +240,10 @@ class S3Loader(BaseRemote):
         #: Revisions excluded by policy or read whole with no text to index (``UNREADABLE_REASONS``),
         #: separate from both failures and indexed validators.
         self.skipped: Dict[str, SkippedFile] = {}
+        #: Set by the worker before a load: the parse settings it reads files with, and what the last
+        #: sync skipped. An object it read whole without finding text isn't read, nor billed, again.
+        self.read_with: Optional[str] = None
+        self.held_skips: Mapping[str, SkippedFile] = {}
         self.gone: set[str] = set()
         self.listing_changed = False
         #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
@@ -463,14 +482,30 @@ class S3Loader(BaseRemote):
         self.skipped[key] = SkippedFile(
             id=key, path=key, version=version, reason=reason,
             limit=settings.INGEST_MAX_FILE_BYTES if reason == FILE_TOO_BIG else None,
+            read_with=self.read_with if reason == NO_TEXT else None,
         )
+
+    def _still_without_text(self, key: str) -> bool:
+        """Whether the last sync read this version of an object, with the same settings, and found no text in it."""
+        held = self.held_skips.get(key)
+        if (
+            held is None or held.reason != NO_TEXT or not held.read_with or held.read_with != self.read_with
+            or not held.version or held.version != self.listed.get(key, {}).get("ETag")
+        ):
+            return False
+        self.skipped[key] = held
+        return True
 
     def _eligible(self, key: str, policy: ListingFilter) -> bool:
         """Apply the rules available at listing time before counting files or trusting an old ETag."""
         size = listed_size(self.listed.get(key, {}).get("Size"))
         reason = policy.skip_reason(key, size=size)
         if not reason and not (self.is_text_file(key) or self.is_supported_document(key)):
-            reason = EXCLUDED_TYPE
+            if not is_image(key):
+                reason = EXCLUDED_TYPE
+            elif not _reads_images():
+                # It has no text without OCR, so it is not downloaded.
+                reason = IMAGE_OCR_OFF
         if reason:
             # A zero-byte marker (``_SUCCESS``, ``.gitkeep``) is empty whatever its type.
             self._skip(key, EMPTY if size == 0 else reason)
@@ -577,7 +612,7 @@ class S3Loader(BaseRemote):
 
     def _process_document(self, content: bytes, key: str) -> Optional[str]:
         """
-        Process a document file (PDF, DOCX, etc.) and extract text.
+        Process a document file (PDF, DOCX, an image, etc.) and extract text.
 
         Args:
             content: File content as bytes
@@ -662,6 +697,8 @@ class S3Loader(BaseRemote):
         documents = []
 
         for key in objects:
+            if self._still_without_text(key):
+                continue
             if self._unchanged(bucket, key):
                 # The listing's ETag is the one indexed: the same object, not read again (D22).
                 self.not_modified.add(s3_key(bucket, key))
@@ -772,6 +809,8 @@ class S3Loader(BaseRemote):
         """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
 
         One listing, which the load that follows reuses; no object is read.
+        Compute it where the load runs (inside ``ocr_usage.ocr_turned_off``):
+        it says whether that load reads images.
         ``None`` for a listing cut short: it does not show the whole prefix,
         so it may not vouch for the index nor match the last complete one.
         """
@@ -788,5 +827,8 @@ class S3Loader(BaseRemote):
         payload = json.dumps({
             "bucket": bucket, "prefix": prefix, "objects": listed,
             "policy": download_policy_key(), "max_files": settings.INGEST_MAX_FILES,
+            # Here and not in the policy key: a source from before images were read loads once and
+            # downloads only them, while the validators of its other objects still hold.
+            "images": sorted(SUPPORTED_SOURCE_IMAGE_EXTENSIONS) if _reads_images() else [],
         }, sort_keys=True)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

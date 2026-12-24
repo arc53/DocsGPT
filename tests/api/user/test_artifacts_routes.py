@@ -479,6 +479,19 @@ class TestShareTokenSnapshotScope:
         )
         assert resp.status_code == 200
 
+    def test_share_token_get_names_no_chat_message_or_run(self, _patch_db, flask_app):
+        """A promptable link's page has the agent's key, which could go on with a chat whose id it knows."""
+        from docsgpt.api.user.artifacts.routes import GetArtifact
+
+        conv_id, in_art, _out, _null, token = self._seed(_patch_db)
+        resp = _call(flask_app, GetArtifact, in_art["id"], token=None, query={"share_token": token})
+        artifact = resp.json["artifact"]
+        assert (artifact["conversation_id"], artifact["message_id"], artifact["workflow_run_id"]) == (None, None, None)
+        assert conv_id not in resp.get_data(as_text=True)
+
+        owners = _call(flask_app, GetArtifact, in_art["id"], token={"sub": OWNER})
+        assert owners.json["artifact"]["conversation_id"] == conv_id
+
     def test_share_token_get_out_of_snapshot_403(self, _patch_db, flask_app):
         from docsgpt.api.user.artifacts.routes import GetArtifact
 

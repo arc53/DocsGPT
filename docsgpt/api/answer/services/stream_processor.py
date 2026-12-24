@@ -16,8 +16,17 @@ from docsgpt.api.answer.services.compression import CompressionOrchestrator
 from docsgpt.api.answer.services.compression.threshold_checker import uses_responses_api
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
+    NO_SNAPSHOT,
+    failed_turn_ids,
+    history_start,
     is_compression_summary_row,
     latest_usable_compression_point,
+    snapshot_id,
+    without_failed_turns,
+    without_other_snapshots,
+    without_partial_summaries,
+    without_response_id,
+    without_unlike_start,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -89,7 +98,10 @@ class ChatWorkspaceError(Exception):
     ``workspace_not_found`` (404): the request names a team the caller is not in.
     ``workspace_mismatch`` (409): the agent lives in another workspace than the chat.
     ``conversation_not_found`` (404): the chat it continues is one the caller
-    can't read (a team chat they left with the team, or none at all).
+    can't read (a team chat they left with the team, or none at all), or one
+    the request's API key may not carry on.
+    ``share_link_not_found`` (404): the share link it names is gone, paused,
+    read-only or another key's.
     ``custom_model_personal_only`` (400): a team chat asked for the caller's
     own custom model, which runs only in Personal.
     """
@@ -677,22 +689,6 @@ def flush_trace_after_request(processor: "StreamProcessor") -> None:
         return response
 
 
-def _without_response_id(turn: Dict[str, Any]) -> Dict[str, Any]:
-    """A copy of a history ``turn`` that a new turn cannot chain onto (``metadata.response_id`` removed).
-
-    Args:
-        turn: A history entry, as the caller sent it.
-
-    Returns:
-        The entry, its metadata copied without ``response_id``; the entry
-        itself when it has no metadata.
-    """
-    metadata = turn.get("metadata") if isinstance(turn, dict) else None
-    if not isinstance(metadata, dict) or "response_id" not in metadata:
-        return turn
-    return {**turn, "metadata": {k: v for k, v in metadata.items() if k != "response_id"}}
-
-
 class UnfinishedWorkflowError(Exception):
     """A chat named a draft workflow agent whose stored graph isn't finished.
 
@@ -743,6 +739,13 @@ def asks_team_for_approval(
     return asking_setting({"agent_type": agent_type, "config": config}) is not None
 
 class StreamProcessor:
+    #: The promptable share link a question came through, when it names one.
+    share_link_id: Optional[str] = None
+    #: That link's snapshot, read once the link is checked; it opens the turn's history.
+    _link_snapshot: Optional[List[Dict[str, Any]]] = None
+    #: The agent of the request's API key, set where the key's chat is checked.
+    _key_agent_id: Optional[str] = None
+
     def __init__(
         self,
         request_data: Dict[str, Any],
@@ -772,6 +775,7 @@ class StreamProcessor:
             self.decoded_token.get("sub") if self.decoded_token is not None else None
         )
         self.conversation_id = self.data.get("conversation_id")
+        self.share_link_id = self.data.get("share_link_id") or None
         # Kept on the conversation and the turn's Logs row; prompt rendering
         # reads the raw request field.
         self.passthrough = stored_passthrough(self.data.get("passthrough"))
@@ -785,6 +789,15 @@ class StreamProcessor:
         # replayed with its answer); a compression during the turn covers no
         # row past it. None when the history did not come from the database.
         self.history_bound: Optional[int] = None
+        # Row ids of the failed turns this turn's history leaves out (a visit
+        # to a share link); a compression during the turn records them.
+        self.excluded_failed: List[str] = []
+        # What the history starts with when that isn't the conversation's own
+        # first turn (a share link's snapshot, or a later turn after a trim).
+        self.history_start: Optional[str] = None
+        # The share link's snapshot in this turn's history or summary; a
+        # compression during the turn records it.
+        self.history_snapshot: Optional[str] = NO_SNAPSHOT
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -1148,6 +1161,17 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            # A summary that doesn't say whose snapshot it holds is from before
+            # they did, when a question through a link began a chat of its own.
+            conversation = without_other_snapshots(
+                conversation, snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded=not self.share_link_id,
+            )
+            if self.share_link_id:
+                self.excluded_failed = failed_turn_ids(conversation)
+                conversation = without_failed_turns(conversation)
+            else:
+                conversation = without_partial_summaries(conversation)
 
             self.earlier_attachments = self._with_request_earlier_attachments(
                 self._load_earlier_attachments(conversation)
@@ -1189,28 +1213,72 @@ class StreamProcessor:
                     if not is_compression_summary_row(query)
                 ]
             self.history_bound = self._history_bound(conversation)
+            self._open_with_link_snapshot()
+        elif self.share_link_id:
+            # A visit's first question: the snapshot is all there is, whatever
+            # history the request sends.
+            self.history_bound = -1
+            self.earlier_attachments = []
+            self._ensure_turn_fits()
+            self._open_with_link_snapshot()
         else:
             # A new conversation: no saved row is in this turn's history.
             self.history_bound = -1
             self.earlier_attachments = self._with_request_earlier_attachments([])
             self._ensure_turn_fits()
             sent = json.loads(self.data.get("history", "[]"))
-            # model_user_id keeps history trim aligned with the BYOM's
-            # actual context window instead of the default 128k.
-            history = limit_chat_history(
-                sent,
-                max_token_limit=self._context_window_limit(),
-                model_id=self.model_id,
-                user_id=self.model_user_id,
+            self.history = self._trimmed_history(sent)
+
+    def _trimmed_history(self, turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The newest of ``turns`` that fit the model's window and the agent's limits.
+
+        Args:
+            turns: History entries, oldest first.
+
+        Returns:
+            The kept turns, oldest first.
+        """
+        # model_user_id keeps history trim aligned with the BYOM's
+        # actual context window instead of the default 128k.
+        history = limit_chat_history(
+            turns,
+            max_token_limit=self._context_window_limit(),
+            model_id=self.model_id,
+            user_id=self.model_user_id,
+        )
+        # These turns have no summary to fold older ones into, so the
+        # history limit drops them.
+        history = self._within_history_limit(history)
+        if history and len(history) < len(turns):
+            # The provider's transcript behind the last response id still
+            # holds the dropped turns: chaining onto it would undo the trim.
+            history[-1] = without_response_id(history[-1])
+        return history
+
+    def _open_with_link_snapshot(self) -> None:
+        """Put the share link's snapshot, if any, in front of the visit's stored turns, within the history limits.
+
+        The stored turns are compressed on their own first; the oldest turns,
+        the snapshot's, go first when both don't fit. The last answer's stored
+        response is chained onto only when its history started the same way:
+        the visit may have been continued without the link, or with another.
+        """
+        snapshot = self._link_snapshot
+        if snapshot is not None:
+            stored = len(self.history)
+            self.history = self._trimmed_history([*snapshot, *self.history])
+            kept = max(len(self.history) - stored, 0)
+            dropped = max(stored - len(self.history), 0)
+            if kept:
+                self.history_snapshot = snapshot_id(self.share_link_id, snapshot)
+            self.history_start = history_start(
+                self.share_link_id, self.history[:kept], dropped, summarized=self.history_snapshot
             )
-            # A caller's own history has no summary to fold older turns
-            # into, so the history limit drops them.
-            history = self._within_history_limit(history)
-            if history and len(history) < len(sent):
-                # The provider's transcript behind the last response id still
-                # holds the dropped turns: chaining onto it would undo the trim.
-                history[-1] = _without_response_id(history[-1])
-            self.history = history
+            if dropped:
+                # A saved turn is missing too, so a summary made during this turn
+                # doesn't cover it and must not be stored as if it did.
+                self.history_bound = None
+        self.history = without_unlike_start(self.history, self.history_start)
 
     def _history_bound(self, conversation: Dict[str, Any]) -> int:
         """The last saved row this turn's history holds whole: the summary's, or any settled one after it.
@@ -1245,6 +1313,9 @@ class StreamProcessor:
                 current_query_tokens=self._turn_token_estimate(),
                 context_window_limit=self._context_window_limit(),
                 history_token_limit=self._history_token_limit(),
+                skip_failed_turns=bool(self.share_link_id),
+                snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded_summaries=not self.share_link_id,
             )
 
             if not result.success:
@@ -1272,6 +1343,7 @@ class StreamProcessor:
 
             if result.compressed_summary:
                 self.compressed_summary = result.compressed_summary
+                self.history_snapshot = result.history_snapshot
                 self.compressed_summary_tokens = TokenCounter.count_message_tokens(
                     [{"content": result.compressed_summary}]
                 )
@@ -1306,6 +1378,9 @@ class StreamProcessor:
                 qi = offset + i
                 if 0 <= qi < len(recent) and "metadata" in recent[qi]:
                     entry["metadata"] = recent[qi]["metadata"]
+            # The history is the one the compression check read, just after
+            # this turn's own read: a turn can fail between the two.
+            self.excluded_failed = result.excluded_failed
 
         except Exception as e:
             logger.error(
@@ -1329,6 +1404,7 @@ class StreamProcessor:
                     ),
                 }
                 for query in conversation.get("queries", [])
+                if not is_compression_summary_row(query)
             ]
 
     def _load_earlier_attachments(self, conversation: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1426,7 +1502,9 @@ class StreamProcessor:
             repo = AttachmentsRepository(conn)
             resolved = repo.resolve_ids(ids)
             pg_ids = list(dict.fromkeys(resolved.get(str(i), str(i)) for i in ids))
-            return repo.list_for_planning(pg_ids, self.initial_user_id)
+            rows = repo.list_for_planning(pg_ids, self.initial_user_id)
+            refused = self._files_refused_to_key(conn, rows)
+            return [row for row in rows if str(row["id"]) not in refused] if refused else rows
 
     def _window(self) -> int:
         """The turn's model window: what decides whether the turn can fit at all."""
@@ -1613,22 +1691,38 @@ class StreamProcessor:
         self.attachments = self._get_attachments_content(
             attachment_ids, self.initial_user_id
         )
+        refused = getattr(self, "_refused_attachment_ids", None)
+        if refused:
+            # The turn is saved with the ids left here: a refused file must not become the chat's own.
+            self.data["attachments"] = [i for i in attachment_ids if str(i) not in refused]
+
+    def _files_refused_to_key(self, conn: Any, rows: List[Dict[str, Any]]) -> Set[str]:
+        """Ids of the rows this request's API key must not open (:func:`files_key_may_not_read`)."""
+        key = (getattr(self, "data", None) or {}).get("api_key")
+        if not key or not rows:
+            return set()
+        from docsgpt.api.user.sharing.snapshot import files_key_may_not_read
+
+        return files_key_may_not_read(conn, rows, key, self._key_agent_id)
 
     def _get_attachments_content(self, attachment_ids, user_id):
         if not attachment_ids:
             return []
         attachments = []
         # An id with no row yet is a file the worker has not finished (an API
-        # client that did not wait for its parse): the manifest names it.
+        # client that did not wait for its parse): the manifest names it. A
+        # file the request's key must not open is answered the same way.
         self.missing_attachment_ids = []
+        self._refused_attachment_ids: Set[str] = set()
         try:
             with db_readonly() as conn:
                 repo = AttachmentsRepository(conn)
+                found: List[Tuple[str, Dict[str, Any]]] = []
                 for attachment_id in attachment_ids:
                     try:
                         attachment_doc = repo.get_any(str(attachment_id), user_id)
                         if attachment_doc:
-                            attachments.append(attachment_doc)
+                            found.append((str(attachment_id), attachment_doc))
                         else:
                             self.missing_attachment_ids.append(str(attachment_id))
                     except Exception as e:
@@ -1637,7 +1731,14 @@ class StreamProcessor:
                             exc_info=True,
                         )
                 # A zip is followed by the files the worker unpacked from it.
-                attachments = repo.expand_archives(attachments, user_id)
+                rows = repo.expand_archives([row for _, row in found], user_id)
+                refused = self._files_refused_to_key(conn, rows)
+                if refused:
+                    self._refused_attachment_ids = {name for name, row in found if str(row["id"]) in refused}
+                    self.missing_attachment_ids.extend(sorted(self._refused_attachment_ids))
+                    rows = [row for row in rows if str(row["id"]) not in refused]
+                # Set last, so a failed check opens nothing.
+                attachments = rows
         except Exception as e:
             logger.error(f"Error opening attachments connection: {e}", exc_info=True)
         return attachments
@@ -2147,7 +2248,7 @@ class StreamProcessor:
 
         The history load would refuse it later anyway; here it gets a code the
         client can act on instead of an agent access error. Key traffic reads
-        the chat as the agent's owner, so it is left to that load.
+        the chat as the agent's owner: :meth:`_refuse_other_key_conversation`.
 
         Raises:
             ChatWorkspaceError: 404 ``conversation_not_found``.
@@ -2158,6 +2259,63 @@ class StreamProcessor:
             raise ChatWorkspaceError(
                 404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
             )
+
+    def _load_share_link(self) -> None:
+        """Check the share link a question came through and read the snapshot it shows.
+
+        The link has to be one that answers questions with this request's key:
+        whatever else it is (revoked, read-only, another key's, paused with a
+        locked team), it is answered as an unknown link.
+
+        Raises:
+            ChatWorkspaceError: 404 ``share_link_not_found``.
+        """
+        if not self.share_link_id:
+            return
+        from docsgpt.api.user.sharing.routes import chat_link_paused
+        from docsgpt.api.user.sharing.snapshot import link_conversation, snapshot_history
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        key = self.data.get("api_key")
+        with db_readonly() as conn:
+            link = SharedConversationsRepository(conn).find_by_uuid(str(self.share_link_id))
+            if link and link.get("is_promptable") and key and link.get("api_key") == key:
+                conversation = link_conversation(conn, link)
+                if conversation is not None and not chat_link_paused(conn, conversation):
+                    self._link_snapshot = snapshot_history(conn, link)
+                    return
+        raise ChatWorkspaceError(
+            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+        )
+
+    def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
+        """Refuse a key request that names a chat its agent's key may not carry on.
+
+        The rule is :func:`key_may_use_conversation`'s.
+
+        Args:
+            owner: The user the key runs as.
+            agent_id: The key's agent.
+
+        Raises:
+            ChatWorkspaceError: 404 ``conversation_not_found``, as for a chat that doesn't exist.
+        """
+        key = self.data.get("api_key")
+        if not key:
+            return
+        self._key_agent_id = str(agent_id) if agent_id else None
+        if not self.conversation_id:
+            return
+        from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
+
+        conversation = self._existing_conversation(owner)
+        if conversation is not None:
+            with db_readonly() as conn:
+                if key_may_use_conversation(conn, conversation, key, agent_id):
+                    return
+        raise ChatWorkspaceError(
+            404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
+        )
 
     def _existing_conversation(self, identity: Optional[str]) -> Optional[Dict[str, Any]]:
         """The request's conversation as ``identity`` may read it, or None (looked up once per identity)."""
@@ -2354,6 +2512,7 @@ class StreamProcessor:
 
         Unified flow: resolve the effective API key, then extract config once.
         """
+        self._load_share_link()
         self._refuse_unreadable_conversation()
         agent_id = self._resolve_agent_id()
         # Who asked, before an API key swaps the identity to the agent's owner.
@@ -2389,6 +2548,7 @@ class StreamProcessor:
                     self._agent_data = self._agent_run_data(conn, draft_row)
             if self._agent_data.get("_id"):
                 self.agent_id = str(self._agent_data.get("_id"))
+            self._refuse_other_key_conversation(self._agent_data.get("user"), self._agent_data.get("_id"))
             # An API key runs as the agent's owner, so its chat is the agent's
             # workspace whatever the request names.
             if self.data.get("api_key"):
@@ -3261,6 +3421,10 @@ class StreamProcessor:
         if self.initial_user_id is None and key_owner:
             self.initial_user_id = key_owner
             self.decoded_token = {"sub": key_owner}
+        self._load_share_link()
+        self._refuse_other_key_conversation(
+            key_owner, (key_agent.get("id") or key_agent.get("_id")) if key_agent else None
+        )
 
         # A team chat carries on only for someone still in its team; its
         # in-chat tools stay the team's.
@@ -3546,6 +3710,9 @@ class StreamProcessor:
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
+        agent.excluded_failed = agent_config.get("excluded_failed")
+        agent.history_start = agent_config.get("history_start")
+        agent.history_snapshot = agent_config.get("history_snapshot")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -3942,6 +4109,9 @@ class StreamProcessor:
         # A workflow's steps render their prompts in the same zone.
         agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
+        agent.excluded_failed = getattr(self, "excluded_failed", None)
+        agent.history_start = getattr(self, "history_start", None)
+        agent.history_snapshot = getattr(self, "history_snapshot", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

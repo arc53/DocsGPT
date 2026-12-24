@@ -823,6 +823,29 @@ describe('ConversationMessages', () => {
     );
   });
 
+  describe('a turn that failed after part of its answer', () => {
+    const cut = (over: Partial<Query> = {}): Query => ({
+      prompt: 'q',
+      response: 'Half an ans',
+      error: 'Broken.',
+      ...over,
+    });
+
+    it('keeps the part when the connection was lost, with Retry', () => {
+      render([cut({ errorCode: 'connection_lost' })]);
+      expect(container.textContent).toContain('Half an ans');
+      expect(container.textContent).toContain('Broken.');
+      expect(
+        container.querySelector('[aria-label="conversation.retry"]'),
+      ).not.toBeNull();
+    });
+
+    it('shows no empty bubble when nothing had arrived', () => {
+      render([cut({ response: '', errorCode: 'connection_lost' })]);
+      expect(container.textContent).toBe('qBroken.');
+    });
+  });
+
   it('keeps the partial answer on a resumed workflow after reload', () => {
     render([
       {

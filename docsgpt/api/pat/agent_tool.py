@@ -431,6 +431,7 @@ CATALOG: tuple[Action, ...] = (
             "entries": _list(_WEBSITE_ENTRIES, of="object", required=True),
             "skip": _list("Pages (a URL) or sections (https://host/path/*) to leave out. [] clears the list."),
             "keep_links": _bool("Keep the URL of links inside sentences in page text."),
+            "respect_robots": _bool("Leave out of a site's crawl the pages its robots.txt disallows."),
             "sync_frequency": _param(_SYNC),
         },
     ),

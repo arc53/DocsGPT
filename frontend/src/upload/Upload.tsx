@@ -310,6 +310,7 @@ function Upload({
   const [syncTouched, setSyncTouched] = useState(false);
   const [prefixTouched, setPrefixTouched] = useState(false);
   const [keepLinks, setKeepLinks] = useState(false);
+  const [respectRobots, setRespectRobots] = useState(false);
 
   const resetWebsite = useCallback((defaultPages: number) => {
     setWebsiteDraft(defaultWebsiteDraft(defaultPages));
@@ -317,6 +318,7 @@ function Upload({
     setSyncTouched(false);
     setPrefixTouched(false);
     setKeepLinks(false);
+    setRespectRobots(false);
   }, []);
 
   const handleWebsiteChange = (next: WebsiteDraft) => {
@@ -355,6 +357,8 @@ function Upload({
           }}
           keepLinks={keepLinks}
           onKeepLinksChange={setKeepLinks}
+          respectRobots={respectRobots}
+          onRespectRobotsChange={setRespectRobots}
         />
       );
     }
@@ -984,7 +988,7 @@ function Upload({
     if (ingestor.type === 'website') {
       formData.append(
         'data',
-        JSON.stringify(websiteConfig(websiteDraft, keepLinks)),
+        JSON.stringify(websiteConfig(websiteDraft, keepLinks, respectRobots)),
       );
       formData.append('sync_frequency', syncFrequency);
     } else {

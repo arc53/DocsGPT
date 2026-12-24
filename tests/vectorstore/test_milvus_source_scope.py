@@ -158,6 +158,17 @@ class TestMilvusExpressionsAndFieldCap:
 
 
 @pytest.mark.unit
+def test_a_scan_sees_a_delete_made_just_before_it():
+    """The collection's default consistency (bounded) may still list rows deleted a moment ago."""
+    store = _store()
+    store._client.query.return_value = []
+
+    assert store._scan_chunks() == []
+
+    assert store._client.query.call_args.kwargs["consistency_level"] == "Strong"
+
+
+@pytest.mark.unit
 class TestMilvusSplitRows:
     """A text over the ``text`` field's cap is stored as several rows (one id each)."""
 

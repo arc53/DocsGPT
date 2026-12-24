@@ -8,8 +8,10 @@ import pytest
 from docsgpt.core.settings import settings
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
-from docsgpt.parser.incremental import EMPTY, NO_TEXT, UNDECODABLE
-from docsgpt.parser.remote.s3_loader import S3Loader
+from docsgpt.parser.file.ocr_usage import ocr_turned_off
+from docsgpt.parser.incremental import EMPTY, IMAGE_OCR_OFF, NO_TEXT, UNDECODABLE
+from docsgpt.parser.ingest_limits import IngestTooLarge
+from docsgpt.parser.remote.s3_loader import S3Loader, download_policy_key
 from docsgpt.parser.schema.base import Document
 
 INPUT = {"aws_access_key_id": "k", "aws_secret_access_key": "s", "bucket": "b"}
@@ -150,6 +152,23 @@ def test_policy_is_in_the_listing_fingerprint(loader: S3Loader, monkeypatch: pyt
     assert raised and raised != before
     monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", ["text/*"])
     assert loader.sync_fingerprint(INPUT) != raised
+
+
+def test_whether_images_are_read_is_in_the_listing_fingerprint_only(
+    loader: S3Loader, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The per-object download rules stay the same, so an unchanged object that is no image is not read again."""
+    _list(loader, {"Key": "a.txt", "Size": 1, "ETag": '"e"'})
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    on, rules = loader.sync_fingerprint(INPUT), download_policy_key()
+    with ocr_turned_off(False):
+        assert loader.sync_fingerprint(INPUT) == on
+    with ocr_turned_off(True):
+        off = loader.sync_fingerprint(INPUT)
+        assert download_policy_key() == rules
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    assert on and loader.sync_fingerprint(INPUT) == off != on
+    assert download_policy_key() == rules
 
 
 def test_no_page_is_not_proof_of_an_empty_bucket(loader: S3Loader) -> None:
@@ -313,3 +332,87 @@ def test_a_video_named_ts_is_a_skip_not_a_failure(default_types: S3Loader) -> No
     assert _get(default_types, "clip.ts", "video/mp2t", MPEG_TS) == []
     assert default_types.skipped["clip.ts"].reason == UNDECODABLE
     assert not default_types.fetch_failed
+
+
+IMAGES = ("a.png", "b.jpg", "c.JPEG")
+
+
+@pytest.fixture
+def image_bucket(loader: S3Loader, monkeypatch: pytest.MonkeyPatch) -> S3Loader:
+    """A bucket of image files on a server with OCR on, read without running an OCR engine."""
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    _parses_to(monkeypatch, Document(text="words in the picture"))
+    _list(loader, *({"Key": key, "Size": 4, "ETag": '"e"'} for key in IMAGES))
+    loader.s3_client.get_object.side_effect = lambda **kwargs: {"Body": Body(b"scan"), "ContentLength": 4}
+    return loader
+
+
+def test_images_are_listed_and_downloaded_with_ocr_on(image_bucket: S3Loader) -> None:
+    docs = image_bucket.load_data(INPUT)
+
+    assert [(doc.doc_id, doc.text) for doc in docs] == [(key, "words in the picture") for key in IMAGES]
+    assert [call.kwargs["Key"] for call in image_bucket.s3_client.get_object.call_args_list] == list(IMAGES)
+    assert not image_bucket.skipped and not image_bucket.fetch_failed
+
+
+def _skipped_unread(loader: S3Loader, reason: str) -> None:
+    """Load the bucket: nothing is downloaded, and every image is skipped for this reason."""
+    assert loader.load_data(INPUT) == []
+    loader.s3_client.get_object.assert_not_called()
+    assert {key: entry.reason for key, entry in loader.skipped.items()} == dict.fromkeys(IMAGES, reason)
+    assert not loader.ocr_refused and loader.listing_complete
+
+
+def test_images_are_skipped_before_download_when_ocr_is_off_for_the_server(
+    image_bucket: S3Loader, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    _skipped_unread(image_bucket, IMAGE_OCR_OFF)
+    assert image_bucket.skipped["a.png"].version == '"e"'
+
+
+def test_images_are_skipped_before_download_when_the_source_switch_is_off(image_bucket: S3Loader) -> None:
+    with ocr_turned_off(True):
+        _skipped_unread(image_bucket, IMAGE_OCR_OFF)
+
+
+@pytest.mark.parametrize("ocr", [True, False])
+def test_an_excluded_image_type_setting_still_wins(
+    image_bucket: S3Loader, monkeypatch: pytest.MonkeyPatch, ocr: bool,
+) -> None:
+    monkeypatch.setattr(settings, "OCR_ENABLED", ocr)
+    monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", [".png", "jpg", ".jpeg"])
+    _skipped_unread(image_bucket, EXCLUDED_TYPE)
+
+
+@pytest.mark.parametrize("ocr", [True, False])
+@pytest.mark.parametrize("key", ["a.gif", "a.webp", "a.tiff", "a.bmp", "scans/.png", "png"])
+def test_other_image_types_stay_excluded(
+    image_bucket: S3Loader, monkeypatch: pytest.MonkeyPatch, key: str, ocr: bool,
+) -> None:
+    """A name that is only an extension has none, so no image parser would take it."""
+    monkeypatch.setattr(settings, "OCR_ENABLED", ocr)
+    _list(image_bucket, {"Key": key, "Size": 4})
+    assert image_bucket.load_data(INPUT) == []
+    image_bucket.s3_client.get_object.assert_not_called()
+    assert image_bucket.skipped[key].reason == EXCLUDED_TYPE
+
+
+@pytest.mark.parametrize("size, reason", [(0, EMPTY), (11, FILE_TOO_BIG)])
+def test_the_size_of_an_image_is_its_reason_with_ocr_off(
+    image_bucket: S3Loader, monkeypatch: pytest.MonkeyPatch, size: int, reason: str,
+) -> None:
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    _list(image_bucket, {"Key": "a.png", "Size": size})
+    assert image_bucket.load_data(INPUT) == []
+    assert image_bucket.skipped["a.png"].reason == reason
+
+
+def test_images_count_toward_the_file_limit(image_bucket: S3Loader, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "INGEST_MAX_FILES", len(IMAGES) - 1)
+    with pytest.raises(IngestTooLarge):
+        image_bucket.load_data(INPUT)
+    image_bucket.s3_client.get_object.assert_not_called()
+
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    assert image_bucket.load_data(INPUT) == []

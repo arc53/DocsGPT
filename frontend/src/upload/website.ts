@@ -42,6 +42,8 @@ export type WebsiteConfig = {
   entries: WebsiteEntry[];
   skip: string[];
   keep_links: boolean;
+  /** Missing in a source saved before the setting, which reads as off. */
+  respect_robots?: boolean;
 };
 
 /** The page limit and its cap when /api/config doesn't say (WEB_DEFAULT_PAGES, WEB_MAX_PAGES). */
@@ -240,9 +242,19 @@ function uniquePages(urls: string[]): string[] {
   });
 }
 
+/**
+ * The config Add knowledge sends for a draft.
+ *
+ * @param draft The form's state.
+ * @param keepLinks "Keep links in page text".
+ * @param respectRobots "Respect robots.txt"; sent as off for "This page",
+ *   whose form doesn't offer it.
+ * @returns The Website source's config.
+ */
 export function websiteConfig(
   draft: WebsiteDraft,
   keepLinks: boolean,
+  respectRobots = false,
 ): WebsiteConfig {
   const urls = draft.urls
     .map(normalizeUrl)
@@ -264,7 +276,12 @@ export function websiteConfig(
       entry.sitemap_url = sitemapUrl;
     entries = urls.length ? [entry] : [];
   }
-  return { entries, skip: [], keep_links: keepLinks };
+  return {
+    entries,
+    skip: [],
+    keep_links: keepLinks,
+    respect_robots: draft.mode === 'site' && respectRobots,
+  };
 }
 
 /** The addresses a draft fetches: every filled one, or a site's first. */

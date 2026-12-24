@@ -227,6 +227,10 @@ Once it reaches zero, follow the [rollback steps](#rollback). Restoring a pre-up
 discards later changes and can bring back approvals for actions that already ran. Verify external
 results before approving them again.
 
+An older version doesn't know a website source's **Respect robots.txt** setting: its syncs fetch the pages a
+site disallows, and saving the source's settings there turns the switch off. Turn it on again once you are back
+on 1.4.0.
+
 #### Chat approvals and questions wait three days
 
 New tool approvals and clarifying questions in the web app now wait **3 days (72 hours)** instead of
@@ -306,6 +310,14 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### Loops that run one item at a time write to the chat
+
+Loops with **Items at once** set to 1 now show the text of AI Agent steps inside them in the chat. API replies
+(`/stream`, `/api/answer`, `/v1/chat/completions`), webhook results and scheduled runs start with the same text, so
+a workflow that returned only JSON no longer does. A step that has started to write is also no longer retried when
+it fails. To keep the earlier behavior, turn off the step's **Stream output to user**. See
+[Loop Node](/Agents/nodes#loop-node).
+
 #### Saved citations keep their original links
 
 With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new
@@ -368,6 +380,17 @@ preserve the indexed text or fit it within the source's token limit, it stops be
 Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
 they keep no indexed copy. Empty files are left out without a warning.
 
+#### S3 sources read PNG and JPEG files when OCR is on
+
+With `OCR_ENABLED` on and **Read scanned pages and images** on for the source, an S3 source now reads `.png`,
+`.jpg` and `.jpeg` files, as Google Drive and SharePoint sources already did. Existing sources start at their
+next sync, even if nothing changed in the bucket. On a paid OCR engine those images are billed.
+
+Images now count toward `INGEST_MAX_FILES`, and their text toward the source's token limit, so a sync can stop
+at a limit it stayed under before. To leave images out, add `.png`, `.jpg` and `.jpeg` to `INGEST_EXCLUDE_TYPES`,
+which applies to every connector, or turn the source's switch off, which leaves its scanned PDFs unread too. With
+OCR off, images are listed as [skipped files](/Sources/Connectors/s3#skipped-files-and-older-copies).
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
@@ -375,6 +398,28 @@ only the chats in the caller's chat list in the current workspace: conversations
 key, widget or share link are kept, with their traces and artifacts, in that agent's **Logs**. A script or
 personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
 an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
+
+#### An API key continues only its own agent's conversations
+
+On `/stream` and `/api/answer`, a request with an agent's API key and a `conversation_id` is now refused with
+`404` and `code: "conversation_not_found"` unless the conversation belongs to that agent, as
+`/v1/chat/completions` already did with a `400`. While a [promptable share link](/Using/sharing) uses the key,
+the conversation must also be hidden, so an integration that continues conversations it created with
+`visibility: "listed"` needs an agent whose key no promptable link uses. A turn waiting on a tool decision in
+such a conversation can't be answered with the key either.
+
+The same rule covers reading a conversation's artifacts with the key, and it applies to rating one
+(`/api/feedback`) on top of the earlier rule that the conversation was started with that key. While a
+promptable link uses the key, a request also can't use a file that was sent anywhere outside that agent's
+hidden conversations: its attachment ID is treated as a file that isn't there. A file sent only in that agent's
+hidden conversations stays usable with the key, whichever of them it was sent in. The public
+`GET /api/shared_conversation/<id>` now returns only the names of attached files, without their IDs.
+
+#### Only a conversation's owner can create its share link
+
+`POST /api/share` now answers `403` with `error: "not_owner"` unless the caller owns the conversation. Before, a
+person the conversation was shared with could create a public link to it. Links they already created keep
+working, and the owner can revoke them in the [share dialog](/Using/sharing#stop-a-link).
 
 #### Check Tesseract packs before reprocessing scans
 

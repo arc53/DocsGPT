@@ -149,6 +149,15 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Error of a loop item stopped because another item failed the loop.
 _ITEM_STOPPED_MESSAGE = "Stopped because another item failed."
 
+# The reason in the line that marks a cut item in the answer: its length, and
+# the characters that would format it, link it or end the line's italics.
+# ``]`` and ``>`` do nothing without the ``[`` or ``<`` before them, and stay as
+# they are: the web app reads ``\[ … \]`` as a formula. An address is broken at
+# its colon, or a parser that links bare addresses takes in the escapes and the
+# closing ``*`` too.
+_ITEM_REASON_MAX_CHARS = 300
+_MARKDOWN_SPECIAL_RE = re.compile(r"([\\`*_~$\[<]|:(?=//))")
+
 # How often a node waiting to retry checks whether the run was stopped.
 _RETRY_POLL_SECONDS = 0.5
 
@@ -382,6 +391,24 @@ def _stream_output_mode(node: WorkflowNode) -> str:
     return mode if mode in _STREAM_OUTPUT_MODES else _DEFAULT_STREAM_OUTPUT
 
 
+def _failed_item_line(index: int, count: int, reason: str) -> str:
+    """The markdown line that marks a loop item whose text was cut by its failure.
+
+    Args:
+        index: The item's place in the list, from 0.
+        count: How many items the list has.
+        reason: The item's public error, shown as plain text on one line.
+
+    Returns:
+        The line, in italics.
+    """
+    text = " ".join(reason.split()) or "An error occurred."
+    if len(text) > _ITEM_REASON_MAX_CHARS:
+        text = text[: _ITEM_REASON_MAX_CHARS - 1].rstrip() + "…"
+    text = _MARKDOWN_SPECIAL_RE.sub(r"\\\1", text)
+    return f"*Item {index + 1} of {count} failed: {text}*"
+
+
 def _answer_chunks(text: str) -> List[str]:
     """``text`` cut into pieces whose ``answer`` events stay under the event limit."""
     from docsgpt.core.settings import settings
@@ -507,6 +534,12 @@ class WorkflowEngine:
         # that stops the item between nodes once another item failed the loop.
         self._loop_item: Optional[Dict[str, Any]] = None
         self._loop_cancel: Optional[threading.Event] = None
+        # Whether that item's steps may write to the chat: its loop is set to
+        # one item at a time, so their text can't interleave.
+        self._loop_streams: bool = False
+        # Whether the run has sent answer text, so the next text starts a new
+        # paragraph. A loop item starts from its run's value.
+        self._has_streamed: bool = False
         # A loop item's own retrieved documents. Items run side by side, so
         # they keep these here rather than on the shared ``self.agent``.
         self._item_docs: Optional[List[Dict[str, Any]]] = None
@@ -1153,7 +1186,7 @@ class WorkflowEngine:
             streamed = False
             try:
                 for event in handler(node):
-                    streamed = streamed or "answer" in event
+                    streamed = streamed or bool(str(event.get("answer") or "").strip())
                     yield event
             except Exception as exc:
                 if isinstance(exc, _LoopItemCancelled):
@@ -1494,8 +1527,8 @@ class WorkflowEngine:
                 )
             node_agent.attachments = node_attachments
 
-        # Loop items run side by side; their text would interleave in the answer.
-        streams_to_user = node_config.stream_to_user and self._loop_item is None
+        # Items running side by side would interleave their text in the answer.
+        streams_to_user = node_config.stream_to_user and (self._loop_item is None or self._loop_streams)
         # Text on the wire can't be taken back, so a reply that may be rejected
         # and retried as invalid output is held until it validates.
         hold_stream = (
@@ -1505,7 +1538,23 @@ class WorkflowEngine:
         full_response_parts: List[str] = []
         structured_response_parts: List[str] = []
         has_structured_response = False
-        first_chunk = True
+        step_has_streamed = False
+        opening_space = ""
+
+        def send(event: Dict[str, Any]) -> Generator[Dict[str, Any], None, None]:
+            """Stream one answer event; white space before the step's first text waits for that text.
+
+            So a reply without text shows nothing, and an attempt that gave one can still be retried.
+            """
+            nonlocal step_has_streamed, opening_space
+            if not step_has_streamed:
+                opening_space += str(event["answer"])
+                if not opening_space.strip():
+                    return
+                event = {**event, "answer": opening_space}
+            yield from self._stream_answer(event, new_paragraph=not step_has_streamed)
+            step_has_streamed = True
+
         # The text after the node's last tool call: its model's final round.
         last_round_parts: List[str] = []
         node_events = node_agent.gen(formatted_prompt)
@@ -1532,10 +1581,7 @@ class WorkflowEngine:
                     if hold_stream:
                         held_events.append(event)
                     elif streams_to_user:
-                        if first_chunk and hasattr(self, "_has_streamed"):
-                            yield {"answer": "\n\n"}
-                            first_chunk = False
-                        yield event
+                        yield from send(event)
         finally:
             # Counted however the node ends: a failed or retried attempt spent its tokens too.
             self._add_node_token_usage(node_agent, node_events)
@@ -1575,17 +1621,29 @@ class WorkflowEngine:
 
         if streams_to_user:
             for event in held_events:
-                if first_chunk and hasattr(self, "_has_streamed"):
-                    yield {"answer": "\n\n"}
-                    first_chunk = False
-                yield event
-            self._has_streamed = True
+                yield from send(event)
 
         default_output_key = f"node_{node.id}_output"
         self.state[default_output_key] = output_value
 
         if node_config.output_variable:
             self.state[node_config.output_variable] = output_value
+
+    def _stream_answer(self, event: Dict[str, Any], *, new_paragraph: bool) -> Generator[Dict[str, Any], None, None]:
+        """Send one ``answer`` event, after a paragraph break when it follows other text.
+
+        Args:
+            event: The event; one without text is sent as it is and never causes a break.
+            new_paragraph: Whether the event opens a new part of the answer.
+
+        Yields:
+            The break, if one is due, then the event.
+        """
+        if event["answer"]:
+            if new_paragraph and self._has_streamed:
+                yield {"answer": "\n\n"}
+            self._has_streamed = True
+        yield event
 
     def _share_run_request_id(self, node_agent: Any) -> None:
         """Give a step the request id of the run it belongs to.
@@ -2572,13 +2630,11 @@ class WorkflowEngine:
             # end-node output ("...enterprise growth.Sales analysis complete");
             # insert the same paragraph break streamed nodes use between each
             # other so the segments stay readable.
-            if getattr(self, "_has_streamed", False):
-                yield {"answer": "\n\n"}
+            #
             # In pieces under the event limit: one event per template would
             # put a whole rendered document on a single stream line.
-            for chunk in _answer_chunks(formatted_output):
-                yield {"answer": chunk}
-            self._has_streamed = True
+            for index, chunk in enumerate(_answer_chunks(formatted_output)):
+                yield from self._stream_answer({"answer": chunk}, new_paragraph=index == 0)
 
     def _execute_ask_person_node(
         self, node: WorkflowNode
@@ -2741,10 +2797,15 @@ class WorkflowEngine:
         Fills ``results``, ``failures`` and ``item_logs`` by item index. With
         ``on_item_error: fail`` the first failure stops the items not yet
         started and the running ones at their next node.
+
+        A loop set to one item at a time lets its steps write to the chat. Its
+        own setting decides, not the number that ends up running at once, so
+        the length of a list or the instance's cap never changes what a chat shows.
         """
         from docsgpt.core.settings import settings
 
         count = len(items)
+        streams = config.concurrency == 1
         concurrency = max(1, min(config.concurrency, int(settings.WORKFLOW_LOOP_MAX_CONCURRENCY), count))
         cancel = threading.Event()
         events: "queue.Queue[Any]" = queue.Queue()
@@ -2760,7 +2821,7 @@ class WorkflowEngine:
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
-                child = self._loop_child(node, index, count, cancel)
+                child = self._loop_child(node, index, count, cancel, streams=streams)
                 child.state[item_variable] = copy.deepcopy(item)
                 for event in child._walk(entry.id, dict(child.state)):
                     events.put(event)
@@ -2806,6 +2867,8 @@ class WorkflowEngine:
         pending = iter(enumerate(items))
         running = 0
         finished = False
+        # Whether the running item sent text, in a loop that streams.
+        item_has_text = False
 
         def submit_next() -> bool:
             nonlocal running
@@ -2827,6 +2890,11 @@ class WorkflowEngine:
             while running:
                 message = events.get()
                 if not (isinstance(message, tuple) and message and message[0] is done_marker):
+                    if message.get("answer"):
+                        # The next item, and whatever follows the loop, starts a new paragraph.
+                        self._has_streamed = True
+                        if str(message["answer"]).strip():
+                            item_has_text = True
                     yield message
                     continue
                 _, index, status, error, result, log = message
@@ -2838,6 +2906,12 @@ class WorkflowEngine:
                         cancel.set()
                 else:
                     results[index] = result
+                if item_has_text and status == ExecutionStatus.FAILED and config.on_item_error != "fail":
+                    # The run goes on, so the answer itself says that this item's text was cut.
+                    # Plain text whatever the step wrote: beside it, JSON is no longer the whole answer.
+                    yield {"answer": "\n\n"}
+                    yield {"answer": _failed_item_line(index, count, error)}
+                item_has_text = False
                 # The loop's output and its own error keep the short reason; the
                 # Preview's item event shows a failed prompt's detail.
                 shown = log.get("error_detail") if self._preview_shows_detail(log.get("error_prompt_id")) else None
@@ -2874,9 +2948,20 @@ class WorkflowEngine:
         return event
 
     def _loop_child(
-        self, node: WorkflowNode, index: int, count: int, cancel: threading.Event
+        self, node: WorkflowNode, index: int, count: int, cancel: threading.Event, *, streams: bool = False
     ) -> "WorkflowEngine":
-        """An engine for one loop item: this run's ids and sandbox, a copy of its state."""
+        """An engine for one loop item: this run's ids and sandbox, a copy of its state.
+
+        Args:
+            node: The loop.
+            index: The item's place in the list.
+            count: How many items the list has.
+            cancel: Set to stop the item at its next node.
+            streams: Whether the item's steps may write to the chat.
+
+        Returns:
+            The item's engine.
+        """
         child = WorkflowEngine(self.graph, self.agent, workflow_run_id=self.workflow_run_id)
         child.run_persisted = self.run_persisted
         child.show_prompt_detail = self.show_prompt_detail
@@ -2886,6 +2971,8 @@ class WorkflowEngine:
         child._token_usage_lock = self._token_usage_lock
         child._loop_item = {"parent_node_id": node.id, "item_index": index, "item_count": count}
         child._loop_cancel = cancel
+        child._loop_streams = streams
+        child._has_streamed = self._has_streamed
         # Deep: a template can mutate a nested value in place (``append``),
         # which would otherwise reach the parent and the other items.
         child.state = copy.deepcopy(self.state)

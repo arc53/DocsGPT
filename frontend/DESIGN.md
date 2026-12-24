@@ -1643,7 +1643,9 @@ Schedules and Pin on a draft), never on `ownership`,
 - An action the role doesn't allow is not rendered. A menu builds its
   options from `can()`, and a ⋯ with no options is not drawn; a footer or
   row left empty goes, with its `Separator`. Never a disabled Save or a
-  disabled menu item for a role.
+  disabled menu item for a role. One exception: the share dialog keeps its
+  Create, `disabled`, under the info note that says who may share, because
+  the rest of the dialog (the chat's links, Revoke) still works for its owner.
 - A control stays visible but `disabled` only when it shows state the caller
   should still see (a switch's on/off, a policy's value). Then the reason is
   on screen (an Alert or a FormField `hint`), never a bare grey control. A
@@ -2516,6 +2518,8 @@ inside a clickable card.
 `menuWidth` sets the panel: `default` (at least 144px, growing with its
 labels), `sm` (128px), `lg` (192px) or `fixed` (160px). `open`/`onOpenChange` make it controlled.
 Where the ⋯ goes in its row: Button › Which place.
+`confirmed` shows a full-contrast tick in place of the dots after a menu action with nothing else to show for it
+(Copy link in the share dialog): the host sets it for 2 seconds with an `sr-only` polite line, as `CopyButton` does.
 
 **The rule is the menu's.** The destructive options at the end get one rule
 above the first of them (Revoke admin and Deactivate share one), drawn by

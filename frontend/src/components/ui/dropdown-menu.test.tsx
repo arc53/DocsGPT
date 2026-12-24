@@ -54,6 +54,16 @@ describe('ActionMenu', () => {
     expect(trigger().querySelector('svg')).not.toBeNull();
   });
 
+  it('shows a full-contrast tick while confirmed, under the same name', async () => {
+    await render(
+      <ActionMenu options={options()} triggerLabel="Link actions" confirmed />,
+    );
+    expect(trigger().querySelector('.lucide-check')).not.toBeNull();
+    expect(trigger().className).toContain('text-foreground');
+    expect(trigger().className).not.toMatch(/(^| )text-muted-foreground/);
+    expect(trigger().getAttribute('aria-label')).toBe('Link actions');
+  });
+
   // A page header or toolbar: the trigger matches the icon buttons beside
   // 38px buttons on a plain surface, not a highlighted row.
   it('renders a 36px ghost-muted trigger with size="toolbar"', async () => {
