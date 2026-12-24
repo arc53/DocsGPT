@@ -29,6 +29,7 @@ import pytest
 from flask import Flask
 from sqlalchemy import Engine, text
 
+from docsgpt.api.owner_pause import AgentTeamLockedError
 from docsgpt.api.v1 import idempotency as v1_idem
 from docsgpt.api.v1.idempotency import (
     STALE_PENDING_SECONDS,
@@ -409,6 +410,15 @@ class TestV1IdempotencyRoute:
                 assert response.status_code == 503
                 assert response.get_json()["error"]["type"] == "server_error"
                 build.assert_not_called()
+            # A later successful policy read may still refuse outside access.
+            with (
+                patch("docsgpt.api.v1.routes.outside_access_refusal", return_value=AgentTeamLockedError()),
+                patch.object(v1_idem, "replay_completed") as lookup,
+            ):
+                locked = _post_chat(client, self.QUESTION, key, idem_key="retry")
+                assert locked.status_code == 403
+                assert locked.get_json()["error"]["code"] == "agent_paused"
+                lookup.assert_not_called()
             replay = _post_chat(client, self.QUESTION, key, idem_key="retry")
             assert replay.status_code == 200
             assert replay.get_json() == {"cached": True}
