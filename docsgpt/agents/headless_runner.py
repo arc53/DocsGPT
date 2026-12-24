@@ -11,6 +11,7 @@ from docsgpt.agents.agent_creator import AgentCreator
 from docsgpt.agents import unattended_approvals
 from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
+from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
 from docsgpt.api.answer.services.prompt_renderer import (
@@ -233,6 +234,8 @@ def run_agent_headless(
     ``trace_user_id`` owns the trace when the run belongs to someone other
     than the agent's owner (a schedule a user set on a shared agent), so the
     trace is visible wherever that user sees the run; it defaults to the owner.
+    The prompt of such a run prints no ``{{ tools... }}`` values: they would be
+    the owner's.
     ``external_caller`` (a schedule set through the API) and
     ``public_link_caller`` (a schedule a public-link user set) mark a run for
     someone who can't approve for the owner: writes on the owner's accounts
@@ -595,6 +598,10 @@ def _run_agent_headless(
             user_id=owner,
             docs=retrieved_docs or None,
             docs_together=format_docs_for_prompt(retrieved_docs),
+            # The tools act as the owner, whose memory is not printed into a teammate's run.
+            tools_data=(
+                prompt_tool_values(tool_executor, raw_prompt, owner) if trace_user_id in (None, owner) else None
+            ),
             artifact_parent={"conversation_id": conversation_id},
             enabled_tools=tool_executor.get_enabled_tool_names(),
             persona=persona,
