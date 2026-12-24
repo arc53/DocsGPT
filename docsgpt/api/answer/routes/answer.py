@@ -223,6 +223,7 @@ class AnswerResource(Resource, BaseAnswerResource):
                     index=None,
                     should_persist=should_persist,
                     visibility=visibility,
+                    attachment_ids=data.get("attachments", []),
                     agent_id=processor.agent_id,
                     is_shared_usage=processor.is_shared_usage,
                     model_id=processor.model_id,

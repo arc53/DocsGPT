@@ -1409,11 +1409,13 @@ class TestTheFilesAKeyMayName:
         assert visitor.processor.attachments == []
         assert visitor.processor.earlier_attachments == []
 
-    def test_a_visitors_own_files_work_on_every_turn(self, db):
+    @pytest.mark.parametrize("resource", [StreamResource, AnswerResource])
+    def test_a_visitors_own_files_work_on_every_turn(self, db, resource):
+        """Each route saves the file with its message: a later turn, and this rule, find it there."""
         key = _agent(db)["key"]
         body = {"api_key": key, "share_link_id": _link(db, _chat(db), key)}
         first, second = _file(db, "one.txt"), _file(db, "two.txt")
-        visitor = _Visitor()
+        visitor = _Visitor(resource)
         _, conversation_id, _ = visitor.ask("q", attachments=[first["legacy_mongo_id"]], **body)
         assert [row["content"] for row in visitor.processor.attachments] == ["text of one.txt"]
 
