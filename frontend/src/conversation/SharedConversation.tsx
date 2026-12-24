@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -48,6 +48,7 @@ export const SharedConversation = () => {
 
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
+  const answer = useRef<{ abort: () => void } | null>(null);
 
   // The share whose chat has loaded. Until then the page draws a loading
   // chat: the empty chat's hero (and its clickable suggestions) is not this
@@ -159,7 +160,7 @@ export const SharedConversation = () => {
         }),
       );
 
-    dispatch(fetchSharedAnswer({ question }));
+    answer.current = dispatch(fetchSharedAnswer({ question }));
   };
 
   if (identifier && failedFor === identifier)
@@ -230,6 +231,7 @@ export const SharedConversation = () => {
                   handleQuestionSubmission(text);
                 }}
                 loading={status === 'loading'}
+                onStop={() => answer.current?.abort()}
                 showSourceButton={false}
                 showToolButton={false}
               />

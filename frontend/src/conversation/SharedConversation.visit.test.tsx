@@ -32,10 +32,20 @@ vi.mock('../api/services/conversationService', () => ({
       ),
   },
 }));
-const composer = vi.hoisted(() => ({ submit: (_text: string) => {} }));
+const composer = vi.hoisted(() => ({
+  submit: (_text: string) => {},
+  stop: undefined as (() => void) | undefined,
+}));
 vi.mock('../components/MessageInput', () => ({
-  default: ({ onSubmit }: { onSubmit: (text: string) => void }) => {
+  default: ({
+    onSubmit,
+    onStop,
+  }: {
+    onSubmit: (text: string) => void;
+    onStop?: () => void;
+  }) => {
     composer.submit = onSubmit;
+    composer.stop = onStop;
     return null;
   },
 }));
@@ -146,6 +156,34 @@ describe('a visit to a shared chat', () => {
     ]);
     await act(async () => composer.submit('with my file'));
     expect(answer.mock.calls[1][0].attachments).toEqual(['mine-1']);
+  });
+
+  it('ends the running answer on Stop, and takes the next question', async () => {
+    answer
+      .mockReset()
+      .mockImplementationOnce(
+        (_body: object, _token: unknown, signal: AbortSignal) =>
+          new Promise((_resolve, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason)),
+          ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ answer: 'done', sources: [] })),
+      );
+    const store = await open();
+    const state = () => store.getState().sharedConversation;
+    await act(async () => composer.submit('first'));
+    expect(state().status).toBe('loading');
+
+    await act(async () => composer.stop?.());
+    await vi.waitFor(() => expect(state().status).toBe('idle'));
+    expect(answer.mock.calls[0][2].aborted).toBe(true);
+
+    await act(async () => composer.submit('second'));
+    await vi.waitFor(() =>
+      expect(state().queries.at(-1)?.response).toBe('done'),
+    );
+    expect(prompts()).toEqual(['the shared question', 'first', 'second']);
   });
 
   describe('after a question failed', () => {
