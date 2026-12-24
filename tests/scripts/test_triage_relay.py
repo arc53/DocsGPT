@@ -820,12 +820,14 @@ class TestBaseMergesOnly:
 
 
 class _FilesCompare:
-    """Answers one ``/compare`` call with a status and the files it lists."""
+    """Answers the ``/compare`` calls: the files changed since the review, and the PR's files at the review."""
 
-    def __init__(self, status: str, files: list) -> None:
-        self.status, self.files = status, files
+    def __init__(self, status: str, files: list, reviewed: tuple[str, ...] = ()) -> None:
+        self.status, self.files, self.reviewed = status, files, reviewed
 
     def get(self, path: str, **params) -> dict:
+        if path == "/compare/main...reviewed":
+            return {"status": "diverged", "files": [{"filename": name} for name in self.reviewed]}
         assert path == "/compare/reviewed...head"
         return {"status": self.status, "files": self.files}
 
@@ -842,30 +844,42 @@ class TestChangesSinceReview:
     def test_only_the_pr_own_files(self):
         gh = _FilesCompare("ahead", self.FILES)
         paths = ["docsgpt/api.py", "frontend/src/logo.svg", "docsgpt/untouched.py"]
-        changes = relay.changes_since_review(gh, "reviewed", "head", paths)
+        changes = relay.changes_since_review(gh, "reviewed", "head", "main", paths)
         assert changes == {
             "files": ["docsgpt/api.py", "frontend/src/logo.svg"],
             "diff": [{"file": "docsgpt/api.py", "patch": "+    return 1"}],
         }
 
+    def test_a_file_restored_since_the_review_is_listed(self):
+        # Reverting a file the review objected to takes it out of the PR's own list.
+        gh = _FilesCompare("ahead", self.FILES, reviewed=("docsgpt/api.py", "frontend/src/logo.svg"))
+        changes = relay.changes_since_review(gh, "reviewed", "head", "main", ["frontend/src/logo.svg"])
+        assert changes["files"] == ["docsgpt/api.py", "frontend/src/logo.svg"]
+        assert changes["diff"] == [{"file": "docsgpt/api.py", "patch": "+    return 1"}]
+
+    def test_a_reviewed_file_list_at_the_cap_is_unknown(self):
+        reviewed = tuple(f"f{n}.py" for n in range(relay.COMPARE_FILES_CAP))
+        gh = _FilesCompare("ahead", self.FILES, reviewed=reviewed)
+        assert relay.changes_since_review(gh, "reviewed", "head", "main", ["docsgpt/api.py"]) is None
+
     def test_a_compare_at_github_file_cap_is_unknown(self):
         files = [{"filename": f"f{n}.py", "changes": 1, "patch": "+x"} for n in range(relay.COMPARE_FILES_CAP)]
-        assert relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", ["f1.py"]) is None
+        assert relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", "main", ["f1.py"]) is None
 
     def test_rewritten_history_is_unknown(self):
-        assert relay.changes_since_review(_FilesCompare("diverged", self.FILES), "reviewed", "head", []) is None
+        assert relay.changes_since_review(_FilesCompare("diverged", self.FILES), "reviewed", "head", "main", []) is None
 
     def test_compare_refused(self):
         class Refusing:
             def get(self, path: str, **params) -> dict:
                 raise relay.urllib.error.HTTPError("u", 404, "not found", {}, None)
 
-        assert relay.changes_since_review(Refusing(), "reviewed", "head", []) is None
+        assert relay.changes_since_review(Refusing(), "reviewed", "head", "main", []) is None
 
     def test_long_diffs_are_cut(self):
         files = [{"filename": f"f{n}.py", "changes": 1, "patch": "+" + "x" * relay.PATCH_LIMIT} for n in range(10)]
         paths = [item["filename"] for item in files]
-        changes = relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", paths)
+        changes = relay.changes_since_review(_FilesCompare("ahead", files), "reviewed", "head", "main", paths)
         assert len(changes["files"]) == 10
         assert sum(len(item["patch"]) for item in changes["diff"]) <= relay.CHANGES_LIMIT + 100
 
@@ -1000,8 +1014,8 @@ class TestSweepSkipReason:
 class _SweepGitHub:
     """Answers the calls ``sweep_candidates`` makes."""
 
-    def __init__(self, prs: list, comments: dict) -> None:
-        self.prs, self.comments = prs, comments
+    def __init__(self, prs: list, comments: dict, committed: str = "2026-01-01T00:00:00Z") -> None:
+        self.prs, self.comments, self.committed = prs, comments, committed
 
     def pages(self, path: str, limit: int = 300, **params) -> list:
         if path == "/pulls":
@@ -1014,6 +1028,8 @@ class _SweepGitHub:
     def get(self, path: str, **params) -> dict:
         if path.startswith("/compare/"):
             return {"status": "diverged"}
+        if path.startswith("/commits/") and not path.endswith("/status"):
+            return {"commit": {"committer": {"date": self.committed}}}
         assert path.endswith("/status")
         return {"statuses": []}
 
@@ -1053,12 +1069,12 @@ class TestSweepCandidates:
             6: [_bot_comment(reviewed.format("sha6"), "2026-12-01T00:00:00Z")],
             7: [_bot_comment(reviewed.format("older"), "2026-12-01T00:00:00Z")],
         }
-        assert relay.sweep_candidates(_SweepGitHub(prs, comments), BOT, SKIP) == [1, 7]
+        assert list(relay.sweep_candidates(_SweepGitHub(prs, comments), BOT, SKIP)) == [1, 7]
 
     def test_a_review_an_earlier_sweep_sent_is_not_sent_again(self):
         # A review that ended without a comment (not_a_fit, nothing new) leaves no marker to go by.
         sent = frozenset({"pr-1-pr_review-sha1-none"})
-        assert relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent) == [2]
+        assert list(relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent)) == [2]
 
     @pytest.mark.parametrize(
         ("minutes", "check", "expected"),
@@ -1079,14 +1095,16 @@ class TestSweepCandidates:
                     return [{"name": "CodeRabbit", **check}] if check else []
                 return super().pages(path, limit, **params)
 
-        assert relay.sweep_candidates(Pushed([_open_pr(1)], {}), BOT, SKIP) == expected
+        assert list(relay.sweep_candidates(Pushed([_open_pr(1)], {}), BOT, SKIP)) == expected
 
     @pytest.mark.parametrize(("minutes", "expected"), [(1, []), (90, [1])])
-    def test_a_commit_without_workflow_runs_waits_from_the_last_update(self, minutes, expected):
-        # Pushed a moment ago, or a PR whose workflows never run, as with a merge conflict.
-        at = relay.now_utc() - relay.timedelta(minutes=minutes)
-        pr = {**_open_pr(1), "updated_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
-        assert relay.sweep_candidates(_SweepGitHub([pr], {}), BOT, SKIP) == expected
+    def test_a_commit_without_workflow_runs_waits_from_its_own_date(self, minutes, expected):
+        # Pushed a moment ago, or a PR whose workflows never run, as with a merge conflict. The PR's
+        # last update would not do: every comment moves it.
+        now = relay.now_utc()
+        committed = (now - relay.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pr = {**_open_pr(1), "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        assert list(relay.sweep_candidates(_SweepGitHub([pr], {}, committed), BOT, SKIP)) == expected
 
     def test_only_the_base_branch_merged_in_since_the_review(self, monkeypatch):
         calls = []
@@ -1097,7 +1115,7 @@ class TestSweepCandidates:
 
         monkeypatch.setattr(relay, "base_merges_only", merges_only)
         reviewed = _bot_comment("<!-- docsgpt-triage sha=older ci=none verdict=changes_needed -->", "2026-12-01")
-        assert relay.sweep_candidates(_SweepGitHub([_open_pr(7)], {7: [reviewed]}), BOT, SKIP) == []
+        assert list(relay.sweep_candidates(_SweepGitHub([_open_pr(7)], {7: [reviewed]}), BOT, SKIP)) == []
         assert calls == [("older", "sha7", "main")]
 
     def test_a_github_error_on_one_pr_leaves_the_others(self):
@@ -1107,7 +1125,26 @@ class TestSweepCandidates:
                     raise relay.urllib.error.HTTPError("u", 502, "bad gateway", {}, None)
                 return super().pages(path, limit, **params)
 
-        assert relay.sweep_candidates(Flaky([_open_pr(1), _open_pr(2)], {}), BOT, SKIP) == [2]
+        assert list(relay.sweep_candidates(Flaky([_open_pr(1), _open_pr(2)], {}), BOT, SKIP)) == [2]
+
+
+class TestSweepKey:
+    KEY = "pr-1-pr_review-a-none"
+
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            ([], KEY),
+            ([KEY], None),
+            # The webhook answers a repeated key with the failed run, so the retry needs its own.
+            ([f"{KEY}-failed"], f"{KEY}-retry1"),
+            ([f"{KEY}-failed", f"{KEY}-retry1"], None),
+            ([f"{KEY}-failed", f"{KEY}-retry1-failed"], f"{KEY}-retry2"),
+            ([f"{KEY}-failed", f"{KEY}-retry1-failed", f"{KEY}-retry2-failed"], None),
+        ],
+    )
+    def test_a_failed_review_is_retried_under_a_new_key(self, sent, expected):
+        assert relay.sweep_key(self.KEY, frozenset(sent)) == expected
 
 
 class TestLoadSent:
@@ -1175,7 +1212,7 @@ def _sweep_facts(gh: object, number: int, bot: str) -> dict:
 class TestSweepJobs:
     def test_stops_at_the_limit(self, monkeypatch):
         monkeypatch.setattr(relay, "pr_facts", _sweep_facts)
-        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: list(range(1, 20)))
+        monkeypatch.setattr(relay, "sweep_candidates", lambda *args: {n: f"sha{n}" for n in range(1, 20)})
         human = _FakeGitHub({"login": "dev", "type": "User"})
         jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
         assert [job[1]["number"] for job in jobs] == list(range(1, relay.SWEEP_LIMIT + 1))
@@ -1188,15 +1225,31 @@ class TestSweepJobs:
             return _sweep_facts(gh, number, bot)
 
         monkeypatch.setattr(relay, "pr_facts", facts)
-        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: [1, 2, 3])
+        monkeypatch.setattr(relay, "sweep_candidates", lambda *args: {n: f"sha{n}" for n in (1, 2, 3)})
         human = _FakeGitHub({"login": "dev", "type": "User"})
         jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
         assert [job[1]["number"] for job in jobs] == [1, 3]
 
+    def test_a_head_pushed_during_the_sweep_waits_for_the_next(self, monkeypatch):
+        # Only the commit the sweep judged had its CodeRabbit wait checked.
+        monkeypatch.setattr(relay, "pr_facts", _sweep_facts)
+        monkeypatch.setattr(relay, "sweep_candidates", lambda *args: {1: "older", 2: "sha2"})
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
+        assert [job[1]["number"] for job in jobs] == [2]
+
+    def test_a_failed_review_is_sent_again_under_a_new_key(self, monkeypatch):
+        monkeypatch.setattr(relay, "pr_facts", _sweep_facts)
+        monkeypatch.setattr(relay, "sweep_candidates", lambda *args: {1: "sha1"})
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        sent = frozenset({"pr-1-pr_review-sha1-awaiting_approval-failed"})
+        jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP, sent=sent)
+        assert [job[2] for job in jobs] == ["pr-1-pr_review-sha1-awaiting_approval-retry1"]
+
     @pytest.mark.parametrize("decision", [{"sweep": True}, {"sha": "sha1", "numbers": [1]}])
     def test_a_pr_closed_in_the_meantime_is_left_alone(self, monkeypatch, decision):
         monkeypatch.setattr(relay, "pr_facts", lambda gh, n, bot: {**_sweep_facts(gh, n, bot), "state": "closed"})
-        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: [1])
+        monkeypatch.setattr(relay, "sweep_candidates", lambda *args: {1: "sha1"})
         human = _FakeGitHub({"login": "dev", "type": "User"})
         decision = {"kind": "pr_review", **decision}
         assert relay.jobs_for(human, decision, {}, BOT, SKIP) == []
@@ -1216,7 +1269,7 @@ class TestSweepJobs:
 
         def candidates(gh, bot, maintainers, sent):
             seen["sent"] = sent
-            return []
+            return {}
 
         monkeypatch.setattr(relay, "sweep_candidates", candidates)
         relay.jobs_for(None, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP, sent=frozenset({"pr-1"}))

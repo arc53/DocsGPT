@@ -121,6 +121,8 @@ jobs:
               if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key" >> "$TRIAGE_SENT_FILE"; fi
             else
               failed=1
+              # The next sweep retries it under a new key: the webhook would replay this failure.
+              if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key-failed" >> "$TRIAGE_SENT_FILE"; fi
             fi
           done < "$RUNNER_TEMP/triage/jobs.tsv"
           if [ -s "$TRIAGE_SENT_FILE" ]; then

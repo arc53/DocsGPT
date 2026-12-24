@@ -32,7 +32,8 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   resets its stale clock. It sends a review once per commit and CI state,
   keeping the keys it sent in the Actions cache, since a review that ended
   without a comment (`not_a_fit`, or nothing new to say) leaves no marker on
-  the PR. A commit CodeRabbit has not started on waits up to an hour for it.
+  the PR. A review whose agent run failed is tried again by the next sweeps, three
+  times in all. A commit CodeRabbit has not started on waits up to an hour for it.
   PRs labeled `blocked`, `duplicate`, `invalid`, `wontfix` or `spam` are left
   alone.
 - **`docsgpt-cli agents trigger`** (pinned in both workflows as `CLI_VERSION`,

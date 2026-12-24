@@ -311,8 +311,8 @@ spec:
          the file and the gist and ask them to fix or reply on the thread. For `ready`, one line saying a
          maintainer will review. Do not comment for `not_a_fit` or `spam`.
          A re-review keeps the earlier list: an item may be new only when it is about code in
-         `changed_since_review` (the PR's files changed since `last_bot_review.sha`, with their
-         patches), or a bug you confirmed in the diff that would block the merge. Don't raise points
+         `changed_since_review` (the PR's files changed since `last_bot_review.sha`, restored ones
+         included, with their patches), or a bug you confirmed in the diff that would block the merge. Don't raise points
          about unchanged code that you didn't raise before, and keep an open item's wording so the
          author sees it is the same ask. `changed_since_review` is null after a force-push or when
          too much changed to list; then judge the whole diff.
@@ -324,8 +324,10 @@ spec:
          <!-- docsgpt-triage sha=<pr.head_sha> ci=<pr.ci.state> verdict=<verdict> -->
       5. Telegram only when a maintainer has to act: the verdict is `ready` (review it), `not_a_fit` or
          `spam` (close it). Never for `changes_needed`; that is the author's move. Never when the verdict
-         is the same as `last_bot_review.verdict`, since the maintainer already has that report. A
-         `trigger.manual` run always reports.
+         is the same as `last_bot_review.verdict`, since the maintainer already has that report, with
+         one exception: `ready` again when `last_bot_review.ci` was `awaiting_approval` and `ci.state`
+         is now `success`. That report only asked them to approve the runs, so say CI passed and the PR
+         is ready to review. A `trigger.manual` run always reports.
 
       ## pr_author_reply
 

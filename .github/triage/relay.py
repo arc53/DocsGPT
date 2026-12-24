@@ -57,6 +57,8 @@ FILES_LIMIT = 60
 
 # Reviews one sweep sends; each waits for the agent.
 SWEEP_LIMIT = 6
+# How often the sweeps try a review whose agent run fails, per commit and CI state.
+SWEEP_TRIES = 3
 SWEEP_SKIP_LABELS = frozenset({"blocked", "duplicate", "invalid", "wontfix", "spam"})
 SETTLED_CI = frozenset({"success", "failure"})
 # How long the sweep gives CodeRabbit to start on a new commit before reviewing without it.
@@ -813,23 +815,25 @@ def base_merges_only(gh: GitHub, since_sha: str, head_sha: str, base: str) -> bo
 
 
 def changes_since_review(
-    gh: GitHub, reviewed_sha: str, head_sha: str, pr_paths: list[str]
+    gh: GitHub, reviewed_sha: str, head_sha: str, base: str, pr_paths: list[str]
 ) -> Optional[dict[str, list]]:
     """The PR's own files changed since the reviewed commit, and their patches.
 
-    Files only the base branch changed (merged in since) are left out. None when the reviewed
-    commit is gone or no longer behind the head, as after a force-push, or when the compare
-    is too large for GitHub to list every file.
+    Its own are the files it changes now or changed when reviewed: a file restored since is in the
+    second list only. Files only the base branch changed (merged in since) are left out. None when
+    the reviewed commit is gone or no longer behind the head, as after a force-push, or when a
+    compare is too large for GitHub to list every file.
     """
     try:
         compare = gh.get(f"/compare/{reviewed_sha}...{head_sha}")
+        reviewed = gh.get(f"/compare/{base}...{reviewed_sha}").get("files") or []
     except GITHUB_ERRORS as error:
         print(f"Compare {reviewed_sha[:7]}...{head_sha[:7]} unavailable ({error})", file=sys.stderr)
         return None
     files = compare.get("files") or []
-    if compare.get("status") != "ahead" or len(files) >= COMPARE_FILES_CAP:
+    if compare.get("status") != "ahead" or max(len(files), len(reviewed)) >= COMPARE_FILES_CAP:
         return None
-    own = set(pr_paths)
+    own = {*pr_paths, *(item["filename"] for item in reviewed)}
     changed = [item for item in files if item["filename"] in own and item.get("changes")]
     return {"files": [item["filename"] for item in changed], "diff": diff_excerpt(changed, CHANGES_LIMIT)}
 
@@ -920,7 +924,7 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
     if reviewed_sha and (reviewed_sha == sha or merges_only):
         changed = {"files": [], "diff": []}
     elif reviewed_sha:
-        changed = changes_since_review(gh, reviewed_sha, sha, paths)
+        changed = changes_since_review(gh, reviewed_sha, sha, pr["base"]["ref"], paths)
     return {
         "number": number,
         "url": pr["html_url"],
@@ -1058,18 +1062,35 @@ def load_sent(path: Optional[str], mode: str) -> frozenset[str]:
         return frozenset(line.strip().removeprefix(prefix) for line in handle if line.startswith(prefix))
 
 
-def coderabbit_may_still_start(status: str, workflow_runs: list[dict], updated_at: Optional[str]) -> bool:
+def sweep_key(key: str, sent: frozenset[str]) -> Optional[str]:
+    """The key to send a review under, or None when earlier sweeps sent it or gave up on it.
+
+    triage.yml adds ``-failed`` to the key of a review whose agent run failed. The webhook answers
+    a repeated key with that failed run for a day, so each retry goes out under a key of its own.
+    """
+    for attempt in range(SWEEP_TRIES):
+        candidate = f"{key}-retry{attempt}" if attempt else key
+        if candidate in sent:
+            return None
+        if f"{candidate}-failed" not in sent:
+            return candidate
+    return None
+
+
+def coderabbit_may_still_start(gh: GitHub, sha: str, status: str, workflow_runs: list[dict]) -> bool:
     """True when CodeRabbit has no check on a commit pushed too recently to tell whether it will.
 
     Its check appears seconds to minutes after a push. A review sent before that would miss its
     findings for good, since the bot reviews a commit once per CI state. A check that was skipped
     (review paused, no files to review) is an answer, and so is none at all after the wait. The
-    first workflow run dates the push; without one, the PR's last update does.
+    first workflow run dates the push; without one, the commit's own date does.
     """
     if status != "absent":
         return False
-    pushed = parse_time(min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=updated_at))
-    return pushed is not None and now_utc() - pushed < CODERABBIT_START_WAIT
+    pushed = min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=None)
+    if not pushed:
+        pushed = gh.get(f"/commits/{sha}")["commit"]["committer"]["date"]
+    return now_utc() - parse_time(pushed) < CODERABBIT_START_WAIT
 
 
 def sweep_check(
@@ -1078,16 +1099,17 @@ def sweep_check(
     """Why the sweep leaves an open contributor PR alone, judged from its checks and comments only.
 
     A review is sent once per commit and CI state (``sent``): one that ended without a comment
-    leaves no marker, and would otherwise be sent again every sweep.
+    leaves no marker, and would otherwise be sent again every sweep. One whose agent run failed is
+    tried again, up to ``SWEEP_TRIES`` times.
     """
     author = pr.get("user") or {}
     sha = pr["head"]["sha"]
     check_runs, workflow_runs, statuses = check_facts(gh, sha)
     ci = ci_state(check_runs, workflow_runs, statuses)
-    if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
-        return f"an earlier sweep sent {sha[:7]} with CI {ci['state']}"
+    if not sweep_key(review_key(pr["number"], "pr_review", sha, ci["state"]), sent):
+        return f"earlier sweeps sent {sha[:7]} with CI {ci['state']}, or gave up on it"
     coderabbit = coderabbit_status(check_runs, statuses)
-    if coderabbit_may_still_start(coderabbit, workflow_runs, pr.get("updated_at")):
+    if coderabbit_may_still_start(gh, sha, coderabbit, workflow_runs):
         return f"CodeRabbit has not started on {sha[:7]} yet"
     facts = {
         "draft": False,
@@ -1112,9 +1134,11 @@ def sweep_check(
     return None
 
 
-def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()) -> list[int]:
-    """Open contributor PRs the sweep should review, oldest first."""
-    numbers: list[int] = []
+def sweep_candidates(
+    gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()
+) -> dict[int, str]:
+    """Open contributor PRs the sweep should review, oldest first, with the head each was judged at."""
+    heads: dict[int, str] = {}
     for pr in gh.pages("/pulls", limit=300, state="open", sort="created", direction="asc"):
         author = pr.get("user") or {}
         labels = {label["name"] for label in pr.get("labels", [])}
@@ -1131,8 +1155,8 @@ def sweep_candidates(gh: GitHub, bot: str, maintainers: Maintainers, sent: froze
         if reason:
             print(f"PR #{pr['number']}: {reason}")
             continue
-        numbers.append(pr["number"])
-    return numbers
+        heads[pr["number"]] = pr["head"]["sha"]
+    return heads
 
 
 def mark_maintainer(person: dict[str, Any], maintainers: Maintainers) -> dict[str, Any]:
@@ -1183,16 +1207,17 @@ def jobs_for(
             key += f"-{decision['comment_id']}"
         return [(kind, facts, key, trigger)]
     sweep = bool(decision.get("sweep"))
+    heads: dict[int, Optional[str]]  # each PR and the commit to review it at, None for whatever its head is
     if sweep:
-        numbers = sweep_candidates(gh, bot, maintainers, sent)
+        heads = sweep_candidates(gh, bot, maintainers, sent)
     elif "number" in decision:
-        numbers = [decision["number"]]
+        heads = {decision["number"]: None}
     else:
-        numbers = decision.get("numbers") or prs_for_sha(gh, decision["sha"])
+        heads = dict.fromkeys(decision.get("numbers") or prs_for_sha(gh, decision["sha"]), decision["sha"])
     jobs = []
-    for index, number in enumerate(numbers):
+    for index, (number, sha) in enumerate(heads.items()):
         if sweep and len(jobs) >= SWEEP_LIMIT:
-            print(f"Sweep limit of {SWEEP_LIMIT} reached; {len(numbers) - index} PRs left for the next sweep")
+            print(f"Sweep limit of {SWEEP_LIMIT} reached; {len(heads) - index} PRs left for the next sweep")
             break
         try:
             if not manual:
@@ -1207,15 +1232,18 @@ def jobs_for(
             print(f"PR #{number}: GitHub failed ({error}), left for the next sweep", file=sys.stderr)
             continue
         mark_maintainer(facts["author"], maintainers)
-        if "sha" in decision and facts["head_sha"] != decision["sha"]:
-            print(f"PR #{number}: head is {facts['head_sha'][:7]}, not the event's {decision['sha'][:7]}")
+        if sha and facts["head_sha"] != sha:
+            print(f"PR #{number}: head is now {facts['head_sha'][:7]}, not {sha[:7]}")
             continue
         reason = None if manual or kind != "pr_review" else review_is_due(facts, maintainers, bot)
         if reason:
             print(f"PR #{number}: {reason}")
             continue
-        key = review_key(number, kind, facts["head_sha"], facts["ci"]["state"])
-        jobs.append((kind, facts, key, {}))
+        key: Optional[str] = review_key(number, kind, facts["head_sha"], facts["ci"]["state"])
+        if sweep:
+            key = sweep_key(key, sent)
+        if key:
+            jobs.append((kind, facts, key, {}))
     return jobs
 
 
