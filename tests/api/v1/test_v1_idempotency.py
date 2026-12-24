@@ -173,6 +173,20 @@ class TestIdempotencyHelperContract:
             assert replay2.status_code == 409
             assert replay2.get_json()["error"]["type"] == "idempotency_conflict"
 
+    def test_completion_between_read_and_reclaim(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A pending row can finish just before the contender retries its claim."""
+        app = Flask(__name__)
+        _wire_idem_db(pg_engine, monkeypatch)
+        key = f"agent:{uuid.uuid4().hex}"
+        assert claim_or_replay(key, "digest")[0]
+        with app.app_context(), patch.object(
+            v1_idem, "_release_stale_pending",
+            side_effect=lambda k: finalize(k, _make_response(app, {"cached": True}, 200), "digest"),
+        ):
+            claimed, replay = claim_or_replay(key, "digest")
+        assert not claimed and replay.status_code == 200
+        assert replay.get_json() == {"cached": True}
+
     def test_stale_pending_is_reclaimed(self, pg_engine, monkeypatch):
         app = Flask(__name__)
         _wire_idem_db(pg_engine, monkeypatch)
@@ -470,6 +484,12 @@ class TestV1IdempotencyRoute:
                 assert locked.status_code == 403
                 assert locked.get_json()["error"]["code"] == "agent_paused"
                 lookup.assert_not_called()
+            checks = iter([None, AgentTeamLockedError()])
+            with patch("docsgpt.api.v1.routes.outside_access_refusal", side_effect=lambda *_: next(checks)):
+                # The team locked access while the completed row was being read.
+                refused = _post_chat(client, self.QUESTION, key, idem_key="retry")
+                assert refused.status_code == 403
+                assert refused.get_json()["error"]["code"] == "agent_paused"
             replay = _post_chat(client, self.QUESTION, key, idem_key="retry")
             assert replay.status_code == 200
             assert replay.get_json() == {"cached": True}
@@ -529,6 +549,31 @@ class TestV1IdempotencyRoute:
             find.assert_called_once()
             store.assert_not_called()
             dispatch.assert_not_called()
+
+    def test_failed_file_lookups_never_cache_an_incomplete_new_turn(
+        self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same key can retry after storage recovers, without sending a raw file to the model."""
+        from tests.api.v1.test_v1_file_attachments_route import BODY
+
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            agent_id = _seed_agent(conn, user, key)
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            with (
+                patch.object(v1_idem, "db_readonly", side_effect=RuntimeError("read failed")),
+                patch("docsgpt.api.v1.attachments._find_parsed", side_effect=RuntimeError("read failed")),
+                patch("docsgpt.api.v1.routes.StreamProcessor.build_agent", return_value=_CountingAnswerAgent()) as build,
+            ):
+                result = _post_chat(client, BODY, key, idem_key="fresh")
+            assert result.status_code == 503
+            assert result.get_json()["error"]["type"] == "server_error"
+            build.assert_not_called()
+            assert claim_or_replay(scoped_key("fresh", agent_id), v1_idem.request_fingerprint(BODY))[0]
 
     def test_no_key_runs_each_time(self, pg_engine, monkeypatch):
         """Opt-in: without a key, behavior is today's — each POST runs."""

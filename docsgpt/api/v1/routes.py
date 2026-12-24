@@ -105,7 +105,7 @@ def _check_outside_access(agent: Dict) -> tuple[bool, Optional[AgentPausedError]
 
     Returns:
         Whether the check succeeded and any refusal. A normal run repeats
-        the check in the processor, but early replay skips that step.
+        the check in the processor. Early replay must repeat it itself.
     """
     try:
         with db_readonly() as conn:
@@ -113,6 +113,29 @@ def _check_outside_access(agent: Dict) -> tuple[bool, Optional[AgentPausedError]
     except Exception:
         logger.warning("Failed to read the agent owner's account state", exc_info=True)
         return False, None
+
+
+def _paused_response(paused: AgentPausedError) -> Response:
+    """Return the public refusal without disclosing any account details."""
+    return make_response(
+        jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
+        403,
+    )
+
+
+def _retry_response(message: str) -> Response:
+    """Report a temporary failure without caching an incomplete turn."""
+    return make_response(jsonify({"error": {"message": message, "type": "server_error"}}), 503)
+
+
+def _checked_replay(agent: Dict, access_checked: bool, response: Response) -> Response:
+    """Repeat the policy read a normal processor would make before releasing a cached answer."""
+    checked, refusal = _check_outside_access(agent)
+    if refusal is not None:
+        return _paused_response(refusal)
+    if not access_checked or not checked:
+        return _retry_response("Could not verify agent access. Please retry.")
+    return response
 
 
 def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
@@ -462,10 +485,7 @@ def chat_completions():
         )
     access_checked, paused = _check_outside_access(agent_doc)
     if paused is not None:
-        return make_response(
-            jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
-            403,
-        )
+        return _paused_response(paused)
     options_error = _validate_request_options(data, agent_doc)
     if options_error is not None:
         return options_error
@@ -564,10 +584,7 @@ def chat_completions():
             logger.warning("Failed to check for a completed v1 chat response", exc_info=True)
             replay_lookup_failed = True
         if replay is not None and not access_checked:
-            return make_response(
-                jsonify({"error": {"message": "Could not verify agent access. Please retry.", "type": "server_error"}}),
-                503,
-            )
+            return _retry_response("Could not verify agent access. Please retry.")
 
     # Storing inline files and queueing their parses costs storage and worker
     # time, so an exhausted quota refuses the request before either happens.
@@ -588,7 +605,7 @@ def chat_completions():
             # Nothing is claimed or stored yet: the idempotency claim is taken in ``_serve``.
             return usage_error
     if replay is not None:
-        return replay
+        return _checked_replay(agent_doc, access_checked, replay)
 
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
@@ -608,6 +625,19 @@ def chat_completions():
         internal_data, decoded_token["sub"], agent_id_value or None, inline_billing,
         require_lookup=replay_lookup_failed,
     )
+    if replay_lookup_failed and ingest is not None and NOT_STORED in ingest.skipped.values():
+        # Neither lookup could establish whether these bytes were already
+        # ingested. A completed turn can still replay. A new one must retry
+        # with its files before setup sees raw parts or caches a partial answer.
+        try:
+            claimed, replay = v1_idempotency.claim_or_replay(idem_key, fingerprint)
+        except Exception:
+            logger.warning("Failed to resolve a v1 file retry", exc_info=True)
+            return _retry_response("Could not verify file processing. Please retry.")
+        if not claimed:
+            return _checked_replay(agent_doc, access_checked, replay)
+        v1_idempotency.release(idem_key)
+        return _retry_response("Could not verify file processing. Please retry.")
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)

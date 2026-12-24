@@ -198,16 +198,9 @@ def claim_or_replay(key: str, fingerprint: str) -> Tuple[bool, Optional[Response
     if existing is not None and existing.get("status") == "pending":
         # In-flight? Re-claim only if the prior claim is stale (dead request).
         _release_stale_pending(key)
-        with db_session() as conn:
-            reclaimed = IdempotencyRepository(conn).claim_task(
-                key=key, task_name=TASK_NAME, task_id=predetermined_id,
-            )
-        if reclaimed is not None:
-            return True, None
-        return False, _conflict_response()
 
-    # Row vanished between claim and read (TTL cleanup / release race) — one
-    # more claim attempt; treat a persistent loss as a conflict.
+    # A row can vanish between claim and read, or finish while we try to
+    # reclaim it. Reread either lost race before reporting a conflict.
     with db_session() as conn:
         reclaimed = IdempotencyRepository(conn).claim_task(
             key=key, task_name=TASK_NAME, task_id=predetermined_id,
