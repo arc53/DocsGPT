@@ -36,7 +36,8 @@ _INJECTION_PATTERNS = [
     ),
     (
         "FAKE_TURN",
-        re.compile(r"(?i)(?:^|\n)\s*(?:###\s*)?(?:system|assistant)\s*:\s*\S"),
+        # Blanks of the turn's own line only: ``\s`` also takes line breaks, which is quadratic on blank lines.
+        re.compile(r"(?i)(?:^|\n)[^\S\n]*(?:###\s*)?(?:system|assistant)\s*:\s*\S"),
     ),
     (
         "TOOL_COERCION",
