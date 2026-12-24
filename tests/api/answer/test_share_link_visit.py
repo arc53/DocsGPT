@@ -1021,29 +1021,30 @@ class TestASummaryThatHoldsTheSnapshot:
         self._ask(visit, "fifth", "there")
         assert not self._summary(visit)
 
-    @pytest.mark.parametrize("asked", ["here", "there", None, "v1"])
+    @pytest.mark.parametrize("asked", ["here", "there"])
     @pytest.mark.parametrize("mid_turn", [True, False])
     def test_an_older_summary_that_does_not_say_is_not_used_in_a_visit(self, db, visit, asked, mid_turn):
-        """It can hold a snapshot itself, or be built on a summary that did."""
         [point] = self.saved_points(db, visit.id)
         kept = ("query_index", "timestamp", *(("turn_index", "turn_message_id") if mid_turn else ()))
         self.save_points(db, visit.id, {
             "compressed_summary": "old snapshot", "history_snapshot": None, **{key: point[key] for key in kept},
         })
-        if asked == "v1":
-            _, processor = _ask_v1(db, visit.key, conversation_id=visit.id)
-        else:
-            self._ask(visit, "third", asked)
-            processor = visit.visitor.processor
-        assert not processor.compressed_summary
-        assert _turns(processor.history)[-2:] == self.OWN
+        self._ask(visit, "third", asked)
+        assert not visit.visitor.processor.compressed_summary
+        assert _turns(visit.visitor.processor.history)[-2:] == self.OWN
 
-    @pytest.mark.parametrize("chat", ["listed", "of a key no link has", "of a read-only link's key"])
+    @pytest.mark.parametrize(
+        "chat", ["listed", "of a promptable link's key", "of a key no link has", "of a read-only link's key"]
+    )
     def test_an_older_summary_that_does_not_say_is_used_in_any_other_chat(self, db, monkeypatch, chat):
+        """It holds no snapshot: before summaries said so, every question through a link began a chat of its own.
+
+        A long chat needs it. Without it, the whole chat may be too long to summarize again.
+        """
         monkeypatch.setattr(settings, "ENABLE_CONVERSATION_COMPRESSION", True)
         agent = _agent(db)
         if chat != "of a key no link has":
-            _link(db, _chat(db), agent["key"], promptable=chat == "listed")
+            _link(db, _chat(db), agent["key"], promptable=chat != "of a read-only link's key")
         conversation_id = _chat(db, agent_id=str(agent["id"]), api_key=agent["key"],
                                 visibility="listed" if chat == "listed" else "hidden")
         self.save_points(db, conversation_id, {
@@ -1058,21 +1059,10 @@ class TestASummaryThatHoldsTheSnapshot:
         assert processor.compressed_summary == "so far"
         assert _turns(processor.history) == [("q1", "a1")]
 
-    def test_a_failed_check_uses_no_older_summary(self, db, visit):
-        [point] = self.saved_points(db, visit.id)
-        self.save_points(db, visit.id, {**point, "history_snapshot": None})
-        with patch("docsgpt.api.user.sharing.snapshot.may_be_link_visit", side_effect=RuntimeError("db")):
-            self._ask(visit, "third", None)
-        assert not self._summary(visit)
-
-    @pytest.mark.parametrize("recorded", [True, False])
-    def test_a_background_continuation_does_not_use_it(self, db, visit, recorded):
+    def test_a_background_continuation_does_not_use_it(self, db, visit):
         """It replays the visit's own turns, with no snapshot in front."""
         from docsgpt.background import continuation
 
-        if not recorded:
-            [point] = self.saved_points(db, visit.id)
-            self.save_points(db, visit.id, {**point, "history_snapshot": None})
         repo = ConversationsRepository(db)
         with patch.object(continuation, "db_readonly", lambda: nullcontext(db)), patch(
             "docsgpt.agents.headless_runner.run_agent_headless"

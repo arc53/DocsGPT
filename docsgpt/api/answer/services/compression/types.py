@@ -245,11 +245,6 @@ def _saved_points(conversation: Dict[str, Any]) -> List[Any]:
     return (conversation.get("compression_metadata") or {}).get("compression_points") or []
 
 
-def has_unrecorded_summary(conversation: Dict[str, Any]) -> bool:
-    """Whether a saved compression point doesn't say which snapshot it holds: older ones don't."""
-    return any(isinstance(point, dict) and not point.get("history_snapshot") for point in _saved_points(conversation))
-
-
 def without_other_snapshots(conversation: Dict[str, Any], snapshot: str, *, unrecorded: bool) -> Dict[str, Any]:
     """The conversation without the compression points that hold another share link's snapshot, or an older one.
 

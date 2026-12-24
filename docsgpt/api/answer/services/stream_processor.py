@@ -18,7 +18,6 @@ from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
     NO_SNAPSHOT,
     failed_turn_ids,
-    has_unrecorded_summary,
     history_start,
     is_compression_summary_row,
     latest_usable_compression_point,
@@ -744,9 +743,6 @@ class StreamProcessor:
     share_link_id: Optional[str] = None
     #: That link's snapshot, read once the link is checked; it opens the turn's history.
     _link_snapshot: Optional[List[Dict[str, Any]]] = None
-    # Whether saved summaries that don't say which snapshot they hold may be used
-    # (``_uses_unrecorded_summaries``, asked once per turn).
-    _unrecorded_summaries: bool = True
     #: The agent of the request's API key, set where the key's chat is checked.
     _key_agent_id: Optional[str] = None
 
@@ -1165,10 +1161,11 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
-            self._unrecorded_summaries = self._uses_unrecorded_summaries(conversation)
+            # A summary that doesn't say whose snapshot it holds is from before
+            # they did, when a question through a link began a chat of its own.
             conversation = without_other_snapshots(
                 conversation, snapshot_id(self.share_link_id, self._link_snapshot),
-                unrecorded=self._unrecorded_summaries,
+                unrecorded=not self.share_link_id,
             )
             if self.share_link_id:
                 self.excluded_failed = failed_turn_ids(conversation)
@@ -1231,25 +1228,6 @@ class StreamProcessor:
             self._ensure_turn_fits()
             sent = json.loads(self.data.get("history", "[]"))
             self.history = self._trimmed_history(sent)
-
-    def _uses_unrecorded_summaries(self, conversation: Dict[str, Any]) -> bool:
-        """Whether this turn may use saved summaries that don't say which share link's snapshot they hold.
-
-        Not in a visit to a share link, where one may hold a snapshot that has
-        changed since; anywhere else none can.
-        """
-        if self.share_link_id:
-            return False
-        if not has_unrecorded_summary(conversation):
-            return True
-        from docsgpt.api.user.sharing.snapshot import may_be_link_visit
-
-        try:
-            with db_readonly() as conn:
-                return not may_be_link_visit(conn, conversation)
-        except Exception:
-            logger.exception("Could not tell whether conversation %s is a visit to a link", self.conversation_id)
-            return False
 
     def _trimmed_history(self, turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The newest of ``turns`` that fit the model's window and the agent's limits.
@@ -1337,7 +1315,7 @@ class StreamProcessor:
                 history_token_limit=self._history_token_limit(),
                 skip_failed_turns=bool(self.share_link_id),
                 snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
-                unrecorded_summaries=self._unrecorded_summaries,
+                unrecorded_summaries=not self.share_link_id,
             )
 
             if not result.success:

@@ -307,18 +307,14 @@ def _replayed(message: Dict[str, Any]) -> bool:
     return message.get("status") in (None, "complete")
 
 
-def _without_link_snapshots(conn: Connection, conversation: Dict[str, Any]) -> Dict[str, Any]:
-    """The conversation without saved summaries that hold a share link's snapshot, which this history doesn't."""
-    from docsgpt.api.answer.services.compression.types import (
-        NO_SNAPSHOT,
-        has_unrecorded_summary,
-        without_other_snapshots,
-    )
-    from docsgpt.api.user.sharing.snapshot import may_be_link_visit
+def _without_link_snapshots(conversation: Dict[str, Any]) -> Dict[str, Any]:
+    """The conversation without saved summaries that hold a share link's snapshot, which this history doesn't.
 
-    # A summary that doesn't say can hold one only in a visit to a link.
-    unrecorded = has_unrecorded_summary(conversation) and not may_be_link_visit(conn, conversation)
-    return without_other_snapshots(conversation, NO_SNAPSHOT, unrecorded=unrecorded)
+    One that doesn't say holds none: before summaries said so, every question through a link began a chat of its own.
+    """
+    from docsgpt.api.answer.services.compression.types import NO_SNAPSHOT, without_other_snapshots
+
+    return without_other_snapshots(conversation, NO_SNAPSHOT, unrecorded=True)
 
 
 def _left_out_turns(conversation: Dict[str, Any], messages: List[Dict[str, Any]]) -> List[str]:
@@ -659,9 +655,9 @@ def _run_turn(
     model_id = _last_model(messages)
     with db_readonly() as conn:
         agent_config = _agent_config(conn, conversation, model_id)
-        conversation = _without_link_snapshots(conn, conversation)
     if agent_config is None:
         raise LookupError("the conversation's agent no longer exists")
+    conversation = _without_link_snapshots(conversation)
     query = wake.render_events(wakes)
     summary, history, start = _replay(
         conversation, messages, model_id, user_id, context_window_limit_of(agent_config.get("config"))
