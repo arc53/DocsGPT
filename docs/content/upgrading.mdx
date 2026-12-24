@@ -227,6 +227,10 @@ Once it reaches zero, follow the [rollback steps](#rollback). Restoring a pre-up
 discards later changes and can bring back approvals for actions that already ran. Verify external
 results before approving them again.
 
+An older version doesn't know a website source's **Respect robots.txt** setting: its syncs fetch the pages a
+site disallows, and saving the source's settings there turns the switch off. Turn it on again once you are back
+on 1.4.0.
+
 #### Chat approvals and questions wait three days
 
 New tool approvals and clarifying questions in the web app now wait **3 days (72 hours)** instead of
@@ -308,8 +312,11 @@ start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER
 
 #### Loops that run one item at a time write to the chat
 
-Loops with **Items at once** set to 1 now show the text of AI Agent steps inside them in the chat. To keep a
-step silent, turn off its **Stream output to user**. See [Loop Node](/Agents/nodes#loop-node).
+Loops with **Items at once** set to 1 now show the text of AI Agent steps inside them in the chat. API replies
+(`/stream`, `/api/answer`, `/v1/chat/completions`), webhook results and scheduled runs start with the same text, so
+a workflow that returned only JSON no longer does. A step that has started to write is also no longer retried when
+it fails. To keep the earlier behavior, turn off the step's **Stream output to user**. See
+[Loop Node](/Agents/nodes#loop-node).
 
 #### Saved citations keep their original links
 
