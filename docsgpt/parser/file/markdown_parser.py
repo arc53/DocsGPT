@@ -177,11 +177,10 @@ class MarkdownParser(BaseParser):
             current_text = current_text.rstrip("\n")
         append(current_header, current_text)
 
-        if current_header is not None:
-            markdown_tups = [
-                (None if key is None else _header_text(key), _strip_html(value))
-                for key, value in markdown_tups
-            ]
+        markdown_tups = [
+            (None if key is None else _header_text(key), _strip_html(value))
+            for key, value in markdown_tups
+        ]
 
         return markdown_tups, paths
 

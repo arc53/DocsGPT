@@ -271,3 +271,16 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
     assert len(tups) > 1
     assert tups[0] == (None, "abc\n")
     assert "".join(value for _, value in tups) == content.rstrip("\n")
+
+
+def test_markdown_without_headings_strips_html_and_comments() -> None:
+    content = "<!-- hidden note -->\n<div>Hello</div><br/>world\n"
+    assert MarkdownParser().markdown_to_tups(content) == [(None, "\nHelloworld")]
+
+
+def test_markdown_parse_file_without_headings_strips_html() -> None:
+    content = "<!-- comment -->\n<p>Body</p>\n"
+    parser = MarkdownParser()
+    with patch("builtins.open", mock_open(read_data=content)):
+        result = parser.parse_file(Path("notes.md"))
+    assert result == ["\nBody"]
