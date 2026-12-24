@@ -80,6 +80,7 @@ import {
   getToolDisplayName,
   isWorkflowNodeToolVisible,
 } from '../../../utils/toolUtils';
+import { isUuid } from '../../../utils/wireGuards';
 import type { RetryConfig } from '../../types/workflow';
 import NodeDocumentsControl from '../components/NodeDocumentsControl';
 import NodeRetryControl from '../components/NodeRetryControl';
@@ -105,7 +106,7 @@ import { NO_ESCAPE, schemaErrorText, type UserTool } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
 import { useStepPromptView } from './useStepPromptView';
 
-import { groupModels } from '../../../models/modelGroups';
+import { groupModels, offeredModels } from '../../../models/modelGroups';
 import type { Model } from '../../../models/types';
 
 interface AgentPanelProps extends NodePanelBodyProps {
@@ -373,7 +374,26 @@ export default function AgentPanel({
     if (next) dispatch(loadConnectors({ token }));
   };
 
-  const modelGroups = groupModels(availableModels);
+  const modelGroups = groupModels(
+    offeredModels(availableModels, [config.model_id]),
+  );
+  const modelMissing =
+    !!config.model_id &&
+    !availableModels.some((model) => model.id === config.model_id);
+  // The open workspace's list says nothing about the custom models of a
+  // workflow that lives in another one, unless the owner's came with it.
+  const modelUnlisted =
+    modelMissing &&
+    pickerScope.holderElsewhere &&
+    !modelsFromOwner &&
+    isUuid(config.model_id);
+  const modelUnavailable = modelMissing && !modelUnlisted;
+  const modelSelection =
+    config.model_id === null
+      ? 'inherit'
+      : config.model_id && !modelMissing
+        ? `model:${config.model_id}`
+        : '';
   const builtinModels = modelGroups.builtin;
   // Custom models are the person's own: none for a workflow that lives in
   // another workspace than the list.
@@ -830,30 +850,51 @@ export default function AgentPanel({
           <FormField
             label={t('agents.form.sections.model')}
             labelSurface="background"
+            error={
+              modelUnavailable
+                ? t('agents.workflow.builder.modelUnavailable')
+                : undefined
+            }
           >
             <Select
-              value={config.model_id || ''}
-              onValueChange={(value) =>
+              value={modelSelection}
+              onValueChange={(value) => {
+                if (value === 'inherit') {
+                  updateConfig({ model_id: null, llm_name: undefined });
+                  return;
+                }
+                const id = value.slice('model:'.length);
                 updateConfig({
-                  model_id: value,
+                  model_id: id,
                   llm_name:
-                    availableModels.find((m) => m.id === value)?.provider || '',
-                })
-              }
+                    availableModels.find((m) => m.id === id)?.provider || '',
+                });
+              }}
             >
               <SelectTrigger size="field" className="w-full">
                 <SelectValue
-                  placeholder={t('agents.workflow.builder.modelPlaceholder')}
+                  placeholder={
+                    modelUnlisted
+                      ? t('agents.form.refusedModels.unlisted', { count: 1 })
+                      : modelUnavailable
+                        ? config.model_id === 'docsgpt-local'
+                          ? t('conversation.models.hostedDocsGPT')
+                          : t('agents.form.modelsPopup.unavailableLabel')
+                        : t('agents.workflow.builder.modelPlaceholder')
+                  }
                 />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="inherit">
+                  {t('modals.importAgent.inheritModel')}
+                </SelectItem>
                 {builtinModels.length > 0 && (
                   <SelectGroup>
                     <SelectLabel>
                       {t('settings.customModels.modelsGroup.builtin')}
                     </SelectLabel>
                     {builtinModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}
@@ -865,7 +906,7 @@ export default function AgentPanel({
                       {t('settings.customModels.team.pickerGroup')}
                     </SelectLabel>
                     {teamModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}
@@ -879,7 +920,7 @@ export default function AgentPanel({
                         : t('settings.customModels.modelsGroup.user')}
                     </SelectLabel>
                     {userModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
+                      <SelectItem key={model.id} value={`model:${model.id}`}>
                         {model.display_name}
                       </SelectItem>
                     ))}

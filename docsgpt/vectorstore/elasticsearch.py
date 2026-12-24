@@ -219,6 +219,15 @@ class ElasticsearchStore(BaseVectorStore):
         """Term query matching this source's chunks."""
         return {"term": {"metadata.source_id.keyword": self.source_id}}
 
+    def count_chunks(self) -> int:
+        """Count this source's chunks in the refreshed index."""
+        if not self._es_connection.indices.exists(index=self.index_name):
+            return 0
+        result = self._es_connection.count(index=self.index_name, query=self._source_filter())
+        if result.get("_shards", {}).get("failed"):
+            raise RuntimeError("Could not count chunks on all Elasticsearch shards")
+        return int(result["count"])
+
     def _scan_chunks(self) -> List[Dict[str, Any]]:
         """Every chunk of this source, through a scroll; a client error raises.
 

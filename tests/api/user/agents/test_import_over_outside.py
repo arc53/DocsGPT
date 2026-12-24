@@ -129,6 +129,7 @@ class TestTeamConnection:
 class TestTeamItemSharedOutside:
     def test_another_teams_item_isnt_added_to_an_agent_shared_with_a_team_that_cant_reach_it(self, pg_conn, w):
         """Import resolves only the workspace's own items today; the rule still holds should that change."""
+        from docsgpt.api.user.agents.import_review import ImportTarget
         from docsgpt.api.user.agents.portability import _items_before_import, _refuse_import_over
 
         data_tid, data_principal = _team(pg_conn, owner="dana", name="Data")
@@ -136,7 +137,9 @@ class TestTeamItemSharedOutside:
         TeamItemSharesRepository(pg_conn).share(data_tid, w["ops"], "source", shared_in, "dana")
         TeamItemSharesRepository(pg_conn).share(w["ops"], w["dev"], "agent", w["agent"], ADMIN)
 
-        before = _items_before_import(pg_conn, w["principal"], {"action": "update", "agent_id": w["agent"]})
+        target = {"action": "update", "agent_id": w["agent"], "matched_by": "id"}
+        lock_owner_items(pg_conn, w["principal"])
+        before = _items_before_import(pg_conn, ImportTarget.read(pg_conn, w["principal"], target, {}, lock=True))
         with pytest.raises(ImportRefused) as refused:
             _refuse_import_over(pg_conn, before, {"extra_source_ids": [shared_in]}, EDITOR)
 
@@ -154,8 +157,9 @@ def _waiting_on_advisory_lock(engine) -> bool:
 
 @pytest.mark.fresh_db
 class TestImportDuringAPublish:
-    def test_an_import_waiting_on_a_publish_sees_the_new_key_and_is_refused(self, pg_engine):
-        """A publish holds the owner lock while it mints a key; an import that waits on it reads the agent after."""
+    @pytest.mark.parametrize("change", ["key", "source"])
+    def test_a_waiting_import_checks_additions_and_removals_against_the_locked_agent(self, pg_engine, change: str):
+        """An importer waiting on a publish must see a new key or dependency before overwriting anything."""
         with pg_engine.begin() as conn:
             w = _world(conn)
         out: dict = {}
@@ -170,10 +174,12 @@ class TestImportDuringAPublish:
                 out["error"] = err
 
         with pg_engine.begin() as conn:
-            # What a publish does: take the owner lock, then give the agent a key.
             lock_owner_items(conn, w["principal"])
-            AgentsRepository(conn).update(w["agent"], w["principal"],
-                                          {"key": f"k-{uuid.uuid4().hex}", "access_payer_id": ADMIN})
+            fields = {"key": f"k-{uuid.uuid4().hex}", "access_payer_id": ADMIN}
+            if change == "source":
+                sid = str(SourcesRepository(conn).create("New", user_id=w["principal"])["id"])
+                fields = {"extra_source_ids": [sid]}
+            AgentsRepository(conn).update(w["agent"], w["principal"], fields)
             thread = threading.Thread(target=run_import)
             thread.start()
             deadline = time.monotonic() + 10
@@ -183,7 +189,12 @@ class TestImportDuringAPublish:
         assert not thread.is_alive()
 
         assert isinstance(out.get("error"), ImportRefused), out
-        assert out["error"].body["error"] == TEAM_CONNECTION_OUTSIDE
         with pg_engine.connect() as conn:
             row = AgentsRepository(conn).get(w["agent"], w["principal"])
-            assert row["key"] and not row.get("tools")
+            assert not row.get("tools")
+            if change == "source":
+                assert out["error"].body["error"] == "import_confirmation_required"
+                assert row["extra_source_ids"] == [sid]
+            else:
+                assert out["error"].body["error"] == TEAM_CONNECTION_OUTSIDE
+                assert row["key"]

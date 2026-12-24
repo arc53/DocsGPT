@@ -13,8 +13,8 @@ Entries live slightly longer than ``OIDC_SESSION_LIFETIME_SECONDS`` —
 every session issued at or before the watermark expires before the entry
 does, so nothing needs to be stored durably.
 
-Revocation is best-effort by design: if Redis is unreachable the check
-fails open (sessions keep working) rather than taking the whole API down.
+Ordinary requests retain the best-effort check during a Redis outage. A
+renewal must verify revocation before it can extend the session.
 """
 
 from __future__ import annotations
@@ -32,6 +32,10 @@ _SUB_PREFIX = "oidc:deny:sub:"
 _SID_PREFIX = "oidc:deny:sid:"
 
 
+class DenylistUnavailable(RuntimeError):
+    """A caller requiring a revocation check could not reach Redis."""
+
+
 def _ttl_seconds() -> int:
     return settings.OIDC_SESSION_LIFETIME_SECONDS + 60
 
@@ -42,10 +46,9 @@ def _set(key: str) -> bool:
         logger.error("Redis unavailable — could not denylist %s", key)
         return False
     try:
-        # Store the revocation instant; existing entries are overwritten with a
-        # newer watermark (revoking again only ever moves it forward in time).
-        redis.set(key, str(int(time.time())), ex=_ttl_seconds())
-        return True
+        # Keep sub-second precision to distinguish a new login from a session
+        # revoked a moment after it was issued.
+        return bool(redis.set(key, str(time.time()), ex=_ttl_seconds()))
     except Exception:
         logger.error("Failed to denylist %s", key, exc_info=True)
         return False
@@ -77,8 +80,17 @@ def _watermark(value) -> float:
         return float("inf")
 
 
-def is_denied(decoded_token: dict) -> bool:
-    """True when the token was issued at/before a matching revocation watermark."""
+def is_denied(decoded_token: dict, *, strict: bool = False, additional_sid: str | None = None) -> bool:
+    """Check the original session against every relevant revocation watermark.
+
+    Args:
+        decoded_token: The verified session including its original issuance time.
+        strict: Raise DenylistUnavailable if the decision cannot be made.
+        additional_sid: Also check a replacement session ID returned by the provider.
+
+    Returns:
+        True when the session was issued at or before a matching revocation.
+    """
     keys = []
     if decoded_token.get("sub"):
         keys.append(_USER_PREFIX + str(decoded_token["sub"]))
@@ -86,14 +98,20 @@ def is_denied(decoded_token: dict) -> bool:
         keys.append(_SUB_PREFIX + str(decoded_token["oidc_sub"]))
     if decoded_token.get("oidc_sid"):
         keys.append(_SID_PREFIX + str(decoded_token["oidc_sid"]))
+    if additional_sid and additional_sid != decoded_token.get("oidc_sid"):
+        keys.append(_SID_PREFIX + additional_sid)
     if not keys:
         return False
     redis = get_redis_instance()
     if redis is None:
+        if strict:
+            raise DenylistUnavailable("Redis unavailable during OIDC renewal")
         return False
     try:
         values = redis.mget(keys)
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise DenylistUnavailable("OIDC revocation lookup failed") from exc
         logger.warning("Denylist check failed — allowing request", exc_info=True)
         return False
     try:
@@ -102,6 +120,4 @@ def is_denied(decoded_token: dict) -> bool:
         # No usable issue time — if any revocation exists for this identity we
         # cannot prove the token post-dates it, so deny.
         return any(value is not None for value in values)
-    # Strict ``<``: a session issued in the same second as (or after) the
-    # revocation — e.g. an immediate re-login — is allowed.
-    return any(value is not None and iat < _watermark(value) for value in values)
+    return any(value is not None and iat <= _watermark(value) for value in values)

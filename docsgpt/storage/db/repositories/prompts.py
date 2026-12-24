@@ -18,6 +18,7 @@ from typing import Optional
 
 from sqlalchemy import Connection, text
 
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 
 
@@ -27,6 +28,7 @@ class PromptsRepository:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
+    @request_memo.writes("prompts")
     def create(
         self,
         user_id: str,
@@ -73,12 +75,20 @@ class PromptsRepository:
         no agent can be pointed at the prompt while it is held.
         """
         sql = "SELECT * FROM prompts WHERE id = CAST(:id AS uuid) AND user_id = :user_id"
-        result = self._conn.execute(
-            text(sql + (" FOR UPDATE" if for_update else "")),
-            {"id": prompt_id, "user_id": user_id},
+
+        def load() -> Optional[dict]:
+            result = self._conn.execute(
+                text(sql + (" FOR UPDATE" if for_update else "")),
+                {"id": prompt_id, "user_id": user_id},
+            )
+            row = result.fetchone()
+            return row_to_dict(row) if row is not None else None
+
+        if for_update:
+            return load()
+        return request_memo.memoized(
+            "prompts", f"get:{prompt_id}:{user_id}", load, also=lambda row: [f"id:{prompt_id}"]
         )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
 
     def get_by_legacy_id(self, legacy_mongo_id: str, user_id: str | None = None) -> Optional[dict]:
         """Fetch a prompt by the original Mongo ObjectId string."""
@@ -112,12 +122,15 @@ class PromptsRepository:
         Used only by stream_processor to render a prompt whose owner is
         not known at call time. Do NOT use in user-facing routes.
         """
-        result = self._conn.execute(
-            text("SELECT * FROM prompts WHERE id = CAST(:id AS uuid)"),
-            {"id": prompt_id},
-        )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        def load() -> Optional[dict]:
+            result = self._conn.execute(
+                text("SELECT * FROM prompts WHERE id = CAST(:id AS uuid)"),
+                {"id": prompt_id},
+            )
+            row = result.fetchone()
+            return row_to_dict(row) if row is not None else None
+
+        return request_memo.memoized("prompts", f"id:{prompt_id}", load)
 
     def list_for_user(self, user_id: str) -> list[dict]:
         result = self._conn.execute(
@@ -185,6 +198,7 @@ class PromptsRepository:
         )
         return [{"id": str(row.id), "user_id": row.user_id, "name": row.name} for row in result]
 
+    @request_memo.writes("prompts")
     def update_by_id(
         self, prompt_id: str, name: str, content: str, expected_updated_at: Optional[str] = None
     ) -> Optional[str | bool]:
@@ -222,6 +236,7 @@ class PromptsRepository:
             return None
         return False
 
+    @request_memo.writes("prompts")
     def update(self, prompt_id: str, user_id: str, name: str, content: str) -> None:
         self._conn.execute(
             text(
@@ -234,6 +249,7 @@ class PromptsRepository:
             {"id": prompt_id, "user_id": user_id, "name": name, "content": content},
         )
 
+    @request_memo.writes("prompts")
     def update_by_legacy_id(
         self,
         legacy_mongo_id: str,
@@ -260,6 +276,7 @@ class PromptsRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("prompts")
     def delete(self, prompt_id: str, user_id: str) -> None:
         self._conn.execute(
             text("DELETE FROM prompts WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),

@@ -27,7 +27,9 @@ from docsgpt.api.user.sources import duplicates
 from docsgpt.api.user.tasks import ingest, ingest_connector_task, ingest_remote
 from docsgpt.api.user.resource_access import AccessDenied, workspace_mismatch_refusal, workspace_mismatches
 from docsgpt.api.user.task_owners import TaskOwnersUnavailable, get_task_owner
-from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source
+from docsgpt.api.user.sources.access import (
+    SOURCE_BUSY, SYNC_FREQUENCIES, denied_response, edit_lock, load_source, store_refusal,
+)
 from docsgpt.api.user.sources import sync_manifest
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
@@ -36,6 +38,7 @@ from docsgpt.storage.db.source_ids import derive_source_id as _derive_source_id
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
 from docsgpt.parser.connectors.preflight import preflight_selection
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
+from docsgpt.parser.incremental import structure_files, structure_from_files
 from docsgpt.parser.ingest_limits import IngestTooLarge, refusal_body
 from docsgpt.parser.remote.base import normalize_page_url
 from docsgpt.parser.remote.github_loader import GitHubLoader
@@ -52,8 +55,9 @@ from docsgpt.storage.db.repositories.connector_sessions import (
 )
 from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
-from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
+from docsgpt.storage.db.source_record import SourceOperationalState
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.stt.upload_limits import (
@@ -69,6 +73,7 @@ from docsgpt.upload_limits import (
     UploadTooLargeError,
 )
 from docsgpt.utils import check_required_fields, safe_filename
+from docsgpt.vectorstore.index_lock import SourceBusy
 from docsgpt.workspaces.context import (
     PERSONAL,
     Workspace,
@@ -1100,6 +1105,133 @@ def _note_files_changing(source_id: str, owner: str, written: Container[str] = (
                 )
             },
         )
+
+
+def _json_mapping(value: Any) -> dict:
+    """A JSONB column (or its legacy JSON text) as a dict; anything else as ``{}``."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _forget_removed_files(source_id: str, owner: str, removed: set[str]) -> None:
+    """Drop files from a paused source's list, and note their chunks for the store that still holds them.
+
+    The rebuild refuses a listed file it can't find, so the list loses them.
+    ``reingest_pending`` keeps their paths: if the previous store is restored
+    instead, the next reingest there deletes their chunks. A confirmed
+    rebuild clears the note.
+
+    Args:
+        source_id: The source's UUID.
+        owner: The source's owner.
+        removed: Stored paths, relative to the source.
+    """
+    with db_session() as conn:
+        repo = SourcesRepository(conn)
+        row = repo.get_for_update(source_id, owner)
+        if row is None:
+            return
+        listed = structure_files(_json_mapping(row.get("directory_structure")))
+        names = _json_mapping(row.get("file_name_map"))
+        metadata = SourceOperationalState.parse(row.get("metadata")).as_dict()
+        metadata["reingest_pending"] = sorted({*(metadata.get("reingest_pending") or []), *removed})
+        repo.update(source_id, owner, {
+            "directory_structure": structure_from_files(
+                {path: entry for path, entry in listed.items() if path not in removed}
+            ),
+            "file_name_map": {path: name for path, name in names.items() if path not in removed},
+            "metadata": metadata,
+        })
+
+
+def _remove_while_paused(source: dict, owner: str, operation: str) -> Response:
+    """Remove files from an upload whose vector store changed, without touching either index.
+
+    A file that can't be read stops every rebuild, so its editor must be
+    able to remove it first. Only the stored files and their list change and
+    nothing is queued: the confirmed rebuild reads both. Holding the index
+    lock keeps this out of a rebuild that already took its copy of the files.
+
+    Args:
+        source: The source's row, with a ``file_path``.
+        owner: The source's owner.
+        operation: ``remove`` or ``remove_directory``.
+
+    Returns:
+        The response: the removed files and the store change that still waits
+        for a rebuild. 409 ``last_files`` when no file would be left to rebuild from.
+    """
+    def refuse(message: str, status: int, **extra: Any) -> Response:
+        return error_response(message, status, message=message, **extra)
+
+    if operation == "remove":
+        try:
+            asked = json.loads(request.form.get("file_paths") or "")
+        except ValueError:
+            asked = None
+        if not isinstance(asked, list) or not asked or not all(isinstance(path, str) for path in asked):
+            return refuse("file_paths must be a JSON list of file paths", 400)
+    else:
+        asked = [request.form.get("directory_path") or ""]
+    if any(path.startswith("/") or ".." in path or not sync_manifest.normalize_path(path) for path in asked):
+        return refuse("Invalid path", 400)
+    wanted = {sync_manifest.normalize_path(path) for path in asked}
+
+    source_id, folder = str(source["id"]), source["file_path"]
+    try:
+        storage = StorageCreator.get_storage()
+        with edit_lock(source_id), _source_files_lock(source_id):
+            with db_readonly() as conn:
+                current = SourcesRepository(conn).get(source_id, owner)
+            if current is None:
+                return refuse("Source not found", 404)
+            change = source_store.mismatch(current)
+            if change is None:
+                # A rebuild finished while this waited: a retry is an ordinary removal.
+                return refuse(SOURCE_BUSY, 409, code="source_busy")
+            stored = _stored_files(storage, folder)
+            # A listed file whose original is gone stops the rebuild too.
+            known = stored.keys() | structure_files(_json_mapping(current.get("directory_structure"))).keys()
+            if operation == "remove":
+                removed = known & wanted
+            else:
+                removed = {path for path in known if any(path.startswith(f"{parent}/") for parent in wanted)}
+                if not removed:
+                    return refuse("Directory not found or is not a directory", 404)
+            if removed and not stored.keys() - removed:
+                return refuse(
+                    "A rebuild needs at least one file. Keep a file, or delete the source.", 409, code="last_files",
+                )
+            if removed:
+                _note_files_changing(source_id, owner)
+                for path in sorted(removed & stored.keys()):
+                    if not storage.delete_file(stored[path]):
+                        # Still listed, so asking again removes the rest.
+                        raise RuntimeError(f"Could not delete {stored[path]} from storage")
+                _remove_empty_folders(storage, folder, sorted(removed))
+                _forget_removed_files(source_id, owner, removed)
+                _note_files_changing(source_id, owner, done=True)
+    except SourceBusy:
+        return refuse(SOURCE_BUSY, 409, code="source_busy")
+    except SourceFilesBusy:
+        return _files_busy_response()
+    except Exception as err:
+        current_app.logger.error(f"Error removing files of paused source {source_id}: {err}", exc_info=True)
+        return refuse("Operation failed", 500)
+    return make_response(
+        jsonify({
+            "success": True,
+            "message": f"Removed {len(removed)} files. Rebuild the source to index the others.",
+            "removed_files": sorted(removed),
+            "source_id": source_id,
+            "vector_store_mismatch": change,
+        }),
+        200,
+    )
 
 
 class _ManifestUpload:
@@ -2141,7 +2273,9 @@ class ManageSourceFiles(Resource):
         description=(
             "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing "
             "source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source "
-            "built with another embedding model has its stored chunks re-embedded first."
+            "built with another embedding model has its stored chunks re-embedded first. After a vector store change, "
+            "only the two removals work: they change the stored files and leave the index alone, and the answer has "
+            "vector_store_mismatch and no reingest_task_id. The others answer 409 vector_store_mismatch."
         ),
     )
     def post(self):
@@ -2194,6 +2328,13 @@ class ManageSourceFiles(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Database error"}), 500
             )
+        refusal = store_refusal(source)
+        if refusal is not None:
+            # An unchecked store may be this source's own: removing files there would leave their chunks searchable.
+            store_changed = not source_store.is_unchecked(source_store.mismatch(source))
+            if store_changed and operation in ("remove", "remove_directory") and source.get("file_path"):
+                return _remove_while_paused(source, owner, operation)
+            return refusal
         resolved_source_id = str(source["id"])
         # Flips to True after each branch's ``apply_async`` returns
         # successfully — at that point the worker owns the predetermined

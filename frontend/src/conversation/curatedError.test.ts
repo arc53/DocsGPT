@@ -62,6 +62,9 @@ describe('curatedErrorText', () => {
   });
 
   it('words the other known codes', () => {
+    expect(curatedErrorText(t, 'x', 'model_unavailable')).toBe(
+      'conversation.errors.modelUnavailable',
+    );
     expect(curatedErrorText(t, 'x', 'server_error')).toBe(
       'conversation.errors.serverError',
     );
@@ -82,6 +85,38 @@ describe('curatedErrorText', () => {
     );
     expect(curatedErrorText(t, 'x', 'request_check_failed')).toBe(
       'conversation.errors.requestCheckFailed',
+    );
+  });
+
+  it('explains how to continue when a paused chat loses its model', () => {
+    expect(curatedErrorText(t, 'x', 'resume_model_unavailable')).toBe(
+      'conversation.errors.resumeModelUnavailable',
+    );
+  });
+
+  it('names the workflow step that needs another model', () => {
+    expect(
+      curatedErrorText(t, 'fallback', 'workflow_model_unavailable', {
+        step: 'Pricing / review',
+      }),
+    ).toBe(
+      'conversation.errors.workflowModelUnavailable {"step":"Pricing / review","interpolation":{"escapeValue":false}}',
+    );
+    expect(curatedErrorText(t, 'fallback', 'workflow_model_unavailable')).toBe(
+      'fallback',
+    );
+  });
+
+  it('keeps the loop and item when translating an unavailable step model', () => {
+    expect(
+      curatedErrorText(t, 'fallback', 'workflow_model_unavailable', {
+        step: 'Review invoice',
+        loop: 'Invoices',
+        item: 2,
+        total: 4,
+      }),
+    ).toBe(
+      'conversation.errors.workflowLoopModelUnavailable {"step":"Review invoice","loop":"Invoices","item":2,"total":4,"interpolation":{"escapeValue":false}}',
     );
   });
 
@@ -129,6 +164,12 @@ describe('curatedErrorText', () => {
     // A refusal before the run arrives already worded.
     expect(curatedErrorText(t, 'Worded already.', 'agent-limit-exceeded')).toBe(
       'Worded already.',
+    );
+  });
+
+  it('says an agent no longer lets the caller in, as after its link is turned off', () => {
+    expect(curatedErrorText(t, 'server words', 'agent_unavailable')).toBe(
+      'conversation.errors.agentUnavailable',
     );
   });
 

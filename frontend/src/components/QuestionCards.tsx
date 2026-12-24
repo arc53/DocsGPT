@@ -1,5 +1,5 @@
 import { Info } from 'lucide-react';
-import { Fragment, useId, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -124,6 +124,7 @@ function answerTexts(
  *
  * Args:
  *   questions: At most three questions, two to five options each (or none).
+ *   meta: Optional detail under each question, such as a deadline.
  *   active: Whether they can still be answered.
  *   onAnswer: Sends the composed answers; also given each answered
  *     question's answer as text, by id, for a record of them.
@@ -142,6 +143,7 @@ function answerTexts(
 export function QuestionCards({
   questions,
   active,
+  meta,
   onAnswer,
   onSkip,
   skipLabel,
@@ -152,6 +154,7 @@ export function QuestionCards({
 }: {
   questions: Question[];
   active: boolean;
+  meta?: ReactNode;
   onAnswer: (message: string, answers: Record<string, string>) => void;
   onSkip?: () => void;
   skipLabel?: string;
@@ -249,10 +252,13 @@ export function QuestionCards({
         // the model's own and could be anything.
         const rowId = (row: string) => `${baseId}-${question.id}-${row}`;
         const title = (
-          <p className="text-sm font-medium wrap-break-word">
-            {questions.length > 1 ? `${index + 1}. ` : ''}
-            {question.text}
-          </p>
+          <>
+            <p className="text-sm font-medium wrap-break-word">
+              {questions.length > 1 ? `${index + 1}. ` : ''}
+              {question.text}
+            </p>
+            {meta}
+          </>
         );
 
         if (!active) {

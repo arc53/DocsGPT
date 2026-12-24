@@ -145,6 +145,22 @@ describe('UploadToast', () => {
     expect(message?.className).toContain('text-destructive');
   });
 
+  it('marks partial OCR as a warning while keeping the upload complete', async () => {
+    store.dispatch(
+      addUploadTask(
+        task({
+          status: 'completed',
+          ocrLanguageWarning: { files: ['a.pdf'], unavailable: ['chi_sim'] },
+        }),
+      ),
+    );
+    await render();
+    expect(container.querySelector('[data-status="warning"]')).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="toast-message"]')?.textContent,
+    ).toContain('ocrLanguageWarning.retrySource');
+  });
+
   it('says how many items a finished ingest could not download', async () => {
     store.dispatch(
       addUploadTask(task({ status: 'completed', itemsNotDownloaded: 3 })),
@@ -156,6 +172,16 @@ describe('UploadToast', () => {
     expect(message?.textContent).toBe(
       'modals.uploadDoc.progress.partialDownload',
     );
+  });
+
+  it('shows a cap warning for a successful Linear upload', async () => {
+    const warningKeys = ['settings.connectors.linear.limited'];
+    store.dispatch(addUploadTask(task({ status: 'completed', warningKeys })));
+    await render();
+    const row = container.querySelector('[data-slot="toast-item"]');
+    expect(row?.querySelector('[data-status="warning"]')).not.toBeNull();
+    const message = container.querySelector('[data-slot="toast-message"]');
+    expect(message?.textContent).toBe(warningKeys[0]);
   });
 
   it('collapses the rows and dismisses every task', async () => {

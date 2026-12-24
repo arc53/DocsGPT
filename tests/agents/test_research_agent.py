@@ -63,6 +63,50 @@ class TestCitationManager:
         n2 = cm.add({"source": "s1", "title": "T2"})
         assert n1 != n2
 
+    @pytest.mark.parametrize("linked_first", [True, False])
+    def test_matching_display_labels_keep_each_documents_own_link(self, linked_first: bool) -> None:
+        """A hidden web page can look exactly like a linked file from another source."""
+        from docsgpt.agents.tools.graph_search import citation_doc
+        from docsgpt.connectors import attribution
+
+        address = "HTTPS://private.example.com/guide.md"
+        shared = {"filename": "guide.md", "path": "guide.md"}
+        file = {
+            **shared, "title": "guide.md", "source": "guide.md", "url": "https://visible.example.com/guide.md",
+            "doc_id": "11111111-1111-1111-1111-111111111111",
+        }
+        page = {**shared, "title": address, "source": address, "doc_id": "22222222-2222-2222-2222-222222222222"}
+        labels = {"files": {"show_links": True}, "pages": {"show_links": False}}
+        with patch.object(attribution, "connector_labels_and_names", return_value=(labels, {})):
+            linked = citation_doc("files", {"text": "File.", "metadata": file})
+            hidden = citation_doc("pages", {"text": "Page.", "metadata": page})
+        assert hidden["source"] == linked["source"] and hidden["title"] == linked["title"]
+        docs = [linked, hidden] if linked_first else [hidden, linked]
+        cm = CitationManager()
+        assert cm.add_docs(docs) == "[1] guide.md\n[2] guide.md"
+        assert cm.get_all_docs() == docs
+        refs = cm.format_references().splitlines()
+        assert [f'url: "{file["url"]}"' in line for line in refs] == [linked_first, not linked_first]
+        assert "private.example.com" not in json.dumps([refs, attribution.client_sources(cm.get_all_docs())])
+
+    def test_document_identity_groups_passages_but_separates_sources_and_documents(self) -> None:
+        """Research gives all passages of one document a single reference, keeping the first copy."""
+        doc = {"source_id": "a", "doc_id": "1", "source": "report.pdf", "title": "Report", "text": "Summary"}
+        cm = CitationManager()
+        assert cm.add(doc) == 1
+        assert cm.add({**doc, "doc_id": "2"}) == 2
+        assert cm.add({**doc, "source_id": "b"}) == 3
+        again = {**doc, "source_id": "docsgpt/indexes/a/", "title": "Renamed", "text": "Details"}
+        assert cm.add(again) == 1
+        assert cm.get_all_docs()[0] == doc
+
+    def test_identical_legacy_labels_in_different_sources_stay_separate(self) -> None:
+        """The source id also matters when neither document has an id."""
+        doc = {"source": "report.pdf", "title": "Report"}
+        cm = CitationManager()
+        assert cm.add({**doc, "source_id": "a"}) == 1
+        assert cm.add({**doc, "source_id": "b"}) == 2
+
     def test_add_docs_returns_mapping(self):
         cm = CitationManager()
         docs = [

@@ -305,6 +305,36 @@ describe('CitationReader', () => {
     expect(rowLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
+  it('keeps the saved file label when a linkless citation loads a web page', async () => {
+    const address = 'HTTPS://example.com/Today';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { source: address, url: address } },
+      }),
+    );
+    await render(FILE);
+    expect(body().textContent).toContain(FILE.source);
+    expect(body().textContent).not.toContain(address);
+    expect(container.querySelector('a[target="_blank"]')).toBeNull();
+  });
+
+  it('keeps the saved address even when the current chunk has another one', async () => {
+    const saved = 'https://example.com/Original';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { url: 'https://example.com/New' } },
+      }),
+    );
+    await render({ ...FILE, url: saved });
+    const links = container.querySelectorAll('a[target="_blank"]');
+    expect([...links].map((link) => link.getAttribute('href'))).toEqual([
+      saved,
+      saved,
+    ]);
+  });
+
   it('labels a wiki chunk with its page', async () => {
     service.getSourceChunk.mockReturnValue(
       json(200, {

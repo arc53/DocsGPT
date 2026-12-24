@@ -339,7 +339,6 @@ class TestPromptableShareFollowUp:
             return agent
 
         monkeypatch.setattr(sp.AgentCreator, "create_agent", classmethod(_create_agent))
-        monkeypatch.setattr(sp, "validate_model_id", lambda model_id, user_id=None: False)
         monkeypatch.setattr(sp, "get_default_model_id", lambda: "default-model")
         monkeypatch.setattr(sp, "get_provider_from_model_id", lambda *a, **kw: "openai")
         monkeypatch.setattr(sp, "get_api_key_for_provider", lambda *a, **kw: "k")

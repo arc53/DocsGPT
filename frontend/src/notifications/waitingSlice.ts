@@ -33,8 +33,8 @@ import type {
 
 const DISMISSED_STORAGE_KEY = 'docsgpt:dismissedWaiting';
 const DISMISSED_CAP = 200;
-// Longer than any chat pause (30 min); a request closed on the toast shows
-// again a day later, on Activity › Now all along.
+// Dismissing the toast hides it for a day. The request stays in Activity
+// until it is answered or reaches its original deadline.
 const DISMISSED_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Refetches wait this long, so a burst of events costs one request each. */

@@ -140,7 +140,9 @@ class ConversationService:
             logger.error(f"Error fetching conversation: {str(e)}", exc_info=True)
             return None
 
-    def abandon_pending_approval(self, conversation_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    def abandon_pending_approval(
+        self, conversation_id: str, user_id: str, *, expires_at: datetime | None = None,
+    ) -> Optional[Dict[str, Any]]:
         """Retire the turn still waiting on the user's approval, for the turn they started instead.
 
         See :meth:`ContinuationService.abandon_pending`.
@@ -148,13 +150,14 @@ class ConversationService:
         Args:
             conversation_id: The conversation the new turn is in.
             user_id: The user starting it.
+            expires_at: Limit a confirmed skip to the round the user saw.
 
         Returns:
             The retired pause state, or None when none was waiting.
         """
         from docsgpt.api.answer.services.continuation_service import ContinuationService
 
-        return ContinuationService().abandon_pending(conversation_id, user_id)
+        return ContinuationService().abandon_pending(conversation_id, user_id, expires_at=expires_at)
 
     def save_conversation(
         self,
@@ -171,7 +174,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         attachment_ids: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         visibility: str = "hidden",
@@ -312,11 +314,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     team_id=new_team_id,
                 )
@@ -336,7 +333,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         model_id: Optional[str] = None,
         request_id: Optional[str] = None,
         visibility: str = "hidden",
@@ -403,11 +399,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     passthrough=passthrough,
                     team_id=new_team_id,
@@ -422,6 +413,8 @@ class ConversationService:
                 status=status,
                 attachments=attachment_ids,
                 model_id=model_id,
+                # Live from its first moment: the reconciler sweeps rows without a recent heartbeat.
+                heartbeat=True,
             )
             message_id = str(row["id"])
             timestamp = row.get("timestamp")
@@ -442,6 +435,16 @@ class ConversationService:
             return ConversationsRepository(conn).update_message_status(
                 message_id, status,
             )
+
+    def mark_streaming(self, message_id: str) -> bool:
+        """``pending → streaming`` and a fresh heartbeat, in one transaction."""
+        if not message_id:
+            return False
+        with db_session() as conn:
+            repo = ConversationsRepository(conn)
+            changed = repo.update_message_status(message_id, "streaming")
+            repo.heartbeat_message(message_id)
+            return changed
 
     def was_superseded(self, message_id: str) -> bool:
         """True when a retry/edit truncation deleted this message's row.

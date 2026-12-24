@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from docsgpt.api.answer.services.stream_processor import get_prompt
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError, get_prompt
 
 pytestmark = pytest.mark.skip(
     reason="Uses legacy Mongo ObjectId placeholder prompt IDs; get_prompt raises "
@@ -150,7 +150,6 @@ class TestStreamProcessorInit:
             sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
         assert sp.model_id is None
         assert sp.is_shared_usage is False
-        assert sp.shared_token is None
         assert sp.compressed_summary is None
         assert sp.compressed_summary_tokens == 0
 
@@ -888,17 +887,16 @@ class TestGetAgentKey:
     @pytest.mark.unit
     def test_no_agent_id(self):
         sp = self._make_sp()
-        key, is_shared, shared_token = sp._get_agent_key(None, "user1")
+        key, is_shared = sp._get_agent_key(None, "user1")
         assert key is None
         assert is_shared is False
-        assert shared_token is None
 
     @pytest.mark.unit
     def test_agent_not_found_raises(self):
         sp = self._make_sp()
         sp.agents_collection = MagicMock()
         sp.agents_collection.find_one.return_value = None
-        with pytest.raises(Exception, match="Agent not found"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit
@@ -912,7 +910,7 @@ class TestGetAgentKey:
             "shared_with": [],
             "key": "agent_key",
         }
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit
@@ -927,12 +925,11 @@ class TestGetAgentKey:
             "key": "agent_key",
             "shared_token": "stoken",
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
         assert is_shared is False
-        assert shared_token == "stoken"
         sp.agents_collection.update_one.assert_called_once()
 
     @pytest.mark.unit
@@ -947,12 +944,11 @@ class TestGetAgentKey:
             "key": "agent_key",
             "shared_token": "st",
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
         assert is_shared is True
-        assert shared_token == "st"
         # Shared user should NOT trigger update_one
         sp.agents_collection.update_one.assert_not_called()
 
@@ -967,7 +963,7 @@ class TestGetAgentKey:
             "shared_with": [],
             "key": "agent_key",
         }
-        key, is_shared, _ = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
@@ -1114,7 +1110,7 @@ class TestConfigureAgent:
     def test_configure_agent_no_key_defaults(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._configure_agent()
         assert sp.agent_config["agent_type"] == "classic"
         assert sp.agent_config["prompt_id"] == "default"
@@ -1127,7 +1123,7 @@ class TestConfigureAgent:
             decoded_token={"sub": "user1"},
         )
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._configure_agent()
         assert sp.agent_config["agent_type"] == "workflow"
         assert sp.agent_config["workflow"] == {"nodes": [], "edges": []}
@@ -1137,7 +1133,7 @@ class TestConfigureAgent:
     def test_configure_agent_with_api_key(self):
         sp = self._make_sp(request_data={"api_key": "test_api_key"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_abc",
             "prompt_id": "creative",
@@ -1160,7 +1156,7 @@ class TestConfigureAgent:
     def test_configure_agent_shared_keeps_caller_identity(self):
         sp = self._make_sp(decoded_token={"sub": "caller_user"})
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", True, "st"))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", True))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1179,7 +1175,7 @@ class TestConfigureAgent:
     def test_configure_agent_with_workflow_config(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1205,7 +1201,7 @@ class TestConfigureAgent:
     def test_configure_agent_invalid_chunks_uses_the_default(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1756,7 +1752,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover lines 460-461: owner (not shared, not external api_key) sets decoded_token."""
         sp = self._make_sp(decoded_token={"sub": "user1"})
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1776,7 +1772,7 @@ class TestConfigureAgentAdditionalPaths:
         """After _configure_agent caches _agent_data, _configure_source uses it."""
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1797,7 +1793,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover line 437-438: data_key has no _id."""
         sp = self._make_sp(request_data={"api_key": "ext_key"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "prompt_id": "default",
             "agent_type": "classic",
@@ -1816,7 +1812,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover line 470: chunks is None (no chunks key at all)."""
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1860,7 +1856,7 @@ class TestConfigureAgentElseBranch:
         """Cover lines 480-497: no effective key, no workflow."""
         sp = self._make_sp(request_data={"prompt_id": "creative"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -1879,7 +1875,7 @@ class TestConfigureAgentElseBranch:
             decoded_token={"sub": "wf_user"},
         )
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -1892,7 +1888,7 @@ class TestConfigureAgentElseBranch:
         """Cover lines 481-482: workflow in request but not a dict."""
         sp = self._make_sp(request_data={"workflow": "string_workflow"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -2032,12 +2028,11 @@ class TestGetAgentKeyEdgeCases:
             "key": "the_key",
             # no shared_token key
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "other_user"
         )
         assert key == "the_key"
         assert is_shared is True
-        assert shared_token is None
 
     @pytest.mark.unit
     def test_agent_find_raises_exception(self):

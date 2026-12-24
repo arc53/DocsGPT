@@ -165,7 +165,9 @@ class TestMessageEventsRepository:
         repo = MessageEventsRepository(pg_conn)
         repo.record(message_id, 0, "answer", {"type": "answer", "answer": "blocked text"})
         repo.record(message_id, 1, "guardrail", {"type": "guardrail", "retract": True})
-        assert repo.reconstruct_partial(message_id)["segments"] == []
+        partial = repo.reconstruct_partial(message_id, prior={"response": "before", "thought": "blocked"})
+        assert partial["segments"] == []
+        assert partial["response"] == partial["thought"] == ""
 
     def test_reconstruct_partial_includes_paused_tool_call(self, pg_conn):
         """A paused (awaiting_approval) ``tool_call`` event must surface

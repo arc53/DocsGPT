@@ -256,6 +256,17 @@ class TestElasticsearchStoreAddTexts:
 
 @pytest.mark.unit
 class TestElasticsearchStoreDeleteIndex:
+    def test_verify_complete_count_in_this_source(self):
+        store, client, _ = _make_es_store()
+        client.count.return_value = {"count": 2}
+        assert store.has_expected_rows(["a", "b"])
+        client.count.assert_called_once_with(
+            index="test_index", query={"term": {"metadata.source_id.keyword": "test-source"}},
+        )
+        client.count.return_value = {"count": 2, "_shards": {"failed": 1}}
+        with pytest.raises(RuntimeError, match="shards"):
+            store.has_expected_rows(["a", "b"])
+
     def test_delete_index_calls_delete_by_query(self):
         store, mock_es, _ = _make_es_store(source_id="src1")
 

@@ -3363,6 +3363,8 @@ class TestRemoteIncrementalSync:
 
         assert remote.sync()["files_changed"] == 1
         assert remote.row()["remote_files"]["files"]["guide/p1.md"]["text_sha"]
+        assert remote.row()["metadata"]["x"] == 1
+        assert remote.row()["metadata"]["vector_store"] == worker.settings.VECTOR_STORE
 
     def test_a_page_confirmed_gone_is_removed_though_its_site_could_not_be_listed_whole(self, remote):
         remote.sync()
