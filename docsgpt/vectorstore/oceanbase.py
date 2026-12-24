@@ -243,6 +243,14 @@ class OceanBaseStore(BaseVectorStore):
         with self._db.connect() as conn:
             return [Document(body, meta, key) for key, body, meta in conn.execute(stmt)]
 
+    def count_chunks(self) -> int:
+        """Count this source's rows for ingest checks without loading chunk contents."""
+        if self._table_dimension() is None:
+            return 0
+        stmt = select(func.count()).select_from(self._table).where(self._scope())
+        with self._db.connect() as conn:
+            return conn.execute(stmt).scalar_one()
+
     def _scan_chunks(self) -> list[dict]:
         """List chunk IDs, texts and metadata in this source, propagating database errors."""
         if self._table_dimension() is None:

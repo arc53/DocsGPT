@@ -39,6 +39,7 @@ _DESTINATION_FIELDS = {
     ),
     "milvus": ("MILVUS_URI", "MILVUS_COLLECTION_NAME"),
     "mongodb": ("MONGO_URI",),
+    "oceanbase": ("OCEANBASE_URI", "OCEANBASE_TABLE_NAME"),
     "elasticsearch": ("ELASTIC_URL", "ELASTIC_CLOUD_ID", "ELASTIC_INDEX"),
 }
 

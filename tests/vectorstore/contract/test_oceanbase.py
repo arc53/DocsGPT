@@ -40,9 +40,12 @@ def test_switch_table_for_new_dimension(backend: Backend, embeddings: CountingEm
         try:
             with patch.object(embeddings, "vector", return_value=[1.0] * 1536):
                 assert replacement.get_chunks() == []
+                assert replacement.count_chunks() == 0
                 replacement.add_texts(["new corpus"], ids=["same-id"])
+                assert replacement.count_chunks() == 1
                 assert replacement.search("query")[0].page_content == "new corpus"
             replacement.delete_index()
+            assert replacement.count_chunks() == 0
         finally:
             replacement._table.drop(replacement._db, checkfirst=True)
     with patch.object(embeddings, "vector", return_value=[1.0] * 768):

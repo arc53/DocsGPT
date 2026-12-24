@@ -74,6 +74,20 @@ def test_create_table_quotes_custom_name(
     assert "CREATE TABLE IF NOT EXISTS `custom-``chunks` (" in ddl
 
 
+def test_checkpoint_counts_only_this_source_without_scanning(
+    stores: tuple[Callable[[str], OceanBaseStore], Mock],
+) -> None:
+    """Check a partial ingest without loading text or counting another source's rows."""
+    make, _ = stores
+    store = make("source")
+    make("other").add_chunk("unrelated")
+    with patch.object(store, "_scan_chunks", side_effect=AssertionError("scanned all chunks")):
+        assert store.count_chunks() == 0
+        store.add_texts(["one", "two"])
+        assert store.has_expected_rows(["one", "two"])
+        assert not store.has_expected_rows(["one"])
+
+
 def test_source_scoped_mutations(stores):
     make, embeddings = stores
     first, other = make("docsgpt/indexes/first/"), make("other")

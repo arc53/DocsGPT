@@ -70,7 +70,7 @@ Wikis work page by page. Each page is embedded in the new store when its text ne
 unchanged text does nothing.
 
 DocsGPT records the store's name on first boot after upgrade and assumes older, unmarked sources
-used it. It can't detect a switch made before that boot, or a new host, database, collection or
+used it. It can't detect a switch made before that boot, or a new host, database, table, collection or
 directory under the same store name. Check those destinations yourself before resuming syncs.
 
 ### Correct the store DocsGPT saved
@@ -121,6 +121,8 @@ Use the tenant's SQL port (typically 2881 for a direct connection or 2883 throug
 ### Change the embedding dimension
 
 All sources using the same OceanBase table share one vector column. Deleting a source removes its rows and preserves the column's width. When a write or vector search receives a different width, DocsGPT reports both dimensions before using the vector.
+
+If you change `OCEANBASE_URI` or `OCEANBASE_TABLE_NAME`, a retry starts an interrupted import from the first chunk. Rebuild previously indexed sources separately.
 
 1. Before switching, save your original files and a copy of any chunk text edited in DocsGPT. Those edits live in the old table. Importing the original files creates fresh chunks from the files' contents.
 2. Keep `OCEANBASE_URI` and set `OCEANBASE_TABLE_NAME` to an unused name such as `docsgpt_chunks_1536`. Set `EMBEDDINGS_NAME` to the new model. Apply both settings to the API and worker and restart both.
