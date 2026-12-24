@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
+import anthropic
 import httpx2
 import pytest
 from openai import APIError
@@ -107,15 +108,25 @@ class TestHeadlessRunnerStreamError:
         assert outcome["error_type"] == "stream_error"
         assert "private details" not in outcome["error"]
 
+    def test_anthropic_failure_keeps_partial_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A provider error frame follows the same path as a disconnected stream."""
+        def events() -> Iterator[dict]:
+            yield {"answer": "Partial"}
+            raise anthropic.APIError("failed", httpx2.Request("POST", "https://example.test"), body=None)
+
+        result = _run(events(), monkeypatch, endpoint="continuation")
+        assert result["answer"] == "Partial" and result["error_type"] == "stream_error"
+
+    @pytest.mark.parametrize("text", ["", "Partial"])
     @pytest.mark.parametrize("reported", [True, False])
     def test_continuation_recovers_the_tool_log_on_a_stream_error(
-        self, monkeypatch: pytest.MonkeyPatch, reported: bool
+        self, monkeypatch: pytest.MonkeyPatch, reported: bool, text: str
     ) -> None:
         """A final answer can fail before the executor's completed calls are streamed."""
         calls = [{"call_id": "c1", "tool_name": "run_code", "result": "done"}]
 
         def events() -> Iterator[dict]:
-            yield {"answer": "Partial"}
+            yield {"answer": text}
             if reported:
                 yield {"type": "error", "error": "stream failed"}
             else:

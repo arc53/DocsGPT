@@ -665,6 +665,7 @@ def _run_agent_headless(
     sources_log: List[Dict[str, Any]] = []
     tool_calls: List[Dict[str, Any]] = []
     stream_error: Optional[str] = None
+    buffered_tool_input = False
     # The last error event was a guardrail's block, which no ended reason of the agent's replaces.
     guardrail_blocked = False
     # Responses continuity (response id, reasoning state, usage) the agent
@@ -717,6 +718,8 @@ def _run_agent_headless(
                     # retract from, so the stored result is all there is.
                     answer_full = ""
                     thought = ""
+                elif endpoint == "continuation":
+                    tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
             # A workflow's work is its nodes: its tool calls stay in the engine's
             # execution log, so ``tool_calls`` never sees them, and a node that
             # only calls tools may stream nothing. Counting completed steps is
@@ -786,9 +789,14 @@ def _run_agent_headless(
         if is_budget_exhausted(exc):
             budget_error = True
             stream_error = "Stopped: time limit."
-        elif answer_full.strip() and isinstance(exc, STREAM_INTERRUPTION_ERRORS):
-            # A provider can disconnect by raising instead of yielding an error.
-            # Keep the runner's progress even if the live row could not be opened.
+            tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
+        elif isinstance(exc, STREAM_INTERRUPTION_ERRORS) and not guardrail_blocked:
+            # A provider can fail before the agent emits its final tool log.
+            # A buffered proposal is recoverable but has not run a tool.
+            buffered_tool_input = bool(getattr(exc, "buffered_tool_input", False))
+            tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
+            if not (answer_full.strip() or tool_calls or steps_completed or buffered_tool_input):
+                raise
             stream_error = "The response was interrupted."
         else:
             raise
@@ -878,10 +886,6 @@ def _run_agent_headless(
             from docsgpt.person_requests.tool_resume import request_endings
 
             request_ending = next(iter(request_endings(resumed_state)), None)
-    if endpoint == "continuation" and stream_error and not guardrail_blocked:
-        # A provider may raise or yield an error before the agent emits its
-        # tool log. A new turn cannot safely repeat those actions.
-        tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     if limit_stop is None and stream_error:
         # A workflow step reports a refused call as its own error event; the run's limits remember the stop.
         limit_stop = limits_stop()
@@ -952,6 +956,8 @@ def _run_agent_headless(
 
     return {
         "answer": answer_full,
+        **({"buffered_tool_input": True} if buffered_tool_input else {}),
+        **({"guardrail_blocked": True} if guardrail_blocked else {}),
         "thought": thought,
         "sources": sources_log,
         "tool_calls": tool_calls,

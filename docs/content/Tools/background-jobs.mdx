@@ -190,7 +190,8 @@ through `GET /api/background_jobs?conversation_id=…`, `GET /api/background_job
   text and marks the reply as failed. DocsGPT skips the success notification. Once the partial reply is
   saved, events can return to the queue under the usual limit on consecutive automatic turns. If the turn
   already ran a tool or completed a workflow step, DocsGPT stops automatic retries to avoid repeating the
-  action. Job results remain available through `check_job` or the user's next message.
+  action. The next user message receives the outstanding events, including watch matches and unfinished
+  rounds. Job results also remain available through `check_job`.
 
 ## Notifications
 

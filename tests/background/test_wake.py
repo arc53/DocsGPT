@@ -549,6 +549,49 @@ class TestContinuation:
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "capped"
         assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
 
+    def test_buffered_proposal_can_retry_within_the_cap(self, bg_db, conversation, scheduled, events, monkeypatch):
+        """A partial tool delta did not run an action and still counts as an automatic attempt."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "proposal")
+        monkeypatch.setattr(continuation.settings, "AUTO_RESUME_MAX_CONSECUTIVE", 1)
+        monkeypatch.setattr(
+            continuation, "_run_turn", lambda *a, **kw: {"error_type": "stream_error", "buffered_tool_input": True}
+        )
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "capped"
+
+    def test_claim_uses_history_under_the_lock(self, bg_db, conversation, scheduled, events, turn, monkeypatch):
+        """A different worker finishes after the early read and before this task claims."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "late")
+        monkeypatch.setattr(continuation.settings, "AUTO_RESUME_MAX_CONSECUTIVE", 1)
+        claim = continuation._claim
+
+        def finish_before_claim(*args):
+            with bg_db.begin() as conn:
+                ConversationsRepository(conn).append_message(
+                    conversation_id, {"prompt": "event", "response": "partial", "metadata": {"wake": {}}}
+                )
+            return claim(*args)
+
+        monkeypatch.setattr(continuation, "_claim", finish_before_claim)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "capped"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
+
+    def test_late_worker_cannot_release_a_newer_claim(self, bg_db, conversation, scheduled):
+        """The original worker resumes after the sweeper and a new claim."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "reclaimed")
+        with bg_db.begin() as conn:
+            repo = ConversationWakesRepository(conn)
+            original = repo.claim_batch(conversation_id)
+            repo.release([original[0]["id"]])
+            newer = repo.claim_batch(conversation_id)
+            assert newer[0]["attempts"] > original[0]["attempts"]
+            continuation._release(conn, original)
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "claimed"
+
     def test_a_failed_turn_leaves_the_result_for_the_user(self, bg_db, conversation, scheduled, events, monkeypatch):
         conversation_id, message_id = conversation
         job = _finished_job(conversation_id, message_id)
@@ -615,21 +658,24 @@ class TestContinuation:
         assert turn[1] == [[f"job:{job['id']}:final", "watch", "round"]]
         assert len(events[1]) == 1
 
+    @pytest.mark.parametrize("answer", ["Partial", ""])
     @pytest.mark.parametrize("reserve", [True, False])
     def test_an_interruption_after_a_tool_does_not_repeat_the_action(
         self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
-        reserve: bool,
+        reserve: bool, answer: str,
     ) -> None:
         """A fresh turn has no journal protection for a previous turn's side effects."""
         conversation_id, message_id = conversation
         job = _finished_job(conversation_id, message_id)
         wake.on_job_finished(job)
+        _queue(conversation_id, "watch", source="job", ref_id=job["id"])
+        _queue(conversation_id, "round", source="continuation", ref_id=message_id)
         runs = []
 
         def interrupted(*args: object, **kwargs: object) -> dict:
             runs.append("run_code")
             return {
-                "answer": "Partial", "error_type": "stream_error",
+                "answer": answer, "error_type": "stream_error",
                 "tool_calls": [{"call_id": "c1", "name": "run_code", "status": "completed", "result": "done"}],
             }
 
@@ -644,6 +690,10 @@ class TestContinuation:
         assert _wakes(bg_db, conversation_id)[0]["status"] == "failed"
         assert _job(bg_db, job["id"])["delivery_state"] == "pending"
         assert not events[1]
+        question, _ = fold.fold_turn(conversation_id, "u1", "what happened?")
+        assert "event watch" in question and "event round" in question
+        assert "Do not repeat" in question
+        assert fold.claim_for_turn(conversation_id, "u1") == []
 
     @pytest.mark.parametrize("reserve", [True, False])
     def test_failed_interruption_save_does_not_requeue_the_batch(

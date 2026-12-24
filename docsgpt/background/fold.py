@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from docsgpt.background.wake import event_blocks, job_event
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
-from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
+from docsgpt.storage.db.repositories.conversation_wakes import INTERRUPTED_AFTER_ACTION, ConversationWakesRepository
 from docsgpt.storage.db.session import db_session
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ def claim_for_turn(conversation_id: Optional[str], user_id: Optional[str]) -> Li
                         "ref_id": row.get("ref_id"),
                         "title": row.get("title"),
                         "body": row.get("body"),
+                        "interrupted": row.get("error") == INTERRUPTED_AFTER_ACTION,
                         "payload": row.get("payload"),
                     }
                 )
@@ -71,7 +72,13 @@ def fold_into_question(question: str, events: List[Dict[str, Any]]) -> str:
     """The question the model sees: the events first, then what the user wrote."""
     if not events:
         return question
-    return "\n\n".join([_INTRO, *event_blocks(events), f"The user's message:\n{question}"])
+    intro = _INTRO
+    if any(event.get("interrupted") for event in events):
+        intro += (
+            " A previous turn was interrupted after acting on these events. Do not repeat actions."
+            " Report what remains unfinished and ask the user before resuming work."
+        )
+    return "\n\n".join([intro, *event_blocks(events), f"The user's message:\n{question}"])
 
 
 def fold_turn(conversation_id: Optional[str], user_id: Optional[str], question: str) -> Tuple[str, List[Dict]]:

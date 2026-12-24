@@ -528,6 +528,14 @@ class TestStreamingFallback:
             next(stream)
         assert not backup.gen_stream_called
 
+    def test_interrupted_tool_delta_is_distinguishable_from_an_empty_stream(self) -> None:
+        """The consumer can recover a buffered proposal without restarting this stream."""
+        call = types.SimpleNamespace(delta=types.SimpleNamespace(tool_calls=[{"id": "one"}]))
+        primary = FakeLLM(stream_chunks=[call, "tail"], fail_at=1, error_class=httpx2.RemoteProtocolError)
+        with pytest.raises(httpx2.RemoteProtocolError) as exc:
+            list(primary.gen_stream(**CALL_ARGS))
+        assert exc.value.buffered_tool_input
+
     def test_stream_non_transport_error_skips_retry(self, patch_model_utils):
         """Non-transport errors (e.g. app-level RuntimeError, 4xx) don't
         get the retry — repeating won't help — but fallback still runs."""

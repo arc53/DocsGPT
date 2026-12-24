@@ -2,6 +2,7 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
+import anthropic
 import httpx2
 import openai
 
@@ -53,7 +54,9 @@ STREAM_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionErro
 
 # After output, SDK error frames and stream stalls also interrupt a reply.
 # This broader set must not enable same-primary transport retries.
-STREAM_INTERRUPTION_ERRORS = STREAM_TRANSPORT_ERRORS + (StreamStalledError, ProviderStreamError, openai.APIError)
+STREAM_INTERRUPTION_ERRORS = STREAM_TRANSPORT_ERRORS + (
+    StreamStalledError, ProviderStreamError, openai.APIError, anthropic.APIError,
+)
 
 # Private gen kwarg: the output tokens a caller wants room for, mapped to
 # ``max_tokens`` through the model that answers, the fallback included
@@ -984,7 +987,7 @@ class BaseLLM(ABC):
             _clear_finish(self._fallback_llm)
         chunks_yielded = 0
         # Reasoning alone is not the answer: a fallback after it repeats nothing.
-        answer_yielded = reasoned = False
+        answer_yielded = reasoned = tool_delta = False
         primary_model = kwargs.get("model")
         try:
             for chunk in self._timed_stream(decorated_method):
@@ -992,6 +995,7 @@ class BaseLLM(ABC):
                     self._note_answer(self, primary_model)
                 chunks_yielded += 1
                 reasoned = reasoned or is_thought(chunk)
+                tool_delta = tool_delta or bool(getattr(getattr(chunk, "delta", None), "tool_calls", None))
                 answer_yielded = answer_yielded or carries_answer(chunk)
                 yield chunk
             return
@@ -1042,6 +1046,7 @@ class BaseLLM(ABC):
                             self._note_answer(self, primary_model)
                         chunks_yielded += 1
                         reasoned = reasoned or is_thought(chunk)
+                        tool_delta = tool_delta or bool(getattr(getattr(chunk, "delta", None), "tool_calls", None))
                         answer_yielded = answer_yielded or carries_answer(chunk)
                         yield chunk
                     return
@@ -1063,6 +1068,10 @@ class BaseLLM(ABC):
                     logger.warning("Primary LLM retry also failed: %s", provider_failure_text(retry_e))
                     e = retry_e
             if answer_yielded:
+                # A tool delta stops fallback, but the handler may still be
+                # buffering it. Preserve the exception type for other callers.
+                if tool_delta and isinstance(e, STREAM_INTERRUPTION_ERRORS):
+                    e.buffered_tool_input = True
                 logger.warning(
                     "Primary LLM failed after delivering output, skipping fallback: %s", provider_failure_text(e)
                 )
