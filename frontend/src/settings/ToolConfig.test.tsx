@@ -2026,6 +2026,23 @@ describe('ToolConfig', () => {
       });
     });
 
+    it('lets an owner edit a different field without rewriting legacy body values', async () => {
+      const tool = structuredClone(apiTool);
+      const field = { description: '', filled_by_llm: false };
+      tool.config.actions.list.body.properties = {
+        profile: { ...field, type: 'object', value: 'legacy' },
+        enabled: { ...field, type: 'boolean', value: 'false' },
+      };
+      await renderOpen(tool);
+      await act(async () => setValue(headerValue(), 'application/json'));
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(updateTool.mock.calls[0][0].config.actions.list).toMatchObject({
+        headers: { properties: { Accept: { value: 'application/json' } } },
+        body: tool.config.actions.list.body,
+      });
+    });
+
     it('keeps locked body values byte-for-byte when an editor changes the schema', async () => {
       const tool = structuredClone(apiTool);
       const field = { description: '', filled_by_llm: false };

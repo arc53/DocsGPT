@@ -203,10 +203,21 @@ export default function ToolConfig({
       // Locked values must round-trip exactly, including legacy JSON text.
       if (!canFixValues) return tool.config;
       const config = structuredClone((tool as APIToolType).config);
-      for (const action of Object.values(config.actions ?? {})) {
+      const saved = (initialState.config as APIToolType['config'])?.actions;
+      for (const [key, action] of Object.entries(config.actions ?? {})) {
         for (const [name, field] of Object.entries(
           action.body?.properties ?? {},
         )) {
+          // An unrelated edit must not convert or reject a saved legacy value.
+          const prior = saved?.[key]?.body?.properties?.[name];
+          if (
+            tool.id &&
+            prior &&
+            prior.type === field.type &&
+            prior.filled_by_llm === field.filled_by_llm &&
+            areObjectsEqual(prior.value, field.value)
+          )
+            continue;
           const value = bodyValue(field);
           if (value === undefined) {
             setSaveError(

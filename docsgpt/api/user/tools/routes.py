@@ -662,6 +662,17 @@ def _api_tool_param_state(section: str, spec: dict, *, stored: bool) -> tuple:
     return llm_fills(spec), marker
 
 
+def _same_fixed_value(left: Any, right: Any) -> bool:
+    """Compare JSON values without treating booleans as numbers, even in nested defaults."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_fixed_value(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_fixed_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> bool:
     """Whether an api_tool save changes a fixed value of an existing action.
 
@@ -694,7 +705,9 @@ def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> b
         after = {(s, p): _api_tool_param_state(s, d, stored=False) for s, p, d in iter_parameters(action)}
         for key in before.keys() | after.keys():
             if key in before and key in after:
-                if before[key] != after[key]:
+                was_model, old_value = before[key]
+                now_model, new_value = after[key]
+                if was_model != now_model or not _same_fixed_value(old_value, new_value):
                     return True
             elif (before.get(key) or after.get(key))[1] is not None:
                 return True
@@ -831,8 +844,8 @@ def check_api_tool_fixed_values(
 def _restore_structured_values(config: dict, existing: dict) -> None:
     """Keep native arrays and objects intact when an older client edits them as text.
 
-    Only a replacement for a previously structured field of the same type
-    needs decoding. Leave legacy strings, explicit clears and type changes alone.
+    Decode changed text even after a prior save cleared the value.
+    Leave untouched legacy strings, explicit clears and type changes alone.
     """
     old_actions = existing.get("actions") or {}
     for name, action in (config.get("actions") or {}).items():
@@ -848,9 +861,9 @@ def _restore_structured_values(config: dict, existing: dict) -> None:
             kind = field.get("type")
             if kind not in ("object", "array") or before.get("type") != kind:
                 continue
-            expected = dict if kind == "object" else list
-            if not isinstance(before.get("value"), expected):
+            if before.get("value") == value:
                 continue
+            expected = dict if kind == "object" else list
             try:
                 parsed = json.loads(value)
             except ValueError as exc:

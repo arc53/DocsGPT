@@ -1025,6 +1025,26 @@ def _moved_pin(actions):
 
 
 class TestUpdateToolFixedValues:
+    @pytest.mark.parametrize(
+        "kind,original,replacement",
+        [("boolean", False, 0), ("array", [True], [1]), ("object", {"flags": [0]}, {"flags": [False]})],
+    )
+    def test_editor_cannot_swap_fixed_booleans_and_numbers(
+        self, app: Flask, pg_conn: Connection, kind: str, original: object, replacement: object
+    ) -> None:
+        """A JSON type change needs the owner even when Python compares the values equal."""
+        from docsgpt.api.user.tools.routes import UpdateTool
+
+        config = _api_config(header_value="", query_value="")
+        field = {"type": kind, "value": original, "filled_by_llm": False}
+        config["actions"]["get_users"]["body"]["properties"]["payload"] = field
+        tool = _tool(pg_conn, name="api_tool", config=config)
+        _share(pg_conn, tool["id"], "ed", "editor")
+        body = {"id": str(tool["id"]), "config": config}
+        assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 200
+        field["value"] = replacement
+        assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 403
+
     def test_editor_cannot_change_a_fixed_value_through_update_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateTool
 

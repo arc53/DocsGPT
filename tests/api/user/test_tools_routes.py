@@ -1674,6 +1674,8 @@ class TestUpdateToolHappy:
             ("object", {"id": 1}, "[]", 400, {"id": 1}),
             ("array", [1], "", 200, ""),
             ("object", "legacy", "legacy", 200, "legacy"),
+            ("object", "", '{"id":2}', 200, {"id": 2}),
+            ("array", "", "not JSON", 400, ""),
         ],
     )
     def test_structured_body_values_from_text_clients(

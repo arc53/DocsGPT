@@ -340,7 +340,10 @@ class _Builder:
             # A closed partial object would forbid the fields we trimmed.
             # Check names too: the per-key length limit may have changed one.
             kept = out.get("properties", {})
-            complete = not isinstance(properties, dict) or properties.keys() == kept.keys()
+            # patternProperties is not retained, so matching keys must remain possible.
+            complete = not schema.get("patternProperties") and (
+                not isinstance(properties, dict) or properties.keys() == kept.keys()
+            )
             required = schema.get("required")
             if isinstance(required, list) and len(required) != len(out.get("required", [])):
                 complete = False

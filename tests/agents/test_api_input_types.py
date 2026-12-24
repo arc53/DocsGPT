@@ -185,3 +185,11 @@ def test_truncated_objects_allow_omitted_required_fields(budget: int, monkeypatc
     data = ToolExecutor()._build_tool_parameters(action)["properties"]["data"]
     assert "last" not in data["properties"]
     assert "additionalProperties" not in data
+
+
+def test_dropped_pattern_properties_do_not_close_an_array_item() -> None:
+    """An allowed dynamic key must still fit the model schema after import."""
+    item = {"type": "object", "patternProperties": {"^x-": {"type": "number"}}, "additionalProperties": False}
+    action = _import({"properties": {"rows": {"type": "array", "items": item}}, "required": ["rows"]})
+    model = ToolExecutor()._build_tool_parameters(action)
+    assert "additionalProperties" not in model["properties"]["rows"]["items"]

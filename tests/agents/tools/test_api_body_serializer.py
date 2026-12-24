@@ -109,6 +109,22 @@ class TestSerializeJson:
 
 @pytest.mark.unit
 class TestSerializeFormUrlencoded:
+    @pytest.mark.parametrize("reverse", [True, False])
+    def test_rejects_exploded_keys_that_collide_with_a_sibling(self, reverse: bool) -> None:
+        """An object may not supply a second value for a fixed form field."""
+        fields = {"options": {"enabled": True}, "enabled": False}
+        if reverse:
+            fields = dict(reversed(fields.items()))
+        with pytest.raises(ValueError, match="conflicting form fields"):
+            RequestBodySerializer.serialize(fields, ContentType.FORM_URLENCODED)
+
+    def test_rejects_collisions_across_objects_but_allows_repeated_array_entries(self) -> None:
+        """Reject ambiguous ownership, preserving a single array's repeated key."""
+        with pytest.raises(ValueError, match="conflicting form fields"):
+            RequestBodySerializer.serialize({"a": {"x": 1}, "b": {"x": 2}}, ContentType.FORM_URLENCODED)
+        data, _ = RequestBodySerializer.serialize({"a": [1, 2], "b": {"x": 2}}, ContentType.FORM_URLENCODED)
+        assert parse_qs(data) == {"a": ["1", "2"], "x": ["2"]}
+
     def test_booleans_use_json_spelling_for_form_fields(self) -> None:
         """Encode native booleans consistently in scalar, list and object fields."""
         data, _ = RequestBodySerializer.serialize(
@@ -339,6 +355,15 @@ class TestSerializeOctetStream:
 
 @pytest.mark.unit
 class TestSerializeMultipartFormData:
+    @pytest.mark.parametrize("media_type", ["application/json", "application/json; charset=utf-8"])
+    def test_array_is_valid_json_in_a_json_part(self, media_type: str) -> None:
+        """Native arrays with strings and booleans require JSON encoding."""
+        values = ["one", False, {"count": 2}]
+        data, _ = RequestBodySerializer.serialize(
+            {"items": values}, ContentType.MULTIPART_FORM_DATA, {"items": {"contentType": media_type}}
+        )
+        assert json.loads(data.split(b"\r\n\r\n")[1].split(b"\r\n")[0]) == values
+
     def test_native_boolean_parts_have_lowercase_tokens(self) -> None:
         """Keep boolean wire values consistent across form encoders."""
         data, _ = RequestBodySerializer.serialize({"off": False, "on": True}, ContentType.MULTIPART_FORM_DATA)

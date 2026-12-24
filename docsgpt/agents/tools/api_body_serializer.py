@@ -105,6 +105,7 @@ class RequestBodySerializer:
         """Serialize body as application/x-www-form-urlencoded per RFC1866/RFC3986."""
         encoding_rules = encoding_rules or {}
         params = []
+        field_owners: Dict[str, str] = {}
 
         for key, value in body_data.items():
             if value is None:
@@ -119,10 +120,13 @@ class RequestBodySerializer:
                 value, style, explode, content_type, key
             )
 
-            if isinstance(serialized_value, list):
-                params.extend(serialized_value)
-            else:
-                params.append((key, serialized_value))
+            # Exploded objects can shadow a fixed sibling. Repeated names are
+            # valid for an array, but must all come from the same parameter.
+            pairs = serialized_value if isinstance(serialized_value, list) else [(key, serialized_value)]
+            for name, item in pairs:
+                if field_owners.setdefault(name, key) != key:
+                    raise ValueError("Cannot encode conflicting form fields")
+                params.append((name, item))
 
         # Values are raw here; urlencode does the single percent-encoding
         # pass (space becomes +), matching what servers decode once.
@@ -221,10 +225,11 @@ class RequestBodySerializer:
                 value_encoded = value.decode("utf-8", errors="replace")
             headers.append(f"Content-Type: {content_type}")
             headers.append("Content-Transfer-Encoding: base64")
+        elif isinstance(value, (dict, list)) and content_type.split(";", 1)[0].strip().lower() == ContentType.JSON:
+            value_encoded = json.dumps(value, separators=(",", ":"))
+            headers.append(f"Content-Type: {content_type}")
         elif isinstance(value, dict):
-            if content_type == "application/json":
-                value_encoded = json.dumps(value, separators=(",", ":"))
-            elif content_type == "application/xml":
+            if content_type == "application/xml":
                 value_encoded = RequestBodySerializer._dict_to_xml(value)
             else:
                 value_encoded = str(value)
