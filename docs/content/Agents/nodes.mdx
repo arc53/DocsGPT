@@ -108,8 +108,8 @@ you can't use yourself is left out, and the step says so.
 
 - **Knowledge**: sources this node searches, or whole Knowledge folders, which
   stay up to date (see [Pick a whole folder](/Sources/adding-knowledge#pick-a-whole-folder)).
-  A node whose knowledge holds a wiki can also read and edit its pages; see
-  [Wikis in a workflow](/Sources/Wiki-sources#in-a-workflow).
+  A node whose knowledge holds a wiki can also read and edit its pages, unless
+  it returns JSON; see [Wikis in a workflow](/Sources/Wiki-sources#in-a-workflow).
 - **Tools**: tools the node's model can call.
 - **Prompt**: the step's instructions, which define its persona and
   constraints. Pick a saved prompt, or write one for this step; see
@@ -174,8 +174,8 @@ and [The Tools page](/Tools/basics#the-tools-page).
   stream carries; see [Step details in the stream](#step-details-in-the-stream).
 - **Structured output (JSON schema)**: makes the model return JSON matching the
   schema. The parsed, validated object is saved as the node's output instead
-  of text. The model must support structured output. Some models refuse tools
-  beside a schema, and a wiki in the node's knowledge brings tools with it.
+  of text. The model must support structured output. A node with a schema
+  searches a wiki in its knowledge, but can't edit it.
 
 ### The step's prompt
 

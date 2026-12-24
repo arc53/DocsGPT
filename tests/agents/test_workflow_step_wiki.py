@@ -341,15 +341,13 @@ class TestAStepWithAWiki:
         assert model.wiki_tools == EDIT
         assert _page(wiki)["content"] == "hello"
 
-    def test_a_step_with_a_json_schema_edits_it_and_still_answers_in_json(self, wiki, model):
-        model.script = lambda messages, tools: (
-            ['{"pages": 1}'] if _asked_a_tool(messages) else _writes_a_page(messages, tools)
-        )
+    def test_a_step_with_a_json_schema_gets_no_tool(self, wiki, model):
+        model.script = lambda _messages, _tools: ['{"pages": 1}']
         schema = {"type": "object", "properties": {"pages": {"type": "integer"}}}
 
         ran = _run_steps(_step(sources=[wiki], json_schema=schema))
 
-        assert _page(wiki)["content"] == "hello"
+        assert model.offered == [set()]
         assert ran["steps"]["step"]["state_delta"]["node_step_output"] == {"pages": 1}
 
     def test_a_loops_items_side_by_side_do_not_overwrite_each_other(self, wiki, model):

@@ -141,7 +141,7 @@ The turn that follows a [background job](/Tools/background-jobs) carries on some
 
 ### In a workflow
 
-An AI Agent step of a [workflow](/Agents/nodes#ai-agent-node) gets the Wiki tool when its own **Knowledge** holds a wiki, directly or in a folder. There is no setting for it. Who started the run decides what the step may do:
+An AI Agent step of a [workflow](/Agents/nodes#ai-agent-node) gets the Wiki tool when its own **Knowledge** holds a wiki, directly or in a folder. There is no setting for it. A step with a [JSON schema](/Agents/nodes#settings) doesn't get the tool: it searches the wiki, but can't edit it. To edit a wiki and return JSON, use two steps. Who started the run decides what the step may do:
 
 | The run was started by | What the step may do |
 | --- | --- |

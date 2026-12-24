@@ -585,8 +585,7 @@ it, unless the wiki's owner allows outside edits. See [In a workflow](/Sources/W
 
 - To keep a step from editing a wiki, take the wiki out of the step's **Knowledge**. The step can't search it then.
 - The tool adds about 830 input tokens to each model call of the step, or about 140 where it only reads.
-- A step with a JSON schema and no other tools now sends tools beside the schema, which some models refuse. Take
-  the wiki out of that step, or pick another model.
+- A step with a JSON schema doesn't get the tool. It searches the wiki as before.
 - Each edit by a step takes one of the 50 versions a page keeps. Write to a page after a loop, not inside it.
 
 #### A follow-up turn edits a wiki as the person chatting

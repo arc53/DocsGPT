@@ -1476,7 +1476,9 @@ class WorkflowEngine:
             "context_window_limit": getattr(self.agent, "context_window_limit", None),
         }
 
-        wiki_config = self._node_wiki_config(_node_sources())
+        # Not beside a JSON schema: some models refuse the two together, and the
+        # request that follows a tool call carries no schema.
+        wiki_config = None if node_json_schema else self._node_wiki_config(_node_sources())
         if wiki_config:
             factory_kwargs["wiki_config"] = wiki_config
 
