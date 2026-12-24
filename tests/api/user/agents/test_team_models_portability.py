@@ -9,23 +9,27 @@ An export by someone who may not see a team model's endpoint leaves the endpoint
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import patch
 
 import pytest
 import yaml
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 import docsgpt.api.user  # noqa: F401  (import order: avoids the tools/tasks cycle)
 from docsgpt.api.user.agents.portability import (
     ExportAgent,
     ImportAgent,
     ImportAgentPlan,
+    ImportRefused,
     agent_to_yaml,
     apply_import,
+    parse_agent_yaml,
     plan_import,
+    serialize_agent,
 )
+from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
@@ -37,6 +41,7 @@ from tests.api.user.test_workspace_portability import (
     _doc,
     _node_config,
     _patch_db,
+    _post,
     _team,
     _team_ws,
     _workflow_agent,
@@ -155,6 +160,64 @@ class TestTeamPlan:
 
 
 class TestTeamApply:
+    @pytest.mark.parametrize("workflow", [False, True])
+    def test_an_admin_export_keeps_the_exact_model_at_a_shared_endpoint(
+        self, pg_conn: Connection, workflow: bool,
+    ) -> None:
+        """An older model using the same deployment can charge a different account."""
+        tid, owner = _team(pg_conn)
+        ws = _team_ws(tid, owner, "admin")
+        older = _model(pg_conn, owner, "Llama")
+        pg_conn.execute(
+            text("UPDATE user_custom_models SET created_at = now() - interval '1 day' WHERE id = :id"),
+            {"id": older},
+        )
+        selected = str(UserCustomModelsRepository(pg_conn).create(
+            owner, "llama-3", "Llama", BASE, "sk-second-account", created_by=ADMIN,
+        )["id"])
+        if workflow:
+            agent = _workflow_agent(pg_conn, owner, {"model_id": selected})
+        else:
+            agent = AgentsRepository(pg_conn).create(
+                owner, "Helper", "draft", models=[selected], default_model_id=selected, created_by=ADMIN,
+            )
+        body = agent_to_yaml(serialize_agent(pg_conn, agent, owner, exporter=ADMIN))
+        assert BASE in body and "sk-second-account" not in body
+        doc = parse_agent_yaml(body)
+        plan = plan_import(pg_conn, ADMIN, doc, workspace=ws)
+        assert plan["review"]["removals"] == []
+        result = apply_import(pg_conn, ADMIN, doc, {"review_token": plan["review"]["token"]}, workspace=ws)
+        updated = _agent(pg_conn, result["agent_id"], owner)
+        if workflow:
+            assert _node_config(pg_conn, updated["workflow_id"], owner)["model_id"] == selected
+        else:
+            assert updated["models"] == [selected] and updated["default_model_id"] == selected
+
+    @pytest.mark.parametrize("mismatch", ["owner", "endpoint", "upstream"])
+    def test_an_unrelated_ref_cannot_override_the_described_team_model(
+        self, pg_conn: Connection, mismatch: str,
+    ) -> None:
+        """A stale or foreign reference never wins over the destination's endpoint match."""
+        tid, owner = _team(pg_conn)
+        correct = _model(pg_conn, owner, "Team copy")
+        unrelated = _model(
+            pg_conn, EDITOR if mismatch == "owner" else owner, "Llama",
+            base_url="https://other.example.com/v1" if mismatch == "endpoint" else BASE,
+            upstream="different" if mismatch == "upstream" else "llama-3",
+        )
+        doc = _models_doc({**SPEC, "ref": unrelated})
+        result = apply_import(pg_conn, ADMIN, doc, workspace=_team_ws(tid, owner, "admin"))
+        updated = _agent(pg_conn, result["agent_id"], owner)
+        assert updated["models"] == [correct] and updated["default_model_id"] == correct
+
+    def test_a_redacted_entry_requires_a_matching_description(self, pg_conn: Connection) -> None:
+        """A hidden endpoint offers no fallback when the ref's upstream model has changed."""
+        tid, owner = _team(pg_conn)
+        mid = _model(pg_conn, owner, "Llama", upstream="different")
+        entry = {k: v for k, v in SPEC.items() if k != "base_url"} | {"ref": mid}
+        plan = plan_import(pg_conn, EDITOR, _models_doc(entry), workspace=_team_ws(tid, owner))
+        assert plan["models"][0]["status"] == "unavailable"
+
     def test_an_admin_adds_the_teams_model_with_a_key(self, pg_conn):
         tid, principal = _team(pg_conn)
         resolution = {"models": {"Llama": {"api_key": "sk-new"}}}
@@ -191,12 +254,11 @@ class TestTeamApply:
             apply_import(pg_conn, ADMIN, _models_doc(SPEC), resolution, workspace=_team_ws(tid, principal, "admin"))
         assert UserCustomModelsRepository(pg_conn).list_for_user(principal) == []
 
-    def test_a_workflow_node_keeps_the_teams_model_and_drops_a_persons(self, pg_conn, any_model_id):
+    def test_a_workflow_node_keeps_the_teams_model_and_requires_a_choice_for_a_persons(self, pg_conn, any_model_id):
         tid, principal = _team(pg_conn)
         theirs = _model(pg_conn, principal)
         mine = _model(pg_conn, EDITOR, "Mine")
         source = _workflow_agent(pg_conn, principal, {"model_id": theirs})
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal)))
         doc["metadata"] = {}
@@ -207,7 +269,11 @@ class TestTeamApply:
         node = next(n for n in doc["spec"]["workflow"]["nodes"] if n["id"] == "agent-1")
         node["config"]["model_id"] = mine
         doc["spec"]["model"] = {"default": "", "available": []}
-        result = apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+        with pytest.raises(ImportRefused) as refused:
+            apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+        assert refused.value.body["error"] == "import_model_resolution_required"
+        choice = {"workflow_models": {"agent-1": {"decision": "inherit"}}}
+        result = apply_import(pg_conn, EDITOR, doc, choice, workspace=_team_ws(tid, principal))
         agent = _agent(pg_conn, result["agent_id"], principal)
         assert not _node_config(pg_conn, agent["workflow_id"], principal).get("model_id")
 
@@ -221,7 +287,6 @@ class TestEditorsExportBack:
         theirs = _model(pg_conn, principal)
         source = AgentsRepository(pg_conn).create(principal, "Helper", "draft", models=[theirs],
                                                   default_model_id=theirs, created_by=EDITOR)
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal, model_endpoints=False)))
         doc["metadata"] = {}
@@ -237,7 +302,6 @@ class TestEditorsExportBack:
         tid, principal = _team(pg_conn)
         theirs = _model(pg_conn, principal)
         source = _workflow_agent(pg_conn, principal, {"model_id": theirs})
-        from docsgpt.api.user.agents.portability import parse_agent_yaml, serialize_agent
 
         doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, source, principal, model_endpoints=False)))
         doc["metadata"] = {}
@@ -303,6 +367,64 @@ class TestRoutes:
         assert resp.status_code == 200, resp.get_json()
         assert len(UserCustomModelsRepository(pg_conn).list_for_user(principal)) == 1
         invalidate.assert_called_once_with(principal)
+
+    @pytest.mark.parametrize("update", [False, True])
+    def test_import_refreshes_a_warm_personal_registry_after_commit(
+        self, app: Flask, pg_conn: Connection, update: bool,
+    ) -> None:
+        """An immediate lookup sees the newly imported model after the write session closes."""
+        doc = _models_doc(SPEC)
+        if update:
+            current = AgentsRepository(pg_conn).create(EDITOR, "Imported", "draft")
+            doc["metadata"] = {"id": str(current["id"])}
+        body = {"yaml": agent_to_yaml(doc), "resolution": {"models": {"Llama": {"api_key": "sk-new"}}}}
+        registry = ModelRegistry.get_instance()
+        invalidate = ModelRegistry.invalidate_user
+
+        def after_commit(owner: str) -> None:
+            """The test route wraps its write in a savepoint on pg_conn."""
+            assert not pg_conn.in_nested_transaction()
+            invalidate(owner)
+
+        with (
+            patch.object(registry, "_user_models", {}),
+            patch("docsgpt.storage.db.session.db_readonly", lambda: nullcontext(pg_conn)),
+            patch.object(ModelRegistry, "invalidate_user", side_effect=after_commit) as refresh,
+        ):
+            registry.get_enabled_models(user_id=EDITOR)
+            response = _post(app, pg_conn, ImportAgent, EDITOR, body)
+            assert response.status_code == 200, response.get_json()
+            assert "models_created" not in response.get_json()
+            assert response.get_json()["action"] == ("updated" if update else "created")
+            mid = _agent(pg_conn, response.get_json()["agent_id"], EDITOR)["default_model_id"]
+            assert registry.get_model(mid, user_id=EDITOR) is not None
+            refresh.assert_called_once_with(EDITOR)
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_skipped_or_reused_models_leave_the_registry_alone(
+        self, app: Flask, pg_conn: Connection, existing: bool,
+    ) -> None:
+        """Describing a team model does not imply a write."""
+        tid, owner = _team(pg_conn)
+        if existing:
+            _model(pg_conn, owner)
+        with patch.object(ModelRegistry, "invalidate_user") as refresh:
+            response = self._post(app, pg_conn, ImportAgent, EDITOR, {"yaml": agent_to_yaml(_models_doc(SPEC))}, tid)
+        assert response.status_code == 200, response.get_json()
+        refresh.assert_not_called()
+
+    def test_a_rolled_back_model_does_not_refresh_the_registry(self, app: Flask, pg_conn: Connection) -> None:
+        """A rejection after creating a model rolls it back without publishing a registry change."""
+        tid, owner = _team(pg_conn)
+        body = {
+            "yaml": agent_to_yaml(_models_doc(SPEC)),
+            "resolution": {"models": {"Llama": {"api_key": "sk-new"}}, "review_token": "stale"},
+        }
+        with patch.object(ModelRegistry, "invalidate_user") as refresh:
+            response = self._post(app, pg_conn, ImportAgent, ADMIN, body, tid)
+        assert response.status_code == 409, response.get_json()
+        assert UserCustomModelsRepository(pg_conn).list_for_user(owner) == []
+        refresh.assert_not_called()
 
     def test_a_token_import_adds_no_team_model(self, app, pg_conn):
         tid, principal = _team(pg_conn)

@@ -191,17 +191,20 @@ class QuotaService:
         now: Optional[datetime] = None,
         *,
         policy_memo: Optional[dict[str, list[dict]]] = None,
+        include_unlimited_usage: bool = False,
     ) -> list[BucketStatus]:
         """Return the user's status for each of ``buckets``.
 
-        Usage is only summed for buckets that carry a limit, so a user with no
-        applicable policy costs one policy lookup and no usage query.
+        By default, a user with no applicable policy costs one policy lookup
+        and no usage query.
 
         Args:
             user_id: The user.
             buckets: The buckets to report.
             now: Reference instant, for tests.
             policy_memo: Policy rows already read in this request (:func:`policy_rows`).
+            include_unlimited_usage: Measure every requested bucket together for
+                the admin report, even if no limit applies.
 
         Raises:
             NoPayerError: ``user_id`` is a team principal, which has no allowance
@@ -214,10 +217,14 @@ class QuotaService:
         with db_readonly() as conn:
             rows = policy_rows(conn, user_id, policy_memo)
             usage_repo = TokenUsageRepository(conn)
+            totals = usage_repo.usage_totals_for_buckets(user_id, start, buckets) if include_unlimited_usage else None
             for bucket in buckets:
                 limits = resolve_limits(rows, bucket)
-                tokens_used, cost_used = (0, 0.0)
-                if not limits.unlimited:
+                if totals is not None:
+                    tokens_used, cost_used = totals[bucket]
+                elif limits.unlimited:
+                    tokens_used, cost_used = 0, 0.0
+                else:
                     tokens_used, cost_used = usage_repo.usage_totals(user_id=user_id, start=start, bucket=bucket)
                 statuses.append(BucketStatus(bucket, limits, tokens_used, cost_used, resets_at))
         return statuses

@@ -161,7 +161,7 @@ def _chat(conn, user, team_id=None) -> str:
 def _delete_all(conn, user, team=None):
     from docsgpt.api.user.conversations.routes import DeleteAllConversations
 
-    return _call(conn, DeleteAllConversations, "get", "/api/delete_all_conversations", user, team=team)
+    return _call(conn, DeleteAllConversations, "delete", "/api/delete_all_conversations", user, team=team)
 
 
 def _exists(conn, cid) -> bool:
@@ -202,6 +202,16 @@ class TestDeleteAllIsPerWorkspace:
         assert _status(resp) == 404
         assert _exists(pg_conn, mine)
         assert _exists(pg_conn, ours)
+
+    def test_unlisted_chats_are_kept(self, pg_conn):
+        listed = _chat(pg_conn, VIEWER)
+        hidden = str(ConversationsRepository(pg_conn).create(VIEWER, "Via a key", visibility="hidden")["id"])
+
+        resp = _delete_all(pg_conn, VIEWER)
+
+        assert _status(resp) == 200
+        assert not _exists(pg_conn, listed)
+        assert _exists(pg_conn, hidden)
 
 
 # --------------------------------------------------------------------------- Now: a new upload's marker

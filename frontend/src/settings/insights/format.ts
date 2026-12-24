@@ -372,15 +372,16 @@ export type GapChange =
 
 /**
  * How a docs-gap group moved against the previous period of the same length.
- * While that period has no labelled answers there is nothing to compare
- * with (`noEarlier`), so no group reads as new.
+ * While that period has no labelled answers, or is no longer kept (`previous`
+ * null), there is nothing to compare with (`noEarlier`), so no group reads as
+ * new.
  */
 export function gapChange(
   expected: number,
-  previous: number,
+  previous: number | null,
   previousLabelled = true,
 ): GapChange {
-  if (!previousLabelled) return { kind: 'noEarlier' };
+  if (!previousLabelled || previous === null) return { kind: 'noEarlier' };
   if (Math.round(previous) === 0 && Math.round(expected) >= 1)
     return { kind: 'new' };
   const delta = Math.round(expected - previous);

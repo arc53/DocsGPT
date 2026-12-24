@@ -115,6 +115,8 @@ def _patch_db(conn):
 
     with patch("docsgpt.api.answer.services.continuation_service.db_readonly", _yield), patch(
         "docsgpt.api.answer.services.continuation_service.db_session", _yield,
+    ), patch(
+        "docsgpt.api.answer.services.stream_processor.db_readonly", _yield,
     ):
         yield
 

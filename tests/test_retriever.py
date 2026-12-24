@@ -129,7 +129,11 @@ class TestClassicRAGInit:
     def test_request_id_and_source_stamped_on_rephrase_llm(
         self, _patch_llm_creator
     ):
-        _make_rag(request_id="req-123")
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+            request_id="req-123",
+        )
         assert _patch_llm_creator._request_id == "req-123"
         assert _patch_llm_creator._token_usage_source == "rag_condense"
 
@@ -248,6 +252,8 @@ class TestClassicRAGLLMCreatorWiring:
         )
 
         _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
             model_id="byom-uuid",
             model_user_id="owner",
             decoded_token={"sub": "caller"},
@@ -266,7 +272,10 @@ class TestClassicRAGLLMCreatorWiring:
             "docsgpt.retriever.classic_rag.LLMCreator.create_llm", captured
         )
 
-        _make_rag()  # no model_user_id override
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+        )
 
         assert captured.call_args.kwargs["model_user_id"] is None
 

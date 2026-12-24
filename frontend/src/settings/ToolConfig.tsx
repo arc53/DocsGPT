@@ -20,10 +20,11 @@ import { EmptyState } from '../components/ui/empty-state';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { SectionHeader } from '../components/ui/section-header';
-import { ApiParameters, BuiltInParameters } from './ToolParameters';
+import { ApiParameters, BuiltInParameters, needsValue } from './ToolParameters';
 import AddActionModal from '../modals/AddActionModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import type { ActionPermission } from '../connectors/types';
+import McpTransportField from '../connectors/McpTransportField';
 import ToolIcon from '../components/ToolIcon';
 import { ActionBar, ActionBarTitle } from '../components/ui/action-bar';
 import type { MenuOption } from '../components/ui/dropdown-menu';
@@ -99,6 +100,9 @@ export default function ToolConfig({
   }>(() => {
     const vals: { [key: string]: any } = {};
     const cfg = tool.config as { [key: string]: any } | undefined;
+    if (tool.name === 'mcp_tool' && cfg?.transport_type) {
+      vals.transport_type = cfg.transport_type;
+    }
     Object.keys(configRequirements).forEach((key) => {
       if (cfg && key in cfg) {
         vals[key] = cfg[key];
@@ -192,6 +196,9 @@ export default function ToolConfig({
   const buildConfigToSave = () => {
     if (tool.name === 'api_tool') return tool.config;
     const config: { [key: string]: any } = {};
+    if (tool.name === 'mcp_tool' && configValues.transport_type) {
+      config.transport_type = configValues.transport_type;
+    }
     Object.entries(configRequirements).forEach(([key, spec]) => {
       const val = configValues[key];
       if (val !== undefined && val !== '') {
@@ -428,7 +435,10 @@ export default function ToolConfig({
               size="xs"
               title={t('settings.tools.authentication')}
             />
-            <fieldset disabled={!canEditCredentials} className="min-w-0">
+            <fieldset
+              disabled={!canEditCredentials}
+              className="flex min-w-0 flex-col gap-5"
+            >
               <ConfigFields
                 paired
                 labelSurface="background"
@@ -443,6 +453,17 @@ export default function ToolConfig({
                   !!tool.config.has_encrypted_credentials
                 }
               />
+              {tool.name === 'mcp_tool' &&
+                !configRequirements.transport_type && (
+                  <McpTransportField
+                    labelSurface="background"
+                    value={configValues.transport_type}
+                    onChange={(value) =>
+                      handleFieldChange('transport_type', value)
+                    }
+                    disabled={!canEditCredentials}
+                  />
+                )}
             </fieldset>
           </div>
         )}
@@ -677,6 +698,7 @@ function APIToolConfig({
         canEdit={canEdit}
         onPermission={setPermissions}
         onDelete={handleDeleteActionClick}
+        needsValue={needsValue}
       >
         {(action, actionName) => {
           const update = (patch: Partial<APIActionType>) =>

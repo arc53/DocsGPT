@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-def _started_by(monkeypatch, **kwargs):
+def _run(monkeypatch, **kwargs):
     from docsgpt.agents import headless_runner as hr
 
     agent = MagicMock(name="agent")
@@ -27,7 +27,11 @@ def _started_by(monkeypatch, **kwargs):
             patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
             patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000):
         hr.run_agent_headless(config, "do the thing", **kwargs)
-    return agent.started_by
+    return agent
+
+
+def _started_by(monkeypatch, **kwargs):
+    return _run(monkeypatch, **kwargs).started_by
 
 
 @pytest.mark.unit
@@ -41,3 +45,15 @@ class TestHeadlessStartedBy:
 
     def test_nothing_named_leaves_it_unset(self, monkeypatch):
         assert _started_by(monkeypatch) is None
+
+
+@pytest.mark.unit
+def test_the_agent_knows_which_turns_its_history_left_out(monkeypatch):
+    """It reports them with the turn's stored response, whose transcript lacks them."""
+    assert _run(monkeypatch, excluded_failed=["m0"]).excluded_failed == ["m0"]
+
+
+@pytest.mark.unit
+def test_the_agent_knows_what_its_history_starts_with(monkeypatch):
+    """It reports that with the turn's stored response too."""
+    assert _run(monkeypatch, history_start="trimmed").history_start == "trimmed"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 from contextlib import ExitStack, contextmanager
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import patch
 
@@ -140,6 +141,8 @@ def make_agent(
     """A real ``WorkflowAgent`` on an embedded graph that names a saved workflow (as the builder's Preview does)."""
     from docsgpt.agents.workflow_agent import WorkflowAgent
 
+    # This graph has no model step. Keep its run metadata independent of the operator's enabled providers.
+    extra.setdefault("llm", SimpleNamespace(model_id="gpt-4o-mini"))
     return WorkflowAgent(
         endpoint=endpoint,
         llm_name="openai",

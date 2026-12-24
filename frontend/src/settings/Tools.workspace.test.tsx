@@ -76,7 +76,9 @@ vi.mock('../components/ui/dropdown-menu', () => ({
 // A Radix select renders its items only while open; here they are always
 // in the page, so the MCP form's auth types can be read.
 vi.mock('../components/ui/select', () => ({
-  Select: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Select: ({ children, value }: { children: ReactNode; value: string }) => (
+    <div data-selected={value}>{children}</div>
+  ),
   SelectTrigger: ({ children }: { children: ReactNode }) => (
     <div>{children}</div>
   ),
@@ -715,7 +717,9 @@ describe('MCP server form in a workspace', () => {
   };
   const authTypes = () =>
     Array.from(
-      document.body.querySelectorAll('[data-testid="select-item"]'),
+      document.body.querySelectorAll(
+        '[data-selected="none"] [data-testid="select-item"]',
+      ),
     ).map((item) => item.getAttribute('data-value'));
 
   it('offers OAuth sign-in in Personal', async () => {
@@ -733,6 +737,6 @@ describe('MCP server form in a workspace', () => {
   it('offers a Viewer no sign-in for a new team server', async () => {
     setWorkspace('viewer');
     await render();
-    expect(authTypes()).toEqual(['none', 'api_key', 'bearer']);
+    expect(authTypes()).toEqual(['none', 'api_key', 'bearer', 'basic']);
   });
 });

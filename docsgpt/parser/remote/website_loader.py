@@ -12,7 +12,10 @@ removed by hand survive a sync:
 - ``WEB_MAX_PAGES`` caps the whole source: pages are fetched first, and sites
   share what is left, in their order;
 - ``skip`` lists addresses a site's crawl must leave out: an exact page, or a
-  section written as ``https://host/path/*``.
+  section written as ``https://host/path/*``;
+- ``respect_robots`` (off by default) makes a site's crawl leave out what the
+  site's robots.txt disallows (``RobotsFilter``). A ``page`` entry is fetched
+  whatever robots.txt says.
 
 ``remote_data`` holds this config; ``parse_website_config`` validates it.
 """
@@ -22,6 +25,7 @@ import logging
 import posixpath
 import re
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 from urllib.parse import SplitResult, urljoin, urlparse, urlsplit
 
@@ -40,18 +44,24 @@ from docsgpt.parser.remote.crawler_loader import CrawlerLoader
 from docsgpt.parser.remote.page_content import (
     MAX_PATH_SEGMENTS,
     MAX_URL_LENGTH,
+    CredentialsInUrlError,
+    DisallowedRedirectError,
     FetchBudget,
+    RedirectError,
+    ascii_host,
     bare_host,
     document_key,
     explicit_port,
     fetch_page,
     final_url,
+    host_with_port,
     is_ambiguous_path,
     merge_requested_urls,
     normalized_path,
     page_key,
     within_url_limits,
 )
+from docsgpt.parser.remote.robots_txt import RobotsRules, parse_robots
 from docsgpt.parser.remote.sitemap_loader import SITEMAP_SNIFF_BYTES, SitemapLoader, looks_like_sitemap
 from docsgpt.parser.remote.web_loader import WebLoader
 from docsgpt.parser.schema.base import Document
@@ -74,9 +84,19 @@ MAX_SKIP_RULES = 1000
 _WELL_KNOWN_SITEMAPS = ("/sitemap.xml", "/sitemap_index.xml")
 _SITEMAP_LINE = re.compile(r"^\s*sitemap\s*:\s*(\S+)", re.IGNORECASE)
 # Google reads the first 500 KiB of a robots.txt; past that is not a real one.
+# It bounds the work of matching an address too: ``robots_txt`` keeps every rule.
 _ROBOTS_MAX_BYTES = 512 * 1024
 # robots.txt ``Sitemap:`` lines taken; each is a sitemap walk.
 MAX_ROBOTS_SITEMAPS = 10
+# Why a sync keeps the pages of a site whose robots.txt was out of reach.
+ROBOTS_UNREAD = "robots.txt could not be read"
+# Why a sync keeps the pages of a site that has no other left.
+_LEADS_TO_DISALLOWED = "It redirects to an address robots.txt disallows"
+# Why a sync keeps a page the load had no time left for.
+_OUT_OF_TIME = "The load ran out of time"
+# Most disallowed addresses one site's report tells apart: a sitemap can list
+# millions, and each is held (as a hash) to count it once.
+_MAX_ROBOTS_SKIPPED = 100_000
 
 # Every fetch a load makes (pages that fail or aren't HTML, robots.txt,
 # sitemaps) is charged to one budget per source, so dead or non-HTML hosts
@@ -145,6 +165,14 @@ def _in_section(key: str, section: str) -> bool:
         return True
     host_only = "/" not in section and "?" not in section
     return host_only and (key == section or key.startswith(section + "?"))
+
+
+def _page_key_or_none(url: str) -> Optional[str]:
+    """``page_key``, or ``None`` for an address that can't be parsed."""
+    try:
+        return page_key(url)
+    except ValueError:
+        return None
 
 
 class SiteScope:
@@ -280,8 +308,302 @@ def is_sitemap_url(url: str) -> bool:
     return path.endswith(".xml") or path.endswith(".xml.gz")
 
 
+def _robots_sitemaps(response: requests.Response, robots_url: str) -> List[str]:
+    """The ``Sitemap:`` addresses of a fetched robots.txt, at most ``MAX_ROBOTS_SITEMAPS``."""
+    # A relative line (``Sitemap: /sitemap.xml``) is on the host that
+    # served the robots.txt, after any redirect.
+    base = final_url(response, robots_url)
+    listed: List[str] = []
+    for line in (response.text or "").splitlines():
+        match = _SITEMAP_LINE.match(line)
+        if not match:
+            continue
+        try:
+            sitemap = urljoin(base, match.group(1))
+        except ValueError:
+            continue
+        if sitemap not in listed:
+            listed.append(sitemap)
+            if len(listed) >= MAX_ROBOTS_SITEMAPS:
+                break
+    return listed
+
+
+@dataclass(frozen=True)
+class RobotsFile:
+    """What one origin's robots.txt says.
+
+    Attributes:
+        rules: Its rules; ``None`` when it could not be read for now, so nothing on the origin may be fetched.
+        sitemaps: Its ``Sitemap:`` addresses.
+    """
+
+    rules: Optional[RobotsRules]
+    sitemaps: Tuple[str, ...] = ()
+
+
+class RobotsFiles:
+    """The robots.txt of each origin (scheme, host and port) one load meets, each fetched once."""
+
+    def __init__(self, budget: FetchBudget):
+        """
+        Args:
+            budget: The load's fetch budget; each file costs one fetch.
+        """
+        self.budget = budget
+        self._files: Dict[str, RobotsFile] = {}
+
+    @staticmethod
+    def _origin(url: str) -> str:
+        """The origin of an address. Raises ``ValueError`` when it cannot be parsed."""
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{host_with_port(parts, ascii_host(parts.hostname))}"
+
+    def known(self, url: str) -> Optional[RobotsFile]:
+        """The robots.txt that covers ``url`` when this load has asked for it, else ``None``.
+
+        Args:
+            url: An address.
+
+        Raises:
+            ValueError: If the address cannot be parsed.
+        """
+        return self._files.get(self._origin(url))
+
+    def of(self, url: str) -> RobotsFile:
+        """The robots.txt that covers ``url``, fetched on the first use of its origin.
+
+        Args:
+            url: An address.
+
+        Raises:
+            ValueError: If the address cannot be parsed.
+        """
+        origin = self._origin(url)
+        if origin not in self._files:
+            self._files[origin] = self._fetch(f"{origin}/robots.txt")
+        return self._files[origin]
+
+    def disallows(self, url: str) -> bool:
+        """Whether the robots.txt that covers ``url`` was read and rules it out.
+
+        Args:
+            url: An address; the robots.txt of its host is fetched if the
+                load has not yet, as far as its budget and deadline allow.
+
+        Returns:
+            False too when the file could not be read, or the address can't be parsed.
+        """
+        try:
+            rules = self.of(url).rules
+            return rules is not None and not rules.allows(url)
+        except ValueError:
+            return False
+
+    def _fetch(self, robots_url: str) -> RobotsFile:
+        """Fetch one robots.txt. It rules out nothing when the site has none, or refuses it (401, 403).
+
+        Only a failure that may pass (``unreachable_for_now``), or a spent
+        budget, leaves it unread. A redirect that can't be followed is none:
+        the site would wait for it on every sync.
+        """
+        if not self.budget.take():
+            return RobotsFile(None)
+        try:
+            response = fetch_page(robots_url, _ROBOTS_MAX_BYTES, timeout=15, budget=self.budget)
+            response.raise_for_status()
+        except Exception as e:  # noqa: BLE001 - any failure is an answer here
+            logger.info(f"{robots_url} unavailable ({e})")
+            misdirected = isinstance(e, (RedirectError, CredentialsInUrlError)) and not self.budget.spent()
+            return RobotsFile(None if unreachable_for_now(e) and not misdirected else RobotsRules([]))
+        body = response.content if isinstance(response.content, bytes) else b""
+        if len(body) >= _ROBOTS_MAX_BYTES:
+            # Cut at the cap, maybe inside a line: ``Disallow: /a`` cut to
+            # ``Disallow: /`` would rule out the whole site.
+            body = body[:max(body.rfind(b"\n"), body.rfind(b"\r"), 0)]
+        return RobotsFile(
+            parse_robots(body.decode("utf-8", errors="replace")), tuple(_robots_sitemaps(response, robots_url)),
+        )
+
+
+class RobotsFilter:
+    """One site's scope with the robots.txt rules of its hosts on top, and what they left out."""
+
+    def __init__(self, scope: SiteScope, files: RobotsFiles):
+        """
+        Args:
+            scope: The site entry's scope.
+            files: The load's robots.txt files.
+        """
+        self._scope = scope
+        self._files = files
+        # The disallowed addresses met, by the hash of their ``page_key``.
+        self._skipped: Set[int] = set()
+        # Whether an address was left out since this was last cleared: how a
+        # site's load tells which step of it robots.txt explains.
+        self.blocked = False
+        # Whether a host's robots.txt could not be read, so its pages were left alone.
+        self.unread = False
+        # Whether the load ran out of time while addresses were checked.
+        self.cut_short = False
+
+    @property
+    def skipped(self) -> int:
+        """How many distinct addresses robots.txt left out."""
+        return len(self._skipped)
+
+    def permits(self, url: str, count: bool = True) -> bool:
+        """Whether robots.txt lets ``url`` be fetched, whatever the scope says.
+
+        Reads the robots.txt of the address's host on its first use. False
+        too for a host whose robots.txt could not be read (``unread``), and
+        once the load's deadline has passed (``cut_short``): nothing is fetched
+        then, and a sitemap may still list millions of addresses to check.
+
+        Args:
+            url: The address.
+            count: Count it in ``skipped`` when it is disallowed, and note in
+                ``unread`` a robots.txt that could not be read. Off for an
+                address outside the site: neither says anything of its pages.
+
+        Returns:
+            False when the address must not be fetched.
+        """
+        if not within_url_limits(url):
+            return False
+        deadline = self._files.budget.deadline
+        if deadline is not None and time.monotonic() >= deadline:
+            self.cut_short = True
+            return False
+        try:
+            rules = self._files.of(url).rules
+            if rules is None:
+                self.unread = self.unread or count
+                return False
+            if rules.allows(url):
+                return True
+            if count:
+                self.blocked = True
+                if len(self._skipped) < _MAX_ROBOTS_SKIPPED:
+                    self._skipped.add(hash(page_key(url)))
+        except ValueError:
+            # An address that can't be parsed is not fetched either way.
+            return False
+        return False
+
+    def accepts(self, url: str) -> bool:
+        """Whether the site's crawl or sitemap may take ``url``: in scope, and ``permits`` says so."""
+        return self._scope.accepts(url) and self.permits(url)
+
+    def accepts_link(self, url: str) -> bool:
+        """``accepts``, taking an address on a host whose robots.txt has not been asked for yet.
+
+        A page may link to more hosts than the crawl will reach; each would cost a fetch.
+        """
+        if not self._scope.accepts(url):
+            return False
+        return self._files.known(url) is None or self.permits(url)
+
+    def check_hop(self, url: str) -> None:
+        """Refuse a redirect of one of the site's pages to ``url`` unless robots.txt lets it be fetched.
+
+        Asked before anything is requested (``fetch_page``), of every address
+        on the way, on whatever host. The scope is checked where the page
+        lands: a redirect may pass through another host and come back.
+
+        Raises:
+            DisallowedRedirectError: Its robots.txt disallows it.
+            RedirectError: That can't be told now, as its robots.txt could not
+                be read or the load ran out of time: the page failed this
+                time, and a sync keeps what it has indexed.
+        """
+        if self.permits(url, count=self._scope.accepts(url)):
+            return
+        if self._files.disallows(url):
+            raise DisallowedRedirectError(f"it redirects to {url}, which robots.txt disallows")
+        raise RedirectError(f"It redirects to {url}: {_OUT_OF_TIME if self.cut_short else ROBOTS_UNREAD}")
+
+    def rejects(self, url: str) -> bool:
+        """Whether an address ``accepts`` turned down is out for good: out of scope, or disallowed by rules read.
+
+        ``accepts`` also answers False when it can't tell: the load ran out
+        of time, or a robots.txt could not be read. That removes no page.
+        Asks for no robots.txt itself.
+        """
+        if not within_url_limits(url) or not self._scope.accepts(url):
+            return True
+        known = self._files.known(url)
+        return known is not None and known.rules is not None and not known.rules.allows(url)
+
+    def may_hold(self, url: str) -> bool:
+        """Whether an indexed page may still belong to the site: in scope, and not disallowed as far as is known."""
+        if not self._scope.accepts(url):
+            return False
+        known = self._files.known(url)
+        return known is None or known.rules is None or known.rules.allows(url)
+
+    def is_unread(self, url: str) -> bool:
+        """Whether ``url`` is in scope on a host whose robots.txt could not be read."""
+        if not self._scope.accepts(url):
+            return False
+        known = self._files.known(url)
+        return known is not None and known.rules is None
+
+
+@dataclass(frozen=True)
+class UnreadRobotsScope:
+    """An ``incomplete_scopes`` entry that says why its pages were not fetched.
+
+    Attributes:
+        accepts: Whether an address is one of the pages left alone.
+        reason: What a sync records for them.
+    """
+
+    accepts: Callable[[str], bool]
+    reason: str = ROBOTS_UNREAD
+
+    def __call__(self, url: str) -> bool:
+        """Whether ``url`` is one of the pages left alone."""
+        return self.accepts(url)
+
+
+@dataclass
+class UnchangedPages:
+    """The pages of one site entry that answered ``304 Not Modified``, and what the site may reach.
+
+    Attributes:
+        keys: Their ``doc_key``.
+        scope: The entry's scope.
+        guard: The scope with robots.txt on top, when the source respects it.
+        report: The entry's report.
+        capped: Whether a limit left something of the site's sitemaps unread.
+        turned_down: The pages found, on being fetched again, to lead where
+            the site may not go, each with whether robots.txt alone is why.
+    """
+
+    keys: Set[str]
+    scope: SiteScope
+    guard: Optional[RobotsFilter] = None
+    report: Dict[str, Any] = field(default_factory=dict)
+    capped: bool = False
+    turned_down: Dict[str, bool] = field(default_factory=dict)
+
+    def accepts(self, url: str) -> bool:
+        """Whether the site may fetch ``url``."""
+        return (self.guard or self.scope).accepts(url)
+
+    def rejects(self, url: str) -> bool:
+        """Whether the site may not fetch ``url``, as opposed to not being able to tell now."""
+        return self.guard.rejects(url) if self.guard is not None else not self.scope.accepts(url)
+
+    def may_hold(self, url: str) -> bool:
+        """Whether an indexed page may still belong to the site."""
+        return self.guard.may_hold(url) if self.guard is not None else self.scope.accepts(url)
+
+
 def discover_sitemaps(
     start_url: str, budget: Optional[FetchBudget] = None, failed: Optional[List[str]] = None,
+    robots: Optional[RobotsFiles] = None,
 ) -> List[str]:
     """Find a site's sitemaps: robots.txt ``Sitemap:`` lines, else the well-known locations.
 
@@ -292,6 +614,8 @@ def discover_sitemaps(
             (a timeout, a 5xx), apart from those found missing: when any
             is listed, the sitemaps found (or none) may not be all the
             site has.
+        robots: The load's robots.txt files, when it respects them: the one
+            already read is used instead of fetching it again.
 
     Returns:
         Sitemap URLs to walk, in order, at most ``MAX_ROBOTS_SITEMAPS``;
@@ -300,26 +624,13 @@ def discover_sitemaps(
     parsed = urlparse(start_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     robots_url = origin + "/robots.txt"
-    robots = _fetch(robots_url, _ROBOTS_MAX_BYTES, budget, failed)
     if robots is not None:
-        # A relative line (``Sitemap: /sitemap.xml``) is on the host that
-        # served the robots.txt, after any redirect.
-        base = final_url(robots, robots_url)
-        listed = []
-        for line in (robots.text or "").splitlines():
-            match = _SITEMAP_LINE.match(line)
-            if not match:
-                continue
-            try:
-                sitemap = urljoin(base, match.group(1))
-            except ValueError:
-                continue
-            if sitemap not in listed:
-                listed.append(sitemap)
-                if len(listed) >= MAX_ROBOTS_SITEMAPS:
-                    break
-        if listed:
-            return listed
+        listed = list(robots.of(start_url).sitemaps)
+    else:
+        response = _fetch(robots_url, _ROBOTS_MAX_BYTES, budget, failed)
+        listed = _robots_sitemaps(response, robots_url) if response is not None else []
+    if listed:
+        return listed
     for path in _WELL_KNOWN_SITEMAPS:
         # Only the head is sniffed; the sitemap walk fetches it in full.
         response = _fetch(origin + path, SITEMAP_SNIFF_BYTES, budget, failed)
@@ -500,8 +811,8 @@ def parse_website_config(
             the rule and strips them from the path.
 
     Returns:
-        ``{"entries": [...], "skip": [...], "keep_links": bool}`` with every
-        entry's fields filled in. An address or skip rule written without a
+        ``{"entries": [...], "skip": [...], "keep_links": bool,
+        "respect_robots": bool}`` with every entry's fields filled in. An address or skip rule written without a
         scheme (``example.com/docs``) gets ``https://``, so its host parses.
 
     Raises:
@@ -606,7 +917,19 @@ def parse_website_config(
             raise WebsiteConfigError(
                 f"A skip rule is longer than {MAX_URL_LENGTH} characters", "url_too_long", {"max_length": MAX_URL_LENGTH},
             )
-    return {"entries": entries, "skip": skip, "keep_links": bool(raw.get("keep_links"))}
+    return {
+        "entries": entries,
+        "skip": skip,
+        "keep_links": bool(raw.get("keep_links")),
+        "respect_robots": bool(raw.get("respect_robots")),
+    }
+
+
+def _entry_settings(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    """A site entry's settings, which tell its report from that of another crawl of the same address."""
+    return {
+        key: entry.get(key) for key in ("path_prefix", "include_subdomains", "discovery", "sitemap_url", "max_pages")
+    }
 
 
 class WebsiteLoader(BaseRemote):
@@ -614,21 +937,65 @@ class WebsiteLoader(BaseRemote):
 
     def __init__(self) -> None:
         """Start with an empty report."""
-        # What the last load did: its page count, per site how pages were
-        # found and whether the page limit cut it short, and whether the limit
-        # left anything out at all. Read by the worker for its notice.
+        # What the last load did: its page count, per site (its address and
+        # settings, as one address may be crawled twice) how pages were found,
+        # whether the page limit cut it short and how many addresses robots.txt
+        # left out, and whether the limit left anything out at all.
+        # Read by the worker for its notice.
         self.report: Dict[str, Any] = {}
         # ``{url: reason}`` of the pages the last load could not fetch (not
         # those that answered 404 or 410), and ``accepts`` of each site entry
         # whose pages could not all be listed (discovery or a sitemap failed
         # to fetch, a crawled page failed for now, the fetch budget or the deadline ran
-        # out, or the site loaded nothing): a sync
-        # keeps the indexed chunks of those pages,
-        # and of every page of those sites it did not load.
+        # out, robots.txt disallows the start page of a crawl, or the site
+        # loaded nothing for no known reason): a sync keeps the indexed chunks of those pages, and
+        # of every page of those sites it did not load, except the pages
+        # robots.txt disallows themselves (``disallows``).
         self.fetch_failed: Dict[str, str] = {}
         self.incomplete_scopes: List[Callable[[str], bool]] = []
         # The addresses that answered 404 or 410: gone even within such a site.
         self.gone: Set[str] = set()
+        # The pages a load of nothing says nothing about (``BaseRemote.undecided``): a page entry left
+        # without an answer, whatever kept it from one, a site's page with no text, and where they redirected
+        # (a page entry's targets also in ``redirect_targets``).
+        self.undecided: Set[str] = set()
+        self.redirect_targets: Set[str] = set()
+        # Where each address asked for leads, when a fetch of it told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
+        # True after a load of nothing that robots.txt wholly explains, but for
+        # the pages in ``undecided``: a sync takes it at its word. ``None`` after any other.
+        self.listing_complete: Optional[bool] = None
+        # What ``disallows`` answers from: the load's robots.txt files (``None``
+        # when they are not respected, or no site is listed), the pages the
+        # load holds, and the page entries whose address it got no answer for.
+        self._robots: Optional[RobotsFiles] = None
+        self._loaded: Set[str] = set()
+        self._unanswered: Set[str] = set()
+
+    def disallows(self, url: str, aliases: Iterable[str] = ()) -> bool:
+        """Whether the last load left an indexed page out because the site's robots.txt disallows the page itself.
+
+        A sync removes such a page whatever else it would keep it for: a site
+        not listed whole, an old address of it that failed, a load of nothing.
+
+        Args:
+            url: The page's own address.
+            aliases: The other addresses that led to it.
+
+        Returns:
+            False when the source does not respect robots.txt, the file of the
+            page's host could not be read, the load holds the page, or a page
+            entry the load got no answer for leads to it (those are fetched
+            whatever robots.txt says).
+        """
+        if self._robots is None:
+            return False
+        own = _page_key_or_none(url)
+        if own is None or own in self._loaded:
+            return False
+        if self._unanswered and self._unanswered & {own, *map(_page_key_or_none, aliases)}:
+            return False
+        return self._robots.disallows(url)
 
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Fetch every entry, drop duplicates, and name pages for the file tree.
@@ -650,9 +1017,13 @@ class WebsiteLoader(BaseRemote):
             entries or links that redirect to a page already loaded are
             merged into its document instead of dropped. A page that answered
             ``304 Not Modified`` but must move (a host added or removed changes
-            the naming, ``_named_otherwise``) is fetched whole.
+            the naming, ``_named_otherwise``) is fetched whole: a page entry
+            as written, a site's page as its site would (``_move_site_page``).
         """
-        self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
+        self.fetch_failed, self.incomplete_scopes, self.gone, self.undecided = {}, [], set(), set()
+        self.redirect_targets, self.led_to = set(), {}
+        self.listing_complete = None
+        self._robots, self._loaded, self._unanswered = None, set(), set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
         # fetches every page: it needs the links of each.
         self.not_modified = set()
@@ -661,10 +1032,16 @@ class WebsiteLoader(BaseRemote):
         keep_links = config["keep_links"]
         cap = int(settings.WEB_MAX_PAGES)
         fetches = FetchBudget(fetch_budget_for(cap), deadline=time.monotonic() + load_deadline_for(cap))
+        robots = RobotsFiles(fetches) if config["respect_robots"] else None
+        if any(entry["mode"] == "site" for entry in config["entries"]):
+            self._robots = robots
         documents: List[Document] = []
         # The document of each page, by page_key.
         seen: Dict[str, Document] = {}
         site_reports = []
+        # The unchanged pages the page entries name, and those of each site.
+        listed_unchanged: Set[str] = set()
+        site_unchanged: List[UnchangedPages] = []
 
         # Page entries the cap left out (a stored config past a lowered cap),
         # and those left when the load ran out of time.
@@ -689,20 +1066,25 @@ class WebsiteLoader(BaseRemote):
                 if fetches.deadline is not None and time.monotonic() >= fetches.deadline:
                     pages_late += 1
                     # Out of time is not gone: a sync keeps what the page has indexed.
-                    self.fetch_failed[entry["url"]] = "The load ran out of time"
+                    self.fetch_failed[entry["url"]] = _OUT_OF_TIME
                     continue
                 page_loader = WebLoader(keep_links=keep_links, budget=fetches)
                 page_loader.previous = self.previous
                 docs = page_loader.load_data([entry["url"]])
                 self.fetch_failed.update(page_loader.fetch_failed)
                 self.gone.update(page_loader.gone)
+                self.undecided.update(page_loader.undecided)
+                self.redirect_targets.update(page_loader.redirect_targets)
+                self._note_led_to(page_loader.led_to)
                 self.not_modified.update(page_loader.not_modified)
+                listed_unchanged.update(page_loader.not_modified)
             else:
                 out_of_fetches = fetches.spent()
                 pages_left = 0 if out_of_fetches else min(cap - self._page_count(seen), fetches.remaining)
                 if pages_left < 1:
                     site_reports.append({
-                        "url": entry["url"], "found_with": None, "pages": 0, "limit_reached": True,
+                        **_entry_settings(entry), "url": entry["url"], "found_with": None, "pages": 0,
+                        "limit_reached": True, "robots_skipped": 0,
                     })
                     if out_of_fetches:
                         # Not read at all, so none of its pages is gone; the page cap is no failure.
@@ -711,10 +1093,15 @@ class WebsiteLoader(BaseRemote):
                             config["skip"],
                         ).accepts)
                     continue
+                unchanged_sites = len(site_unchanged)
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
-                    self.gone, previous=self.previous, not_modified=self.not_modified,
+                    self.gone, previous=self.previous, not_modified=self.not_modified, robots=robots,
+                    unchanged=site_unchanged, undecided=self.undecided, note_led_to=self._note_led_to,
                 )
+                report = {**_entry_settings(entry), **report}
+                for pages in site_unchanged[unchanged_sites:]:
+                    pages.report = report
                 site_reports.append(report)
             added = 0
             for doc in docs:
@@ -748,7 +1135,12 @@ class WebsiteLoader(BaseRemote):
             # A host added or removed moves every page in or out of a host folder: a page
             # kept unchanged would stay where it is, so it is fetched whole to move too.
             page_loader = WebLoader(keep_links=keep_links, budget=fetches)
-            docs = page_loader.load_data(moved)
+            docs = page_loader.load_data([key for key in moved if key in listed_unchanged])
+            for key in moved:
+                if key not in listed_unchanged:
+                    docs += self._move_site_page(
+                        key, [pages for pages in site_unchanged if key in pages.keys], keep_links, fetches,
+                    )
             # Only a page that came back, or answered gone, leaves the pages kept
             # unchanged: one whose fetch failed stays as indexed, at its old path.
             answered = set(page_loader.gone)
@@ -760,6 +1152,9 @@ class WebsiteLoader(BaseRemote):
             self.not_modified.difference_update(key for key in moved if key in answered)
             self.fetch_failed.update(page_loader.fetch_failed)
             self.gone.update(page_loader.gone)
+            self.undecided.update(page_loader.undecided)
+            self.redirect_targets.update(page_loader.redirect_targets)
+            self._note_led_to(page_loader.led_to)
             for doc in docs:
                 doc.extra_info.setdefault("requested_urls", [])
                 key = page_key(doc.extra_info["source"])
@@ -768,6 +1163,16 @@ class WebsiteLoader(BaseRemote):
                     continue
                 seen[key] = doc
                 documents.append(doc)
+        if _LEADS_TO_DISALLOWED in self.fetch_failed.values():
+            # A page entry follows its redirects whatever robots.txt says: a page it loaded is not kept as it was.
+            led = {
+                _page_key_or_none(address) for doc in documents
+                for address in [doc.extra_info["source"], *doc.extra_info["requested_urls"]]
+            }
+            self.fetch_failed = {
+                url: reason for url, reason in self.fetch_failed.items()
+                if reason != _LEADS_TO_DISALLOWED or _page_key_or_none(url) not in led
+            }
         for doc in documents:
             doc.extra_info["file_path"] = url_to_virtual_path(doc.extra_info["source"], include_host)
         self.report = {
@@ -777,12 +1182,105 @@ class WebsiteLoader(BaseRemote):
             # cap or the load's deadline, or a site cut short.
             "limit_reached": bool(pages_cut or pages_late) or any(site["limit_reached"] for site in site_reports),
         }
+        if self._robots is not None or not documents:
+            unchanged = {_page_key_or_none(address) for address in self.not_modified}
+            self._loaded = set(seen) | unchanged
+            answered = {
+                _page_key_or_none(address)
+                for address in [*self.gone, *(a for doc in documents for a in doc.extra_info["requested_urls"])]
+            }
+            self._unanswered = {
+                _page_key_or_none(entry["url"]) for entry in entries if entry["mode"] == "page"
+            } - self._loaded - answered - {None}
+            asked = {
+                entry["url"] for entry in entries
+                if entry["mode"] == "page" and _page_key_or_none(entry["url"]) in self._unanswered
+            }
+            self.undecided |= asked
+            # Another entry may redirect to one that is asked for itself.
+            self.redirect_targets -= asked
+        if self._robots is not None and not (
+            documents or self.not_modified or self.incomplete_scopes or self._unanswered
+        ):
+            # Each site that loads nothing for another reason is in ``incomplete_scopes``.
+            self.listing_complete = True
         # A page kept unchanged keeps the path it is indexed at: a fetched page never takes it.
         fetched = {document_key(doc.extra_info["source"]) for doc in documents}
         reserved = {
             path for doc_key, path in self.held_paths.items() if doc_key in self.not_modified and doc_key not in fetched
         }
         return dedupe_virtual_paths(documents, reserved)
+
+    def _note_led_to(self, led_to: Mapping[str, Set[str]]) -> None:
+        """Add where a page, sitemap or crawl loader found its addresses to lead to the load's ``led_to``."""
+        for url, targets in led_to.items():
+            self.led_to.setdefault(url, set()).update(targets)
+
+    def _move_site_page(
+        self, key: str, sites: List[UnchangedPages], keep_links: bool, fetches: FetchBudget,
+    ) -> List[Document]:
+        """Fetch whole a site's page that answered ``304 Not Modified`` but must move, as its site would.
+
+        It is no page entry: the scope and robots.txt of the site that listed
+        it cover it and wherever it now redirects. A page that leads where no
+        site of its may go is left out, as if the sitemap had just listed it;
+        one that can't be fetched now stays as indexed, and so does one that a
+        site of its could not be asked about (the load ran out of time). So do
+        the pages robots.txt alone turned away when they were all the site
+        had: nothing disallows them themselves. The site was listed whole all the same.
+
+        Args:
+            key: The page's ``doc_key``.
+            sites: The sites that listed it.
+            keep_links: Keep the URL of links inside sentences.
+            fetches: The load's fetch budget.
+
+        Returns:
+            The page's document, if it loaded.
+        """
+        docs: List[Document] = []
+        dropped = False
+        disallowed = True
+        for site in sites:
+            if not site.accepts(key):
+                if not site.rejects(key):
+                    # Not asked is not turned down, whatever the sites before it said.
+                    self.fetch_failed[key] = _OUT_OF_TIME if site.guard.cut_short else ROBOTS_UNREAD
+                    dropped = False
+                    break
+                continue
+            loader = SitemapLoader(
+                accept=site.accepts, keep_links=keep_links, budget=fetches,
+                check_hop=site.guard.check_hop if site.guard is not None else None,
+                rejects=site.rejects,
+            )
+            docs = loader.load_pages([key])
+            if site.guard is not None:
+                site.report["robots_skipped"] = site.guard.skipped
+            self.fetch_failed.update(loader.fetch_failed)
+            self.undecided.update(loader.undecided)
+            self._note_led_to(loader.led_to)
+            if loader.gone:
+                self.gone.update(loader.gone)
+                self.not_modified.discard(key)
+            # Another site that lists the page may reach further.
+            dropped = bool(loader.dropped)
+            disallowed = disallowed and bool(loader.disallowed)
+            if not dropped:
+                break
+        if dropped:
+            self.not_modified.discard(key)
+            # Counted by the first site that listed it.
+            first = sites[0]
+            first.report["pages"] = max(0, first.report["pages"] - 1)
+            first.turned_down[key] = disallowed
+            # The site is left with no page (``_load_site``).
+            if not first.report["pages"] and all(first.turned_down.values()) and not first.capped:
+                self.fetch_failed.update(dict.fromkeys(first.turned_down, _LEADS_TO_DISALLOWED))
+            elif not first.report["pages"]:
+                # No proof that its pages are gone.
+                self.incomplete_scopes.append(first.may_hold)
+        return docs
 
     def _named_otherwise(self, include_host: bool) -> List[str]:
         """The pages kept unchanged (D22) indexed in the folder the other naming gives them, by key.
@@ -837,6 +1335,10 @@ class WebsiteLoader(BaseRemote):
         gone: Optional[Set[str]] = None,
         previous: Optional[Mapping[str, Mapping[str, Any]]] = None,
         not_modified: Optional[Set[str]] = None,
+        robots: Optional[RobotsFiles] = None,
+        unchanged: Optional[List[UnchangedPages]] = None,
+        undecided: Optional[Set[str]] = None,
+        note_led_to: Optional[Callable[[Mapping[str, Set[str]]], None]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -855,23 +1357,54 @@ class WebsiteLoader(BaseRemote):
                 crawled page failed for a reason that may pass (its links
                 were never followed; ``unreachable_for_now``), the
                 fetch budget or the load's deadline ran out (not the page
-                limit), or nothing loaded at all. A page of the site the load
-                left out may then still be there.
+                limit), robots.txt disallows the start page of a crawl (so
+                no page can be found, allowed or not), or nothing loaded
+                at all for a reason other than robots.txt, or with pages left
+                past a limit. A disallowed page
+                in a sitemap or behind a link is no such reason: what the
+                rest leads to is the site; nor is a page that redirects to
+                one, which is kept through ``fetch_failed`` when the site
+                loads no other. A page of the
+                site the load left out may then still be there, unless
+                robots.txt disallows it. A site whose robots.txt
+                could not be read is collected with that as its ``reason``
+                (``UnreadRobotsScope``).
             gone: Collects the pages that answered 404 or 410.
             previous: What the index holds of each page, so a sitemap's pages
                 are asked for only if they changed (D22); a crawl fetches all.
             not_modified: Collects the ``doc_key`` of the pages that answered
                 ``304 Not Modified``.
+            robots: The load's robots.txt files, when the source respects them:
+                the site's crawl and sitemaps then leave out what they
+                disallow, and nothing is fetched while the start address's
+                robots.txt can't be read.
+            unchanged: Collects the same pages with the entry's scope and
+                robots.txt rules, for a page that must be fetched again.
+            undecided: Collects the pages that answered with no text.
+            note_led_to: Given where the addresses fetched lead (``BaseRemote.led_to``).
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
-            ``links`` or ``None``), the page count and ``limit_reached``.
+            ``links`` or ``None``), the page count, ``limit_reached`` and
+            ``robots_skipped``, how many addresses robots.txt left out.
         """
         url = entry["url"]
         limit = max(1, min(_clamp_pages(entry.get("max_pages")), budget))
         scope = SiteScope(url, entry.get("path_prefix", ""), entry.get("include_subdomains", False), skip)
         discovery = entry.get("discovery", "auto")
         pasted_sitemap = is_sitemap_url(url)
+        guard = RobotsFilter(scope, robots) if robots is not None else None
+        accepts = guard.accepts if guard is not None else scope.accepts
+        if robots is not None and robots.of(url).rules is None:
+            if incomplete_scopes is not None:
+                incomplete_scopes.append(UnreadRobotsScope(scope.accepts))
+            return [], {
+                "url": url, "found_with": None, "pages": 0, "limit_reached": False, "robots_skipped": 0,
+            }
+        if guard is not None and not pasted_sitemap:
+            # The start address is one of the site's: counted when disallowed, though no list names it.
+            accepts(url)
+            guard.blocked = False
 
         docs: List[Document] = []
         found_with = None
@@ -884,14 +1417,24 @@ class WebsiteLoader(BaseRemote):
         elif pasted_sitemap:
             sitemaps = [url]
         elif discovery in ("auto", "sitemap"):
-            sitemaps = discover_sitemaps(url, fetches, undiscovered)
+            sitemaps = discover_sitemaps(url, fetches, undiscovered, robots)
         else:
             sitemaps = []
         incomplete = bool(undiscovered)
         # Whether the sitemap's pages were found, unchanged since their last fetch (D22).
         sitemap_unchanged = False
+        # Whether robots.txt is why nothing loads: the listing is whole, and holds no page it allows.
+        ruled_out = False
+        # The pages that lead to a disallowed address, not disallowed themselves.
+        turned_away: Set[str] = set()
+        # Whether a limit left something of the site unread.
+        capped = False
         if sitemaps:
-            loader = SitemapLoader(limit=limit, accept=scope.accepts, keep_links=keep_links, budget=fetches)
+            loader = SitemapLoader(
+                limit=limit, accept=accepts, keep_links=keep_links, budget=fetches,
+                check_hop=guard.check_hop if guard is not None else None,
+                rejects=guard.rejects if guard is not None else None,
+            )
             loader.previous = previous or {}
             urls = loader.collect_urls(sitemaps)
             if urls:
@@ -899,37 +1442,87 @@ class WebsiteLoader(BaseRemote):
                 sitemap_unchanged = bool(loader.not_modified)
                 if not_modified is not None:
                     not_modified.update(loader.not_modified)
+                if unchanged is not None and loader.not_modified:
+                    unchanged.append(UnchangedPages(
+                        set(loader.not_modified), scope, guard, capped=loader.limit_reached or loader.walk_capped,
+                    ))
                 found_with = "sitemap"
                 limit_reached = loader.limit_reached
                 failed.update(loader.fetch_failed)
                 if gone is not None:
                     gone.update(loader.gone)
+                if undecided is not None:
+                    undecided.update(loader.undecided)
+                if note_led_to is not None:
+                    note_led_to(loader.led_to)
+                if len(loader.disallowed) == len(urls):
+                    # Every page it lists leads to a disallowed address: read whole, as with one it lists.
+                    ruled_out = not loader.listing_failed
+                    turned_away.update(loader.disallowed)
+            elif guard is not None:
+                ruled_out = guard.blocked and not loader.listing_failed
+            capped = loader.limit_reached or loader.walk_capped
             incomplete = incomplete or loader.listing_failed
-        if not docs and not sitemap_unchanged and discovery != "sitemap" and not pasted_sitemap:
-            loader = CrawlerLoader(scope.accepts, limit=limit, keep_links=keep_links, budget=fetches)
+        crawls = not docs and not sitemap_unchanged and discovery != "sitemap" and not pasted_sitemap
+        # A start page outside the scope is fetched for its links, but never one robots.txt disallows.
+        if crawls and guard is not None and not guard.permits(url):
+            # Nothing can be found from here: no proof the pages robots.txt allows are gone,
+            # unless a sitemap was read and lists none.
+            incomplete = incomplete or not ruled_out
+        elif crawls:
+            if guard is not None:
+                guard.blocked = False
+            loader = CrawlerLoader(
+                accepts, limit=limit, keep_links=keep_links, budget=fetches,
+                accept_link=guard.accepts_link if guard is not None else None,
+                check_hop=guard.check_hop if guard is not None else None,
+            )
             docs = loader.load_data(url)
             found_with = "links" if docs else None
             limit_reached = loader.limit_reached
             failed.update(loader.fetch_failed)
             if gone is not None:
                 gone.update(loader.gone)
+            if undecided is not None:
+                undecided.update(loader.undecided)
+            if note_led_to is not None:
+                note_led_to(loader.led_to)
+            capped = capped or loader.limit_reached
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list, nor
             # one it ran out of fetches or time before reaching, nor one only
             # a page that failed for now links to. A refused page (401, 403)
             # is kept by its ``fetch_failed`` entry and holds back no other.
             incomplete = incomplete or loader.transient_failure or loader.cut_short
+            turned_away.update(loader.disallowed)
+            if (
+                guard is not None and (guard.blocked or loader.disallowed)
+                and not loader.start_dropped and not loader.gone
+            ):
+                ruled_out = True
         if limit_reached and fetches.spent():
             # Stopped at a limit with no fetches left: the limit came from the
             # fetches left (``budget`` is at most ``fetches.remaining``), not
             # only the page cap, so the pages past it are not known to be gone.
             incomplete = True
-        if not docs and not sitemap_unchanged and not incomplete and not failed:
-            # Nothing loaded and nothing reported why: no proof the site's pages are gone.
+        if guard is not None and (guard.unread or guard.cut_short):
+            incomplete = True
+        if not docs and not sitemap_unchanged and not incomplete and not failed and (not ruled_out or capped):
+            # Nothing loaded and nothing reported why, or not for the pages a limit left out:
+            # no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
             incomplete = True
         if fetch_failed is not None:
             fetch_failed.update(failed)
+            if not docs and not sitemap_unchanged and ruled_out:
+                # All the site has left, and no robots.txt disallows them: kept as indexed.
+                fetch_failed.update(dict.fromkeys(turned_away, _LEADS_TO_DISALLOWED))
         if incomplete_scopes is not None and (incomplete or (not docs and not sitemap_unchanged and failed)):
-            incomplete_scopes.append(scope.accepts)
-        return docs, {"url": url, "found_with": found_with, "pages": len(docs), "limit_reached": limit_reached}
+            if guard is not None and guard.unread:
+                # First, as the reason that fits the pages of those hosts.
+                incomplete_scopes.append(UnreadRobotsScope(guard.is_unread))
+            incomplete_scopes.append(guard.may_hold if guard is not None else scope.accepts)
+        return docs, {
+            "url": url, "found_with": found_with, "pages": len(docs), "limit_reached": limit_reached,
+            "robots_skipped": guard.skipped if guard is not None else 0,
+        }

@@ -8,10 +8,13 @@ from unittest.mock import MagicMock
 import pytest
 
 CONV_ID = "00000000-0000-0000-0000-000000000001"
+CLAIM = ("00000000-0000-0000-0000-000000000002", "2026-12-21T12:00:00+00:00")
 
 
 def _state(pause_type: str = "awaiting_approval"):
     return {
+        "id": CLAIM[0],
+        "resumed_at": CLAIM[1],
         "messages": [],
         "pending_tool_calls": [{"call_id": "c1", "name": "act", "arguments": {}, "pause_type": pause_type}],
         "tools_dict": {},
@@ -69,7 +72,7 @@ class TestApprovalActions:
 
         assert raised.value.message == "An approval call takes a decision, approved or denied, not a result."
         assert raised.value.code == "invalid_tool_actions"
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     def test_a_v1_tool_message_for_an_approval_goes_through_to_be_denied(self, resume):
         # /v1 can only send a result; the agent denies it (see tests/agents/test_continuation_approval_actions.py).
@@ -121,7 +124,7 @@ class TestUnknownDecisions:
             sp.resume_from_tool_actions([action], CONV_ID)
 
         assert raised.value.message == "An approval call takes a decision: approved or denied."
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     @pytest.mark.parametrize("action", [{"call_id": "c1", "decision": "maybe"}, {"call_id": "c1"}])
     def test_a_client_call_without_a_result_or_a_known_decision_is_refused(self, resume, action):

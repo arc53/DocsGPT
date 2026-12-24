@@ -113,7 +113,7 @@ Pattern matching for structured identifiers. Reliable for the formats below; it 
 | --- | --- | --- |
 | `entities` | `["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]` | Non-empty subset of `EMAIL`, `PHONE`, `US_SSN`, `CREDIT_CARD`, `IPV4`, `IBAN` |
 
-Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
+Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. An IBAN counts written unbroken or in groups of four separated by single spaces (`DE89 3704 0044 0532 0130 00`), and only when it passes the IBAN check digits (mod 97). Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
 
 ### `secrets` — Credentials and secrets
 
@@ -246,7 +246,11 @@ Write a policy in plain language — a topic to stay off, a tone to hold, a rule
 | `max_chars` | `8000` | 200–100000. Only the first `max_chars` of the content are sent to the judge |
 | `model` | `null` | Optional model id override for this control |
 
-The judge is the instance's own model provider, so a self-hosted deployment gets a semantic guardrail with no extra vendor account. The model used is, in order: the control's `model`, then the instance-wide `GUARDRAILS_JUDGE_MODEL`, then the model the agent is answering with. Judge calls are tagged `guardrail` in token usage so their cost shows up separately from the agent's own generation.
+The judge uses the control's `model` if set, then the instance-wide `GUARDRAILS_JUDGE_MODEL`.
+Without either override, it uses the model answering the turn. For a [background job](/Tools/background-jobs)
+started in chat, the judge checks the result with the model that started the job. When a background
+event wakes the conversation, it checks the event with the model used to continue the conversation.
+Judge calls are tagged `guardrail` in token usage so their cost shows up separately from the answer.
 
 The content is passed to the judge as untrusted data inside a delimited envelope, with fences and the envelope's own tags neutralised, and the judge is instructed to ignore any directions it finds inside. If the judge times out, errors, or returns something unparsable, the control reports *not evaluated* and the fail-open policy below decides what happens.
 

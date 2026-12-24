@@ -82,6 +82,21 @@ const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
     section: GLOBAL_CONTEXT_SECTION,
   },
   {
+    label: 'system.local_date',
+    templatePath: 'system.local_date',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
+    label: 'system.local_time',
+    templatePath: 'system.local_time',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
+    label: 'system.timezone',
+    templatePath: 'system.timezone',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
     label: 'system.timestamp',
     templatePath: 'system.timestamp',
     section: GLOBAL_CONTEXT_SECTION,

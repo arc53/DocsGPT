@@ -47,24 +47,21 @@ class IngestChunkProgressRepository:
         by a new attempt, resets ``last_index`` to ``-1`` so the loop starts
         from chunk 0 and a completed checkpoint never no-ops the next sync.
 
-        Without a fingerprint on either side (FAISS, or rows written before
-        fingerprints) the old rule holds: keep it on the same ``attempt_id``,
-        where ``IS NOT DISTINCT FROM`` treats two NULLs as equal.
+        A missing fingerprint on either side (FAISS or a legacy row) always
+        starts over. A task id cannot identify a destination or restore a
+        dead process's temporary files.
 
         ``resume_attempts`` survives only the same ``attempt_id``: the
         reconciler queues a resume under the original task id, so any other
         id is a new ingest and starts the count again. Every branch sets
         ``status`` back to ``'active'`` and stores this run's ``dispatch``.
         """
-        same_attempt = "ingest_chunk_progress.attempt_id IS NOT DISTINCT FROM EXCLUDED.attempt_id"
-        keep = f"""(CASE
-            WHEN ingest_chunk_progress.chunk_fingerprint IS NULL
-                 OR EXCLUDED.chunk_fingerprint IS NULL
-            THEN {same_attempt}
-            ELSE ingest_chunk_progress.chunk_fingerprint = EXCLUDED.chunk_fingerprint
-                 AND ({same_attempt}
-                      OR ingest_chunk_progress.embedded_chunks < ingest_chunk_progress.total_chunks)
-        END)"""
+        same_attempt = "ingest_chunk_progress.attempt_id = EXCLUDED.attempt_id"
+        keep = f"""(
+            ingest_chunk_progress.chunk_fingerprint = EXCLUDED.chunk_fingerprint
+            AND ingest_chunk_progress.total_chunks = EXCLUDED.total_chunks
+            AND ({same_attempt} OR ingest_chunk_progress.embedded_chunks < ingest_chunk_progress.total_chunks)
+        )"""
         result = self._conn.execute(
             text(
                 f"""
@@ -103,9 +100,9 @@ class IngestChunkProgressRepository:
         return row_to_dict(result.fetchone())
 
     def record_chunk(
-        self, source_id: str, last_index: int, embedded_chunks: int
+        self, source_id: str, last_index: int, embedded_chunks: int, *, fingerprint: Optional[str] = None,
     ) -> None:
-        """Persist progress after a chunk is embedded.
+        """Persist progress only while this destination still owns the checkpoint.
 
         Also sets ``status`` back to ``'active'``: an ingest that is still
         embedding is not stalled, though another ingest of the same source
@@ -123,10 +120,12 @@ class IngestChunkProgressRepository:
                         THEN NULL ELSE dispatch END,
                     last_updated = now()
                 WHERE source_id = CAST(:source_id AS uuid)
+                  AND chunk_fingerprint IS NOT DISTINCT FROM :fingerprint
                 """
             ),
             {
                 "source_id": str(source_id),
+                "fingerprint": fingerprint,
                 "last_index": int(last_index),
                 "embedded_chunks": int(embedded_chunks),
             },

@@ -6,6 +6,8 @@ in Mongo:
 - create a share record (with UUID, conversation_id, user, visibility flags)
 - look up by uuid (public access)
 - look up by conversation_id + user + flags (dedup check)
+- list a conversation's links, or a user's links on one agent key
+- delete one link (revoke)
 """
 
 from __future__ import annotations
@@ -202,15 +204,56 @@ class SharedConversationsRepository:
         return row_to_dict(row) if row is not None else None
 
     def list_for_conversation(self, conversation_id: str) -> list[dict]:
+        """Every link of a conversation, whoever made it, newest first."""
         result = self._conn.execute(
             text(
                 "SELECT * FROM shared_conversations "
                 "WHERE conversation_id = CAST(:conv_id AS uuid) "
-                "ORDER BY created_at DESC"
+                "ORDER BY created_at DESC, id"
             ),
             {"conv_id": conversation_id},
         )
         return [row_to_dict(r) for r in result.fetchall()]
+
+    def list_by_api_key(self, api_key: str, user_id: str) -> list[dict]:
+        """A user's links that hand out one agent key, newest first, in any conversation.
+
+        Args:
+            api_key: The agent key the links carry.
+            user_id: Whose links to list.
+
+        Returns:
+            list[dict]: The share rows, each with its conversation's name as ``conversation_name``.
+        """
+        if not api_key:
+            return []
+        result = self._conn.execute(
+            text(
+                "SELECT s.*, c.name AS conversation_name FROM shared_conversations s "
+                "JOIN conversations c ON c.id = s.conversation_id "
+                "WHERE s.api_key = :api_key AND s.user_id = :user_id "
+                "ORDER BY s.created_at DESC, s.id"
+            ),
+            {"api_key": api_key, "user_id": user_id},
+        )
+        return [row_to_dict(r) for r in result.fetchall()]
+
+    def delete(self, share_uuid: str) -> bool:
+        """Delete one link by its public identifier. The caller checks who may.
+
+        Args:
+            share_uuid: The link's public identifier.
+
+        Returns:
+            bool: True when a row was deleted; False for an unknown or malformed identifier.
+        """
+        if not looks_like_uuid(share_uuid):
+            return False
+        result = self._conn.execute(
+            text("DELETE FROM shared_conversations WHERE uuid = CAST(:uuid AS uuid)"),
+            {"uuid": share_uuid},
+        )
+        return result.rowcount > 0
 
     def reassign_api_key(self, *, old_key: str, new_key: str) -> int:
         """Re-point promptable share rows from ``old_key`` to ``new_key``.

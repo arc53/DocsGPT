@@ -85,4 +85,56 @@ describe('WebsiteFields', () => {
     expect(container.querySelector('[aria-invalid="true"]')).toBeNull();
     expect(container.textContent).not.toContain(HINT);
   });
+
+  describe('Respect robots.txt', () => {
+    const site: WebsiteDraft = { ...defaultWebsiteDraft(10), mode: 'site' };
+    const onRespectRobotsChange = vi.fn();
+    const respect = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[id$="-respect-robots"]',
+      );
+    const renderForm = (draft: WebsiteDraft) =>
+      act(async () =>
+        root.render(
+          <WebsiteFields
+            draft={draft}
+            onChange={() => {}}
+            maxPages={100}
+            keepLinks={false}
+            onKeepLinksChange={() => {}}
+            respectRobots={false}
+            onRespectRobotsChange={onRespectRobotsChange}
+          />,
+        ),
+      );
+
+    it.each(['auto', 'sitemap', 'links'] as const)(
+      'follows "Keep links in page text" for a whole site found by %s',
+      async (discovery) => {
+        await renderForm({ ...site, discovery });
+        const switches = Array.from(
+          container.querySelectorAll('[role="switch"]'),
+        );
+        const keepLinks = container.querySelector('button[id$="-keep-links"]')!;
+        expect(switches.indexOf(respect()!)).toBe(
+          switches.indexOf(keepLinks) + 1,
+        );
+        expect(container.textContent).toContain(
+          'modals.uploadDoc.website.respectRobotsHint',
+        );
+        await act(async () => respect()!.click());
+        expect(onRespectRobotsChange).toHaveBeenCalledWith(true);
+      },
+    );
+
+    it('is left out for "This page"', async () => {
+      await renderForm(defaultWebsiteDraft(10));
+      expect(respect()).toBeNull();
+    });
+
+    it("is left out where it can't be set, as in Add pages", async () => {
+      await render(site);
+      expect(respect()).toBeNull();
+    });
+  });
 });

@@ -2083,6 +2083,8 @@ class LLMHandler(ABC):
                 # Stored only for a turn whose own row is saved: an edit can
                 # then drop the point, or refuse it once the row is gone.
                 persist_point=persist_point,
+                excluded_failed=getattr(agent, "excluded_failed", None),
+                history_snapshot=getattr(agent, "history_snapshot", None),
             )
 
             if not result.success:
@@ -2647,37 +2649,7 @@ class LLMHandler(ABC):
                     yield {"type": "tool_call", "data": dict(refused)}
                     continue
                 # Yield pause event so the client knows this tool is waiting
-                pause_data = {
-                    "tool_name": pause_info["tool_name"],
-                    "call_id": pause_info["call_id"],
-                    "action_name": pause_info.get("llm_name", pause_info["name"]),
-                    "arguments": pause_info["arguments"],
-                    "status": pause_info["pause_type"],
-                }
-                # Surface device_id for remote_device pauses so the approval UI
-                # can wire the sticky "don't ask again" button.
-                if pause_info.get("device_id"):
-                    pause_data["device_id"] = pause_info["device_id"]
-                # Link secrets approving this call fills in (the card says so).
-                if pause_info.get("secret_refs"):
-                    pause_data["secret_refs"] = pause_info["secret_refs"]
-                if pause_info.get("secret_ref_labels"):
-                    pause_data["secret_ref_labels"] = pause_info["secret_ref_labels"]
-                # What will be sent once fixed values replace the model's.
-                if pause_info.get("sent_arguments") is not None:
-                    pause_data["sent_arguments"] = pause_info["sent_arguments"]
-                # A connection-backed tool whose account needs signing in: the
-                # approval card becomes a Connect card.
-                if pause_info.get("connection_required"):
-                    pause_data["connection_required"] = pause_info["connection_required"]
-                # The service a connection-backed tool acts on, for the
-                # approval card's logo and name.
-                for key in ("connector_key", "connector_name", "access"):
-                    if pause_info.get(key):
-                        pause_data[key] = pause_info[key]
-                # Questions for the user (``ask_user``): the client draws them as cards.
-                if ask_user.is_awaiting_answer(pause_info):
-                    pause_data.update(ask_user.question_payload(pause_info))
+                pause_data = ask_user.pending_call_card(pause_info)
                 trace_unexecuted_tool_call(call, pause_data)
                 yield {"type": "tool_call", "data": pause_data}
                 pending_actions.append(pause_info)

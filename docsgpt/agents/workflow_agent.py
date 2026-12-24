@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
 from docsgpt.agents.base import BaseAgent
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.guardrails.config import (
     DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE,
 )
@@ -48,6 +49,7 @@ class WorkflowAgent(BaseAgent):
     _prior_steps: Any = ()
     _ask_index: Optional[int] = None
     _pg_workflow_id: Optional[str] = None
+    show_prompt_detail: bool = False
 
     def __init__(
         self,
@@ -57,13 +59,31 @@ class WorkflowAgent(BaseAgent):
         workflow_owner: Optional[str] = None,
         passthrough: Optional[Dict[str, Any]] = None,
         resume: Optional[Dict[str, Any]] = None,
+        show_prompt_detail: bool = False,
         **kwargs,
     ):
+        """Bind the agent to its workflow and run settings.
+
+        Args:
+            *args: Passed to ``BaseAgent``.
+            workflow_id: The saved workflow to load, or the id a Preview run saves under.
+            workflow: An embedded graph (the builder's canvas, or a resumed run's own graph).
+            workflow_owner: Who owns the workflow row.
+            passthrough: The request's passthrough values.
+            resume: The ``waiting`` run to carry on from its Ask a Person step.
+            show_prompt_detail: The run is the builder's Preview, as the stream
+                processor decided (``StreamProcessor.builder_preview``). Ignored
+                on a resume.
+            **kwargs: Passed to ``BaseAgent``.
+        """
         super().__init__(*args, **kwargs)
         # Set to carry a ``waiting`` run on from its Ask a Person step instead
         # of starting one (``person_requests.resume``): ``{run_id, run_user_id,
         # pg_workflow_id, checkpoint, prior_steps, handle, output}``.
         self._resume = resume if isinstance(resume, dict) else None
+        # Handed to the engine of a new run only: a resume binds its graph as
+        # an embedded one too, but whoever resumes it is not the graph's author.
+        self.show_prompt_detail = show_prompt_detail is True and self._resume is None
         # The saved steps of a resumed run before its resume, the ask step's entry settled.
         self._prior_steps: List[Dict[str, Any]] = []
         # Where in them the ask step the run resumed from is.
@@ -122,7 +142,17 @@ class WorkflowAgent(BaseAgent):
         if not graph:
             yield {"type": "error", "error": "Failed to load workflow configuration."}
             return
+        # Refuse a known overrun before even the first preview step has side
+        # effects. Existing saved runs and resumes count the path actually taken.
+        if self._workflow_data:
+            path = overlong_path(
+                self._workflow_data.get("nodes", []), self._workflow_data.get("edges", []), embedded=True
+            )
+            if path:
+                yield {"type": "error", "error": path.message(), "user_facing": True}
+                return
         self._engine = WorkflowEngine(graph, self)
+        self._engine.show_prompt_detail = self.show_prompt_detail
 
         # Two distinct identities: the workflow *owner* (A) owns the workflow
         # definition and is used to resolve the workflow row; the *runner* (B,
@@ -442,6 +472,10 @@ class WorkflowAgent(BaseAgent):
             "query": engine.state.get("query"),
             "passthrough": self.passthrough,
             "model_id": getattr(self, "model_id", None),
+            # Preview can use an editor's run model while pinned steps use the graph owner's.
+            "model_user_id": getattr(self, "model_user_id", None),
+            # The zone the run's steps read ``system.local_*`` in, so the rest reads the same one.
+            "timezone": self.local_timezone,
             "caller": {
                 "external_caller": getattr(executor, "external_caller", False) is True,
                 "public_link_caller": getattr(executor, "public_link_caller", False) is True,

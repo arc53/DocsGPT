@@ -3,12 +3,12 @@ import { formatCount, intlLocale } from '../../utils/dateTimeUtils';
 import type { Schedule } from '../types/schedule';
 
 export type ScheduleFrequency =
-  'once' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+  'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly';
 
 export type ScheduleFormValues = {
   frequency: ScheduleFrequency;
   date: string; // YYYY-MM-DD (used by 'once')
-  time: string; // HH:MM (24h)
+  time: string; // HH:MM (24h); 'hourly' reads only the minute
   dayOfWeek: number; // 0=Sun … 6=Sat (used by 'weekly')
   dayOfMonth: number; // 1..31 (used by 'monthly' / 'yearly')
   month: number; // 1..12 (used by 'yearly')
@@ -90,8 +90,12 @@ export function buildCron(
   if (frequency === 'once') return null;
   const { hour, minute } = parseTime(values.time);
   switch (frequency) {
+    case 'hourly':
+      return `${minute} * * * *`;
     case 'daily':
       return `${minute} ${hour} * * *`;
+    case 'weekdays':
+      return `${minute} ${hour} * * 1-5`;
     case 'weekly':
       return `${minute} ${hour} * * ${clamp(values.dayOfWeek, 0, 6)}`;
     case 'monthly':
@@ -205,7 +209,8 @@ export function parseScheduleToFormValues(
   return {
     frequency,
     date: fallback.date,
-    time: `${pad2(hour)}:${pad2(minute)}`,
+    // An hourly cron has no hour: keep the default, should the user switch.
+    time: `${pad2(hour ?? 9)}:${pad2(minute)}`,
     dayOfWeek: dow ?? 1,
     dayOfMonth: dom ?? 1,
     month: mon ?? 1,
@@ -215,7 +220,8 @@ export function parseScheduleToFormValues(
 type ParsedCron = {
   frequency: Exclude<ScheduleFrequency, 'once'>;
   minute: number;
-  hour: number;
+  /** Null for 'hourly'. */
+  hour: number | null;
   dom: number | null;
   mon: number | null;
   dow: number | null;
@@ -227,8 +233,22 @@ export function parseCron(expression: string): ParsedCron | null {
   if (parts.length !== 5) return null;
   const [mn, hr, dom, mon, dow] = parts;
   const m = Number(mn);
+  if (!Number.isFinite(m)) return null;
+  // hourly: a minute, every hour of every day
+  if (hr === '*') {
+    return dom === '*' && mon === '*' && dow === '*'
+      ? {
+          frequency: 'hourly',
+          minute: m,
+          hour: null,
+          dom: null,
+          mon: null,
+          dow: null,
+        }
+      : null;
+  }
   const h = Number(hr);
-  if (!Number.isFinite(m) || !Number.isFinite(h)) return null;
+  if (!Number.isFinite(h)) return null;
   // yearly: explicit dom + explicit mon
   if (dom !== '*' && mon !== '*' && dow === '*') {
     const d = Number(dom);
@@ -255,6 +275,20 @@ export function parseCron(expression: string): ParsedCron | null {
       mon: null,
       dow: null,
     };
+  }
+  // weekdays: * dom, * mon, Monday to Friday (1-5, MON-FRI or a list)
+  if (dom === '*' && mon === '*' && dow !== '*') {
+    const days = parseDays(dow);
+    if (days && isWeekdays(days)) {
+      return {
+        frequency: 'weekdays',
+        minute: m,
+        hour: h,
+        dom: null,
+        mon: null,
+        dow: null,
+      };
+    }
   }
   // weekly: * dom, * mon, explicit dow (single value)
   if (dom === '*' && mon === '*' && dow !== '*' && !dow.includes(',')) {
@@ -388,9 +422,9 @@ const plainNumber = (field: string) =>
   /^\d{1,2}$/.test(field) ? Number(field) : null;
 
 /**
- * Readable text for common cron shapes the schedule form doesn't produce:
- * weekdays, weekends, a list of days, hourly (in an hour range, on
- * weekdays), every N minutes or hours. Null for anything else.
+ * Readable text for common cron shapes that aren't one day and time a week,
+ * month or year: weekdays, weekends, a list of days, hourly (in an hour
+ * range, on weekdays), every N minutes or hours. Null for anything else.
  */
 function describePattern(expression: string, t?: TFunction): string | null {
   const parts = expression.trim().split(/\s+/);
@@ -496,7 +530,12 @@ export function describeCustomCron(expression: string, t?: TFunction): string {
 export function formatCron(expression?: string | null, t?: TFunction): string {
   if (!expression) return '';
   const parsed = parseCron(expression);
-  if (!parsed) {
+  // Hourly and weekdays read as the patterns they are ("Every hour at :15").
+  if (
+    !parsed ||
+    parsed.frequency === 'hourly' ||
+    parsed.frequency === 'weekdays'
+  ) {
     const pattern = describePattern(expression, t);
     if (pattern) return pattern;
   }
@@ -506,7 +545,7 @@ export function formatCron(expression?: string | null, t?: TFunction): string {
       : `Custom: ${expression}`;
   if (!parsed) return custom();
   const { frequency, hour, minute, dom, mon, dow } = parsed;
-  const time = formatTime12h(hour, minute);
+  const time = formatTime12h(hour ?? 0, minute);
   if (t) {
     const dayIndex = (dow ?? 0) % 7;
     const monthIndex = ((mon ?? 1) - 1) % 12;

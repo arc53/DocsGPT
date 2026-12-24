@@ -127,7 +127,9 @@ class TestLegacyWebTypes:
         assert (entry["url"], entry["discovery"], entry["max_pages"]) == ("https://x.io/", "links", 10)
         # The site is loaded against the Website load's fetch budget, deadline included.
         assert load_site.call_args.args[4].deadline is not None
-        assert loader.report["sites"] == [report]
+        site, = loader.report["sites"]
+        assert {**site, **report} == site
+        assert (site["discovery"], site["max_pages"], site["path_prefix"]) == ("links", 10, "")
 
     def test_an_upload_with_no_web_address_loads_nothing(self):
         loader = RemoteCreator.create_loader("url")

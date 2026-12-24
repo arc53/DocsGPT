@@ -71,6 +71,7 @@ class TestIngestConnectorDeterministicSourceId:
 
     def test_uses_uuid5_when_idempotency_key_present(
         self,
+        patch_worker_db,
         task_self,
         monkeypatch,
         _mock_connector_pipeline,

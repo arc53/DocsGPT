@@ -43,7 +43,7 @@ const {
       ) => void;
       onReingest: (
         source: { id?: string },
-        options?: { removeManual?: boolean },
+        options?: { removeManual?: boolean; storeRebuild?: string },
       ) => void;
       syncing?: boolean;
       document?: { id?: string } | null;
@@ -186,7 +186,10 @@ vi.mock('../hooks', () => ({
 
 vi.mock('../api/services/userService', () => ({ default: service }));
 vi.mock('../api/services/modelService', () => ({
-  default: { getModels: vi.fn(), transformModels: vi.fn(() => []) },
+  default: {
+    getModels: vi.fn(async () => Response.json({ models: [] })),
+    transformModels: vi.fn(() => []),
+  },
 }));
 vi.mock('../preferences/preferenceApi', () => ({
   getDocs: vi.fn(async () => []),
@@ -1105,6 +1108,99 @@ describe('Sources access', () => {
   );
 
   const viewMenu = () => openMenu('source-view-menu');
+
+  it('opens settings from a store warning, blocks ordinary sync and sends only the confirmed save', async () => {
+    const change = { indexed: 'pgvector', configured: 'faiss' };
+    const source = doc({
+      type: 'connector:file',
+      isNested: true,
+      vector_store_mismatch: change,
+    });
+    await openView(source);
+    expect(translate).toHaveBeenCalledWith(
+      'settings.sources.storeChange.paused',
+      expect.objectContaining(change),
+    );
+    expect(canEditOf('connector-tree')).toBe('false');
+    expect(viewProps['connector-tree'].canSync).toBe(false);
+    const warning = container.querySelector('[data-store-change]')!;
+    expect(warning.textContent).toContain(
+      'settings.sources.storeChange.instructions',
+    );
+    expect(warning.querySelector('a')?.getAttribute('href')).toContain(
+      '#rebuild-a-source-after-changing-stores',
+    );
+    await act(async () => warning.querySelector('button')!.click());
+    expect(configModal.props?.modalState).toBe('ACTIVE');
+    expect(service.reingestSource).not.toHaveBeenCalled();
+    service.reingestSource.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    await act(async () =>
+      configModal.props!.onReingest(source, { storeRebuild: 'from-this-save' }),
+    );
+    expect(service.reingestSource).toHaveBeenCalledWith(
+      { source_id: 'src-1', store_rebuild: 'from-this-save' },
+      null,
+    );
+  });
+
+  it.each([
+    ['file-tree', 'editor', EDITOR, true],
+    ['file-tree', 'viewer', VIEWER, false],
+    ['graph', 'editor', EDITOR, true],
+  ] as const)(
+    'a store change leaves the %s of an %s only file deletes',
+    async (testId, access, allowed_actions, canRemove) => {
+      await openView(
+        doc({
+          isNested: true,
+          access,
+          allowed_actions,
+          vector_store_mismatch: { indexed: 'qdrant', configured: 'pgvector' },
+          ...(testId === 'graph' ? { config: { kind: 'graphrag' } } : {}),
+        }),
+      );
+      expect(canEditOf(testId)).toBe('false');
+      expect(viewProps[testId].canRemove).toBe(canRemove);
+    },
+  );
+
+  it('offers no file delete while the store could not be checked', async () => {
+    await openView(
+      doc({
+        isNested: true,
+        access: 'editor',
+        allowed_actions: EDITOR,
+        vector_store_mismatch: { indexed: 'unknown', configured: 'pgvector' },
+      }),
+    );
+    expect(canEditOf('file-tree')).toBe('false');
+    expect(viewProps['file-tree'].canRemove).toBe(false);
+  });
+
+  it('shows a store that could not be checked as a paused sync, with no way to a rebuild', async () => {
+    translate.mockClear();
+    await openView(
+      doc({
+        type: 'connector:file',
+        isNested: true,
+        vector_store_mismatch: { indexed: 'unknown', configured: 'faiss' },
+      }),
+    );
+    expect(viewProps['connector-tree'].canSync).toBe(false);
+    const warning = container.querySelector('[data-store-change]')!;
+    expect(warning.textContent).toContain(
+      'settings.sources.storeChange.unchecked',
+    );
+    expect(warning.querySelector('button, a')).toBeNull();
+    expect(translate).not.toHaveBeenCalledWith(
+      'settings.sources.storeChange.paused',
+      expect.anything(),
+    );
+  });
 
   it('the opened source has the card menu, less View and Test retrieval, last', async () => {
     await openView(

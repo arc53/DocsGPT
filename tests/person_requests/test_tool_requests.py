@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.person_requests import resume, service, tool_pause, tool_resume
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
@@ -555,16 +555,27 @@ class TestTheAnswer:
         assert finish.call_count == 1
         assert finish.call_args.kwargs["error_type"] == "agent_error"
 
-    def test_a_rest_whose_delivery_fails_keeps_its_outcome_and_the_sweep_delivers_it(self, pg_conn, headless):
+    def test_a_rest_whose_delivery_fails_keeps_its_outcome_and_the_sweep_delivers_it(
+        self, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A delivery retry neither reruns the tool nor turns its successful trace into a failure."""
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "TRACES_ENABLED", True)
+        headless = FakeHeadless()
         agent = _agent(pg_conn, OWNER)
         run_id = str(uuid.uuid4())
         _pause(pg_conn, agent, request_id=run_id)
         [request] = _open_tool_requests(pg_conn)
-        with patch(
-            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run", side_effect=RuntimeError("db blip")
+        with (
+            patch("docsgpt.agents.headless_runner._run_agent_headless", headless),
+            patch("docsgpt.tracing.sink._write") as write,
+            patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run", side_effect=RuntimeError("db blip")),
         ):
             sent = _answer(pg_conn, request["id"], OWNER)
         assert sent["results"] == [{"resumed": True, "status": "completed"}]
+        write.assert_called_once()
+        assert write.call_args.args[0].status == "ok"
         [kept] = _pauses(pg_conn)
         assert kept["status"] == "resuming" and kept["state"]["outcome"]["answer"] == "Sent the digest."
 

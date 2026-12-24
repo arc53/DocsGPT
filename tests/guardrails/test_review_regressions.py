@@ -304,7 +304,6 @@ class TestKeylessAgentsStillLoadConfig:
         processor.initial_user_id = "u"
         processor.agent_id = None
         processor.is_shared_usage = False
-        processor.shared_token = None
         processor.conversation_id = None
         processor._agent_data = {}
         processor._authorized_agent_row = {
@@ -327,7 +326,7 @@ class TestKeylessAgentsStillLoadConfig:
         monkeypatch.setattr(
             StreamProcessor,
             "_get_agent_key",
-            lambda self, agent_id, user_id: (None, False, None),
+            lambda self, agent_id, user_id: (None, False),
         )
         StreamProcessor._configure_agent(processor)
         assert processor.agent_config.get("config") == {

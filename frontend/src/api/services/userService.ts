@@ -38,8 +38,11 @@ const userService = {
   // to interfere with redeeming the one-time OIDC handoff code.
   exchangeOidcCode: (code: string): Promise<any> =>
     apiClient.post(endpoints.USER.OIDC_TOKEN, { code }, null),
-  refreshOidcSession: (token: string | null): Promise<any> =>
-    apiClient.post(endpoints.USER.OIDC_REFRESH, {}, token),
+  refreshOidcSession: (
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.post(endpoints.USER.OIDC_REFRESH, {}, token, {}, signal),
   getDocs: (token: string | null): Promise<any> =>
     apiClient.get(`${endpoints.USER.DOCS}`, token),
   /**
@@ -103,8 +106,19 @@ const userService = {
     apiClient.delete(endpoints.USER.DELETE_AGENT(id), token),
   exportAgent: (id: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.EXPORT_AGENT(id), token),
-  planImportAgent: (yaml: string, token: string | null): Promise<Response> =>
-    apiClient.post(endpoints.USER.IMPORT_AGENT_PLAN, { yaml }, token),
+  planImportAgent: (
+    yaml: string,
+    token: string | null,
+    resolution?: {
+      sources: Record<string, string>;
+      folders: Record<string, string>;
+    },
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.IMPORT_AGENT_PLAN,
+      { yaml, resolution },
+      token,
+    ),
   importAgent: (
     payload: { yaml: string; resolution?: unknown },
     token: string | null,
@@ -124,6 +138,12 @@ const userService = {
     apiClient.delete(endpoints.USER.REMOVE_SHARED_AGENT(id), token),
   getAgentWebhook: (id: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.USER.AGENT_WEBHOOK(id), token),
+  readAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.get(endpoints.USER.READ_AGENT_WEBHOOK(id), token),
+  regenerateAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.post(endpoints.USER.REGENERATE_AGENT_WEBHOOK(id), {}, token),
+  turnOffAgentWebhook: (id: string, token: string | null): Promise<any> =>
+    apiClient.delete(endpoints.USER.AGENT_WEBHOOK(id), token),
   regenerateAgentKey: (id: string, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.REGENERATE_AGENT_KEY(id), {}, token),
   getPrompts: (token: string | null): Promise<any> =>
@@ -229,6 +249,25 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(endpoints.USER.WEBSITE_REMOVE, data, token),
+  getS3Skipped: (
+    sourceId: string,
+    page: number,
+    rows: number,
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(
+      `${endpoints.USER.S3_SKIPPED(sourceId)}?page=${page}&rows=${rows}`,
+      token,
+      {},
+      signal,
+    ),
+  removeS3Copy: (
+    sourceId: string,
+    copy: { path: string; revision: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.delete(endpoints.USER.S3_SKIPPED(sourceId), token, copy),
   reingestSource: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.REINGEST_SOURCE, data, token),
   createSourceFromAttachments: (
@@ -711,6 +750,8 @@ const userService = {
     ),
   getWorkflow: (id: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.USER.WORKFLOW(id), token),
+  getWorkflowNodeCount: (id: string, token: string | null): Promise<Response> =>
+    apiClient.get(`${endpoints.USER.WORKFLOW(id)}?node_count_only=true`, token),
 };
 
 export default userService;
