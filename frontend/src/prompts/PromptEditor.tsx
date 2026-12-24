@@ -319,19 +319,18 @@ const useToolVariables = () => {
                   action.access === 'read' &&
                   !action.require_approval
                 ) {
+                  // No model fills an argument here, so each required one needs
+                  // a value (memory_view lists the whole memory without one).
                   const canUseAction =
-                    !action.parameters?.properties ||
-                    Object.entries(action.parameters.properties).every(
-                      ([paramName, param]: [string, any]) => {
-                        // Parameter is usable if:
-                        // 1. It's filled by LLM (true) OR
-                        // 2. It has a value in the tool config
-                        return (
-                          param.filled_by_llm === true ||
-                          (tool.config &&
-                            tool.config[paramName] &&
-                            tool.config[paramName] !== '')
-                        );
+                    action.name === 'memory_view' ||
+                    (action.parameters?.required ?? []).every(
+                      (name: string) => {
+                        const param = action.parameters.properties?.[name];
+                        return [
+                          param?.value,
+                          tool.config?.[name],
+                          param?.default,
+                        ].some((value) => value != null && value !== '');
                       },
                     );
 
@@ -551,14 +550,17 @@ export function PromptEditor({
               disabled={locked}
             />
 
-            <VariableMenu
-              options={toolVariables}
-              label={t('modals.prompts.toolVariables')}
-              textareaId={textareaId}
-              content={content}
-              setContent={setContent}
-              disabled={locked}
-            />
+            {/* A workflow step's prompt runs no tools: they'd render empty. */}
+            {withName && (
+              <VariableMenu
+                options={toolVariables}
+                label={t('modals.prompts.toolVariables')}
+                textareaId={textareaId}
+                content={content}
+                setContent={setContent}
+                disabled={locked}
+              />
+            )}
           </div>
         </div>
       )}

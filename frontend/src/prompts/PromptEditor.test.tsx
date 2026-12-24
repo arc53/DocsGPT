@@ -93,7 +93,8 @@ describe('PromptEditor', () => {
     expect(menus()).toHaveLength(2);
   });
 
-  // A workflow step's own text: no name, and the step's variables first.
+  // A workflow step's own text: no name, the step's variables first, and no
+  // Tool variables, which a step doesn't fill in.
   it('leaves the name out and leads the menus with the host one, in its groups', async () => {
     const setContent = vi.fn();
     await render({
@@ -114,8 +115,10 @@ describe('PromptEditor', () => {
       'modals.prompts.promptText',
     ]);
     expect(container.querySelector('input')).toBeNull();
-    expect(menus()).toHaveLength(3);
-    expect(menus()[0].textContent).toBe('Workflow variables');
+    expect(Array.from(menus()).map((menu) => menu.textContent)).toEqual([
+      'Workflow variables',
+      'modals.prompts.systemVariablesDropdownLabel',
+    ]);
     await act(async () => {
       menus()[0].dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -171,6 +174,13 @@ describe('PromptEditor', () => {
       active: true,
       ...flags,
     });
+    /** One required argument, as Settings › Tools saves it. */
+    const needs = (name: string, value = '') => ({
+      parameters: {
+        properties: { [name]: { value, filled_by_llm: !value } },
+        required: [name],
+      },
+    });
     service.getUserTools.mockResolvedValue({
       json: () =>
         Promise.resolve({
@@ -182,10 +192,23 @@ describe('PromptEditor', () => {
               displayName: 'Notes',
               status: true,
               actions: [
-                action('view', 'read'),
-                action('overwrite', 'write'),
+                action('note_view', 'read'),
+                action('note_overwrite', 'write'),
                 action('search', 'read', { require_approval: true }),
                 action('list', 'read', { active: false }),
+              ],
+            },
+            {
+              id: 'web-id',
+              name: 'web',
+              displayName: 'Web',
+              status: true,
+              config: { site: 'docsgpt.cloud' },
+              actions: [
+                action('memory_view', 'read', needs('path')),
+                action('search', 'read', needs('query')),
+                action('read_page', 'read', needs('url', 'https://a.com')),
+                action('read_site', 'read', needs('site')),
               ],
             },
             {
@@ -212,10 +235,15 @@ describe('PromptEditor', () => {
     const items = Array.from(
       document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
     );
-    expect(items.map((el) => el.textContent)).toEqual(['view (Notes)']);
+    expect(items.map((el) => el.textContent)).toEqual([
+      'note_view (Notes)',
+      'memory_view (Web)',
+      'read_page (Web)',
+      'read_site (Web)',
+    ]);
     await act(async () => items[0].click());
     expect(setContent).toHaveBeenCalledWith(
-      "Notes: {{ tools['notes-id'].view }}",
+      "Notes: {{ tools['notes-id'].note_view }}",
     );
   });
 
