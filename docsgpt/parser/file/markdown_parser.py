@@ -74,6 +74,28 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
+def _strip_html_outside_fences(text: str) -> str:
+    """Strip HTML tags and comments from Markdown while preserving fenced code blocks."""
+    out: List[str] = []
+    prose: List[str] = []
+    open_fence: Optional[str] = None
+
+    for line in text.splitlines(keepends=True):
+        was_fenced = open_fence is not None
+        open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
+        if was_fenced or open_fence is not None:
+            if prose:
+                out.append(_strip_html("".join(prose)))
+                prose.clear()
+            out.append(line)
+        else:
+            prose.append(line)
+
+    if prose:
+        out.append(_strip_html("".join(prose)))
+    return "".join(out)
+
+
 class MarkdownParser(BaseParser):
     """Markdown parser.
 
@@ -145,8 +167,10 @@ class MarkdownParser(BaseParser):
 
         def append(header: Optional[str], text: str) -> None:
             nonlocal markdown_tups
+            cleaned_header = None if header is None else _header_text(header)
+            cleaned_text = _strip_html_outside_fences(text)
             before = len(markdown_tups)
-            markdown_tups = self.tups_chunk_append(markdown_tups, header, text)
+            markdown_tups = self.tups_chunk_append(markdown_tups, cleaned_header, cleaned_text)
             paths.extend([list(current_path)] * (len(markdown_tups) - before))
 
         for line in lines:
@@ -176,11 +200,6 @@ class MarkdownParser(BaseParser):
             # Trailing line breaks end the document. Internal breaks stay in each chunk.
             current_text = current_text.rstrip("\n")
         append(current_header, current_text)
-
-        markdown_tups = [
-            (None if key is None else _header_text(key), _strip_html(value))
-            for key, value in markdown_tups
-        ]
 
         return markdown_tups, paths
 

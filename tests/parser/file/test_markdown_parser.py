@@ -284,3 +284,19 @@ def test_markdown_parse_file_without_headings_strips_html() -> None:
     with patch("builtins.open", mock_open(read_data=content)):
         result = parser.parse_file(Path("notes.md"))
     assert result == ["\nBody"]
+
+
+def test_markdown_without_headings_preserves_html_in_fenced_code() -> None:
+    content = "<div>Outside</div>\n```html\n<div>Inside</div>\n```\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "Outside\n```html\n<div>Inside</div>\n```")
+    ]
+
+
+def test_markdown_strips_comment_spanning_chunk_boundary() -> None:
+    content = "<!-- secret comment -->\nvisible text\n"
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    joined = "".join(value for _, value in tups)
+    assert "secret" not in joined
+    assert "<!--" not in joined
+    assert "visible text" in joined
