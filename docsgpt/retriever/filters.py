@@ -21,6 +21,7 @@ none (D46): that source is not searched and the retriever reports it
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -83,7 +84,18 @@ def _as_day(value: Any, name: str) -> Optional[date]:
     if isinstance(value, str):
         raw = value.strip()
         try:
-            return date.fromisoformat(raw[:10]) if len(raw) >= 10 else date.fromisoformat(raw)
+            parts = re.split(r"[Tt ]", raw, maxsplit=1)
+            # Some Python versions accept trailing characters on compact dates.
+            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4}|-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)",
+                                parts[0]):
+                raise ValueError
+            if len(parts) == 1:
+                return date.fromisoformat(raw)
+            # fromisoformat normalizes out-of-range offset minutes and seconds.
+            offset = re.search(r"[+-](\d{2})(?::?(\d{2}))?(?::?(\d{2}))?(?:[.,]\d+)?$", parts[1])
+            if offset and any(int(part) >= 60 for part in offset.groups()[1:] if part):
+                raise ValueError
+            return datetime.fromisoformat(raw).date()
         except ValueError:
             pass
     raise ValueError(f"{name} must be a date written YYYY-MM-DD")
